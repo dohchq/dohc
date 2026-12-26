@@ -14,12 +14,13 @@ const SAVED: &str =
 
 /// One computer with its own engine, on the relay both share.
 pub(super) struct Computer {
-    pub(super) scratch: ScratchDir,
     service: Arc<EngineService>,
     pub(super) transport: InProcessTransport<EngineService>,
     pub(super) workspace: WorkspaceHandle,
     id: u64,
     pub(super) path: &'static str,
+    // Drop both service references before trying to remove the open database.
+    pub(super) scratch: ScratchDir,
     _reader: ScratchDir,
 }
 
@@ -40,12 +41,12 @@ impl Computer {
         seed_main(&transport, &workspace, &mut id, WORKSPACE).await;
         seed_sync_identity(&transport, &workspace, &mut id, WORKSPACE).await;
         let mut computer = Self {
-            scratch,
             service,
             transport,
             workspace,
             id,
             path: PATH,
+            scratch,
             _reader: reader,
         };
         // A workspace that has never sent anything keeps no live copy of a
@@ -156,12 +157,33 @@ impl Computer {
         flush_capture(&self.transport, &self.workspace, &mut self.id).await;
     }
 
-    /// Saves the note's file from another program, and waits until dohc has it.
+    /// One complete save. Stage beside the workspace so capture never sees the
+    /// empty file between truncating the old contents and writing the new ones.
     pub(super) async fn save_file(&mut self, text: &str) {
-        std::fs::write(self.scratch.path().join(self.path), text).unwrap();
+        let before = self.file();
+        let staging = ScratchDir::new().unwrap();
+        let saved = staging.join("saved");
+        std::fs::write(&saved, text).unwrap();
+        std::fs::rename(saved, self.scratch.join(self.path)).unwrap();
+        self.wait_for_save(&before, text).await;
+    }
+
+    pub(super) async fn wait_for_save(&mut self, before: &str, text: &str) {
         let deadline = std::time::Instant::now() + Duration::from_secs(20);
-        while !self.has_in_history(text).await {
-            assert!(std::time::Instant::now() < deadline, "the save is recorded");
+        loop {
+            let history = self.history().await;
+            let latest = history
+                .iter()
+                .find(|m| m["path"] == self.path && m["syncRecordOnly"] == false);
+            if let Some(save) = latest.filter(|m| m["afterText"] == text) {
+                assert_eq!(save["beforeText"], before, "{save}");
+                assert_eq!(self.file(), text);
+                return;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "missing save of {text:?}: {history:?}"
+            );
             self.call("capture.reconcile", json!({})).await;
             flush_capture(&self.transport, &self.workspace, &mut self.id).await;
         }

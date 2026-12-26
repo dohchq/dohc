@@ -199,6 +199,52 @@ async fn changes_of_other_words_join_without_a_question() {
     }
 }
 
+/// Clearing the file and then writing it again removes the original line
+/// that the other computer appended to. Both saves must remain recoverable.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_file_cleared_then_rewritten_beside_an_append_asks_on_both_computers() {
+    let base = "Dinner is at seven.\n";
+    let mine = "Dinner is at seven. Ana brings snacks.\n";
+    let other = "Dinner is at seven. Bo drives.\n";
+    let relay = FakeRelay::start(RelayState::default());
+    let mut b = Computer::new(&relay).await;
+    b.change(Page, base).await;
+    b.push(&relay).await;
+    let mut a = Computer::new(&relay).await;
+    a.pull().await;
+    a.save_file(mine).await;
+    for (before, after) in [(base, ""), ("", other)] {
+        std::fs::write(b.scratch.join(b.path), after).unwrap();
+        b.wait_for_save(before, after).await;
+    }
+    b.push(&relay).await;
+    for _ in 0..3 {
+        a.sync(&relay).await;
+        b.sync(&relay).await;
+    }
+    let joined = a.file();
+    assert_eq!(joined, b.file());
+    for sentence in [base.trim_end(), "Ana brings snacks.", "Bo drives."] {
+        assert_eq!(joined.matches(sentence).count(), 1, "{joined:?}");
+    }
+    for (computer, own, incoming) in [(&mut a, mine, other), (&mut b, other, mine)] {
+        let asked = computer.asked().await;
+        assert_eq!(asked.len(), 1, "{asked:?}");
+        let question = &asked[0];
+        assert_eq!(question["status"], "open");
+        assert_eq!(question["base"]["snapshot"]["text"], base);
+        assert_eq!(question["current"]["snapshot"]["text"], joined);
+        assert_eq!(question["incoming"]["snapshot"]["text"], incoming);
+        let history = computer.history().await;
+        assert!(
+            history.iter().any(|m| m["path"] == computer.path
+                && m["syncRecordOnly"] == false
+                && m["afterText"] == own),
+            "{history:?}"
+        );
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn changes_of_the_same_words_ask_and_point_to_your_own_text() {
     let rewritten = "Stay close to the old station: a calm place. Breakfast is served until ten.";
