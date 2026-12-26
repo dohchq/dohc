@@ -106,14 +106,8 @@ export function resolveSpawnCommand(
 // stdio pipes. Kill the whole tree there; POSIX callers keep plain signals.
 // Resolves true only when taskkill ran and succeeded.
 export function killChildTreeWin32(child: ChildProcess): Promise<boolean> {
-  return killProcessTreeWin32(
-    child.pid,
-    () => child.exitCode !== null || child.signalCode !== null,
-  );
-}
-
-function killProcessTreeWin32(pid: number | undefined, exited: () => boolean): Promise<boolean> {
-  if (process.platform !== "win32" || !pid || exited()) return Promise.resolve(false);
+  const {pid}=child;
+  if (process.platform !== "win32" || !pid || child.exitCode !== null || child.signalCode !== null) return Promise.resolve(false);
   return new Promise((resolve) => {
     execFile("taskkill", ["/pid", String(pid), "/T", "/F"], { windowsHide: true }, (error) =>
       resolve(!error),

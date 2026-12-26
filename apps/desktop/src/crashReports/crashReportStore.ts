@@ -101,9 +101,7 @@ export function createCrashReportStore(deps: {
   facts(): CrashFacts;
   codeFrame(frame: string): string;
   onChanged(): void;
-  fetch?: typeof fetch;
 }): CrashReportStore {
-  const fetchReport = deps.fetch ?? fetch;
   let cached: PendingReport | null = null;
   let asking = false;
 
@@ -240,7 +238,7 @@ export function createCrashReportStore(deps: {
         if (!(await confirm({ host: deps.endpoint.host, text: snapshot }))) return false;
         let response: Response;
         try {
-          response = await fetchReport(deps.endpoint, {
+          response = await fetch(deps.endpoint, {
             method: "POST",
             headers: { "content-type": "text/plain; charset=utf-8" },
             body: snapshot,
@@ -256,7 +254,7 @@ export function createCrashReportStore(deps: {
         }
         if (!response.ok)
           throw new Error(
-            `dohc could not send the crash report, HTTP ${response.status}. Try again later.`,
+            `The report server returned HTTP ${response.status}. Try again later.`,
           );
         removeThrough(through);
         return true;

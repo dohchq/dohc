@@ -90,7 +90,6 @@ export function createAppLifecycle<Window, Workspace, Settings>(dependencies: {
       isCurrent(opened?: Workspace | null): boolean;
     };
     current(): Window | undefined;
-    hasWorkspace(): boolean;
     hasAny(): boolean;
     showOrCreate(): Promise<Window>;
     activate(window: Window, workspace: Workspace): void;
@@ -138,7 +137,6 @@ export function createAppLifecycle<Window, Workspace, Settings>(dependencies: {
     settled(): void;
   };
   beforeQuit(event: QuitEvent): void;
-  beforeQuitWithoutWindows?(event: QuitEvent): void;
   shutdown: {
     budgetMs: number;
     deadlineExitCode: 0 | 1;
@@ -182,7 +180,6 @@ export function createAppLifecycle<Window, Workspace, Settings>(dependencies: {
   const pendingOpenPaths: string[] = [];
   // Only the latest work link opens; it waits until the first window loads.
   let pendingWorkLink: WorkLink | null = null;
-  let cliServer: CliServer | null = null;
   let cliServerStartup: Promise<CliServer | null> | null = null;
   let updatesStarted = false;
   let updatesFallback: ReturnType<typeof setTimeout> | undefined;
@@ -212,10 +209,8 @@ export function createAppLifecycle<Window, Workspace, Settings>(dependencies: {
     // Release opening-document backoff before producers drain. Accepted Y.Doc
     // writes keep retrying until settlement or the overall shutdown budget.
     shutdown.beginEngineShutdown();
-    const searchStop = step("stopSearch", shutdown.stopSearch()).catch(() => undefined);
-    const visualPreviewStop = step("stopVisualPreviews", shutdown.stopVisualPreviews()).catch(
-      () => undefined,
-    );
+    const searchStop = step("stopSearch", shutdown.stopSearch());
+    const visualPreviewStop = step("stopVisualPreviews", shutdown.stopVisualPreviews());
     const chatDispatchStop = step(
       "stopDispatch",
       settledWithin(services.dispatch.stop(), DISPATCH_STOP_LIMIT_MS),
@@ -223,14 +218,14 @@ export function createAppLifecycle<Window, Workspace, Settings>(dependencies: {
     const cliServerStop = chatDispatchStop.then(() =>
       step(
         "closeCliServer",
-        (cliServerStartup ?? Promise.resolve(cliServer)).then((server) => server?.close()),
-      ).catch(() => undefined),
+        (cliServerStartup ?? Promise.resolve(null)).then((server) => server?.close()),
+      ),
     );
     const engineYDocStop = step("settleYDocs", shutdown.settleYDocs());
     const agentIntegrationStop = step(
       "stopAgentIntegration",
       shutdown.stopAgentIntegration(),
-    ).catch(() => undefined);
+    );
     // Reports and copies go alongside teardown, and exit waits for all within the budget.
     const reportsFlush = step("flushReports", shutdown.flushReports()).catch(() => undefined);
     const markedCopiesRemoval = step("removeMarkedCopies", shutdown.removeMarkedCopies()).catch(
@@ -413,7 +408,6 @@ export function createAppLifecycle<Window, Workspace, Settings>(dependencies: {
           await server.close();
           return null;
         }
-        cliServer = server;
         return server;
       })
       .catch((error: unknown) => {
@@ -543,14 +537,7 @@ export function createAppLifecycle<Window, Workspace, Settings>(dependencies: {
         void windows.showOrCreate().then((window) => openWorkspacePaths(workspacePaths, window));
       });
 
-      app.on("before-quit", (event) => {
-        // A hidden export window cannot answer for renderer-held drafts.
-        if (!windows.hasWorkspace()) {
-          dependencies.beforeQuitWithoutWindows?.(event);
-          return;
-        }
-        dependencies.beforeQuit(event);
-      });
+      app.on("before-quit",dependencies.beforeQuit);
 
       const ready = app
         .whenReady()

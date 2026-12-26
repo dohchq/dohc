@@ -31,14 +31,10 @@ function brokenPipeConsole(stream: BrokenPipeStream): Console {
 
 it("console.error over a guarded broken pipe cannot crash its caller", () => {
   const stream = new BrokenPipeStream();
-  const restore = makeStreamWriteNonFatal(stream);
+  makeStreamWriteNonFatal(stream);
   const console = brokenPipeConsole(stream);
-  try {
     expect(() => {
       console.error("[desktop] Rust engine daemon:", new Error("exited"));
     }).not.toThrow();
     expect(stream.writeAttempts).toBeGreaterThan(0);
-  } finally {
-    restore();
-  }
 });

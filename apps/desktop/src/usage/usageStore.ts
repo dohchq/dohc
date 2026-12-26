@@ -135,10 +135,6 @@ export function createUsageStore(deps: {
   }
   function scheduleWrite() {
     if (closing || writeTimer || (revision === savedRevision && !committedCleanExit)) return;
-    const delay = Math.max(
-      USAGE_WRITE_INTERVAL_MS,
-      lastWriteAt + USAGE_WRITE_INTERVAL_MS - now().getTime(),
-    );
     writeTimer = setTimeout(() => {
       writeTimer = undefined;
       void enqueue(async () => {
@@ -148,7 +144,7 @@ export function createUsageStore(deps: {
         }
         await write();
       }).catch(() => {});
-    }, delay);
+    }, USAGE_WRITE_INTERVAL_MS);
     writeTimer.unref?.();
   }
   function incomplete(day = localUsageDay(now())) {

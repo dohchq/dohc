@@ -77,7 +77,6 @@ function fixture(configure?: (dependencies: Dependencies) => void) {
         isCurrent: () => current === window,
       }),
       current: () => current,
-      hasWorkspace: () => current !== undefined,
       hasAny: () => current !== undefined,
       showOrCreate: vi.fn(async () => current ?? { id: 2, zoom }),
       activate: vi.fn((_window, workspace) => {
