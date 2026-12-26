@@ -1,8 +1,17 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
-import { resolve } from "node:path";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
 import { load } from "js-yaml";
 import {
   assertTaskCoverage,
@@ -14,6 +23,11 @@ import {
 import { readWorkspacePackages } from "./selection.mjs";
 import { desktopProofTags } from "./verify.mjs";
 import { aggregateJavascript, aggregateRust } from "./cloud-aggregate.mjs";
+import {
+  DOCTEST_ARGS,
+  doctestPackages,
+  possibleDoctests,
+} from "../../tools/rust-engine-program/doctests.mjs";
 import { JS_SHARDS } from "./cloud.mjs";
 import {
   RUST_ARCHIVE_PROOFS,
@@ -216,6 +230,158 @@ test("JavaScript receipts reject missing, failed, duplicated, or different-head 
     mutate(broken);
     assert.throws(() => aggregateJavascript(broken));
   }
+});
+
+test("the doctest step finds every form of doctest that rustdoc runs", () => {
+  const runs = {
+    "a block with no language": "/// ```\n/// a();\n/// ```",
+    "a Rust block": "//! ```rust\n//! a();\n//! ```",
+    "a tilde fence": "/// ~~~\n/// a();\n/// ~~~",
+    "a block that only compiles": "/// ```no_run\n/// a();\n/// ```",
+    "a block that must not compile": "/// ```compile_fail,E0277\n/// a();\n/// ```",
+    "a block ignored on one target": "/// ```ignore-windows\n/// a();\n/// ```",
+    "a block after one that never runs": "/// ```text\n/// a\n/// ```\n/// ```\n/// a();\n/// ```",
+    "a block inside a list": "/// - ```\n///   a();\n///   ```",
+    "an indented block": "/// Example:\n///\n///     a();",
+    "an indented block with no space after the slashes": "///Example:\n///\n///    a();",
+    "an indented block under a heading": "/// # Example\n///     a();",
+    "a block comment": "/** ```\na();\n``` */\nfn a() {}",
+    "a block comment after code": "struct A { /** ``` */ b: u8 }",
+    "an included document": '#![doc = include_str!("../README.md")]',
+    "a conditional document": '#[cfg_attr(\n  doctest,\n  doc = include_str!("../README.md")\n)]',
+    "a condition with a bracket": '#[cfg_attr(not(feature = "[a]"), doc = "```\na();\n```")]',
+    "a block comment after an attribute": "#[inline]/** ```\na();\n``` */\nfn a() {}",
+    "an indented block after an HTML comment": "/// <!-- a -->\n///     a();",
+    "an indented fence": "/// Example:\n///\n///     ```text",
+    "a block after an HTML comment that holds a fence":
+      "/// <!--\n///\n/// ```text\n/// -->\n/// ```\n/// a();",
+    "an indented block of the next item": "//! Text\n///     a();\n/// more",
+    "a block after an HTML comment that goes on past an attribute":
+      "/// <!--\n#[inline]\n/// ```text\n/// -->\n///\n///     a();",
+    "a block after an HTML comment that goes on past a blank line":
+      "/// <!--\n\n// {}\n/// ```text\n/// -->\n///\n///     a();",
+    "a block after an HTML comment that goes on past an ordinary comment":
+      "/// <!--\n/*\nlet a = 1;\n*/\n/// ~~~text\n/// -->\n///\n///     a();",
+    "a block after an HTML comment that goes on past an attribute's text":
+      '/// <!--\n#[deprecated(note = "a;\nb")]\n/// ```text\n/// -->\n///\n///     a();',
+    "an attribute with a comment in it": '#[doc /* a */ = "```\na();\n```"]',
+    "an attribute with a long comment in it": '#[doc /* a\n  b */ = "```\na();\n```"]',
+    "an attribute with a line comment in it": '#[doc // a\n  = "```\na();\n```"]',
+  };
+  for (const [name, source] of Object.entries(runs))
+    assert.notDeepEqual(possibleDoctests(source), [], name);
+  const never = {
+    "a text block": "/// ```text\n/// a\n/// ```",
+    "an ignored block": "/// ```ignore\n/// a();\n/// ```",
+    "an indented line of a paragraph": "/// - one item that\n///     goes on here",
+    "an indented line in a text block": "/// ```text\n///     a\n/// ```\n/// b",
+    "a third-level list": "/// - a\n///   1. b\n///      - c",
+    "a path pattern": 'let a = "docs/**"; // skips .git/**',
+    "a variable named doc": "let doc = open();",
+    "a hidden item": "#[doc(hidden)]\npub fn a() {}",
+    "an ordinary comment": "// ```\n// a();\n// ```\n//// ```",
+    "a comment about a doc": "// This reads the doc\n// again.",
+  };
+  for (const [name, source] of Object.entries(never))
+    assert.deepEqual(possibleDoctests(source), [], name);
+});
+
+test("the doctest step finds code inside quotes and lists", () => {
+  const runs = {
+    "an indented block in a quote": "/// >\n/// >     a();",
+    "an indented block in a quote in a quote": "/// > >     a();",
+    "an indented block in a quote in a list": "/// - > a\n///   >\n///   >     a();",
+    "an indented block that opens an item": "/// -     a();",
+    "an indented block in a numbered item": "/// 1. a\n///\n///        a();",
+    "an indented block after a tab": "/// >\t\ta();",
+    "an indented block after a heading in a quote": "/// > # a\n///     a();",
+    "an indented block after an item that holds HTML": "/// -    <div>\n///     a();",
+    "a fence in a quote in a list": "/// - > ```\n///   > a();\n///   > ```",
+    "a block after a quote that ended in a text block": "/// > ```text\n/// > a\n/// ```\n/// a();",
+    "a block after an item that ended in a text block":
+      "/// - ```text\n///   a\n///\n/// ```\n/// a();",
+  };
+  for (const [name, source] of Object.entries(runs))
+    assert.notDeepEqual(possibleDoctests(source), [], name);
+});
+
+const doctest = "/// ```\n/// a();\n/// ```\npub fn a() {}\n";
+
+function doctestWorkspace(t) {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "dohc-doctests-")));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const write = (path, text) => {
+    mkdirSync(dirname(join(root, path)), { recursive: true });
+    writeFileSync(join(root, path), text);
+  };
+  return { root, write };
+}
+
+test("the doctest step reads every workspace member, however the list is written", (t) => {
+  const { root, write } = doctestWorkspace(t);
+  for (const name of ["one", "two"]) {
+    write(`${name}/Cargo.toml`, `[package]\nname = "${name}"\nedition = "2024"\n`);
+    write(`${name}/src/lib.rs`, name === "two" ? doctest : "pub fn a() {}\n");
+  }
+  for (const members of ['["one", "two"]', '[\n  "one", "two",\n]', '["*"]', "['one', 'two']"]) {
+    write("Cargo.toml", `[workspace]\nresolver = "3"\nmembers = ${members}\n`);
+    assert.deepEqual(
+      doctestPackages(root),
+      [{ name: "two", places: ["two/src/lib.rs:1", "two/src/lib.rs:3"] }],
+      members,
+    );
+  }
+  write("Cargo.toml", '[workspace]\nresolver = "3"\nmembers = ["one", "missing"]\n');
+  assert.throws(() => doctestPackages(root), /cargo metadata failed/u);
+});
+
+test("the doctest step names exactly the libraries that may hold a doctest", (t) => {
+  const { root, write } = doctestWorkspace(t);
+  write(
+    "Cargo.toml",
+    '[workspace]\nresolver = "3"\nmembers = [\n  "crates/one",\n  "crates/two",\n  "other/bin",\n]\n',
+  );
+  write("crates/one/Cargo.toml", '[package]\nname = "one"\nedition = "2024"\n');
+  write("crates/one/src/lib.rs", "pub mod deep;\n");
+  write("crates/one/src/deep/mod.rs", "pub fn a() {}\n");
+  write("crates/two/Cargo.toml", '[package]\nedition = "2024"\nname = "package-two"\n');
+  write("crates/two/src/lib.rs", "pub fn a() {}\n");
+  write("other/bin/Cargo.toml", '[package]\nname = "other"\nedition = "2024"\n');
+  write("other/bin/src/main.rs", doctest);
+  assert.deepEqual(doctestPackages(root), []);
+  write("crates/two/src/lib.rs", doctest);
+  assert.deepEqual(doctestPackages(root), [
+    { name: "package-two", places: ["crates/two/src/lib.rs:1", "crates/two/src/lib.rs:3"] },
+  ]);
+  write("crates/one/src/deep/mod.rs", doctest);
+  assert.deepEqual(
+    doctestPackages(root).map(({ name }) => name),
+    ["one", "package-two"],
+  );
+});
+
+test("the doctest step builds the whole workspace, so a doctest behind a feature that another package turns on runs", () => {
+  assert.deepEqual(DOCTEST_ARGS, ["test", "--locked", "--workspace", "--doc"]);
+});
+
+test("the doctest step counts a source that it does not read", (t) => {
+  const { root, write } = doctestWorkspace(t);
+  write("Cargo.toml", '[workspace]\nresolver = "3"\nmembers = ["one"]\n');
+  write("one/Cargo.toml", '[package]\nname = "one"\nedition = "2024"\n');
+  write("one/src/deep.rs", "pub fn a() {}\n");
+  const places = (source) => {
+    write("one/src/lib.rs", source);
+    return doctestPackages(root).flatMap((found) => found.places);
+  };
+  for (const source of ['#[path = "deep.rs"]\nmod a;', 'include!("deep.rs");'])
+    assert.deepEqual(places(source), [], source);
+  for (const source of [
+    '#[path = "../../shared/a.rs"]\nmod a;',
+    '#[cfg_attr(unix, path = "deep.inc")]\nmod a;',
+    'include!("../../shared/a.rs");',
+    'include!(concat!(env!("OUT_DIR"), "/a.rs"));',
+  ])
+    assert.deepEqual(places(source), ["one/src/lib.rs:1"], source);
 });
 
 test("Rust receipts require every policy row and exactly the full passing test inventory", () => {

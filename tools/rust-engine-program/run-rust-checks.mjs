@@ -151,7 +151,7 @@ const required = [
   // The reader regressions are ignored above because they need a real
   // reader. This builds one and runs exactly them, over the same build.
   { name: "reader tests", cmd: "node tools/rust-engine-program/reader-tests.mjs" },
-  { name: "doctests", cmd: "cargo test --locked --workspace --doc" },
+  { name: "doctests", cmd: "node tools/rust-engine-program/doctests.mjs" },
   // Test builds enable fault hooks through testkit. Finish with the shipping
   // daemon so desktop preparation sees the default production features.
   {

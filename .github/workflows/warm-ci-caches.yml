@@ -127,6 +127,7 @@ jobs:
           rm -f /tmp/warm-rust-tests.tar.zst
       - name: Warm engine-policy target
         if: steps.rust-cache.outputs.cache-hit != 'true' && matrix.key == 'engine-policy'
+        # The doctests run here without the scan in doctests.mjs, so one that the scan misses fails on main.
         run: |
           cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
           cargo test --locked --workspace --doc
