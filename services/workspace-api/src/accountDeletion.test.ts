@@ -130,7 +130,6 @@ describe.skipIf(!postgresReady)("account deletion against Postgres", () => {
       storedBytes: 123,
     };
     let relayAvailable = true,
-      finished = false,
       purgeCalls = 0;
     const deletion = createAccountDeletion({
       pool,
@@ -144,7 +143,6 @@ describe.skipIf(!postgresReady)("account deletion against Postgres", () => {
         }
         if (!relayAvailable) throw Error("relay unavailable");
         purgeCalls++;
-        finished = true;
         return Response.json({ finished: true });
       },
     });
@@ -202,9 +200,6 @@ describe.skipIf(!postgresReady)("account deletion against Postgres", () => {
       email,
       token,
       sent,
-      get finished() {
-        return finished;
-      },
       get purgeCalls() {
         return purgeCalls;
       },
@@ -272,7 +267,7 @@ describe.skipIf(!postgresReady)("account deletion against Postgres", () => {
     expect(
       (await f.post("/account/delete", { ...preview, password }, token.access_token)).status,
     ).toBe(200);
-    expect(f.finished).toBe(true);
+    expect(f.purgeCalls).toBe(1);
   });
   it("rate limits wrong passwords through Better Auth's sign-in attempt rule", async () => {
     const f = await fixture(),
@@ -388,7 +383,7 @@ describe.skipIf(!postgresReady)("account deletion against Postgres", () => {
     ).rejects.toMatchObject({ code: "42501" });
     f.connectRelay();
     await f.deletion.resume();
-    expect(f.finished).toBe(true);
+    expect(f.purgeCalls).toBe(1);
     for (const table of [
       "user",
       "session",

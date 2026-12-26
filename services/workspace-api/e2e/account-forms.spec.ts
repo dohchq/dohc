@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { startAccountServer } from "./harness";
+import { startAccountServer, usePassword } from "./harness";
 
 // The page's script submits every account form. Someone can press the button
 // before that script loads, and then the browser submits the form by itself.
@@ -20,11 +20,6 @@ function addresses(page: Page): string[] {
   const seen: string[] = [];
   page.on("request", (request) => seen.push(decodeURIComponent(request.url())));
   return seen;
-}
-
-async function usePassword(page: Page) {
-  const fold = page.locator("details.password:not([open]) > summary");
-  if (await fold.isVisible()) await fold.click();
 }
 
 /** Fills and submits a form with the script blocked, then expects the same page, ready to use again. */

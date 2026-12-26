@@ -38,7 +38,8 @@ function post(body: BodyInit | null, headers: Record<string, string> = {}): Requ
       ...headers,
     },
     body,
-  });
+    duplex: "half",
+  } as RequestInit);
 }
 
 describe("crash report intake", () => {
@@ -87,15 +88,7 @@ describe("crash report intake", () => {
       },
       { highWaterMark: 0 },
     );
-    const request = new Request(`https://api.example.test${CRASH_REPORT_PATH}`, {
-      method: "POST",
-      headers: {
-        "content-type": "text/plain; charset=utf-8",
-        "x-dohc-auth-client-ip": "203.0.113.7",
-      },
-      body,
-      duplex: "half",
-    } as RequestInit);
+    const request = post(body);
     expect((await intake(request)).status).toBe(429);
     expect(pulled).toBe(false);
   });

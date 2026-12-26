@@ -112,7 +112,7 @@ describe.skipIf(!(await postgresReachable(POSTGRES_URL)))("startup", () => {
   }
 
   /** Starts workspace-api, waits until it listens, then stops it. */
-  async function startServer(signUpEmails: string | null): Promise<void> {
+  async function startServer(signUpEmails: string): Promise<void> {
     const port = await new Promise<number>((resolve) => {
       const probe = createServer().listen(0, "127.0.0.1", () => {
         const { port } = probe.address() as AddressInfo;
@@ -130,9 +130,8 @@ describe.skipIf(!(await postgresReachable(POSTGRES_URL)))("startup", () => {
         POSTGRES_URL: schemaUrl,
         BETTER_AUTH_SECRET: SECRET,
         WORKSPACE_API_PORT: String(port),
-        ...(signUpEmails
-          ? { DOHC_SIGN_UP_EMAILS: signUpEmails, WORKSPACE_API_RELAY_URL: "http://127.0.0.1:9" }
-          : {}),
+        DOHC_SIGN_UP_EMAILS: signUpEmails,
+        WORKSPACE_API_RELAY_URL: "http://127.0.0.1:9",
       },
       windowsHide: true,
     });
