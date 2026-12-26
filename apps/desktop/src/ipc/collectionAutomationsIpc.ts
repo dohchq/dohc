@@ -524,11 +524,11 @@ export function registerCollectionAutomationsIpc<
               )
             : Promise.resolve([]),
           dependencies
-                .incomingWebhookShareStops(input.workspaceId, input.paths, {
-                  pushed: true,
-                  ...(input.collections ? { collections: input.collections } : {}),
-                })
-                .catch(unlessOffline([])),
+            .incomingWebhookShareStops(input.workspaceId, input.paths, {
+              pushed: true,
+              ...(input.collections ? { collections: input.collections } : {}),
+            })
+            .catch(unlessOffline([])),
         ]);
         return {
           stops: stops === "unknown" ? [] : stops,

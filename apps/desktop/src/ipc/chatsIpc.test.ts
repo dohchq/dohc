@@ -9,7 +9,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { ChatBookmark, ChatMessage, ChatThread } from "@dohc/workspace-contracts/engine";
 import { createChatScopeCapability } from "./chatScope";
 const neutralPresentation = { group: "neutral", hue: null, self: false };
-import {createChatFileMentionsReader} from "../workspaces/chatFileMentions";
+import { createChatFileMentionsReader } from "../workspaces/chatFileMentions";
 import { registerChatsIpcHandlers } from "./chatsIpc";
 import { createChatWrites } from "../workspaces/chatWrites";
 import { createWorkspaceAuthorityOwner } from "../workspaces/workspaceAuthorityOwner";
@@ -449,7 +449,12 @@ function fixture(
     roomHome: () => testRoomHome(workspace),
     roomPostDelivery,
     roomDeliveryChanges: () => 0,
-    readFileMentions:createChatFileMentionsReader({requireChatScope:chatScope.requireChatScope,syncWorkspaceSharedChannels,readWorkspace:()=>workspace,principalGeneration:()=>0}),
+    readFileMentions: createChatFileMentionsReader({
+      requireChatScope: chatScope.requireChatScope,
+      syncWorkspaceSharedChannels,
+      readWorkspace: () => workspace,
+      principalGeneration: () => 0,
+    }),
     stateDir: () => stateDirectory,
     warmCredentialCache,
     localUserId: () => "owner",
@@ -581,10 +586,17 @@ describe("registered chat writes", () => {
     );
   }
 
-  it("returns a saved question when its decision cannot be read back",async()=>{
-    const test=fixture();
+  it("returns a saved question when its decision cannot be read back", async () => {
+    const test = fixture();
     test.storeMethods.listThreadDecisions.mockRejectedValueOnce(new Error("read unavailable"));
-    await expect(test.invoke(chatOperations.sendChatMessage.channel,{workspaceId:"workspace",threadId:"thread",body:"Ready?",needsDecision:true})).resolves.toHaveProperty("message");
+    await expect(
+      test.invoke(chatOperations.sendChatMessage.channel, {
+        workspaceId: "workspace",
+        threadId: "thread",
+        body: "Ready?",
+        needsDecision: true,
+      }),
+    ).resolves.toHaveProperty("message");
     expect(test.storeMethods.sendMessage).toHaveBeenCalledOnce();
     expect(test.storeMethods.listThreadDecisions).toHaveBeenCalledOnce();
   });

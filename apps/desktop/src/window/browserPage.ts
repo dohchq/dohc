@@ -44,8 +44,17 @@ for (const [index, key] of ["ArrowLeft", "ArrowUp", "ArrowRight", "ArrowDown"].e
 // keyboard positions for punctuation and leave other Unicode text unmapped.
 const punctuation = new Map<string, number>();
 for (const [key, pair] of [
-  [186, ";:"], [187, "=+"], [188, ",<"], [189, "-_"], [190, ".>"], [191, "/?"],
-  [192, "`~"], [219, "[{"], [220, "\\|"], [221, "]}"], [222, "'\""],
+  [186, ";:"],
+  [187, "=+"],
+  [188, ",<"],
+  [189, "-_"],
+  [190, ".>"],
+  [191, "/?"],
+  [192, "`~"],
+  [219, "[{"],
+  [220, "\\|"],
+  [221, "]}"],
+  [222, "'\""],
 ] as const) {
   for (const char of pair) punctuation.set(char, key);
 }
@@ -82,7 +91,10 @@ export function keyEvents(name: string) {
   const typed = named === undefined || name === "Enter";
   const key = {
     key: name,
-    windowsVirtualKeyCode: named ?? punctuation.get(name) ?? (/^[a-zA-Z0-9 ]$/.test(name) ? name.toUpperCase().charCodeAt(0) : 0),
+    windowsVirtualKeyCode:
+      named ??
+      punctuation.get(name) ??
+      (/^[a-zA-Z0-9 ]$/.test(name) ? name.toUpperCase().charCodeAt(0) : 0),
     ...(named !== undefined && { code: name }),
   };
   const text = typed ? { text: name === "Enter" ? "\r" : name } : {};

@@ -49,6 +49,10 @@ execFileSync(
     "--grep",
     "@ui-audit capture baseline screenshots",
   ],
-  {cwd:repoRoot,stdio:"inherit",env:{ ...process.env, DOHC_TEST_ENGINE_BINARY: enginePath, UI_AUDIT_SHOT_DIR: shotDir }},
+  {
+    cwd: repoRoot,
+    stdio: "inherit",
+    env: { ...process.env, DOHC_TEST_ENGINE_BINARY: enginePath, UI_AUDIT_SHOT_DIR: shotDir },
+  },
 );
 console.log(`UI audit screenshots: ${shotDir}`);

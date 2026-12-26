@@ -114,7 +114,7 @@ export function createChatWakeClient(input: {
     body: unknown,
     signal: AbortSignal,
     label: string,
-    badRequest?:()=>Error,
+    badRequest?: () => Error,
   ) =>
     request(
       path,
@@ -124,7 +124,8 @@ export function createChatWakeClient(input: {
         body: JSON.stringify(body),
         signal: AbortSignal.any([signal, AbortSignal.timeout(CHAT_WAKE_MUTATION_MS)]),
       },
-      label,badRequest,
+      label,
+      badRequest,
     );
   const post = (path: string, body: unknown, signal: AbortSignal, label: string) =>
     send("POST", path, body, signal, label);
@@ -134,9 +135,12 @@ export function createChatWakeClient(input: {
   return {
     async replaceRunners(workspaceId, declaration, signal) {
       const put = (body: ChatRunnerDeclaration) =>
-        send("PUT",
+        send(
+          "PUT",
           `/sync/workspaces/${encodeURIComponent(workspaceId)}/runners`,
-          body,signal,"Runner declaration",
+          body,
+          signal,
+          "Runner declaration",
           () => new ChatWakeBadRequestError(),
         );
       let reply: unknown;

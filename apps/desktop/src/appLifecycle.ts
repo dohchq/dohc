@@ -222,10 +222,7 @@ export function createAppLifecycle<Window, Workspace, Settings>(dependencies: {
       ),
     );
     const engineYDocStop = step("settleYDocs", shutdown.settleYDocs());
-    const agentIntegrationStop = step(
-      "stopAgentIntegration",
-      shutdown.stopAgentIntegration(),
-    );
+    const agentIntegrationStop = step("stopAgentIntegration", shutdown.stopAgentIntegration());
     // Reports and copies go alongside teardown, and exit waits for all within the budget.
     const reportsFlush = step("flushReports", shutdown.flushReports()).catch(() => undefined);
     const markedCopiesRemoval = step("removeMarkedCopies", shutdown.removeMarkedCopies()).catch(
@@ -537,7 +534,7 @@ export function createAppLifecycle<Window, Workspace, Settings>(dependencies: {
         void windows.showOrCreate().then((window) => openWorkspacePaths(workspacePaths, window));
       });
 
-      app.on("before-quit",dependencies.beforeQuit);
+      app.on("before-quit", dependencies.beforeQuit);
 
       const ready = app
         .whenReady()

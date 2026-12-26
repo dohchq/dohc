@@ -78,7 +78,6 @@ import { CODEX_COPIES } from "./codexRunConfig";
 import type { RunCopies, RunCopiesOptions } from "../workspaces/privateCopies";
 import { handleForName } from "@dohc/workspace-contracts/chat-mentions";
 
-
 const RUNNER_START_FAILURE = "runner failed to start";
 const UNVERIFIED_WAKE = "cannot-verify-automation-wake";
 const RUN_TIMEOUT = "timed out after";
@@ -119,8 +118,8 @@ const failedOutcomes = [
   "restarted",
   "quit",
 ] as const satisfies readonly AgentRunOutcome[];
-type FailedOutcome=typeof failedOutcomes[number];
-const FAILED_OUTCOMES:ReadonlySet<AgentRunOutcome>=new Set(failedOutcomes);
+type FailedOutcome = (typeof failedOutcomes)[number];
+const FAILED_OUTCOMES: ReadonlySet<AgentRunOutcome> = new Set(failedOutcomes);
 const isFailedOutcome = (outcome: AgentRunOutcome): outcome is FailedOutcome =>
   FAILED_OUTCOMES.has(outcome);
 
@@ -183,8 +182,7 @@ export function replyExcerpt(markdown: string): string {
     .replace(/^[ \t]{0,3}(?:>[ \t]?|[-*+][ \t]+(?:\[[ xX]\][ \t]+)?|\d+[.)][ \t]+)/gmu, "")
     .replace(/(`+)([^\n]*?)\1|\*\*|__|~~|`/gu, (_, ticks?: string, code?: string) =>
       ticks ? (code ?? "") : "",
-    )
-;
+    );
   return cutText(oneLine(text), REPLY_EXCERPT_MAX_CHARS);
 }
 
@@ -219,7 +217,7 @@ function runFailureReason(
     case "quit":
       return "dohc quit during its run.";
     case "not-started": {
-      const detail=oneLine((run.failureReason??"").slice(`${RUNNER_START_FAILURE}: `.length));
+      const detail = oneLine((run.failureReason ?? "").slice(`${RUNNER_START_FAILURE}: `.length));
       const lead = "It could not start: ";
       if (!detail) return "It could not start.";
       return lead + cutText(detail, NOTICE_BODY_MAX_CHARS - lead.length);
@@ -1449,7 +1447,7 @@ export function createChatDispatchService(options: ChatDispatchServiceOptions) {
     agent: AgentWithLaunch | undefined,
     prepared?: (() => Promise<void>) | null,
   ): Promise<void> {
-    let releaseWorkspace=prepared??null;
+    let releaseWorkspace = prepared ?? null;
     const dispatch = options.dispatchStoreFor(workspace);
     const logPath = actualLogPath(claim.run.runId, claim.run.logPath);
     runReservations.add(workspace.workspaceId);
@@ -1460,7 +1458,8 @@ export function createChatDispatchService(options: ChatDispatchServiceOptions) {
       claim.chainDepth > 0 && !claim.run.triggerMessageId.startsWith(OWNER_WAKE_PREFIX);
     try {
       // A recovered claim already exists. Preparation failures must settle it too.
-      if(prepared===undefined) releaseWorkspace=(await options.prepareRunWorkspace?.(workspace))??null;
+      if (prepared === undefined)
+        releaseWorkspace = (await options.prepareRunWorkspace?.(workspace)) ?? null;
       if (skipWake) throw new Error(SKIPPED_AGENT_WAKE.body);
       // A claim from before a lost response can name an agent turned off since.
       if (!agent) throw new Error("this agent is off or no longer set up");
@@ -1868,7 +1867,7 @@ export function createChatDispatchService(options: ChatDispatchServiceOptions) {
         throw error;
       }
       if (uncertainClaim) {
-        await startClaim(workspace,uncertainClaim,runnable.get(uncertainClaim.run.agentId));
+        await startClaim(workspace, uncertainClaim, runnable.get(uncertainClaim.run.agentId));
         return;
       }
       runReservations.delete(workspace.workspaceId);
@@ -2492,8 +2491,9 @@ export function createChatDispatchService(options: ChatDispatchServiceOptions) {
       return { ok: false, busy: true, detail: "An agent is already active in this workspace." };
     }
     selfTestReservations.add(workspaceId);
-    const releaseReservation=()=>{
-      if(selfTestReservations.delete(workspaceId)&&!stopped) void scanWorkspace(workspaceId).catch(reportError);
+    const releaseReservation = () => {
+      if (selfTestReservations.delete(workspaceId) && !stopped)
+        void scanWorkspace(workspaceId).catch(reportError);
     };
     let reservationHeldByProcess = false;
     let releaseWorkspace: (() => Promise<void>) | null = null;

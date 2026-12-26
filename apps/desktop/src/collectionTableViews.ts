@@ -1,9 +1,6 @@
 import { z } from "zod";
 import type { AppBackendJson } from "@dohc/security-contract/app-backend";
-import {
-  datasetColumnFields,
-  type DatasetDescription,
-} from "@dohc/security-contract/dataset";
+import { datasetColumnFields, type DatasetDescription } from "@dohc/security-contract/dataset";
 import { supportsDatasetSort } from "@dohc/security-contract/dataset-sort";
 import { COLLECTION_ICON_MAX_LENGTH } from "@dohc/workspace-contracts/collection";
 import { CollectionTableView } from "@dohc/workspace-contracts/canvas";

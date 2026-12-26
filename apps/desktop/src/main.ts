@@ -164,10 +164,7 @@ import {
   finishedTransfer,
   movedTransfer,
 } from "./workspaces/collectionMove";
-import {
-  createPressWindows,
-  registerAutomationButtonsIpc,
-} from "./ipc/automationButtonsIpc";
+import { createPressWindows, registerAutomationButtonsIpc } from "./ipc/automationButtonsIpc";
 import { RECORD_ID_FRONTMATTER_KEY } from "@dohc/workspace-contracts/collection";
 import { parseCollectionRecordFields } from "@dohc/workspace-contracts/collection-values";
 import type { ChatThread, MomentWriteAuthor } from "@dohc/workspace-contracts/engine";
@@ -751,7 +748,7 @@ import {
   switchedOffNotice,
   switcherNameFor,
 } from "./automations/automationNotices";
-import {whoChangedLast,whoSwitchedOff} from "@dohc/automation-executor/automation-history";
+import { whoChangedLast, whoSwitchedOff } from "@dohc/automation-executor/automation-history";
 import { automationFailedNoticeId } from "@dohc/automation-executor/automation-failed-notice";
 import { createAutomationFormulaEvaluator } from "@dohc/automation-executor/automation-evaluator-host";
 import { createAutomationRunStore } from "@dohc/automation-executor/automation-run-store";
@@ -858,7 +855,7 @@ import { createThreadWaits } from "./agentThreads/threadWaits";
 import { createAgentThreads, forwardProblemWords } from "./agentThreads/agentThreads";
 import { cliForThread } from "./agentThreads/forwardedText";
 import { createForwardLedger } from "./agentThreads/forwardLedger";
-import {isRecord as isRecordValue} from "@dohc/workspace-core/records";
+import { isRecord as isRecordValue } from "@dohc/workspace-core/records";
 import { readT3CodeAddress, T3CodeError } from "./agentThreads/t3Code";
 import { createAgentThreadChanges } from "./agentThreads/threadChanges";
 import { createT3CodeCodeMaker } from "./agentThreads/t3CodeCli";
@@ -1604,17 +1601,15 @@ const workspaceFilesWorker = createWorkspaceFilesWorker();
 const workspaceFileListings = new WorkspaceFileListingCache();
 
 function canUseCachedFileListing(workspaceId: string, attachmentId: symbol): boolean {
-  return (
-    withWorkspaceActivityState(workspaceId, (lease) => {
-      const entry = lease.state.activity.entry;
-      return (
-        lease.binding.attachmentId === attachmentId &&
-        entry !== null &&
-        entry.fileObservationFailure === null &&
-        entry.handle.isHealthy?.() === true
-      );
-    })
-  );
+  return withWorkspaceActivityState(workspaceId, (lease) => {
+    const entry = lease.state.activity.entry;
+    return (
+      lease.binding.attachmentId === attachmentId &&
+      entry !== null &&
+      entry.fileObservationFailure === null &&
+      entry.handle.isHealthy?.() === true
+    );
+  });
 }
 
 function resolveActivityScope(scope?: WorkspaceActivityScope): WorkspaceActivityScope | undefined {
@@ -1836,7 +1831,8 @@ const personalAgentRoster = createPersonalAgentRoster({
     return {
       key: chatShareSessionKey(credentials)!,
       origin: new URL(relay.baseUrl).origin,
-      relay, unauthorized,
+      relay,
+      unauthorized,
       isCurrent: () => credentialSessionCache.snapshot().generation === generation,
     };
   },
@@ -2071,7 +2067,7 @@ function agentThreads(): ReturnType<typeof createAgentThreads> {
     },
     ledger: createForwardLedger(join(stateDir(), "agent-thread-forwards.json")),
     roomHome,
-    relistRoom:(workspaceId)=>roomRosters.relistRoom(workspaceId),
+    relistRoom: (workspaceId) => roomRosters.relistRoom(workspaceId),
     waitRoom: (workspaceId) => roomRosters.waitRoom(workspaceId),
     onLines: (workspaceId) => {
       windowEmit.agentThreadLines(agentThreadLinesOf(workspaceId));
@@ -2137,7 +2133,9 @@ function chatWakeSession(
     relay: { baseUrl: credentials.relayUrl, token: credentials.token },
     isCurrent: () => credentialSessionCache.snapshot().generation === generation,
     unauthorized: () => {
-      void relayShareUnauthorized(credentials).catch((error: unknown) => console.error("[desktop] chat wake sign-in:", error));
+      void relayShareUnauthorized(credentials).catch((error: unknown) =>
+        console.error("[desktop] chat wake sign-in:", error),
+      );
     },
   };
 }
@@ -2616,7 +2614,11 @@ async function reconcileReceivedShares(
 const receivedShareStore = createReceivedShareStore(join(stateDir(), "received-shares"));
 function receivedShareScope(credentials: CloudSessionCredentials | null) {
   return credentials?.relayUrl
-    ? { userId: credentials.userId, relayUrl: credentials.relayUrl, generation: credentialCacheGeneration }
+    ? {
+        userId: credentials.userId,
+        relayUrl: credentials.relayUrl,
+        generation: credentialCacheGeneration,
+      }
     : null;
 }
 const receivedShareAcquisition = createReceivedShareAcquisition({
@@ -4492,7 +4494,7 @@ const activity = {
       workspaceActivity.agentRunSlot(lease.state.activity),
     ),
   roomHome: (workspaceId: string) => roomHome(workspaceId),
-  relistRoom:(workspaceId)=>roomRosters.relistRoom(workspaceId),
+  relistRoom: (workspaceId) => roomRosters.relistRoom(workspaceId),
   waitRoom: (workspaceId: string) => roomRosters.waitRoom(workspaceId),
   // A reaction made here before the home synced carries this computer's id, not a user's.
   ownRoomMessage: (workspaceId: string) => {
@@ -4624,7 +4626,7 @@ function linkedChatStoreFor(
     }
     const existing = lease.state.linkedChatStore;
     if (existing) return existing;
-    const binding=lease.binding;
+    const binding = lease.binding;
     const store = createDesktopLinkedChatStore(engineWorkspaceForAuthority(lease), {
       sessions: requireEngineSessions(),
       runWithAuthority: (work) => workspaceAuthorities.withBinding(binding, () => work()),
@@ -4913,9 +4915,15 @@ function syncDispatchWorkspaces(): ChatDispatchWorkspace[] {
         workspace.remote !== undefined &&
         workspaceRemoteMatchesCredentials(workspace.remote, credentials),
     )
-    .flatMap(({workspaceId})=>{
-      try {return workspaceForDispatch(workspaceId) ?? [];} catch(error){
-        console.warn("[desktop] skipping unavailable workspace during agent dispatch",workspaceId,error);
+    .flatMap(({ workspaceId }) => {
+      try {
+        return workspaceForDispatch(workspaceId) ?? [];
+      } catch (error) {
+        console.warn(
+          "[desktop] skipping unavailable workspace during agent dispatch",
+          workspaceId,
+          error,
+        );
         return [];
       }
     });
@@ -4973,7 +4981,7 @@ async function openChatWakeWorkspace(
     message: (_threadId, messageId) => findChatMessage(store(), workspaceId, messageId),
     threadVisibility: (threadId) => chatWakeThreadVisibilityIn(workspace, threadId),
     decisions: (threadId) => store().listThreadDecisions(workspaceId, threadId),
-    agent:chatWakeAgent,
+    agent: chatWakeAgent,
     recordTrigger: (trigger) => chatDispatchService.recordTrigger(workspace, trigger),
     dispatch: () => {
       void chatDispatchService
@@ -5019,10 +5027,17 @@ async function chatWakeThreadVisibilityIn(
 
 // The candidate's agent as settings have it now. Dispatch admits it while
 // replies aren't paused here.
-async function chatWakeAgent(agentId:string):Promise<ChatWakeAgent|null>{
- const agents=listAgents((await readCachedUserSettingsFile(stateDir())).settings);
-const agent=agents.find(each=>each.id===agentId);
-return agent?{name:agent.name,enabled:agent.enabled,launch:agent.launch!==undefined,admitted:!chatDispatchService.isPaused()}:null;
+async function chatWakeAgent(agentId: string): Promise<ChatWakeAgent | null> {
+  const agents = listAgents((await readCachedUserSettingsFile(stateDir())).settings);
+  const agent = agents.find((each) => each.id === agentId);
+  return agent
+    ? {
+        name: agent.name,
+        enabled: agent.enabled,
+        launch: agent.launch !== undefined,
+        admitted: !chatDispatchService.isPaused(),
+      }
+    : null;
 }
 
 function canonicalWorkspaceFor(
@@ -5413,7 +5428,6 @@ async function toolThreadAgent(agentId: string, rootPath: string) {
   return { profile, memoryId: agentMemoryId(agent.memory, profile, rootPath) };
 }
 
-
 function roomSharingChanged(workspaceId: string): void {
   void chatDispatchService.stopSharedRoomRun(workspaceId).catch((error) => {
     console.warn(`[desktop] stopping a Room run in ${workspaceId} failed:`, error);
@@ -5782,15 +5796,15 @@ async function createShareViewRecord(
         const generation = credentialCacheGeneration;
         try {
           const relay = { baseUrl: credentials.relayUrl, token: credentials.token };
-          const signal=AbortSignal.timeout(RELAY_FETCH_TIMEOUT_MS);
-          const info = await fetchShareViewInfo({ relay, shareId: resolved.shareId!,signal });
+          const signal = AbortSignal.timeout(RELAY_FETCH_TIMEOUT_MS);
+          const info = await fetchShareViewInfo({ relay, shareId: resolved.shareId!, signal });
           operation.assertCurrent();
           if (generation !== credentialCacheGeneration)
             throw new Error("The shared file session changed.");
           if (!info.selector) throw new Error("This Collection does not have Edit access.");
           if (info.selector.wholeWorkspace !== true) return { selector: info.selector };
           // The stored reach can predate the grant: the relay's reach now decides.
-          const reach = await fetchShareViewReach({ relay, shareId: resolved.shareId!,signal });
+          const reach = await fetchShareViewReach({ relay, shareId: resolved.shareId!, signal });
           operation.assertCurrent();
           if (generation !== credentialCacheGeneration)
             throw new Error("The shared file session changed.");
@@ -6066,8 +6080,7 @@ async function wakeAutomationAgent(
             channelId,
             ownThread,
           }),
-        send: ({ message: wake }) =>
-          chatWrites.sendMessage(place, local(wake)),
+        send: ({ message: wake }) => chatWrites.sendMessage(place, local(wake)),
         recordTrigger: (trigger) => {
           signal.throwIfAborted();
           return chatDispatchService.recordTrigger(workspace, trigger);
@@ -6428,7 +6441,6 @@ async function releaseIdleWorkspaces(): Promise<void> {
 
 const AUTOMATION_HOST_REQUEST_TIMEOUT_MS = 15_000;
 
-
 // Which of the owner's computers runs each open synced workspace's
 // schedules, as the relay records it.
 const automationHosts = createAutomationHosts({
@@ -6753,7 +6765,9 @@ async function readWorkspaceSecrets(
       throw new Error("Your account changed while dohc updated workspace secrets.");
     }
     if (answer.status !== 200) {
-      throw new Error(relayErrorMessage(answer.body, "dohc could not update this workspace's secrets."));
+      throw new Error(
+        relayErrorMessage(answer.body, "dohc could not update this workspace's secrets."),
+      );
     }
     return parseRelaySecretsResponse(answer.body);
   }
@@ -6850,7 +6864,8 @@ async function readIncomingWebhooksState(workspaceId: string) {
 
 async function writeIncomingWebhook(
   workspaceId: string,
-  change: { action: "create"; input: IncomingWebhookCreateInput }
+  change:
+    | { action: "create"; input: IncomingWebhookCreateInput }
     | { action: "update"; input: IncomingWebhookUpdateInput }
     | { action: "rotate" | "delete"; webhookId: string },
 ) {
@@ -6859,28 +6874,48 @@ async function writeIncomingWebhook(
     throw new Error("Incoming webhooks are unavailable for this workspace.");
   const { credentials, credentialGeneration, serverOrigin } = connection;
   const { action } = change;
-  const webhookId = action === "create" ? undefined : action === "update" ? change.input.webhookId : change.webhookId;
-  const suffix = webhookId === undefined ? "" : "/" + encodeURIComponent(webhookId) + (action === "rotate" ? "/rotate" : "");
+  const webhookId =
+    action === "create"
+      ? undefined
+      : action === "update"
+        ? change.input.webhookId
+        : change.webhookId;
+  const suffix =
+    webhookId === undefined
+      ? ""
+      : "/" + encodeURIComponent(webhookId) + (action === "rotate" ? "/rotate" : "");
   const response = await relayShareResponses.response(
     credentials,
     "/sync/" + encodeURIComponent(workspaceId) + "/webhooks" + suffix,
     {
       method: action === "delete" ? "DELETE" : action === "update" ? "PATCH" : "POST",
-      ...("input" in change ? {
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify(action === "update" ? { ...change.input, webhookId: undefined } : change.input),
-      } : {}),
+      ...("input" in change
+        ? {
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify(
+              action === "update" ? { ...change.input, webhookId: undefined } : change.input,
+            ),
+          }
+        : {}),
       signal: AbortSignal.timeout(AUTOMATION_HOST_REQUEST_TIMEOUT_MS),
     },
   );
   const body: unknown = await response.json().catch(() => undefined);
   relayShareResponses.throwIfEnded(response);
   if (credentialCacheGeneration !== credentialGeneration)
-    throw new Error("Your account changed while dohc " + action + "d " + (action === "create" ? "an" : "this") + " incoming webhook.");
+    throw new Error(
+      "Your account changed while dohc " +
+        action +
+        "d " +
+        (action === "create" ? "an" : "this") +
+        " incoming webhook.",
+    );
   if (response.status === 404 && (action === "update" || action === "rotate"))
     throw new Error(missingWebhookMessage(webhookId!));
   if (response.status !== (action === "create" ? 201 : 200))
-    throw new Error(relayErrorMessage(body, "dohc could not " + action + " this incoming webhook."));
+    throw new Error(
+      relayErrorMessage(body, "dohc could not " + action + " this incoming webhook."),
+    );
   return { body, serverOrigin };
 }
 
@@ -6892,16 +6927,25 @@ function createdWebhook(body: unknown, state: "new" | "rotated"): IncomingWebhoo
 }
 
 async function createIncomingWebhookState(workspaceId: string, input: IncomingWebhookCreateInput) {
-  return createdWebhook((await writeIncomingWebhook(workspaceId, { action: "create", input })).body, "new");
+  return createdWebhook(
+    (await writeIncomingWebhook(workspaceId, { action: "create", input })).body,
+    "new",
+  );
 }
 
 async function updateIncomingWebhookState(workspaceId: string, input: IncomingWebhookUpdateInput) {
-  const { body, serverOrigin } = await writeIncomingWebhook(workspaceId, { action: "update", input });
+  const { body, serverOrigin } = await writeIncomingWebhook(workspaceId, {
+    action: "update",
+    input,
+  });
   return parseIncomingWebhooksList(body, serverOrigin);
 }
 
 async function rotateIncomingWebhookState(workspaceId: string, webhookId: string) {
-  return createdWebhook((await writeIncomingWebhook(workspaceId, { action: "rotate", webhookId })).body, "rotated");
+  return createdWebhook(
+    (await writeIncomingWebhook(workspaceId, { action: "rotate", webhookId })).body,
+    "rotated",
+  );
 }
 
 function missingWebhookMessage(webhookId: string): string {
@@ -6909,7 +6953,10 @@ function missingWebhookMessage(webhookId: string): string {
 }
 
 async function deleteIncomingWebhookState(workspaceId: string, webhookId: string) {
-  const { body, serverOrigin } = await writeIncomingWebhook(workspaceId, { action: "delete", webhookId });
+  const { body, serverOrigin } = await writeIncomingWebhook(workspaceId, {
+    action: "delete",
+    webhookId,
+  });
   return {
     state: parseIncomingWebhooksList(body, serverOrigin),
     deleted: (body as { deleted?: unknown }).deleted !== false,
@@ -6976,14 +7023,12 @@ function workspaceHttpApprovalsFor(workspaceId: string): CollectionHttpApprovalG
       return null;
     }
     if (credentialCacheGeneration !== credentialGeneration) return null;
-    const response = await relayShareResponses.response(
-      credentials,
-      `/sync/${encodeURIComponent(workspaceId)}/webhooks/http-approvals`,
-      {
+    const response = await relayShareResponses
+      .response(credentials, `/sync/${encodeURIComponent(workspaceId)}/webhooks/http-approvals`, {
         method: "GET",
         signal: AbortSignal.timeout(AUTOMATION_HOST_REQUEST_TIMEOUT_MS),
-      },
-    ).catch(() => null);
+      })
+      .catch(() => null);
     if (
       response === null ||
       credentialCacheGeneration !== credentialGeneration ||
@@ -7513,7 +7558,7 @@ function createCollectionAutomationsFor(
       if (!workspaceAuthorities.isCurrentAttachment(workspaceId, attachmentId))
         throw new Error("This workspace was closed. Open it again.");
     }),
-    onRunsChanged: () => windowEmit.automationRunsChanged({workspaceId}),
+    onRunsChanged: () => windowEmit.automationRunsChanged({ workspaceId }),
     onUsageSuccess: (invocation) => {
       recordDesktopUsageSuccess(invocation);
     },
@@ -7542,7 +7587,7 @@ function createCollectionAutomationsFor(
           error,
         ),
       ),
-    onHoldsChanged: () => windowEmit.automationHoldsChanged({workspaceId}),
+    onHoldsChanged: () => windowEmit.automationHoldsChanged({ workspaceId }),
     onAutomationsChanged: () => notifyCollectionAutomationsChanged(workspaceId),
     chat: {
       hasMessage: (messageId) =>
@@ -8033,9 +8078,16 @@ async function keptServerCollection(
   if (!session) return "signed-out";
   try {
     if (!session.credentials.relayUrl) return null;
-    const copy = await openSignedInCopy(workspace, datasetId, new URL(session.credentials.relayUrl).origin, session.credentials, signal, {
-      existing: true,
-    });
+    const copy = await openSignedInCopy(
+      workspace,
+      datasetId,
+      new URL(session.credentials.relayUrl).origin,
+      session.credentials,
+      signal,
+      {
+        existing: true,
+      },
+    );
     return copy && (await copy.kept(signal));
   } catch (error) {
     if (error instanceof NoCollectionCopyError) return null;
@@ -8053,7 +8105,13 @@ async function openOwnerCopy(
   signal: AbortSignal,
   sourceSignal = signal,
 ) {
-  const copy = await openSignedInCopy(workspace, datasetId, origin, remote.credentials, signal).catch((error: unknown) => {
+  const copy = await openSignedInCopy(
+    workspace,
+    datasetId,
+    origin,
+    remote.credentials,
+    signal,
+  ).catch((error: unknown) => {
     if (error instanceof LocalStateUnavailableError) return null;
     throw error;
   });
@@ -8236,7 +8294,7 @@ async function serverDatasetIds(data: OwnerDatasetData): Promise<string[]> {
   }
 }
 let installedDatasetCompiler: ReturnType<typeof createInstalledDatasetCompiler> | undefined;
-const datasetRuntimePath=()=>join(resourcesBasePath(),"app-backend-runtime");
+const datasetRuntimePath = () => join(resourcesBasePath(), "app-backend-runtime");
 // Counts the finished days for the apps whose work summary is on. One run per workspace at a time;
 // returns the run, or nothing for a workspace that has none.
 const workSummaryRuns = new Map<string, Promise<void>>();
@@ -8674,8 +8732,7 @@ const canvasShares = createCanvasShareActions<RegistryEntry>({
 const deleteMessage = createMessageDeleteAction<RegistryEntry, CloudSessionCredentials>({
   remoteForWorkspace,
   currentCredentialGeneration: () => credentialCacheGeneration,
-  relayResponse: (credentials, path, init) =>
-    relayShareResponses.response(credentials, path, init),
+  relayResponse: (credentials, path, init) => relayShareResponses.response(credentials, path, init),
   serverAnswered: () => activity.reconnectCloudSyncs("failing"),
 });
 // The desktop window and the CLI delete the account through this one client.
@@ -14640,7 +14697,7 @@ function registerIpcHandlers(): AgentDoors {
     roomPostDelivery: (workspaceId, messageId) => linkedRoomSync.delivery(workspaceId, messageId),
     roomDeliveryChanges: (workspaceId) => linkedRoomSync.deliveryChanges(workspaceId),
     ownerOnlyThreads,
-    readFileMentions:workspaceChatFileMentions,
+    readFileMentions: workspaceChatFileMentions,
     syncWorkspaceSharedChannels,
     syncSharedChannelsForChatTarget,
     chatLinks: workspaceChatLinks,

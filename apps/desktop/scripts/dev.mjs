@@ -51,7 +51,7 @@ function engineBinaryName(platform) {
 }
 
 function validateWorkspaceEngineBuild(output, root) {
- const platform=process.platform;
+  const platform = process.platform;
   const executable = workspaceEngineExecutable(output);
   // Keep this in sync with defaultEngineBinaryPath's unpackaged branch.
   const expected = resolve(root, "target", "debug", engineBinaryName(platform));
@@ -134,7 +134,7 @@ async function buildWorkspaceEngine(environment) {
   validateWorkspaceEngineBuild(result.stdout, repoRoot);
 }
 
-async function buildThenStartDesktop(){
+async function buildThenStartDesktop() {
   const cancellation = cancellationScope("Desktop build");
   let interrupted;
   try {
@@ -143,13 +143,29 @@ async function buildThenStartDesktop(){
     interrupted = await cancellation.dispose();
   }
   if (interrupted) throw interrupted;
-  return spawnSync(process.execPath,[electronViteCliPath(),"dev",...process.argv.slice(2)],electronViteSpawnOptions(process.env));
+  return spawnSync(
+    process.execPath,
+    [electronViteCliPath(), "dev", ...process.argv.slice(2)],
+    electronViteSpawnOptions(process.env),
+  );
 }
 
 async function run() {
-  const steps=[["ensure-electron-installed","verify the Electron installation"],["stage-app-compiler","stage the app compiler"],["stage-engine-reader","stage the Markdown reader"],["stage-agent-probe","stage the agent probe"],["stage-app-backend-runtime","stage the app backend runtime"]];
- if(process.platform==="win32")steps.push(["build-cli-bin","stage the CLI and MCP bundles"]);
- for(const [script,action] of steps)runRequired(process.execPath,[join(import.meta.dirname,script+".mjs")],{stdio:"inherit"},action);
+  const steps = [
+    ["ensure-electron-installed", "verify the Electron installation"],
+    ["stage-app-compiler", "stage the app compiler"],
+    ["stage-engine-reader", "stage the Markdown reader"],
+    ["stage-agent-probe", "stage the agent probe"],
+    ["stage-app-backend-runtime", "stage the app backend runtime"],
+  ];
+  if (process.platform === "win32") steps.push(["build-cli-bin", "stage the CLI and MCP bundles"]);
+  for (const [script, action] of steps)
+    runRequired(
+      process.execPath,
+      [join(import.meta.dirname, script + ".mjs")],
+      { stdio: "inherit" },
+      action,
+    );
   const devServer = await buildThenStartDesktop();
   if (devServer.error) fail("start electron-vite", devServer.error);
   process.exit(foregroundExitCode(devServer));

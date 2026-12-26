@@ -445,7 +445,8 @@ export function registerAutomationButtonsIpc<
         `${collectionPath}/collection.yaml`,
       );
       if (schema === null) throw error;
-      if (mode === "now") throw new Error(`dohc is still indexing ${collectionPath}. Try again in a moment.`);
+      if (mode === "now")
+        throw new Error(`dohc is still indexing ${collectionPath}. Try again in a moment.`);
       return [];
     }
     if (fields.length === 0) return [];
@@ -456,12 +457,7 @@ export function registerAutomationButtonsIpc<
     }
     if (access === "press")
       return await operation.state.collectionAutomations.buttons(collectionPath, fields, describe);
-    const buttons = await sharedButtons(
-      operation,
-      collectionPath,
-      fields,
-      mode,
-    );
+    const buttons = await sharedButtons(operation, collectionPath, fields, mode);
     return fields.map((field, index) => ({ field, state: buttons[index]!.state }));
   }
 
@@ -681,8 +677,9 @@ export function registerAutomationButtonsIpc<
     assertCollectionPath(input.collectionPath);
     const { workspaceId, collectionPath, field, recordId } = input;
     function remainingConfirmations(state: AutomationButtonState | undefined) {
-      if (state === undefined || state.kind !== "ready") throw new Error(state?.reason ?? `${field} did not start.`);
-      return (state.irreversible ?? []).filter(action => !input.confirm.includes(action.name));
+      if (state === undefined || state.kind !== "ready")
+        throw new Error(state?.reason ?? `${field} did not start.`);
+      return (state.irreversible ?? []).filter((action) => !input.confirm.includes(action.name));
     }
     const datasetId = await caller.withOperation((operation) =>
       shareViewIsPresent(operation.workspace.shareView)
@@ -800,7 +797,8 @@ export function registerAutomationButtonsIpc<
       const datasetId = shareViewIsPresent(operation.workspace.shareView)
         ? null
         : await operation.state.collectionAutomations.datasetIn(input.collectionPath);
-      if (datasetId === null) return documentButtons(operation, input.collectionPath, caller.describeDataset,"now");
+      if (datasetId === null)
+        return documentButtons(operation, input.collectionPath, caller.describeDataset, "now");
       const description = await caller.describeDataset(datasetId);
       const buttons = describedButtons(description).filter(
         (button) => input.table === undefined || button.table === input.table,

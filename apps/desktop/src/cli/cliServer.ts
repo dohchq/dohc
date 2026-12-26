@@ -1050,9 +1050,12 @@ function mcpFailure(error: unknown, fallback: string) {
 
 function ownerSetup(context: CliWorkspaceContext, options: CliServerOptions) {
   if (context.readOnly)
-    throw new CliCommandError("Only the owner's own agents can do this. Run it from your own workspace's folder.");
+    throw new CliCommandError(
+      "Only the owner's own agents can do this. Run it from your own workspace's folder.",
+    );
   if (!options.agentSetup) throw new CliCommandError("Workspace setup is unavailable here.");
-  if (agentRunActive("ownerSetup", context, options)) throw new CliCommandError(AGENT_RUN_REFUSED.ownerSetup);
+  if (agentRunActive("ownerSetup", context, options))
+    throw new CliCommandError(AGENT_RUN_REFUSED.ownerSetup);
   return options.agentSetup;
 }
 
@@ -1895,10 +1898,8 @@ class RunMessageLinkRecoveryQueue {
         return;
       }
       if (
-        pending.attempt >=
-          RUN_MESSAGE_LINK_RECOVERY_MAX_ATTEMPTS ||
-        Date.now() - pending.createdAtMs >=
-          RUN_MESSAGE_LINK_RECOVERY_MAX_AGE_MS
+        pending.attempt >= RUN_MESSAGE_LINK_RECOVERY_MAX_ATTEMPTS ||
+        Date.now() - pending.createdAtMs >= RUN_MESSAGE_LINK_RECOVERY_MAX_AGE_MS
       ) {
         this.pending.delete(key);
         this.persist();
@@ -2247,8 +2248,8 @@ async function onceForRequestId(
     if (outcome.done) {
       // Finished results leave in the order they finished.
       entry.finished = true;
-        memory.requests.delete(requestId);
-        memory.requests.set(requestId, entry);
+      memory.requests.delete(requestId);
+      memory.requests.set(requestId, entry);
       forgetOldestResults(memory, REQUEST_ID_LIMITS);
     } else {
       memory.requests.delete(requestId);
@@ -2690,7 +2691,7 @@ const DECLARED_WRITERS: {
   automationUseServer: async (request, context, options) => {
     try {
       const setup = ownerSetup(context, options);
-    const { generation } = request.args;
+      const { generation } = request.args;
       const before = await setup.readHost(context.workspaceId);
       if (before.kind !== "relay")
         return {
@@ -2741,17 +2742,14 @@ const DECLARED_WRITERS: {
   webhookCreate: async (request, context, options) => {
     try {
       const setup = ownerSetup(context, options);
-      const { webhook, endpointUrl } = await setup.createWebhook(
-        context.workspaceId,
-        {
-          name: request.args.name,
-          collectionPath: request.args.collection,
-          ...(request.args.form ? { form: request.args.form } : {}),
-          ...(request.args.signing ? { signing: request.args.signing } : {}),
-          ...(request.args.eventTypes ? { eventTypes: request.args.eventTypes } : {}),
-          ...(request.args.action ? { action: request.args.action } : {}),
-        },
-      );
+      const { webhook, endpointUrl } = await setup.createWebhook(context.workspaceId, {
+        name: request.args.name,
+        collectionPath: request.args.collection,
+        ...(request.args.form ? { form: request.args.form } : {}),
+        ...(request.args.signing ? { signing: request.args.signing } : {}),
+        ...(request.args.eventTypes ? { eventTypes: request.args.eventTypes } : {}),
+        ...(request.args.action ? { action: request.args.action } : {}),
+      });
       return { ok: true as const, webhook, endpointUrl };
     } catch (error) {
       return pathFreeFailure(error, "dohc could not create this incoming webhook.");
@@ -2760,13 +2758,13 @@ const DECLARED_WRITERS: {
   webhookUpdate: async (request, context, options) => {
     try {
       const setup = ownerSetup(context, options);
-    const { webhookId, name, paused, signing, eventTypes } = request.args;
-    const changes = { name, paused, signing, eventTypes };
-    if (Object.values(changes).every((value) => value === undefined))
-      return {
-        ok: false as const,
-        reason: "Provide a new name, paused state, signing secret, or event types.",
-      };
+      const { webhookId, name, paused, signing, eventTypes } = request.args;
+      const changes = { name, paused, signing, eventTypes };
+      if (Object.values(changes).every((value) => value === undefined))
+        return {
+          ok: false as const,
+          reason: "Provide a new name, paused state, signing secret, or event types.",
+        };
       const state = await setup.updateWebhook(context.workspaceId, {
         webhookId,
         ...Object.fromEntries(Object.entries(changes).filter(([, value]) => value !== undefined)),
@@ -2797,7 +2795,7 @@ const DECLARED_WRITERS: {
   webhookDelete: async (request, context, options) => {
     try {
       const setup = ownerSetup(context, options);
-    const { webhookId } = request.args;
+      const { webhookId } = request.args;
       if (!(await setup.deleteWebhook(context.workspaceId, webhookId)))
         return {
           ok: false as const,
@@ -4337,22 +4335,23 @@ async function dispatchWorkspace(
       const needed = new Set(unreadChats);
       for (const { threadId } of mentionRows) {
         const thread = loadedById.get(threadId);
-        if (thread && !(thread.thread.channelId && agentChannelIds.has(thread.thread.channelId))) needed.add(thread);
+        if (thread && !(thread.thread.channelId && agentChannelIds.has(thread.thread.channelId)))
+          needed.add(thread);
       }
       const messagesByThread = await loadMessagesByThread(chats, [...needed]);
       const inboxThreads = await Promise.all(
         unreadChats.map(async (thread) => {
-            const messages = messagesByThread.get(thread.thread.id) ?? [];
-            const counts = await threadCounts(chats, thread, messages);
-            return {
-              id: cliThreadId(thread.thread.id),
-              title: thread.thread.title,
-              ...counts,
-              unread: true,
-              updatedAtMs: thread.thread.updatedAtMs,
-              group: thread.group,
-            };
-          }),
+          const messages = messagesByThread.get(thread.thread.id) ?? [];
+          const counts = await threadCounts(chats, thread, messages);
+          return {
+            id: cliThreadId(thread.thread.id),
+            title: thread.thread.title,
+            ...counts,
+            unread: true,
+            updatedAtMs: thread.thread.updatedAtMs,
+            group: thread.group,
+          };
+        }),
       );
       inboxThreads.sort((left, right) => right.updatedAtMs - left.updatedAtMs);
 
@@ -4362,7 +4361,9 @@ async function dispatchWorkspace(
         if (!thread) continue;
         // Requests in an agent chat are already in the threads above.
         if (thread.thread.channelId && agentChannelIds.has(thread.thread.channelId)) continue;
-        const message = messagesByThread.get(thread.thread.id)?.find((candidate) => candidate.id === mention.messageId);
+        const message = messagesByThread
+          .get(thread.thread.id)
+          ?.find((candidate) => candidate.id === mention.messageId);
         if (!message) continue;
         mentions.push({
           threadId: cliThreadId(thread.thread.id),
@@ -4716,8 +4717,11 @@ async function dispatchWorkspace(
           const message = messages[index]!;
           const bodyCandidate = !fts || fts.messageIds.has(message.id);
           const titleCandidate = index === 0 && (!fts || fts.threadIds.has(thread.thread.id));
-          if ((threshold !== null && message.createdAtMs < threshold) ||
-              !messageMatchesFrom(message, request.args.from)) continue;
+          if (
+            (threshold !== null && message.createdAtMs < threshold) ||
+            !messageMatchesFrom(message, request.args.from)
+          )
+            continue;
           const bodyMatches = bodyCandidate && matchesText(message.body);
           const titleMatches = titleCandidate && matchesText(thread.thread.title);
           if (!bodyMatches && !titleMatches) continue;
@@ -4815,8 +4819,7 @@ const SOCKET_READERS: {
     }
     return options.agentSetup.listSecrets(context.workspaceId);
   },
-  canvasRead: (request, context, options) =>
-    readCanvas(context, options, request.args.canvas),
+  canvasRead: (request, context, options) => readCanvas(context, options, request.args.canvas),
 };
 
 // Reads one declared verb in the request's workspace.
@@ -5202,7 +5205,11 @@ async function watchMessages(
     ready: ({ messages }) => messages.length > 0,
     subscribe: (listener) => subscribeChatWrites(context.workspaceId, listener),
     refresh: () => {
-      void notifyRead(options, context, threadId ? { threadId } : channelId ? { channelId } : undefined);
+      void notifyRead(
+        options,
+        context,
+        threadId ? { threadId } : channelId ? { channelId } : undefined,
+      );
     },
     // Walk the reader's requests from the start, skipping the seen ones,
     // until the batch is full or the walk reaches the end. A late arrival

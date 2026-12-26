@@ -1,4 +1,8 @@
-import type {AgentThreadQuestionBox,AgentThreadAnswers,T3CodeAccess} from "../ipc/bridgeContract";
+import type {
+  AgentThreadQuestionBox,
+  AgentThreadAnswers,
+  T3CodeAccess,
+} from "../ipc/bridgeContract";
 import type { AgentThreadTool } from "./forwarding";
 import {
   T3CodeError,
@@ -62,8 +66,8 @@ export interface T3CodeConnection extends AgentThreadTool {
     access?: T3CodeAccess | null;
   }): Promise<void>;
   projects(): ReturnType<typeof listT3CodeProjects>;
-  models():ReturnType<typeof listT3CodeModels>;
-  threads(input:Parameters<typeof listT3CodeThreads>[1]):ReturnType<typeof listT3CodeThreads>;
+  models(): ReturnType<typeof listT3CodeModels>;
+  threads(input: Parameters<typeof listT3CodeThreads>[1]): ReturnType<typeof listT3CodeThreads>;
   conversation(threadId: string, signal?: AbortSignal): ReturnType<typeof canvasConversation>;
   children(
     projectId: string,
@@ -82,11 +86,7 @@ export interface T3CodeConnection extends AgentThreadTool {
   /** The question box that waits on the person in a thread. */
   question(threadId: string, requestId: string): Promise<AgentThreadQuestionBox>;
   /** Answers it. The first answer wins, here or in T3 Code. */
-  answer(
-    threadId: string,
-    requestId: string,
-    answers: AgentThreadAnswers,
-  ): Promise<T3CodeAnswered>;
+  answer(threadId: string, requestId: string, answers: AgentThreadAnswers): Promise<T3CodeAnswered>;
   /** The link that opens a thread in T3 Code's own window. It needs no sign-in. */
   threadLink(threadId: string): Promise<string>;
   /**
@@ -144,7 +144,7 @@ export function createT3CodeConnection(dependencies: {
     await changing;
     const signIn = await store.load();
     if (signIn === null) throw new T3CodeError("not-allowed", "dohc is not allowed in T3 Code.");
-    const origin=await address();
+    const origin = await address();
     return openT3CodeSession({ origin, signIn, fetch: dependencies.fetch });
   };
 
@@ -191,7 +191,7 @@ export function createT3CodeConnection(dependencies: {
           "cannot-allow-here",
           "dohc could not make its own sign-in code in T3 Code.",
         );
-      const origin=await address();
+      const origin = await address();
       const signIn = await signInToT3Code({
         origin,
         open: input.open,

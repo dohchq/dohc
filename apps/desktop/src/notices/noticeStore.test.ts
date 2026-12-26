@@ -497,16 +497,21 @@ it("says a received canvas's comment was not sent once the share went to View", 
 });
 
 it("keeps pending reads and withdrawals when an older server requires local Notices", async () => {
-const server=await relay();server.online=false;
-const c=await computer(account(server,"owner"));
-await c.store.postNotice(notice({noticeId:"taken-back"}));await c.store.sync();
-await c.store.withdraw("taken-back");
-await c.store.postNotice(notice({noticeId:"read"}));
-await c.store.mark([{store:"account",noticeId:"read"}],"read",c.signedIn!.key);
-await c.store.sync();server.outdated=true;server.online=true;await c.store.sync();
-const reopened=await computer(c.signedIn,{directory:c.directory});
-const rows=(await reopened.store.list()).notices.filter(row=>row.kind==="agent-run");
-expect(rows).toMatchObject([{store:"local",noticeId:"read",readAtMs:clock}]);
+  const server = await relay();
+  server.online = false;
+  const c = await computer(account(server, "owner"));
+  await c.store.postNotice(notice({ noticeId: "taken-back" }));
+  await c.store.sync();
+  await c.store.withdraw("taken-back");
+  await c.store.postNotice(notice({ noticeId: "read" }));
+  await c.store.mark([{ store: "account", noticeId: "read" }], "read", c.signedIn!.key);
+  await c.store.sync();
+  server.outdated = true;
+  server.online = true;
+  await c.store.sync();
+  const reopened = await computer(c.signedIn, { directory: c.directory });
+  const rows = (await reopened.store.list()).notices.filter((row) => row.kind === "agent-run");
+  expect(rows).toMatchObject([{ store: "local", noticeId: "read", readAtMs: clock }]);
 });
 
 it("rejects a refusal dismissal without shown coordinates without hiding earlier rows", async () => {
@@ -532,7 +537,11 @@ it("rejects a refusal dismissal without shown coordinates without hiding earlier
   await first.store.postNotice(notice());
   const rows = (await first.store.list()).notices;
   await expect(
-    first.store.mark(rows.map(row=>({...row,refusalCoordinates:[]})), "dismissed", null),
+    first.store.mark(
+      rows.map((row) => ({ ...row, refusalCoordinates: [] })),
+      "dismissed",
+      null,
+    ),
   ).rejects.toThrow("dohc could not dismiss this Notice. Try again.");
   expect(dismissRefusal).not.toHaveBeenCalled();
   expect((await first.store.list()).notices).toEqual(rows);

@@ -382,7 +382,16 @@ function fixture(
     callDataset,
     pressDataset,
     named,
-    inspect: () => presses.inspectNamed({collectionPath:"Invoices"}, {by:{kind:"human"},withOperation: async work=>work(operation()),describeDataset: id=>describeDataset(window,WORKSPACE_ID,id),watch:()=>{}}),
+    inspect: () =>
+      presses.inspectNamed(
+        { collectionPath: "Invoices" },
+        {
+          by: { kind: "human" },
+          withOperation: async (work) => work(operation()),
+          describeDataset: (id) => describeDataset(window, WORKSPACE_ID, id),
+          watch: () => {},
+        },
+      ),
     waits,
     executor,
     buttonFields,
@@ -429,12 +438,12 @@ const editShare = (paths: string[], access = "edit") => ({
 
 describe("dataset operations from shared document buttons", () => {
   it("distinguishes a Collection still being indexed from one without buttons", async () => {
-const f=fixture({fields:[]});
-f.buttonFields.mockRejectedValueOnce(new Error("collection-not-found"));
-await expect(f.inspect()).rejects.toThrow("still indexing");
-await expect(f.inspect()).resolves.toEqual([]);
-expect(f.buttonFields).toHaveBeenCalledTimes(2);
-});
+    const f = fixture({ fields: [] });
+    f.buttonFields.mockRejectedValueOnce(new Error("collection-not-found"));
+    await expect(f.inspect()).rejects.toThrow("still indexing");
+    await expect(f.inspect()).resolves.toEqual([]);
+    expect(f.buttonFields).toHaveBeenCalledTimes(2);
+  });
   it("isolates answers by account", async () => {
     const inspect = vi.fn(
       async (targets: readonly RelayButtonTarget[]): Promise<RelayButtonInspection[]> =>
@@ -488,7 +497,9 @@ describe("pressing a button", () => {
     f.pressWindows.waiting(WORKSPACE_ID, { claimId: "atc_press", reason: "session" });
     f.pressWindows.settled(WORKSPACE_ID, { claimId: "atc_press", outcome: "done", error: null });
     f.pressWindows.settled(WORKSPACE_ID, { claimId: "atc_press", outcome: "done", error: null });
-    expect(AutomationRunWaitingEvent.parse(f.window.sent[0]!.payload)).toMatchObject({reason:"session"});
+    expect(AutomationRunWaitingEvent.parse(f.window.sent[0]!.payload)).toMatchObject({
+      reason: "session",
+    });
     expect(f.window.sent).toEqual([
       {
         channel: CHANNELS.automationRunWaiting,

@@ -27,7 +27,9 @@ import {
 type Entry = BrowserViewEntry;
 type Cdp = <T>(method: string, params?: object) => Promise<T>;
 type Where = { workspaceId: string; placementId: string; canvasId?: string | undefined };
-export type BrowserWaitUntil = NonNullable<Extract<BrowserRequest, { action: "navigate" }>["waitUntil"]>;
+export type BrowserWaitUntil = NonNullable<
+  Extract<BrowserRequest, { action: "navigate" }>["waitUntil"]
+>;
 export type BrowserAct = Extract<BrowserRequest, { action: "act" }>["act"];
 export type BrowserWait = Extract<BrowserRequest, { action: "wait" }>["until"];
 export type BrowserCall = Where & {

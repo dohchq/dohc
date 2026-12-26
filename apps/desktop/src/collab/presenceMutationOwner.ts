@@ -51,7 +51,8 @@ export class PresenceMutationOwner<Sender extends RendererWorkspaceSender> {
     // publish synchronously supersedes its predecessor before either awaits.
     entry.incarnationId = incarnationId;
 
-    const current = () => !state.retired && session.isCurrent() && entry.incarnationId === incarnationId;
+    const current = () =>
+      !state.retired && session.isCurrent() && entry.incarnationId === incarnationId;
     const operation = entry.tail.then(async () => {
       if (!current()) return undefined;
       await this.#drainRetiredLeave(key);
@@ -85,7 +86,8 @@ export class PresenceMutationOwner<Sender extends RendererWorkspaceSender> {
       return Promise.resolve(false);
     }
 
-    const current = () => !state.retired && session.isCurrent() && entry.incarnationId === incarnationId;
+    const current = () =>
+      !state.retired && session.isCurrent() && entry.incarnationId === incarnationId;
     const operation = entry.tail.then(async () => {
       if (!current()) return false;
       await this.#drainRetiredLeave(key);

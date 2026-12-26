@@ -90,11 +90,20 @@ const MOVING_LOG_PAUSE_MS = 4_000;
 const noRoomToWait = (error: unknown) =>
   error instanceof Error && "status" in error && error.status === 429;
 
-const DAMAGED_PIN = "This shared view's record is damaged, so it can't refresh safely. Remove it, then open the share code again.";
+const DAMAGED_PIN =
+  "This shared view's record is damaged, so it can't refresh safely. Remove it, then open the share code again.";
 
 function unchangedPull(): RefreshSharedViewResult {
-  return { ok: true, status: "unchanged", probed: true, changedPaths: 0, excludedPaths: [],
-    unjournalablePaths: [], refusedOps: 0, refusedDetail: null };
+  return {
+    ok: true,
+    status: "unchanged",
+    probed: true,
+    changedPaths: 0,
+    excludedPaths: [],
+    unjournalablePaths: [],
+    refusedOps: 0,
+    refusedDetail: null,
+  };
 }
 
 const ENDED_BEFORE_OPENING =
@@ -402,7 +411,11 @@ export function registerSharedViewsIpcHandlers<
     const view = requireWorkspace(workspaceId).shareView;
     if (!view || view.ended || recordedShareSelector(view.grantedSelector)?.wholeWorkspace !== true)
       return "current";
-    const listed = await dependencies.fetchShareViewReach({ relay, shareId: view.shareId, signal: AbortSignal.timeout(SHARE_INFO_READ_TIMEOUT_MS) });
+    const listed = await dependencies.fetchShareViewReach({
+      relay,
+      shareId: view.shareId,
+      signal: AbortSignal.timeout(SHARE_INFO_READ_TIMEOUT_MS),
+    });
     assertCurrent();
     // A view with no readable reach takes the listed one: it has no
     // visibility of its own to compare.
@@ -1052,7 +1065,10 @@ export function registerSharedViewsIpcHandlers<
           const waitPast = async (share: typeof files, reached: (since: number) => void) => {
             let { since } = share;
             for (let pauseMs = 0; ; pauseMs = Math.min(MOVING_LOG_PAUSE_MS, pauseMs * 2 || 500)) {
-              if (pauseMs) await delay(pauseMs, undefined, { signal: end }).catch((error) => { throw end.aborted ? end.reason : error; });
+              if (pauseMs)
+                await delay(pauseMs, undefined, { signal: end }).catch((error) => {
+                  throw end.aborted ? end.reason : error;
+                });
               let full = false;
               const hold = Math.max(1, deadlineMs - Date.now());
               const probe = await readLog({ ...share, since }, hold).catch((error: unknown) => {
@@ -1990,8 +2006,7 @@ export function registerSharedViewsIpcHandlers<
                 pulling.shareId === view.shareId
               ) {
                 delete pulling.pendingLevel;
-                if (!statesMore.relayStatesMore)
-                  pulling.level = committedPin.access;
+                if (!statesMore.relayStatesMore) pulling.level = committedPin.access;
               }
               return committedPin.wholeWorkspace === true
                 ? {
@@ -2045,7 +2060,6 @@ export function registerSharedViewsIpcHandlers<
     },
   };
 }
-
 
 // The engine closed a membership's copy for a rebuild.
 class AccessUpdatingError extends Error {}

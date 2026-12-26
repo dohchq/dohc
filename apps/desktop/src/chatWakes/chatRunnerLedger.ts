@@ -1,4 +1,4 @@
-import {rowFile} from "../rowFile";
+import { rowFile } from "../rowFile";
 import { CHAT_RUNNER_INSTALL_ID_MAX_CHARS } from "@dohc/workspace-contracts/chat-wakes";
 import { z } from "zod";
 import type { DurableFileOperations } from "../atomicReplaceFile";
@@ -40,7 +40,12 @@ export function createChatRunnerLedger(
   file: string,
   operations?: DurableFileOperations,
 ): ChatRunnerLedger {
-  const {serial,read,write}=rowFile(file,z.array(ChatRunnerLedgerEntry),ChatRunnerLedgerUnreadableError,operations);
+  const { serial, read, write } = rowFile(
+    file,
+    z.array(ChatRunnerLedgerEntry),
+    ChatRunnerLedgerUnreadableError,
+    operations,
+  );
   return {
     list: () => serial(read),
     add: (entry) =>

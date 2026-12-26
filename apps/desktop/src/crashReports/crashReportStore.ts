@@ -253,9 +253,7 @@ export function createCrashReportStore(deps: {
           );
         }
         if (!response.ok)
-          throw new Error(
-            `The report server returned HTTP ${response.status}. Try again later.`,
-          );
+          throw new Error(`The report server returned HTTP ${response.status}. Try again later.`);
         removeThrough(through);
         return true;
       } finally {

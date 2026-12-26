@@ -1,4 +1,4 @@
-import {rowFile} from "../rowFile";
+import { rowFile } from "../rowFile";
 import { z } from "zod";
 
 // The forwarded messages an agent has not answered yet, saved in the
@@ -63,11 +63,13 @@ const sameSlot = (
 export const MAX_FORWARD_ROWS = 2_000;
 
 /** Every read, change, and write runs after the one before it settles. */
-export function createForwardLedger(
-  file: string,
-): ForwardLedger {
-  const {serial,read,write:save}=rowFile(file,z.array(ForwardRow),ForwardLedgerUnreadableError);
-  const write=(rows:ForwardRow[])=>save(rows.slice(-MAX_FORWARD_ROWS));
+export function createForwardLedger(file: string): ForwardLedger {
+  const {
+    serial,
+    read,
+    write: save,
+  } = rowFile(file, z.array(ForwardRow), ForwardLedgerUnreadableError);
+  const write = (rows: ForwardRow[]) => save(rows.slice(-MAX_FORWARD_ROWS));
   return {
     list: () => serial(read),
     put: (row) =>

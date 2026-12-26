@@ -1,4 +1,4 @@
-import {rowFile} from "../rowFile";
+import { rowFile } from "../rowFile";
 import { CHAT_WAKE_ID, ChatWakeCandidate } from "@dohc/workspace-contracts/chat-wakes";
 import { z } from "zod";
 import type { DurableFileOperations } from "../atomicReplaceFile";
@@ -31,8 +31,8 @@ export type ChatWakeIntent = z.infer<typeof ChatWakeIntent>;
 
 /** The saved wakes could not be read. The file stays as it is until a person or a fixed build reads it. */
 export class ChatWakeIntentsUnreadableError extends Error {
-  constructor(cause?:unknown) {
-    super("dohc could not read the chat wakes it saved on this computer.",{cause});
+  constructor(cause?: unknown) {
+    super("dohc could not read the chat wakes it saved on this computer.", { cause });
     this.name = "ChatWakeIntentsUnreadableError";
   }
 }
@@ -57,7 +57,12 @@ export function createChatWakeIntents(
   file: string,
   operations?: DurableFileOperations,
 ): ChatWakeIntents {
-  const {serial,read,write}=rowFile(file,z.array(ChatWakeIntent),ChatWakeIntentsUnreadableError,operations);
+  const { serial, read, write } = rowFile(
+    file,
+    z.array(ChatWakeIntent),
+    ChatWakeIntentsUnreadableError,
+    operations,
+  );
   return {
     list: () => serial(read),
     save: (intent) =>

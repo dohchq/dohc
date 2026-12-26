@@ -115,7 +115,8 @@ class InvalidLinkReads extends Error {}
 
 function relayStatus(error: unknown) {
   return error instanceof Error && "status" in error && typeof error.status === "number"
-    ? error.status : undefined;
+    ? error.status
+    : undefined;
 }
 const changesOf = ({ unchanged: _unchanged, ...changes }: ReturnType<typeof diffAppCapabilities>) =>
   changes;
@@ -1094,14 +1095,14 @@ export function createOwnerAppPublicationHandler<
             // First publish: verify the source still matches the reviewed candidate BEFORE createLink,
             // so a source edit or dataset revision change between review and confirmation never
             // leaves an orphaned link.
-              const recheck = await reviewUnlinked();
-              const recheckEntry =
-                recheck.kind === "prepared" ? pending.get(recheck.approvalId) : null;
-              if (recheckEntry) recheckEntry.clear();
-              if (recheck.kind !== "prepared" || recheck.candidateDigest !== digest) {
-                entry.clear();
-                throw new Error("The app changed since its review. Deploy again.");
-              }
+            const recheck = await reviewUnlinked();
+            const recheckEntry =
+              recheck.kind === "prepared" ? pending.get(recheck.approvalId) : null;
+            if (recheckEntry) recheckEntry.clear();
+            if (recheck.kind !== "prepared" || recheck.candidateDigest !== digest) {
+              entry.clear();
+              throw new Error("The app changed since its review. Deploy again.");
+            }
             // The owner confirmed the first publication, so its link is made now, once per operationId.
             entry.clear();
             const link = await sub({
@@ -1111,7 +1112,12 @@ export function createOwnerAppPublicationHandler<
             });
             if (link.kind !== "linkCreated" && link.kind !== "urlUnavailable")
               throw new Error("Invalid app link.");
-            const linked = await sub({ action: "prepare", appRoot, shareId: link.shareId, grantId: link.grantId });
+            const linked = await sub({
+              action: "prepare",
+              appRoot,
+              shareId: link.shareId,
+              grantId: link.grantId,
+            });
             if (linked.kind !== "prepared") throw new Error("Invalid app preparation.");
             if (linked.candidateDigest !== digest) {
               pending.get(linked.approvalId)?.clear();
@@ -1700,7 +1706,8 @@ export function createOwnerAppPublicationHandler<
             if (
               entry.input.canvas &&
               error instanceof Error &&
-              (relayStatus(error) === 404 || (relayStatus(error) === 409 && error.message === "conflict"))
+              (relayStatus(error) === 404 ||
+                (relayStatus(error) === 409 && error.message === "conflict"))
             )
               throw new Error(
                 "Check that the app has synced and this person still has access to the canvas and the app’s lists. Then review the app again.",
@@ -1935,9 +1942,7 @@ export function createOwnerAppPublicationHandler<
             throw new Error("The publication list changed. Try again.");
           if (cursor) seen.add(cursor);
         } while (cursor);
-        return rows
-          .filter((row) => !row.manifestUnavailable)
-          .filter((row) => row.linkCurrent);
+        return rows.filter((row) => !row.manifestUnavailable).filter((row) => row.linkCurrent);
       };
       const currentLinks = await links();
       if (!currentLinks.length) return;
@@ -2127,7 +2132,9 @@ function transientFailure(error: unknown): boolean {
     error instanceof TypeError ||
     error instanceof RelaySessionError ||
     ["AbortError", "TimeoutError"].includes(error.name) ||
-    status === 401 || status === 429 || (status !== undefined && status >= 500)
+    status === 401 ||
+    status === 429 ||
+    (status !== undefined && status >= 500)
   )
     return true;
   return transientFailure(error.cause);

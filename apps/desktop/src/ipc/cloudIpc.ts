@@ -524,7 +524,8 @@ export function registerCloudIpcHandlers<
             dataKey,
             // A home already saved here keeps the server's key copy, unless the
             // person typed a passphrase to replace it.
-            resume: input.passphrase === undefined &&
+            resume:
+              input.passphrase === undefined &&
               (workspace.pausedRemote !== undefined || workspace.remote !== undefined),
             ...(input.passphrase === undefined ? {} : { passphrase: input.passphrase }),
             transport: {
@@ -898,7 +899,12 @@ export function registerCloudIpcHandlers<
       cleanupFailureMessage: `dohc could not close the failed download. Files stay in ${rootPath}. Restart dohc. If this folder appears in the workspace list, choose Remove from list on its row in Manage workspaces before joining again. Its folder stays. Then choose another empty folder.`,
       failure: (error) => {
         if (error === sessionChanged)
-          return new Error(sessionChanged.message + " Files stay in " + rootPath + ". Choose a new folder when you try again.");
+          return new Error(
+            sessionChanged.message +
+              " Files stay in " +
+              rootPath +
+              ". Choose a new folder when you try again.",
+          );
         if (error instanceof SecretFileStoreError && error.code === "key-install-unsupported") {
           return new Error(
             `This drive cannot store the workspace's secret key safely. Files stay in ${rootPath}. Choose an empty folder on an NTFS, APFS, or ext4 drive to try again.`,

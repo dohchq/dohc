@@ -101,7 +101,11 @@ export interface ForwardedMessage {
   workspace: { id: string; name: string };
   agentId: string;
   /** The chat that holds the message: this agent's or another agent's chat, a Group, or a file's. */
-  place: { kind: "own" } | {kind:"agent";name:string} | { kind: "group"; name: string } | { kind: "file" };
+  place:
+    | { kind: "own" }
+    | { kind: "agent"; name: string }
+    | { kind: "group"; name: string }
+    | { kind: "file" };
   /** The chat thread, by the id the CLI takes. */
   thread: { id: string; title: string };
   author: string;
@@ -115,7 +119,8 @@ function placeOf(message: ForwardedMessage): string {
   switch (message.place.kind) {
     case "own":
       return `your own chat, ${thread}`;
-    case "agent": return "another agent’s chat, "+quoted(message.place.name)+", "+thread;
+    case "agent":
+      return "another agent’s chat, " + quoted(message.place.name) + ", " + thread;
     case "group":
       return `Group ${quoted(message.place.name)}, ${thread}`;
     case "file":

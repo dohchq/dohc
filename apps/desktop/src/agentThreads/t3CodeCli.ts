@@ -3,7 +3,7 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
 import { killChildTreeWin32, resolveSpawnCommand } from "../process/windowsSpawn";
-import type {T3CodeAccess} from "../ipc/bridgeContract";
+import type { T3CodeAccess } from "../ipc/bridgeContract";
 import { T3CodeError } from "./t3Code";
 
 // T3 Code's own command-line program, which the desktop app writes into its
@@ -34,70 +34,75 @@ const MAX_OUTPUT_BYTES = 64 * 1024;
 
 const Made = z.object({ credential: z.string().regex(/^[\x21-\x7e]{6,128}$/u) });
 
-function run(command:string,args:string[],signal:AbortSignal,env:NodeJS.ProcessEnv):Promise<{exitCode:number|null;stdout:string}>{
-return new Promise((resolve,reject)=>{
-      if (signal.aborted) {
-        reject(signal.reason as Error);
-        return;
-      }
-      // On Windows the program is a .cmd file, which runs behind cmd.exe. The
-      // helper quotes every part and refuses one it cannot quote safely.
-      const resolved = resolveSpawnCommand(command, args);
-      const ownGroup = process.platform !== "win32";
-      const child = spawn(resolved.command, resolved.args, {
-        env,
-        detached: ownGroup,
-        windowsHide: true,
-        windowsVerbatimArguments: resolved.windowsVerbatimArguments,
-        // Nothing is sent to it, and what it says of a failure is not read: it may hold a secret.
-        stdio: ["ignore", "pipe", "ignore"],
-      });
-      let stdout = "";
-      let ended = false;
-      let force: ReturnType<typeof setTimeout> | undefined;
-      // The file starts the real program, so what it started is ended with it.
-      // Off Windows that is the group the file leads: T3 Code's AppImage file
-      // runs the program as a child and waits for it.
-      const signalGroup = (how: "SIGTERM" | "SIGKILL") => {
-        try {
-          if (ownGroup && child.pid) process.kill(-child.pid, how);
-          else child.kill(how);
-        } catch {
-          child.kill(how);
-        }
-      };
-      const end = () => {
-        if (ended) return;
-        ended = true;
-        stdout = "";
-        // On Windows the whole tree is ended at once.
-        void killChildTreeWin32(child).then((killed) => {
-          if (!killed) signalGroup("SIGTERM");
-        });
-        force = setTimeout(() => {
-          signalGroup("SIGKILL");
-          // What the program started may still hold this open.
-          child.stdout.destroy();
-        }, END_GRACE_MS);
-      };
-      const timer = setTimeout(end, RUN_TIMEOUT_MS);
-      signal.addEventListener("abort", end, { once: true });
-      child.stdout.setEncoding("utf8").on("data", (chunk: string) => {
-        if (ended) return;
-        stdout += chunk;
-        if (Buffer.byteLength(stdout) > MAX_OUTPUT_BYTES) end();
-      });
-      const done = (exitCode: number | null) => {
-        clearTimeout(timer);
-        clearTimeout(force);
-        signal.removeEventListener("abort", end);
-        if (signal.aborted) reject(signal.reason as Error);
-        // A program dohc ended did not finish, whatever it says of itself.
-        else resolve({ exitCode: ended ? null : exitCode, stdout });
-      };
-      child.once("error", () => done(null));
-      child.once("close", (exitCode) => done(exitCode));
+function run(
+  command: string,
+  args: string[],
+  signal: AbortSignal,
+  env: NodeJS.ProcessEnv,
+): Promise<{ exitCode: number | null; stdout: string }> {
+  return new Promise((resolve, reject) => {
+    if (signal.aborted) {
+      reject(signal.reason as Error);
+      return;
+    }
+    // On Windows the program is a .cmd file, which runs behind cmd.exe. The
+    // helper quotes every part and refuses one it cannot quote safely.
+    const resolved = resolveSpawnCommand(command, args);
+    const ownGroup = process.platform !== "win32";
+    const child = spawn(resolved.command, resolved.args, {
+      env,
+      detached: ownGroup,
+      windowsHide: true,
+      windowsVerbatimArguments: resolved.windowsVerbatimArguments,
+      // Nothing is sent to it, and what it says of a failure is not read: it may hold a secret.
+      stdio: ["ignore", "pipe", "ignore"],
     });
+    let stdout = "";
+    let ended = false;
+    let force: ReturnType<typeof setTimeout> | undefined;
+    // The file starts the real program, so what it started is ended with it.
+    // Off Windows that is the group the file leads: T3 Code's AppImage file
+    // runs the program as a child and waits for it.
+    const signalGroup = (how: "SIGTERM" | "SIGKILL") => {
+      try {
+        if (ownGroup && child.pid) process.kill(-child.pid, how);
+        else child.kill(how);
+      } catch {
+        child.kill(how);
+      }
+    };
+    const end = () => {
+      if (ended) return;
+      ended = true;
+      stdout = "";
+      // On Windows the whole tree is ended at once.
+      void killChildTreeWin32(child).then((killed) => {
+        if (!killed) signalGroup("SIGTERM");
+      });
+      force = setTimeout(() => {
+        signalGroup("SIGKILL");
+        // What the program started may still hold this open.
+        child.stdout.destroy();
+      }, END_GRACE_MS);
+    };
+    const timer = setTimeout(end, RUN_TIMEOUT_MS);
+    signal.addEventListener("abort", end, { once: true });
+    child.stdout.setEncoding("utf8").on("data", (chunk: string) => {
+      if (ended) return;
+      stdout += chunk;
+      if (Buffer.byteLength(stdout) > MAX_OUTPUT_BYTES) end();
+    });
+    const done = (exitCode: number | null) => {
+      clearTimeout(timer);
+      clearTimeout(force);
+      signal.removeEventListener("abort", end);
+      if (signal.aborted) reject(signal.reason as Error);
+      // A program dohc ended did not finish, whatever it says of itself.
+      else resolve({ exitCode: ended ? null : exitCode, stdout });
+    };
+    child.once("error", () => done(null));
+    child.once("close", (exitCode) => done(exitCode));
+  });
 }
 
 const UNAVAILABLE = "dohc could not make its own sign-in code in T3 Code.";
@@ -116,7 +121,7 @@ export function createT3CodeCodeMaker(options: {
   available(): boolean;
   make(access: T3CodeAccess, signal: AbortSignal): Promise<string>;
 } {
-  const program=join(options.home,"bin",process.platform==="win32"?"t3.cmd":"t3");
+  const program = join(options.home, "bin", process.platform === "win32" ? "t3.cmd" : "t3");
   return {
     available: () => existsSync(program),
     async make(access, signal) {

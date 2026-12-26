@@ -195,8 +195,18 @@ async function noteTooLarge(rootPath: string, path: string) {
     .then(({ realTarget }) => stat(realTarget))
     .then(({ size }) => size)
     .catch(() => undefined);
-  const observed = size !== undefined && size > WORKSPACE_TEXT_EDITOR_MAX_BYTES ? size + " bytes" : "more than the limit";
-  return new Error(path + " is too large to open as a live document. Limit " + WORKSPACE_TEXT_EDITOR_MAX_BYTES + " bytes, observed " + observed + ".");
+  const observed =
+    size !== undefined && size > WORKSPACE_TEXT_EDITOR_MAX_BYTES
+      ? size + " bytes"
+      : "more than the limit";
+  return new Error(
+    path +
+      " is too large to open as a live document. Limit " +
+      WORKSPACE_TEXT_EDITOR_MAX_BYTES +
+      " bytes, observed " +
+      observed +
+      ".",
+  );
 }
 
 // With no editor open, the file holds the document's settled text.
@@ -1014,8 +1024,7 @@ export function createDesktopCliServer<State>(dependencies: DesktopCliServerDepe
         getRecord: async (params) => {
           const result = await withEngineAdapter(
             workspace,
-            async (adapter) =>
-              await adapter.getCollectionRecord(params),
+            async (adapter) => await adapter.getCollectionRecord(params),
           );
           if (!result) throw new Error("The workspace engine is not running.");
           return result;

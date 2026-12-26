@@ -1,6 +1,10 @@
 import { randomUUID } from "node:crypto";
 import { sameCursor } from "../datasetCursor";
-import { DATASET_METADATA_MAX_BYTES, datasetBaseFolder, datasetRevisionsPreserveAccess } from "@dohc/security-contract/dataset";
+import {
+  DATASET_METADATA_MAX_BYTES,
+  datasetBaseFolder,
+  datasetRevisionsPreserveAccess,
+} from "@dohc/security-contract/dataset";
 import type { CreationStage, CreationPartial } from "@dohc/cli/creation";
 import { CreatedFileWriteError } from "../workspaces/workspaceFiles";
 import { CollectionsRefusalError } from "../workspaces/collectionsHolder";
@@ -683,11 +687,19 @@ export function createDatasetHandler<
                 const folder = datasetBaseFolder(definition);
                 datasetPath = folder === "." ? "dataset.json" : `${folder}/dataset.json`;
                 const pretty = JSON.stringify(definition, null, 2) + "\n";
-                const descriptor = Buffer.byteLength(pretty) <= DATASET_METADATA_MAX_BYTES
-                  ? pretty : JSON.stringify(definition) + "\n";
+                const descriptor =
+                  Buffer.byteLength(pretty) <= DATASET_METADATA_MAX_BYTES
+                    ? pretty
+                    : JSON.stringify(definition) + "\n";
                 const bytes = Buffer.byteLength(descriptor);
                 if (bytes > DATASET_METADATA_MAX_BYTES)
-                  throw new Error("Restored dataset.json is " + bytes + " bytes. The limit is " + DATASET_METADATA_MAX_BYTES + " bytes.");
+                  throw new Error(
+                    "Restored dataset.json is " +
+                      bytes +
+                      " bytes. The limit is " +
+                      DATASET_METADATA_MAX_BYTES +
+                      " bytes.",
+                  );
                 const files = {
                   [definition.schemaPath]: approved.schemaSql,
                   [definition.operationsPath]: approved.operationSource,
@@ -740,8 +752,11 @@ export function createDatasetHandler<
             return { kind: "recovery-discarded" as const };
           }
           // Creating and preparing sources and resolving their reviews use the local host.
-          const local = input.action === "prepare" || input.action === "create" ||
-            input.action === "approve" || input.action === "discard";
+          const local =
+            input.action === "prepare" ||
+            input.action === "create" ||
+            input.action === "approve" ||
+            input.action === "discard";
           const openData = async () =>
             !local && dependencies.dataForWorkspace
               ? await dependencies.dataForWorkspace(operation.workspace, operation.signal)
@@ -1804,7 +1819,9 @@ export function createDatasetHandler<
               }
             }
             const prepared = await (async () => {
-              await onMainLocked(() => dependencies.createSources(operation.workspace, generated.files, operation.signal));
+              await onMainLocked(() =>
+                dependencies.createSources(operation.workspace, generated.files, operation.signal),
+              );
               current();
               return prepareMigration({
                 datasetId: input.datasetId,

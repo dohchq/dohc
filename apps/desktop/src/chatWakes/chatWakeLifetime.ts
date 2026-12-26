@@ -1,4 +1,4 @@
-import {setTimeout as delay} from "node:timers/promises";
+import { setTimeout as delay } from "node:timers/promises";
 import {
   CHAT_RUNNER_INSTALL_ID_MAX_CHARS,
   isChatWakeLine,
@@ -42,7 +42,9 @@ export function chatWakeBackoffMs(failures: number): number {
 
 /** Resolves after `ms`, or as soon as `signal` aborts. */
 export function sleepUnlessAborted(ms: number, signal: AbortSignal): Promise<void> {
-  return delay(ms,undefined,{signal}).catch(error=>{if(!signal.aborted)throw error;});
+  return delay(ms, undefined, { signal }).catch((error) => {
+    if (!signal.aborted) throw error;
+  });
 }
 
 /** One credential snapshot, as main reads it. */
@@ -149,14 +151,14 @@ export function createChatWakeLifetime(deps: ChatWakeLifetimeDeps): ChatWakeLife
       if (!problems.includes(row.problem) || !row.wakes.delete(wake) || row.wakes.size > 0)
         continue;
       rows.delete(key);
-      deps.clear(row.workspaceId,row.problem);
+      deps.clear(row.workspaceId, row.problem);
     }
   }
   function clearRows(problems?: readonly ChatWakeProblem[]): void {
     for (const [key, row] of rows) {
       if (problems && !problems.includes(row.problem)) continue;
       rows.delete(key);
-      deps.clear(row.workspaceId,row.problem);
+      deps.clear(row.workspaceId, row.problem);
     }
   }
 

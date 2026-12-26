@@ -22,7 +22,9 @@ export async function shareCanvas(
   const { canvases, unreadable } = await listCanvasLayouts(context.rootPath);
   const byFolder = isCanvasFolder(input.canvas);
   if (unreadable.length && !byFolder)
-    throw new CliCommandError("Could not inspect all canvases in this workspace. Pass the exact canvas folder.");
+    throw new CliCommandError(
+      "Could not inspect all canvases in this workspace. Pass the exact canvas folder.",
+    );
   const named = input.canvas.toLowerCase();
   const found = canvases.filter(({ folder, layout }) =>
     byFolder

@@ -2094,15 +2094,22 @@ describe("chatDispatchService", () => {
     expect(fixture.syncRequests).toEqual([]);
   });
 
-  it("settles a recovered claim when its workspace cannot be prepared",async()=>{
-  const fixture=await createFixture({ambiguousClaimOnce:true, prepareRunWorkspaceFailures:[null,new Error("workspace unavailable")]});
-  await createAgentThread(fixture,{body:"First",authorUserId:"user_local"});
-  fixture.service.start();
-  await expect(fixture.service.scanWorkspace(WORKSPACE_ID)).rejects.toThrow("claim response was lost");
-  const [claim]=await fixture.dispatch.openRuns(WORKSPACE_ID);
-  await fixture.service.scanWorkspace(WORKSPACE_ID);
-  expect(await fixture.dispatch.getRunRecord(claim!.run.runId)).toMatchObject({failureReason:expect.stringContaining("workspace unavailable")});
-  expect(await fixture.dispatch.openRuns(WORKSPACE_ID)).toHaveLength(0);
+  it("settles a recovered claim when its workspace cannot be prepared", async () => {
+    const fixture = await createFixture({
+      ambiguousClaimOnce: true,
+      prepareRunWorkspaceFailures: [null, new Error("workspace unavailable")],
+    });
+    await createAgentThread(fixture, { body: "First", authorUserId: "user_local" });
+    fixture.service.start();
+    await expect(fixture.service.scanWorkspace(WORKSPACE_ID)).rejects.toThrow(
+      "claim response was lost",
+    );
+    const [claim] = await fixture.dispatch.openRuns(WORKSPACE_ID);
+    await fixture.service.scanWorkspace(WORKSPACE_ID);
+    expect(await fixture.dispatch.getRunRecord(claim!.run.runId)).toMatchObject({
+      failureReason: expect.stringContaining("workspace unavailable"),
+    });
+    expect(await fixture.dispatch.openRuns(WORKSPACE_ID)).toHaveLength(0);
   });
 
   it("keeps a pre-run claim and lease until failure persistence is durable", async () => {

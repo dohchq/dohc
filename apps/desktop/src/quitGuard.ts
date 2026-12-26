@@ -233,7 +233,6 @@ export function createExitRounds<Participant>(options: {
   }
 
   return {
-
     approvedExit(): ExitKind | null {
       return approved;
     },

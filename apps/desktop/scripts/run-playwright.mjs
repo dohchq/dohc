@@ -21,13 +21,18 @@ import { fileURLToPath } from "node:url";
 
 const scriptPath = fileURLToPath(import.meta.url);
 
-function requirePlaywrightCli(){
- let resolved;
- try{
- const requireFromHere=createRequire(import.meta.url);
- resolved=join(dirname(requireFromHere.resolve("playwright/package.json")),"cli.js");
- }catch(error){throw new Error("Could not resolve the playwright package. The e2e scripts need it installed. Run pnpm install.",{cause:error});}
- if(!existsSync(resolved)) {
+function requirePlaywrightCli() {
+  let resolved;
+  try {
+    const requireFromHere = createRequire(import.meta.url);
+    resolved = join(dirname(requireFromHere.resolve("playwright/package.json")), "cli.js");
+  } catch (error) {
+    throw new Error(
+      "Could not resolve the playwright package. The e2e scripts need it installed. Run pnpm install.",
+      { cause: error },
+    );
+  }
+  if (!existsSync(resolved)) {
     throw new Error(
       `Could not launch the Playwright CLI at ${resolved}. The e2e scripts need the playwright package installed; run pnpm install.`,
     );
@@ -35,25 +40,31 @@ function requirePlaywrightCli(){
   return resolved;
 }
 
-async function runPlaywright(args){
-const cli=requirePlaywrightCli();
-const cacheDir=mkdtempSync(join(tmpdir(),"dohc-playwright-cache-"));
-const registered=new Map();
-try{
-const child=spawn(process.execPath,[cli,"test",...args],{stdio:"inherit",env:{...process.env,PWTEST_CACHE_DIR:cacheDir}});
-// The Windows console delivers Ctrl+C to the child. Killing it again would cut off report and trace writes.
-for(const signal of ["SIGINT","SIGTERM"]){
-const forward=()=>{if(process.platform!=="win32")child.kill(signal);};
-registered.set(signal,forward);
-process.on(signal,forward);
-}
-const [code,signal]=await once(child,"exit");
-if(code!==null)return code;
-const number=osConstants.signals[signal];return number?128+number:1;
-}finally{
-for(const [signal,handler] of registered)process.off(signal,handler);
-rmSync(cacheDir,{recursive:true,force:true});
-}
+async function runPlaywright(args) {
+  const cli = requirePlaywrightCli();
+  const cacheDir = mkdtempSync(join(tmpdir(), "dohc-playwright-cache-"));
+  const registered = new Map();
+  try {
+    const child = spawn(process.execPath, [cli, "test", ...args], {
+      stdio: "inherit",
+      env: { ...process.env, PWTEST_CACHE_DIR: cacheDir },
+    });
+    // The Windows console delivers Ctrl+C to the child. Killing it again would cut off report and trace writes.
+    for (const signal of ["SIGINT", "SIGTERM"]) {
+      const forward = () => {
+        if (process.platform !== "win32") child.kill(signal);
+      };
+      registered.set(signal, forward);
+      process.on(signal, forward);
+    }
+    const [code, signal] = await once(child, "exit");
+    if (code !== null) return code;
+    const number = osConstants.signals[signal];
+    return number ? 128 + number : 1;
+  } finally {
+    for (const [signal, handler] of registered) process.off(signal, handler);
+    rmSync(cacheDir, { recursive: true, force: true });
+  }
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === scriptPath) {

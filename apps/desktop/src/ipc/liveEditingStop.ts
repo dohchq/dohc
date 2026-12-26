@@ -146,9 +146,11 @@ export function isLiveStopWaiting(error: unknown): boolean {
 // Only main needs the structured refusal. Electron sends the message to the window.
 class LiveStopError extends Error {
   constructor(readonly refusal: LiveStopRefusal) {
-    super(refusal.code === "edits-pending"
-      ? liveStopMessage(refusal)
-      : liveStopHostCopy(refusal.code, refusal.sessionHost, refusal.path));
+    super(
+      refusal.code === "edits-pending"
+        ? liveStopMessage(refusal)
+        : liveStopHostCopy(refusal.code, refusal.sessionHost, refusal.path),
+    );
   }
 }
 

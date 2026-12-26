@@ -2,7 +2,7 @@
 import { copyFileSync, mkdirSync, realpathSync, rmSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 
-const desktopDir = resolve(import.meta.dirname,"..");
+const desktopDir = resolve(import.meta.dirname, "..");
 
 function isFile(path) {
   try {
@@ -34,12 +34,16 @@ function sameRealFile(a, b) {
 }
 
 // Electron starts the staged daemon. Keep it identical to the binary used to seed the suite.
-export function requireE2eEngine({override}) {
-  if(!override||!isFile(override))throw new Error("The desktop e2e suite needs a built workspace engine at "+override);
-  const target=join(desktopDir,"target","debug");
-  const wanted=join(target,process.platform==="win32"?"dohc-workspace-engine.exe":"dohc-workspace-engine");
-  if(sameRealFile(override,wanted))return;
-  mkdirSync(target,{recursive:true});
-  rmSync(wanted,{force:true});
-  copyFileSync(override,wanted);
+export function requireE2eEngine({ override }) {
+  if (!override || !isFile(override))
+    throw new Error("The desktop e2e suite needs a built workspace engine at " + override);
+  const target = join(desktopDir, "target", "debug");
+  const wanted = join(
+    target,
+    process.platform === "win32" ? "dohc-workspace-engine.exe" : "dohc-workspace-engine",
+  );
+  if (sameRealFile(override, wanted)) return;
+  mkdirSync(target, { recursive: true });
+  rmSync(wanted, { force: true });
+  copyFileSync(override, wanted);
 }

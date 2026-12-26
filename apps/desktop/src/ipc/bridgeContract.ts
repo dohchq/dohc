@@ -1515,6 +1515,7 @@ export const MAX_PICKED_IMAGES = 20;
 export const PickImageFilesResult = z.object({
   // Empty = the user cancelled, or every pick was refused as oversize.
   files: z.array(PickedImageFile).max(MAX_PICKED_IMAGES),
+  warning: z.string().optional(),
 });
 export type PickImageFilesResult = z.infer<typeof PickImageFilesResult>;
 
@@ -7236,12 +7237,17 @@ export type PressAutomationButtonResult =
 
 /** Main to the pressing window: the engine settled the press's run. */
 export const AutomationRunSettledEvent = z.object({
-workspaceId:z.string(), claimId:z.string(), outcome:z.enum(["done","skipped","failed","ended"]), error:z.string().nullable(),
+  workspaceId: z.string(),
+  claimId: z.string(),
+  outcome: z.enum(["done", "skipped", "failed", "ended"]),
+  error: z.string().nullable(),
 });
 export type AutomationRunSettledEvent = PressSettled & { workspaceId: string };
 /** Main to the pressing window: the run waits, and why. */
 export const AutomationRunWaitingEvent = z.object({
-workspaceId:z.string(), claimId:z.string(), reason:z.enum(Object.keys(PRESS_WAITING) as (keyof typeof PRESS_WAITING)[]),
+  workspaceId: z.string(),
+  claimId: z.string(),
+  reason: z.enum(Object.keys(PRESS_WAITING) as (keyof typeof PRESS_WAITING)[]),
 });
 export type AutomationRunWaitingEvent = {
   workspaceId: string;

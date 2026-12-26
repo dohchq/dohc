@@ -1,4 +1,11 @@
-import type {AgentThreadQuestionBox, AgentThreadAnswers,T3CodeAccess,T3CodeProjectList,T3CodeThreadPage,T3CodeModelList} from "../ipc/bridgeContract";
+import type {
+  AgentThreadQuestionBox,
+  AgentThreadAnswers,
+  T3CodeAccess,
+  T3CodeProjectList,
+  T3CodeThreadPage,
+  T3CodeModelList,
+} from "../ipc/bridgeContract";
 import { createHash, randomBytes } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { createServer } from "node:http";
@@ -175,8 +182,8 @@ interface Redirect {
 // can reach the listener, and only the answer that carries this sign-in's
 // state is taken. The page reaches the browser before the sign-in goes on.
 async function listenForRedirect(input: { state: string; issuer: string }): Promise<Redirect> {
-  const settle=Promise.withResolvers<string>();
-  const code=settle.promise;
+  const settle = Promise.withResolvers<string>();
+  const code = settle.promise;
   // The caller awaits the code only after it opens the browser.
   code.catch(() => undefined);
   const server = createServer((request, response) => {
@@ -600,7 +607,7 @@ export async function openT3CodeSession(input: {
   };
 }
 
-type T3CodeProject=T3CodeProjectList["projects"][number];
+type T3CodeProject = T3CodeProjectList["projects"][number];
 
 const ProjectPage = z.object({
   projects: z.array(
@@ -674,7 +681,7 @@ export async function listT3CodeThreads(
   };
 }
 
-type T3CodeProvider=T3CodeModelList["providers"][number];
+type T3CodeProvider = T3CodeModelList["providers"][number];
 
 const Capabilities = z.object({
   providers: z.array(

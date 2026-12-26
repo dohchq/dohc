@@ -894,10 +894,17 @@ async function executeVerification(
     }
 
     const evaluate = async (expression: string, userGesture = false) => {
-      const response = await cdp("Runtime.evaluate", {
-        expression, contextId: appWorld.contextId, returnByValue: true, awaitPromise: false,
-        ...(userGesture && { userGesture }),
-      }, appWorld.sessionId) as { result?: { value?: string }; exceptionDetails?: { text?: string } };
+      const response = (await cdp(
+        "Runtime.evaluate",
+        {
+          expression,
+          contextId: appWorld.contextId,
+          returnByValue: true,
+          awaitPromise: false,
+          ...(userGesture && { userGesture }),
+        },
+        appWorld.sessionId,
+      )) as { result?: { value?: string }; exceptionDetails?: { text?: string } };
       if (response.exceptionDetails)
         throw new Error(response.exceptionDetails.text ?? "Step evaluation failed.");
       return response.result?.value ?? "invalid";
@@ -951,7 +958,11 @@ async function executeVerification(
 
       let status: string;
       if (step.kind === "click") {
-        status = await pollEval(clickExpression(step.selector, false), (v) => v !== "missing", 3000);
+        status = await pollEval(
+          clickExpression(step.selector, false),
+          (v) => v !== "missing",
+          3000,
+        );
         if (status === "ok") {
           calls.click(callSeq, step.expectBackend);
           status = await evaluate(stepExpression(step), true);
@@ -986,10 +997,7 @@ async function executeVerification(
       } else if (step.kind === "click") {
         lastBrokerChangeAt = Date.now();
         if (await waitBrokerIdle()) {
-          if (
-            step.expectBackend &&
-            (await waitExpectations()).length
-          ) {
+          if (step.expectBackend && (await waitExpectations()).length) {
             failStep(
               "expected_backend_missing",
               STEP_REMEDY.expected_backend_missing,

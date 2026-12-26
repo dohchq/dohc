@@ -1,4 +1,4 @@
-import {replaceStagedDirectory} from "./replace-staged-directory.mjs";
+import { replaceStagedDirectory } from "./replace-staged-directory.mjs";
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
@@ -115,7 +115,7 @@ export async function stageAgentProbe(options = {}) {
       JSON.stringify({ nodeSha256, platform, arch, sources, files: identities }, null, 2),
     );
     await requireAgentProbe(staging, compilerRoot, platform, arch);
-    const retained=await replaceStagedDirectory(staging,destination);
+    const retained = await replaceStagedDirectory(staging, destination);
     return { supported: true, destination, changed: true, retained };
   } finally {
     await rm(staging, { recursive: true, force: true });

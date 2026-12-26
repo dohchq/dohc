@@ -75,9 +75,17 @@ export async function syncAndClose(handle: SyncHandle): Promise<void> {
   await handle.close();
 }
 
-async function writeAndFlush(handle:SyncHandle & {writeFile(data:string):Promise<void>},data:string):Promise<void>{
-try{await handle.writeFile(data);}catch(error){await handle.close().catch(()=>undefined);throw error;}
-await syncAndClose(handle);
+async function writeAndFlush(
+  handle: SyncHandle & { writeFile(data: string): Promise<void> },
+  data: string,
+): Promise<void> {
+  try {
+    await handle.writeFile(data);
+  } catch (error) {
+    await handle.close().catch(() => undefined);
+    throw error;
+  }
+  await syncAndClose(handle);
 }
 
 /** Opt-in durable data and, on POSIX, directory replacement. */
@@ -88,7 +96,7 @@ export async function atomicWriteFile(
 ): Promise<void> {
   await atomicReplaceFile(
     destination,
-    async (temporary) =>writeAndFlush(await openFile(temporary,"w",0o600),data),
+    async (temporary) => writeAndFlush(await openFile(temporary, "w", 0o600), data),
     { ...dependencies, open: openFile, syncDirectory: true, flush: false },
   );
 }
@@ -256,7 +264,7 @@ export async function atomicCreateFile(
   } = {},
 ): Promise<boolean> {
   try {
-    await writeAndFlush(await openFile(temporary, "wx", mode),data);
+    await writeAndFlush(await openFile(temporary, "wx", mode), data);
     let created = true;
     try {
       await publish(temporary, destination);
@@ -274,7 +282,7 @@ export async function atomicCreateFile(
         }
         if (handle) {
           try {
-            await writeAndFlush(handle,data);
+            await writeAndFlush(handle, data);
           } catch (error) {
             await rm(destination, { force: true }).catch(() => undefined);
             throw error;

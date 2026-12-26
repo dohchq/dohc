@@ -85,23 +85,23 @@ export default async function signEngineReaderMacOS(
   manifest.runtime.sha256 = signedHash;
   const { sources, buildSha256, ...built } = manifest;
   manifest.buildSha256 = hash(JSON.stringify(built));
-  async function replaceJson(path,name,text){
-    const temporary=join(dirname(path),"."+name+"-signing-"+process.pid+".json");
-    await writeFile(temporary,text+"\n",{mode:0o644,flag:"wx"});
-    await rename(temporary,path);
-    await setMode(path,0o644);
+  async function replaceJson(path, name, text) {
+    const temporary = join(dirname(path), "." + name + "-signing-" + process.pid + ".json");
+    await writeFile(temporary, text + "\n", { mode: 0o644, flag: "wx" });
+    await rename(temporary, path);
+    await setMode(path, 0o644);
   }
-  await replaceJson(config.manifest,"manifest",JSON.stringify(manifest,null,2));
+  await replaceJson(config.manifest, "manifest", JSON.stringify(manifest, null, 2));
   const root = join(base, manifest.buildSha256);
   if (root !== oldRoot) await rename(oldRoot, root);
   const selection = join(base, "selection.json");
-  await replaceJson(selection,"selection",JSON.stringify({generation:manifest.buildSha256}));
+  await replaceJson(selection, "selection", JSON.stringify({ generation: manifest.buildSha256 }));
   await setMode(root, 0o755);
   await setMode(base, 0o755);
 
   // files.node identifies the signed app copy; nodeVersion and nodeSha256 retain the verified upstream identity.
   compilerManifest.files.node = signedHash;
-  await replaceJson(compilerManifestPath,"manifest",JSON.stringify(compilerManifest,null,2));
+  await replaceJson(compilerManifestPath, "manifest", JSON.stringify(compilerManifest, null, 2));
   await setMode(compilerNode, 0o755);
   await setMode(compilerDir, 0o755);
 

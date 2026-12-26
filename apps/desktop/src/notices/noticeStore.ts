@@ -612,15 +612,19 @@ export function createNoticeStore(deps: {
     });
   }
 
-  function keepPostLocally(local:LocalFile, post:AccountFile["posts"][number], mark:OutboxMark|undefined) {
-const {request,workspaceId,createdAtMs}=post;
-if(post.withdrawn) return;
-const {noticeId,kind,title,body,target}=request;
-addLocal(local,{noticeId,kind,workspaceId,title,body,target},createdAtMs);
-const row=local.rows.find(candidate=>candidate.noticeId===noticeId);
-if(row && mark?.mark==="read")row.readAtMs??=mark.atMs;
-if(row && mark?.mark==="dismissed")row.dismissedAtMs??=mark.atMs;
-}
+  function keepPostLocally(
+    local: LocalFile,
+    post: AccountFile["posts"][number],
+    mark: OutboxMark | undefined,
+  ) {
+    const { request, workspaceId, createdAtMs } = post;
+    if (post.withdrawn) return;
+    const { noticeId, kind, title, body, target } = request;
+    addLocal(local, { noticeId, kind, workspaceId, title, body, target }, createdAtMs);
+    const row = local.rows.find((candidate) => candidate.noticeId === noticeId);
+    if (row && mark?.mark === "read") row.readAtMs ??= mark.atMs;
+    if (row && mark?.mark === "dismissed") row.dismissedAtMs ??= mark.atMs;
+  }
 
   // The server has no notice list. Waiting notices move to this computer's
   // list, and one local notice says why, once per account.
@@ -631,8 +635,8 @@ if(row && mark?.mark==="dismissed")row.dismissedAtMs??=mark.atMs;
       const local = await loadLocal();
       if (!session.isCurrent()) throw new SessionChanged();
       if (file.routesMissing && file.posts.length === 0 && file.marks.length === 0) return false;
-      const marks=new Map(file.marks.map(mark=>[mark.noticeId,mark]));
-      for(const post of file.posts) keepPostLocally(local,post,marks.get(post.request.noticeId));
+      const marks = new Map(file.marks.map((mark) => [mark.noticeId, mark]));
+      for (const post of file.posts) keepPostLocally(local, post, marks.get(post.request.noticeId));
       if (!file.routesMissing) {
         addLocal(
           local,
@@ -648,7 +652,7 @@ if(row && mark?.mark==="dismissed")row.dismissedAtMs??=mark.atMs;
         );
       }
       await saveLocal(local);
-      await saveAccount(account, {...file,posts:[],marks:[],routesMissing:true});
+      await saveAccount(account, { ...file, posts: [], marks: [], routesMissing: true });
       return true;
     });
     if (changed) deps.onChanged();
@@ -718,7 +722,7 @@ if(row && mark?.mark==="dismissed")row.dismissedAtMs??=mark.atMs;
         // settled: kept here, its Run now would skip the relay's check.
         if (outcome === "refused" && post.request.kind !== "schedule-skipped") {
           const local = await loadLocal();
-          keepPostLocally(local,post,mark);
+          keepPostLocally(local, post, mark);
           await saveLocal(local);
         }
         await saveAccount(account, file);
@@ -1374,7 +1378,10 @@ if(row && mark?.mark==="dismissed")row.dismissedAtMs??=mark.atMs;
       let localChanged = false;
       if (localRefs.size > 0) {
         const prior = await loadLocal();
-        const file = {...prior, rows: prior.rows.map(row=>localRefs.has(row.noticeId)?{...row}:row)};
+        const file = {
+          ...prior,
+          rows: prior.rows.map((row) => (localRefs.has(row.noticeId) ? { ...row } : row)),
+        };
         // Once refusal work stops, a batch with a refusal dismissal fails before it changes any row.
         if (
           refusalsStopped &&
@@ -1759,14 +1766,13 @@ function retained<
   const live = rows.filter(isLive);
   if (live.length === rows.length && rows.length <= limit) return rows;
   if (live.length <= limit) return live;
-  const unread = (row:Row) => row.readAtMs === null && row.dismissedAtMs === null;
+  const unread = (row: Row) => row.readAtMs === null && row.dismissedAtMs === null;
   const removed = new Set(
     live
       .filter((row) => !parked(row))
       .sort(
         (left, right) =>
-          Number(unread(left)) - Number(unread(right)) ||
-          left.createdAtMs - right.createdAtMs,
+          Number(unread(left)) - Number(unread(right)) || left.createdAtMs - right.createdAtMs,
       )
       .slice(0, live.length - limit),
   );

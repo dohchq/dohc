@@ -279,7 +279,7 @@ export function createWorkspaceHosts(dependencies: WorkspaceHostsDependencies) {
   const open = new Set<string>();
   const runs = new Map<string, boolean>();
   const elsewhere = new Set<string>();
-  let timer: ReturnType<typeof setTimeout>|null = null;
+  let timer: ReturnType<typeof setTimeout> | null = null;
   const local = (workspace: HostedWorkspace) =>
     workspace !== null && workspace.remote === undefined && workspace.shareView === undefined;
 
@@ -573,7 +573,7 @@ export function createAutomationHosts(dependencies: AutomationHostsDependencies)
         return;
       }
       const stored = dependencies.stored(workspaceId);
-      const gone=Promise.withResolvers<void>();
+      const gone = Promise.withResolvers<void>();
       const state: HostState = {
         host: stored === null ? null : isHost(stored) ? stored : undefined,
         readAtMs: null,
@@ -585,7 +585,10 @@ export function createAutomationHosts(dependencies: AutomationHostsDependencies)
         generation: stored !== null && isHost(stored) ? stored.generation : 0,
         open: true,
         gone: gone.promise,
-        forget: () => {if(states.get(workspaceId)===state)states.delete(workspaceId);gone.resolve();},
+        forget: () => {
+          if (states.get(workspaceId) === state) states.delete(workspaceId);
+          gone.resolve();
+        },
         handoverTimer: null,
         handoverDelayMs: HANDOVER_READ_FIRST_MS,
         failedUnnamed: false,
@@ -670,7 +673,7 @@ export function createAutomationHosts(dependencies: AutomationHostsDependencies)
     hold(workspaceId: string): (() => void) | null {
       const state = states.get(workspaceId);
       if (!state?.open || state.handingOver || !runsOn(state.host)) return null;
-      const {promise:done,resolve:release}=Promise.withResolvers<void>();
+      const { promise: done, resolve: release } = Promise.withResolvers<void>();
       state.held.add(done);
       return () => {
         state.held.delete(done);

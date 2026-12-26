@@ -1,4 +1,4 @@
-import type {AgentThreadLine} from "../ipc/bridgeContract";
+import type { AgentThreadLine } from "../ipc/bridgeContract";
 import type { LinkedChatStore } from "@dohc/workspace-contracts/engine";
 import { MAX_FORWARD_ROWS, type ForwardLedger, type ForwardRow } from "./forwardLedger";
 import { forwardIdOf } from "./forwarding";
@@ -19,7 +19,7 @@ import type { T3CodeConnection } from "./t3CodeConnection";
 
 export interface ThreadStatesDependencies {
   ledger: ForwardLedger;
-  tool: Pick<T3CodeConnection,"thread"|"activity"|"run"|"forward">;
+  tool: Pick<T3CodeConnection, "thread" | "activity" | "run" | "forward">;
   chats: Pick<LinkedChatStore, "listMessagesPage">;
   /**
    * The reminder for a row, or null when its agent no longer serves the
@@ -347,7 +347,7 @@ export function createThreadStates(dependencies: ThreadStatesDependencies) {
         });
     }
     // What the thread waits on, for a message whose work waits or is in line behind work that does.
-    const waiting={on:thread.waitingOnPerson,questionId};
+    const waiting = { on: thread.waitingOnPerson, questionId };
     // A question can outlive the work that asked it. dohc stops asking about a
     // silent row, so the row isn't one while something may wait there.
     const quiet = (sentAtMs: number, toolMs: number) => {
@@ -483,7 +483,7 @@ export function createThreadStates(dependencies: ThreadStatesDependencies) {
       )
         changed.add(first.workspaceId);
     }
-    for(const workspaceId of changed)changedNow(workspaceId);
+    for (const workspaceId of changed) changedNow(workspaceId);
     return anyFailed;
   }
 

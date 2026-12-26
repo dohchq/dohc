@@ -227,8 +227,10 @@ const bridge: DohcDesktopBridge = {
   findDatasetCollection: (payload) => ipcRenderer.invoke(CHANNELS.findDatasetCollection, payload),
   onHistoryNamesChanged: (listener) =>
     onEvent(CHANNELS.historyNamesChanged, WorkspaceIdPayload, listener),
-  onAutomationRunSettled: (listener) => onEvent(CHANNELS.automationRunSettled, AutomationRunSettledEvent, listener),
-  onAutomationRunWaiting: (listener) => onEvent(CHANNELS.automationRunWaiting, AutomationRunWaitingEvent, listener),
+  onAutomationRunSettled: (listener) =>
+    onEvent(CHANNELS.automationRunSettled, AutomationRunSettledEvent, listener),
+  onAutomationRunWaiting: (listener) =>
+    onEvent(CHANNELS.automationRunWaiting, AutomationRunWaitingEvent, listener),
   onShareDirectWritesPushed: (listener, workspaceId) => {
     const subscriptionId = crypto.randomUUID();
     const identity = { workspaceId, rendererDocumentId, subscriptionId };
@@ -302,7 +304,10 @@ const bridge: DohcDesktopBridge = {
     onEvent(CHANNELS.agentColorChanged, AgentColorChangedEvent, listener),
   onUserSettingsChanged: (listener) =>
     onEvent(CHANNELS.userSettingsChanged, DesktopUserSettingsResult, listener),
-  onWorkspaceActivity: (listener) => subscribe(CHANNELS.workspaceActivity, raw => listener(parseWorkspaceActivityEventForIpc(raw))),
+  onWorkspaceActivity: (listener) =>
+    subscribe(CHANNELS.workspaceActivity, (raw) =>
+      listener(parseWorkspaceActivityEventForIpc(raw)),
+    ),
   onMenuCommand: (listener) => {
     menuCommandListeners.add(listener);
     for (const command of heldMenuCommands.splice(0)) listener(command);

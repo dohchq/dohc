@@ -22,10 +22,7 @@ export const RUNNER_CONTEXT_CHARS = 48_000;
 // The engine's largest page, for reading a whole thread a run may read only part of.
 const KEPT_SCAN_PAGE = 500;
 
-type RunnerThreadStore = Pick<
-  LinkedChatStore,
-  "listMessagesPage" | "listThreadDecisions"
->;
+type RunnerThreadStore = Pick<LinkedChatStore, "listMessagesPage" | "listThreadDecisions">;
 
 interface RunnerThreadContextInput {
   store: RunnerThreadStore;
@@ -79,8 +76,7 @@ function messageForMarkdown(
 
 export async function buildRunnerThreadContext(input: RunnerThreadContextInput): Promise<string> {
   const { workspaceId, threadId } = input;
-  const { thread, channel, messageCount } =
-    input.source;
+  const { thread, channel, messageCount } = input.source;
   // The engine cuts a page at a byte budget, so long messages take more than one.
   const read = async (
     after: number | null,
@@ -107,11 +103,11 @@ export async function buildRunnerThreadContext(input: RunnerThreadContextInput):
     : null;
   const readableIds = readable && new Set(readable.map((message) => message.id));
   // Treat replies to omitted messages as top-level messages, both for branching and for display.
-  if(readable && readableIds) {
-    for(const [index,message] of readable.entries()) {
-      if(message.parentMessageId && !readableIds.has(message.parentMessageId)){
-        const {parentMessageId: _parent,...visible}=message;
-        readable[index]=visible;
+  if (readable && readableIds) {
+    for (const [index, message] of readable.entries()) {
+      if (message.parentMessageId && !readableIds.has(message.parentMessageId)) {
+        const { parentMessageId: _parent, ...visible } = message;
+        readable[index] = visible;
       }
     }
   }

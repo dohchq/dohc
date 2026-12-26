@@ -416,9 +416,11 @@ describe("the credential lifetime", () => {
 });
 
 describe("reading wakes", () => {
-  it("reports a saved wake file that cannot be opened as unreadable",async()=>{
-    const directory=await createTestScratch("wakes-");
-    await expect(createChatWakeIntents(directory).list()).rejects.toBeInstanceOf(ChatWakeIntentsUnreadableError);
+  it("reports a saved wake file that cannot be opened as unreadable", async () => {
+    const directory = await createTestScratch("wakes-");
+    await expect(createChatWakeIntents(directory).list()).rejects.toBeInstanceOf(
+      ChatWakeIntentsUnreadableError,
+    );
   });
   it("claims nothing and keeps the file when the saved intents can't be read", async () => {
     const w = await setup();

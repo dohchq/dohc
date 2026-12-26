@@ -500,7 +500,7 @@ export function createChatWakeConsumer(deps: ChatWakeConsumerDeps): ChatWakeCons
       try {
         const startedAtMs = deps.nowMs();
         const page = await deps.client.waitWakes(
-          { installId: account.installId, since, holdMs:CHAT_WAKE_WAIT_MAX_MS },
+          { installId: account.installId, since, holdMs: CHAT_WAKE_WAIT_MAX_MS },
           abort.signal,
         );
         if (

@@ -704,6 +704,7 @@ export async function moveWorkspacePathByHand(
           prepared.physicalToPath,
         );
         markChanged();
+        options.markDeleted(prepared.physicalFromPath);
         await finishRename(true);
         void followShare?.();
         return {
@@ -1025,6 +1026,7 @@ async function prepareMoveWorkspacePath(
           if (stopped)
             await removeRecoveryRecord(workspace, operationId, "replace").catch(() => undefined);
           gone = [...undone.destDeleted, ...undone.sourceDeleted];
+          for (const path of gone) options.markDeleted(path);
           const rowless = undone.rowlessSource.map(({ path, atTarget }) =>
             atTarget ? shownTo(rebase(path)) : from.path + path.slice(from.relative.length),
           );
@@ -1058,7 +1060,10 @@ async function prepareMoveWorkspacePath(
             },
           };
         }
+        // The watcher ignores removals while the move holds these paths. A
+        // replaced destination still exists on disk but its old document is gone.
         gone = [from.relative, ...(dest ? [destBase] : [])];
+        for (const path of gone) options.markDeleted(path);
         return {
           done: {
             fromPath: from.path,

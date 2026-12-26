@@ -1,15 +1,7 @@
-import {replaceStagedDirectory} from "./replace-staged-directory.mjs";
+import { replaceStagedDirectory } from "./replace-staged-directory.mjs";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import {
-  cp,
-  mkdir,
-  mkdtemp,
-  readFile,
-  readdir,
-  rm,
-  writeFile,
-} from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -125,11 +117,11 @@ export async function stageAppBackendRuntime({
       try {
         await requireAppBackendRuntime(destination);
         return { destination, changed: false };
-      }catch(error){
-        if(error.code && error.code !== "ENOENT")throw error;
+      } catch (error) {
+        if (error.code && error.code !== "ENOENT") throw error;
       }
     }
-    const retained=await replaceStagedDirectory(staging,destination);
+    const retained = await replaceStagedDirectory(staging, destination);
     return { destination, changed: true, retained };
   } finally {
     await rm(staging, { recursive: true, force: true });

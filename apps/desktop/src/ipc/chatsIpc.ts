@@ -191,8 +191,8 @@ async function askedDecision(
   message: ChatMessage,
 ): Promise<{ decision?: ChatDecisionRecord }> {
   if (!asked.needsDecision && (asked.options?.length ?? 0) === 0) return {};
-  const decisions=await store.listThreadDecisions(workspaceId,message.threadId).catch(()=>[]);
-  const decision=decisions.find(entry=>entry.messageId===message.id);
+  const decisions = await store.listThreadDecisions(workspaceId, message.threadId).catch(() => []);
+  const decision = decisions.find((entry) => entry.messageId === message.id);
   return decision ? { decision: chatDecisionForIpc(decision) } : {};
 }
 
@@ -224,7 +224,7 @@ export function registerChatsIpcHandlers<
   roomDeliveryChanges?(workspaceId: string): number;
   ownerOnlyThreads?(workspaceId: string, objectId: string): Promise<ReadonlySet<string> | null>;
   currentCredentials(): CloudCredentials | null;
-  readFileMentions:ReturnType<typeof createChatFileMentionsReader>;
+  readFileMentions: ReturnType<typeof createChatFileMentionsReader>;
   chatRelayIdentityFor(
     workspaceId: string,
     target: ChatRelayIdentityTarget,
@@ -366,8 +366,19 @@ export function registerChatsIpcHandlers<
       credentials: currentCredentials(),
     });
   }
-  async function messageForViewer(scope:ChatScope,message:ChatMessage,presentation:Awaited<ReturnType<typeof presentationRequest>>){
-    return namedForViewer(scope,chatMessageForIpc(message,automationCollectionOf(scope.workspace.workspaceId),await presentation(message,message.threadId)));
+  async function messageForViewer(
+    scope: ChatScope,
+    message: ChatMessage,
+    presentation: Awaited<ReturnType<typeof presentationRequest>>,
+  ) {
+    return namedForViewer(
+      scope,
+      chatMessageForIpc(
+        message,
+        automationCollectionOf(scope.workspace.workspaceId),
+        await presentation(message, message.threadId),
+      ),
+    );
   }
   function chatThreadForIpc(thread: ChatThread): ChatThreadRecord {
     return {
@@ -452,10 +463,10 @@ export function registerChatsIpcHandlers<
                 ...(thread.quote ? { quote: thread.quote } : {}),
               },
               messages: await Promise.all(
-                messages.map(message=>messageForViewer(scope,message,presentation)),
+                messages.map((message) => messageForViewer(scope, message, presentation)),
               ),
               resolvedMarks: reactionsForViewer(
-                resolvedMarks.map((mark) => chatReactionForIpc(mark,scope,viewerAuthorId)),
+                resolvedMarks.map((mark) => chatReactionForIpc(mark, scope, viewerAuthorId)),
                 {
                   viewerAuthorId,
                   localFallbackAuthorId: localInstallationId(),
@@ -590,7 +601,7 @@ export function registerChatsIpcHandlers<
     const presentation = await presentationRequest(workspace, store, operation.assertCurrent);
     return {
       messages: await Promise.all(
-        messages.map(message=>messageForViewer(scope,message,presentation)),
+        messages.map((message) => messageForViewer(scope, message, presentation)),
       ),
     };
   };
@@ -718,7 +729,7 @@ export function registerChatsIpcHandlers<
         operation.assertCurrent,
       );
       return SendChatMessageResult.parse({
-        message: await messageForViewer(scope,message,presentation),
+        message: await messageForViewer(scope, message, presentation),
         ...(await askedDecision(scope.store, scope.workspace.workspaceId, input, message)),
         // A question another reply answered first comes back as it left it.
         ...(resolved.length > 0 ? { resolved } : {}),
@@ -756,9 +767,9 @@ export function registerChatsIpcHandlers<
     // an empty list would claim nothing waits there.
     if (kind === "share") throw new Error("Open questions are listed only in your own workspaces.");
     return store.listOpenQuestions({
-        workspaceId: workspace.workspaceId,
-        ownerUserId: (workspace.remote ?? workspace.pausedRemote)?.ownerUserId ?? null,
-      });
+      workspaceId: workspace.workspaceId,
+      ownerUserId: (workspace.remote ?? workspace.pausedRemote)?.ownerUserId ?? null,
+    });
   };
 
   const listChatThreadAttachments: ChatHandler<"listChatThreadAttachments"> = async (input) => {
@@ -1244,7 +1255,7 @@ export function registerChatsIpcHandlers<
       ...(rowsUncovered > 0 ? { sharedChannelRowsUncovered: rowsUncovered } : {}),
       items: await Promise.all(
         page.items.map(async (item) => ({
-          message: await messageForViewer(scope,item.message,presentation),
+          message: await messageForViewer(scope, item.message, presentation),
           thread: chatThreadForIpc(item.thread),
           viewerAuthorId: viewerByThread.get(item.thread.id) ?? localFallbackAuthorId,
           // An automation is neither a person nor an agent to follow.
@@ -1272,12 +1283,12 @@ export function registerChatsIpcHandlers<
             : {}),
           ...(item.parentMessage
             ? {
-                parentMessage: await messageForViewer(scope,item.parentMessage,presentation),
+                parentMessage: await messageForViewer(scope, item.parentMessage, presentation),
               }
             : {}),
           ...(item.openingMessage
             ? {
-                openingMessage: await messageForViewer(scope,item.openingMessage,presentation),
+                openingMessage: await messageForViewer(scope, item.openingMessage, presentation),
               }
             : {}),
           reactions: reactionsForViewer(
@@ -1340,10 +1351,7 @@ export function registerChatsIpcHandlers<
     return result;
   };
 
-  const listChannelThreads: ChatHandler<"listChannelThreads"> = async (
-    input,
-    { operation },
-  ) => {
+  const listChannelThreads: ChatHandler<"listChannelThreads"> = async (input, { operation }) => {
     // A joined workspace reads its Groups from the view's own store.
     const scope = await requireChatScope(input.workspaceId);
     const { workspace, store } = scope;
@@ -1442,7 +1450,7 @@ export function registerChatsIpcHandlers<
           undefined,
           null,
         ),
-        message: await messageForViewer(scope,started.message,presentation),
+        message: await messageForViewer(scope, started.message, presentation),
         viewerAuthorId: started.message.authorUserId ?? localInstallationId(),
         ...(await askedDecision(store, workspace.workspaceId, input, started.message)),
       });

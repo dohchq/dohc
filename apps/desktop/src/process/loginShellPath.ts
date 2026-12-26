@@ -129,7 +129,7 @@ export function needsLoginShellPath(platform: NodeJS.Platform, fromTerminal: boo
  */
 export function hasControllingTerminal(): boolean {
   try {
-    closeSync(openSync("/dev/tty","r"));
+    closeSync(openSync("/dev/tty", "r"));
     return true;
   } catch {
     return false;
@@ -142,7 +142,7 @@ export function registeredLoginShell(
   shells: string,
 ): string | null {
   if (!shell || !posix.isAbsolute(shell)) return null;
-  return shells.split("\n").some(line => line.trim() === shell) ? shell : null;
+  return shells.split("\n").some((line) => line.trim() === shell) ? shell : null;
 }
 
 /** What the login shell starts with: the account's facts and nothing that steers it. */

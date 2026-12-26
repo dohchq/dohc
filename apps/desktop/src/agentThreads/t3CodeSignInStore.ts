@@ -4,7 +4,7 @@ import { z } from "zod";
 import { atomicReplaceFile } from "../atomicReplaceFile";
 import type { TokenCipher } from "../workspaces/cloudCredentialStore";
 import type { T3CodeSignIn } from "./t3Code";
-import {T3CodeAccess} from "../ipc/bridgeContract";
+import { T3CodeAccess } from "../ipc/bridgeContract";
 
 // dohc's sign-in to T3 Code on this computer. It can drive every thread the
 // person has there, so it is kept only encrypted with the system's credential
@@ -71,23 +71,23 @@ export function createT3CodeSignInStore(options: {
       }
     },
     async save(signIn) {
-        if (!canKeep()) throw new T3CodeSignInNotKept();
-        const kept: z.infer<typeof Kept> = {
-          version: 2,
-          origin: signIn.origin,
-          expiresAtMs: signIn.expiresAtMs,
-          token: options.cipher!.encrypt(signIn.token),
-          access: signIn.access,
-        };
-        await mkdir(options.dir, { recursive: true, mode: 0o700 });
-        await atomicReplaceFile(file, (tmp) =>
-          writeFile(tmp, `${JSON.stringify(kept, null, 2)}\n`, { mode: 0o600 }),
-        );
-      },
-    async clear(){
-        await unlink(file).catch((error: NodeJS.ErrnoException) => {
-          if (error.code !== "ENOENT") throw error;
-        });
-      },
+      if (!canKeep()) throw new T3CodeSignInNotKept();
+      const kept: z.infer<typeof Kept> = {
+        version: 2,
+        origin: signIn.origin,
+        expiresAtMs: signIn.expiresAtMs,
+        token: options.cipher!.encrypt(signIn.token),
+        access: signIn.access,
+      };
+      await mkdir(options.dir, { recursive: true, mode: 0o700 });
+      await atomicReplaceFile(file, (tmp) =>
+        writeFile(tmp, `${JSON.stringify(kept, null, 2)}\n`, { mode: 0o600 }),
+      );
+    },
+    async clear() {
+      await unlink(file).catch((error: NodeJS.ErrnoException) => {
+        if (error.code !== "ENOENT") throw error;
+      });
+    },
   };
 }

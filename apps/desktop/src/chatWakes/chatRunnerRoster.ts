@@ -304,7 +304,10 @@ export function createChatRunnerRoster(deps: ChatRunnerRosterDeps): ChatRunnerRo
         // account's first pass shows again if the file still can't be read.
         for (const workspaceId of [...rows.keys()]) show(workspaceId, null);
         deps.clearLedgerUnreadable();
-        const signal = AbortSignal.any([abort.signal, AbortSignal.timeout(CHAT_RUNNER_WITHDRAW_MS)]);
+        const signal = AbortSignal.any([
+          abort.signal,
+          AbortSignal.timeout(CHAT_RUNNER_WITHDRAW_MS),
+        ]);
         const { scope: account, installId } = session.account;
         const client = deps.client(session);
         const computerLabel = deps.computerLabel();

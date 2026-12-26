@@ -1,5 +1,5 @@
-import {open, realpath} from "node:fs/promises";
-import {cutText} from "@dohc/workspace-contracts/names";
+import { open, realpath } from "node:fs/promises";
+import { cutText } from "@dohc/workspace-contracts/names";
 import { homedir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 
@@ -54,7 +54,7 @@ export async function inFolder(forms: Set<string>, path: string): Promise<boolea
 
 export const oneLine = (text: string) => {
   const line = text.replace(/\s+/gu, " ").trim();
-  return cutText(line,MAX_TITLE);
+  return cutText(line, MAX_TITLE);
 };
 
 // Whether a list keeps a thread: one not in `held`, with a title that has the search's words.
