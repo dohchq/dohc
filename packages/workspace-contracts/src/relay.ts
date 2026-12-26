@@ -145,7 +145,6 @@ export class RelayConflictError extends Error {
 // is ahead of local reality, or holds the same origin seq with different
 // content). That means the local engine.db was restored/cloned from an older
 // snapshot — pushing must fail closed rather than silently drop local ops.
-// Recovering via an origin reset is follow-up work.
 export class RelayOriginDivergedError extends Error {
   constructor(message = "Relay log for this origin diverged from the local journal.") {
     super(message);
@@ -213,14 +212,14 @@ export interface RelayWorkspaceBootstrapResult {
 }
 
 const MAX_RELAY_IDENTITY_BYTES = 512;
-const RELAY_IDENTITY_CONTROL_CHARS = /[\u0000-\u001f\u007f]/u;
+const CONTROL_CHARS = /[\u0000-\u001f\u007f]/u;
 
 function relayIdentityValue(value: unknown): string | null {
   if (
     typeof value !== "string" ||
     value.length === 0 ||
     value !== value.trim() ||
-    RELAY_IDENTITY_CONTROL_CHARS.test(value) ||
+    CONTROL_CHARS.test(value) ||
     new TextEncoder().encode(value).byteLength > MAX_RELAY_IDENTITY_BYTES
   ) {
     return null;
@@ -608,7 +607,6 @@ export const NOTICE_UNREAD_RETENTION_MS = 180 * DAY_MS;
 export const NOTICE_READ_RETENTION_MS = 90 * DAY_MS;
 export const NOTICE_DISMISSED_RETENTION_MS = 30 * DAY_MS;
 
-const CONTROL_CHARS = /[\u0000-\u001f\u007f]/u;
 // A body may carry tabs and line feeds, and no other control character.
 const BODY_CONTROL_CHARS = /[\u0000-\u0008\u000b-\u001f\u007f]/u;
 

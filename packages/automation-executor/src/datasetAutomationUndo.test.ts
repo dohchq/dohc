@@ -426,6 +426,31 @@ describe("undo of a dataset run", () => {
     return calls;
   };
 
+  it("replays a partial undo without counting a field already restored before confirmation as changed", async () => {
+    const { writes, sent, host } = recordsHost({
+      a: { version: 4, values: { [STATUS]: "Open", [NOTE]: "After" } },
+    });
+    const runs = [
+      runOf("h-1", 1, [
+        edit(EDIT, "a", STATUS, "Open", "Paid", 2),
+        edit(EDIT, "a", NOTE, "Before", "After", 3),
+      ]),
+    ];
+    const expected = { ...none, reverted: 1 };
+    expect(await undo(host, runs)).toEqual(expected);
+    expect(await undo(host, runs)).toEqual(expected);
+    expect(writes).toEqual([{ [NOTE]: "Before" }]);
+    // The first attempt was stale. Only the adjusted request is saved and replayed.
+    expect(sent).toHaveLength(3);
+    expect(sent[0]?.input).toMatchObject({ expectedVersion: 3 });
+    expect(sent[1]?.input).toMatchObject({ expectedVersion: 4 });
+    expect(sent[2]).toMatchObject({
+      operationId: EDIT,
+      input: sent[1]!.input,
+      idempotencyKey: sent[1]!.idempotencyKey,
+    });
+  });
+
   it("keeps a field someone changed after the runs' last write to it, even where it matches an earlier write", async () => {
     const records = { a: { version: 4, values: { [STATUS]: "Paid" } } };
     const { writes, host } = recordsHost(records);

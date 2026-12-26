@@ -3,17 +3,19 @@ import { IDENTITY_HUES } from "./agentHues";
 export const COLLECTION_SCHEMA_FILENAME = "collection.yaml";
 export const RECORD_ID_FRONTMATTER_KEY = "id";
 
-export type CollectionFieldType =
-  | "text"
-  | "number"
-  | "checkbox"
-  | "date"
-  | "select"
-  | "multi-select"
-  | "person"
-  | "relation"
-  | "url"
-  | "button";
+export const COLLECTION_FIELD_TYPES = [
+  "text",
+  "number",
+  "checkbox",
+  "date",
+  "select",
+  "multi-select",
+  "person",
+  "relation",
+  "url",
+  "button",
+] as const;
+export type CollectionFieldType = (typeof COLLECTION_FIELD_TYPES)[number];
 
 interface ScalarFieldDefinition {
   name: string;
@@ -213,7 +215,7 @@ export interface CollectionSummary {
   omittedReasons?: number;
 }
 
-interface CollectionDetails extends CollectionSummary {
+export interface CollectionGetResult extends CollectionSummary {
   schema: CollectionSchema;
   recordCount: number;
 }
@@ -256,18 +258,15 @@ export interface CollectionQueryFilter {
   value: CollectionValue;
 }
 
-export interface CollectionQuerySort {
-  field: string;
-  direction: ViewSortDirection;
-}
+export type CollectionQuerySort = ViewSort;
 
-interface CollectionQueryCursorValue {
+interface OptionalCollectionValue {
   present: boolean;
   value: CollectionValue;
 }
 
 export interface CollectionQueryCursor {
-  sortValues: CollectionQueryCursorValue[];
+  sortValues: OptionalCollectionValue[];
   recordPath: string;
   recordId: string;
 }
@@ -279,8 +278,6 @@ export interface CollectionListResult {
 export interface CollectionGetParams {
   collectionPath: string;
 }
-
-export type CollectionGetResult = CollectionDetails;
 
 export interface CollectionQueryParams {
   collectionPath: string;
@@ -308,11 +305,6 @@ export interface CollectionGetRecordParams {
   beforeHistoryId?: number;
 }
 
-interface CollectionHistoryValue {
-  present: boolean;
-  value: CollectionValue;
-}
-
 type CollectionChangeActorKind = "human" | "agent" | "automation";
 
 /**
@@ -336,8 +328,8 @@ interface CollectionLiveLinkAuthor {
 interface CollectionFieldHistoryEntry {
   historyId: number;
   field: string;
-  previous: CollectionHistoryValue;
-  next: CollectionHistoryValue;
+  previous: OptionalCollectionValue;
+  next: OptionalCollectionValue;
   authorOriginId: string | null;
   /** Declared actor kind, `null` for an unattributed write. */
   actorKind: CollectionChangeActorKind | null;

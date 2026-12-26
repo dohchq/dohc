@@ -1,3 +1,4 @@
+import { posix } from "node:path";
 import { CreationPartialError, type CreationPartial, type CreationStage } from "@dohc/cli/creation";
 import { VersionedTextStoreError } from "@dohc/workspace-contracts/engine";
 import { validateUserMaterializePath } from "@dohc/workspace-core";
@@ -59,7 +60,7 @@ import { recordIdFromBytes } from "./recordIds";
 const FRONTMATTER_FIELD = "frontmatter";
 
 // The engine's answer when no record has the id (collections.getRecord).
-const RECORD_NOT_FOUND = "collection-record-not-found";
+export const RECORD_NOT_FOUND = "collection-record-not-found";
 
 // The longest a create waits for the engine to adopt its file, when the
 // caller's own signal allows longer. A healthy engine adopts within one
@@ -202,15 +203,7 @@ export interface CreateCollectionRecordInput {
   recordId?: string;
 }
 
-/**
- * The actor origin a Y.Doc update is recorded under. Mirrors the engine's
- * capture rule (capture_agent_origin_id in dohc-engine-runtime): an agent
- * author is recorded as its agentId, an automation as its automationId —
- * exactly the id its engine subscription is registered under, or the
- * engine's self-skip guard never binds; every other author stays device-
- * attributed, exactly like a human edit from this desktop. One attribution
- * path, no second authority.
- */
+/** Match automation subscriptions by their origin ID so they skip their own writes. */
 export function actorOriginIdFor(author: ChangeAuthor): string | undefined {
   switch (author.kind) {
     case "agent":
@@ -342,7 +335,10 @@ export async function setCollectionRecordFields(
     if (!isFileNotFound(error))
       throw new Error(unreadNoteRefusal(input.recordPath), { cause: error });
   }
-  if (current?.truncated) throw new Error(unreadNoteRefusal(input.recordPath));
+  if (current?.truncated)
+    throw new Error(
+      `${input.recordPath} exceeds the 2 MiB read limit. Shorten the record before changing its fields.`,
+    );
   if (
     current &&
     isLossyMarkdownCached(createHash("sha256").update(current.text).digest("hex"), current.text)
@@ -460,7 +456,7 @@ export async function setCollectionRecordFields(
     input.onStage?.("settle");
     try {
       await session.settleNow({
-        summary: `Updated ${recordBasename(input.recordPath)}`,
+        summary: `Updated ${posix.basename(input.recordPath)}`,
       });
     } catch (error) {
       if (
@@ -746,11 +742,6 @@ export function collectionRecordWrites(
   };
 }
 
-function recordBasename(path: string): string {
-  const segments = path.split("/");
-  return segments[segments.length - 1] ?? path;
-}
-
 function throwIfAborted(signal: AbortSignal): void {
   if (signal.aborted) {
     throw new Error("The surface that owns this collection edit is no longer active.");
@@ -814,28 +805,34 @@ async function fileRecordId(
   return typeof id === "string" && isRecordId(id) ? id : null;
 }
 
+export async function findRecord(
+  reads: Pick<CollectionRecordEditAdapter, "getCollectionRecord">,
+  collectionPath: string,
+  recordId: string,
+) {
+  try {
+    const { record } = await reads.getCollectionRecord({
+      collectionPath,
+      recordId,
+      historyLimit: 1,
+    });
+    return record;
+  } catch (error) {
+    if (error instanceof Error && error.message === RECORD_NOT_FOUND) return null;
+    throw error;
+  }
+}
+
 async function recordPathFor(
   context: CollectionRecordEditContext,
   collectionPath: string,
   recordId: string,
 ): Promise<string | null> {
-  const found = await context.withAdapter(async (adapter) => {
-    try {
-      const { record } = await adapter.getCollectionRecord({
-        collectionPath,
-        recordId,
-        historyLimit: 1,
-      });
-      return { path: record.path };
-    } catch (error) {
-      if (error instanceof Error && error.message === RECORD_NOT_FOUND) {
-        return { path: null };
-      }
-      throw error;
-    }
-  });
+  const found = await context.withAdapter(async (adapter) => ({
+    record: await findRecord(adapter, collectionPath, recordId),
+  }));
   if (found === null) throw new Error("The workspace engine is not running.");
-  return found.path;
+  return found.record?.path ?? null;
 }
 
 /**

@@ -2,6 +2,7 @@ import { APP_BACKEND_LONG_PAGE_ROWS } from "./appBackend";
 import { authoredOperations } from "./authoredOperations";
 import {
   datasetColumnFields,
+  datasetRuleDefinition,
   parseDatasetDefinition,
   type DatasetColumnField,
   type DatasetDefinition,
@@ -10,15 +11,7 @@ import {
 
 /** Display names, source paths and buttons do not change executable rules. */
 export function generateDatasetOperations(value: DatasetDefinition): string {
-  const definition = parseDatasetDefinition(value);
-  definition.name = definition.datasetId;
-  definition.schemaPath = "schema.sql";
-  definition.operationsPath = "operations.js";
-  for (const table of definition.tables) {
-    table.name = table.tableId;
-    table.fields = datasetColumnFields(table);
-    for (const field of table.fields) field.name = field.fieldId;
-  }
+  const definition = datasetRuleDefinition(value);
   // Vector lines are added only where a vector field is, so other Collections' rules keep their exact source.
   const vector = definition.tables.some((table) =>
     table.fields.some((field) => field.type === "vector"),

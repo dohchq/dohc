@@ -1,3 +1,4 @@
+import { CANVAS_FLAG } from "./operationDeclaration";
 import {
   CanvasRemoveInput,
   CanvasRemoveResult,
@@ -30,11 +31,6 @@ const REVISION = {
   value: "revision",
   text: "The revision canvas show gave for this widget.",
 } as const;
-const CANVAS = {
-  name: "--canvas",
-  value: "folder",
-  text: "Target this canvas folder (defaults to the Room canvas or the only canvas).",
-} as const;
 const EXAMPLE = [
   "00000000-0000-4000-8000-000000000000",
   "--revision",
@@ -60,7 +56,7 @@ export const CANVAS_WRITE_DECLARATIONS = {
         REVISION,
         { name: "--view", value: "json", text: "Show a list in this view." },
         { name: "--bounds", value: "json", text: "Move and size it to { x, y, width, height }." },
-        CANVAS,
+        CANVAS_FLAG,
       ],
       notes: [
         "Pass --view, --bounds or both. A new --view replaces the old one; omit --view or --bounds to keep it. Refused if someone changed the widget since: run canvas show again.",
@@ -93,7 +89,7 @@ export const CANVAS_WRITE_DECLARATIONS = {
       command: ["canvas", "remove"],
       summary: "Remove a widget and keep its page, app or list.",
       operands: "<widget-id>",
-      flags: [REVISION, CANVAS],
+      flags: [REVISION, CANVAS_FLAG],
       notes: [
         "Keeps the source and everyone's access. Refuses to remove an open app. Prints the reference, view and bounds canvas place needs to put it back.",
         UNDO,

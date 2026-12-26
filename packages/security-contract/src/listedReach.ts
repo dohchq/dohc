@@ -1,5 +1,5 @@
 import { accessRuleFolder, isFolderMarkerPath } from "./accessRuleFiles";
-import { SHARE_ACCESS_VALUES, shareAccessRank, type ShareAccess } from "./shareSelector";
+import { isShareAccessValue, shareAccessRank, type ShareAccess } from "./shareSelector";
 
 /**
  * A member's reach as each of their share log pages lists it (`reach`): the
@@ -25,10 +25,6 @@ export interface ListedReach {
 const MAX_LISTED_FOLDERS = 100_000;
 const MAX_LISTED_GROUPS = 100_000;
 
-function isLevel(value: unknown): value is ShareAccess {
-  return typeof value === "string" && (SHARE_ACCESS_VALUES as readonly string[]).includes(value);
-}
-
 function isSignature(value: unknown): value is string {
   return typeof value === "string" && value.length > 0 && value.length <= 512;
 }
@@ -43,7 +39,7 @@ export function parseListedReach(value: unknown): ListedReach | null {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return null;
   const record = value as Record<string, unknown>;
   if (!isSignature(record.signature) || !isSignature(record.visibilitySignature)) return null;
-  if (record.rootLevel !== null && !isLevel(record.rootLevel)) return null;
+  if (record.rootLevel !== null && !isShareAccessValue(record.rootLevel)) return null;
   if (!Array.isArray(record.folders) || record.folders.length > MAX_LISTED_FOLDERS) return null;
   const folders: { path: string; level: ShareAccess }[] = [];
   const seen = new Set<string>();
@@ -57,11 +53,11 @@ export function parseListedReach(value: unknown): ListedReach | null {
       path.split("/").some((segment) => segment === "")
     )
       return null;
-    if (!isLevel(level) || seen.has(path)) return null;
+    if (!isShareAccessValue(level) || seen.has(path)) return null;
     seen.add(path);
     folders.push({ path, level });
   }
-  if (!isLevel(record.groupDefault)) return null;
+  if (!isShareAccessValue(record.groupDefault)) return null;
   if (!Array.isArray(record.groups) || record.groups.length > MAX_LISTED_GROUPS) return null;
   const groups: { channelWireId: string; level: ShareAccess }[] = [];
   const seenGroups = new Set<string>();
@@ -70,7 +66,7 @@ export function parseListedReach(value: unknown): ListedReach | null {
     const { channelWireId, level } = entry as Record<string, unknown>;
     if (typeof channelWireId !== "string" || channelWireId === "" || channelWireId.length > 256)
       return null;
-    if (!isLevel(level) || seenGroups.has(channelWireId)) return null;
+    if (!isShareAccessValue(level) || seenGroups.has(channelWireId)) return null;
     seenGroups.add(channelWireId);
     groups.push({ channelWireId, level });
   }

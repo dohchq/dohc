@@ -20,12 +20,7 @@ export const PUSH_PAUSE_MAX_MS = 31 * 86_400_000;
 export const PUSH_NOTIFICATION_CATEGORIES = ["mention", "dm", "reply", "agent"] as const;
 export type PushNotificationCategory = (typeof PUSH_NOTIFICATION_CATEGORIES)[number];
 
-interface PushNotificationCategories {
-  readonly mention: boolean;
-  readonly dm: boolean;
-  readonly reply: boolean;
-  readonly agent: boolean;
-}
+type PushNotificationCategories = Readonly<Record<PushNotificationCategory, boolean>>;
 
 export interface PushQuietHours {
   readonly startMinute: number;

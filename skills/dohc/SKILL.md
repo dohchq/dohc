@@ -46,7 +46,7 @@ Give new items one fitting emoji where supported.
 
 - Page or Markdown record — after creation call `dohc_set_record_fields` with `{"recordPath":"<page>.md","fields":{"icon":"🧭"}}`.
 - Document Collection — top-level `icon` in `collection.yaml`.
-- Data Collection — `icon` in `collection-views/<datasetId>/<tableId>.json`. Preserve existing views. For a new file use `{"formatVersion":1,"datasetId":"…","tableId":"…","icon":"🧭","views":[]}` with the matching IDs. Keep icons out of `dataset.json`.
+- Data Collection — skip the icon. Leave existing view files intact and keep icons out of `dataset.json`.
 - App with `app.publish.json` — set `icon` in the app folder’s `dohc.json`, outside the publish manifest. For an `index.html`-only app skip the icon. Adding `dohc.json` hides it from the app list.
 
 ## Chat

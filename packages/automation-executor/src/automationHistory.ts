@@ -46,11 +46,7 @@ const isOn = (entry: AutomationEntry | null): boolean | null =>
  * link's, whose holder is not a person dohc can notify. A public link names
  * nobody. A moment names one author only when all its authors agree.
  */
-type ChangeAuthor =
-  | { kind: "person"; userId: string }
-  | { kind: "link" }
-  | { kind: "dohc" }
-  | { kind: "nobody" };
+type ChangeAuthor = SwitchedOffBy | { kind: "dohc" } | { kind: "nobody" };
 function authorOf(authors: MomentAuthor[] | undefined, ownerUserId: string): ChangeAuthor {
   const each = (authors ?? []).map((author) => entryAuthorOf(author, ownerUserId));
   const [first = entryAuthorOf(undefined, ownerUserId)] = each;
@@ -148,8 +144,7 @@ export async function whoSwitchedOff(
     return lastChangedBy === null
       ? null
       : {
-          switchedOffBy:
-            author.kind === "person" ? { kind: "person", userId: author.userId } : { kind: "link" },
+          switchedOffBy: author,
           lastChangedBy,
           contentHash: createHash("sha256").update(text).digest("hex"),
         };

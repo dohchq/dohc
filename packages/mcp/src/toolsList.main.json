@@ -3185,7 +3185,7 @@
                               "items": {
                                 "type": "string",
                                 "minLength": 1,
-                                "maxLength": 128
+                                "maxLength": 200
                               }
                             }
                           },
@@ -9444,8 +9444,7 @@
         },
         "expectedSha256": {
           "type": "string",
-          "minLength": 64,
-          "maxLength": 64
+          "pattern": "^[a-f0-9]{64}$"
         }
       },
       "required": [

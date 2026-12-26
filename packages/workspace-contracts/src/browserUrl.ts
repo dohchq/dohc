@@ -19,12 +19,12 @@ const isSensitiveParam = (name: string) => {
   );
 };
 // http or https at a named host, with no saved name or password.
-const web = (url: URL | null): url is URL =>
-  !!url &&
-  /^https?:$/.test(url.protocol) &&
-  /[^.]/.test(url.hostname) &&
-  !url.username &&
-  !url.password;
+export function isWebAddress(url: URL | null): url is URL {
+  return (
+    !!url && /^https?:$/.test(url.protocol) && !!url.hostname && !url.username && !url.password
+  );
+}
+const web = (url: URL | null): url is URL => isWebAddress(url) && /[^.]/.test(url.hostname);
 
 type BrowserUrlResult = { ok: true; url: string } | { ok: false; error: string };
 const fail = (error: string): BrowserUrlResult => ({ ok: false, error });
@@ -66,7 +66,7 @@ export function cleanStartPageUrl(raw: string): string | null {
   return clean.length <= BROWSER_URL_MAX ? clean : null;
 }
 
-function parseUrl(value: string) {
+export function parseUrl(value: string) {
   try {
     return new URL(value);
   } catch {

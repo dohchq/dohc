@@ -2,6 +2,7 @@
 // dohc MCP server configured and a fresh CODEX_HOME holding only auth.json (plus AGENTS.md
 // when --skill is passed).
 
+import { collectSample } from "./sampleProcess";
 import { spawn } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
@@ -194,26 +195,25 @@ export function appendUnmanagedFileWrites(
 
 export function codexSampleEnvironment(
   env: Readonly<Record<string, string | undefined>>,
-  codexHome?: string,
+  codexHome: string,
 ): Record<string, string | undefined> {
   const cleaned = Object.fromEntries(
     Object.entries(sampleEnvironment(env)).filter(([name]) => !/^DOHC_/i.test(name)),
   );
-  if (codexHome) cleaned.CODEX_HOME = codexHome;
+  cleaned.CODEX_HOME = codexHome;
   return cleaned;
 }
 
 function unwrapWindowsCmdShim(
   cmdPath: string,
   args: readonly string[],
-  nodeExecutable: string,
 ): { command: string; args: string[] } {
   const script = readFileSync(cmdPath, "utf8");
   const match = /["']?%~?dp0%?[\\/]+([^"'\r\n]+?\.(?:c|m)?js)["']?/i.exec(script);
   if (match?.[1]) {
     const target = resolve(dirname(cmdPath), match[1].replaceAll("\\", "/"));
     if (existsSync(target)) {
-      return { command: nodeExecutable, args: [target, ...args] };
+      return { command: process.execPath, args: [target, ...args] };
     }
   }
   throw new Error(
@@ -228,21 +228,19 @@ function unwrapWindowsCmdShim(
 export function resolveCodexCommand(
   args: readonly string[],
   env: Readonly<Record<string, string | undefined>> = process.env,
-  platform: NodeJS.Platform = process.platform,
-  nodeExecutable: string = process.execPath,
 ): { command: string; args: string[] } {
   const explicit = env.CODEX_BIN?.trim();
   if (explicit) {
     const ext = extname(explicit);
     if (/\.(?:c|m)?js$/i.test(ext)) {
-      return { command: nodeExecutable, args: [explicit, ...args] };
+      return { command: process.execPath, args: [explicit, ...args] };
     }
-    if (platform === "win32" && /\.(?:cmd|bat)$/i.test(ext)) {
-      return unwrapWindowsCmdShim(explicit, args, nodeExecutable);
+    if (process.platform === "win32" && /\.(?:cmd|bat)$/i.test(ext)) {
+      return unwrapWindowsCmdShim(explicit, args);
     }
     return { command: explicit, args: [...args] };
   }
-  if (platform !== "win32") {
+  if (process.platform !== "win32") {
     return { command: "codex", args: [...args] };
   }
   const pathValue = env.PATH ?? env.Path ?? "";
@@ -251,7 +249,7 @@ export function resolveCodexCommand(
       const full = join(dir, candidate);
       if (!existsSync(full)) continue;
       if (/\.(?:cmd|bat)$/i.test(candidate)) {
-        return unwrapWindowsCmdShim(full, args, nodeExecutable);
+        return unwrapWindowsCmdShim(full, args);
       }
       return { command: full, args: [...args] };
     }
@@ -370,27 +368,7 @@ export async function runCodexSample(input: {
       env,
       stdio: ["ignore", "pipe", "pipe"],
     });
-    let stdout = "";
-    let stderr = "";
-    child.stdout.on("data", (chunk: Buffer) => {
-      stdout += chunk.toString("utf8");
-    });
-    child.stderr.on("data", (chunk: Buffer) => {
-      stderr += chunk.toString("utf8");
-    });
-    let timedOut = false;
-    const timer = setTimeout(() => {
-      timedOut = true;
-      if (process.platform === "win32" && child.pid !== undefined)
-        spawn("taskkill", ["/pid", String(child.pid), "/T", "/F"]);
-      else child.kill("SIGKILL");
-    }, input.timeoutMs);
-    const spawnError = await new Promise<Error | undefined>((resolveExit) => {
-      child.once("error", resolveExit);
-      child.once("close", () => resolveExit(undefined));
-    });
-    clearTimeout(timer);
-
+    const { stdout, stderr, timedOut, spawnError } = await collectSample(child, input.timeoutMs);
     const transcript = readCodexTranscript(stdout.split("\n"));
     transcript.usage.durationMs = Date.now() - startedAt;
     const unanswered = await readFile(unansweredLog, "utf8").catch(() => "");

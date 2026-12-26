@@ -113,6 +113,11 @@ export type OperationDeclaration = {
 export type OperationFamily = Readonly<Record<string, OperationDeclaration>>;
 
 export const EVERY_MCP_LEVEL = ["owner", "view", "comment", "edit"] as const;
+export const CANVAS_FLAG = {
+  name: "--canvas",
+  value: "folder",
+  text: "Target this canvas folder (defaults to the Room canvas or the only canvas).",
+} as const;
 export const CURSOR_FLAG = {
   name: "--cursor",
   value: "cursor",

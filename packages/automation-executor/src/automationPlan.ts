@@ -12,7 +12,6 @@ import {
   type JsonObject,
   type JsonValue,
 } from "@dohc/app-backend-runtime/automation";
-import type { DatasetDefinition } from "@dohc/security-contract/dataset";
 import {
   HTTP_HEADER_VALUE_PATTERN,
   MAX_HTTP_BODY_BYTES,
@@ -32,6 +31,9 @@ import {
   type CollectionRecord,
   type CollectionValue,
 } from "@dohc/workspace-contracts/collection";
+import { pointerSegment as pointerKey } from "@dohc/workspace-contracts/collection-values";
+import { zoneOffset } from "@dohc/workspace-contracts/automation-schedule";
+import { NOTICE_TITLE_MAX_CHARS, NOTICE_BODY_MAX_CHARS } from "@dohc/workspace-contracts/relay";
 import { cutText } from "@dohc/workspace-contracts/names";
 import type { AutomationChangeKind, AutomationClaim } from "@dohc/workspace-engine-client";
 import type { AutomationFormulaEvaluator } from "./automationEvaluatorHost";
@@ -219,15 +221,17 @@ export function codeStepOrdinals(automation: Automation): Set<number> {
   );
 }
 
-/** Workspace paths of the code files an automation's steps run, once each. */
-export function codeFilesOf(automation: Automation, collectionPath: string): string[] {
+/** Run-file names in step order, once each. */
+export function runFilesOf(automation: Automation): string[] {
   return [
     ...new Set(
-      stepsInOrder(automation).flatMap(({ step }) =>
-        step.kind === "run-file" ? [`${collectionPath}/${step.file}`] : [],
-      ),
+      stepsInOrder(automation).flatMap(({ step }) => (step.kind === "run-file" ? [step.file] : [])),
     ),
   ];
+}
+
+export function codeFilesOf(automation: Automation, collectionPath: string): string[] {
+  return runFilesOf(automation).map((file) => `${collectionPath}/${file}`);
 }
 
 function isFormula(value: AutomationValue): value is Extract<AutomationValue, { kind: "formula" }> {
@@ -251,9 +255,6 @@ function expressionProblem(source: string): string | null {
       : "This is not a formula.";
   }
 }
-
-/** A JSON Pointer segment, as the file contract writes one. */
-const pointerKey = (key: string) => key.replaceAll("~", "~0").replaceAll("/", "~1");
 
 /**
  * A syntax error at its JSON Pointer from the automation: a formula's, in
@@ -387,12 +388,7 @@ function codeProblem(source: string): string | null {
 
 /** True when `source` is exactly one JavaScript expression, so it can sit inside another. */
 function isOneExpression(source: string): boolean {
-  try {
-    const { end } = parseExpressionAt(source, 0, { ecmaVersion: "latest", preserveParens: true });
-    return tokenizer(source.slice(end), { ecmaVersion: "latest" }).getToken().type === tokTypes.eof;
-  } catch {
-    return false;
-  }
+  return expressionProblem(source) === null;
 }
 
 /**
@@ -537,24 +533,10 @@ function findValue(node: Expression, condition: string): FindValue | null {
  */
 export function findQueryOf(condition: string): FindQuery | { problem: string } {
   if (!isOneExpression(condition)) return { problem: FIND_SHAPE };
-  let node = parseExpressionAt(condition, 0, { ecmaVersion: "latest" });
-  while (node.type === "ParenthesizedExpression") node = node.expression;
+  const node = parseExpressionAt(condition, 0, { ecmaVersion: "latest" });
   if (node.type === "Literal" && node.value === true) return { match: "all" };
-  if (
-    node.type === "BinaryExpression" &&
-    (node.operator === "==" || node.operator === "===") &&
-    node.left.type !== "PrivateIdentifier"
-  ) {
-    for (const [side, other] of [
-      [node.left, node.right],
-      [node.right, node.left],
-    ] as const) {
-      const field = candidateField(side);
-      const value = field === null ? null : findValue(other, condition);
-      if (field !== null && value !== null)
-        return { match: "field", field, operator: "equals", value };
-    }
-  }
+  const filter = equalityOf(node, condition);
+  if (filter) return { match: "field", operator: "equals", ...filter };
   if (
     node.type === "CallExpression" &&
     !node.optional &&
@@ -577,6 +559,24 @@ export function findQueryOf(condition: string): FindQuery | { problem: string } 
 /** A Find condition on a dataset as a read's equality filters: every field it checks, with its value. */
 export type DatasetFindFilter = { field: string; value: FindValue };
 
+function equalityOf(node: Expression, condition: string): DatasetFindFilter | null {
+  if (
+    node.type !== "BinaryExpression" ||
+    (node.operator !== "==" && node.operator !== "===") ||
+    node.left.type === "PrivateIdentifier"
+  )
+    return null;
+  for (const [side, other] of [
+    [node.left, node.right],
+    [node.right, node.left],
+  ] as const) {
+    const field = candidateField(side);
+    const value = field === null ? null : findValue(other, condition);
+    if (field !== null && value !== null) return { field, value };
+  }
+  return null;
+}
+
 const DATASET_FIND_SHAPE =
   'This Collection needs a Find that checks fields with ==. Use a condition such as record.Status == "Doing" && record.Paid == false.';
 
@@ -593,24 +593,10 @@ export function datasetFindOf(condition: string): DatasetFindFilter[] | { proble
     while (node.type === "ParenthesizedExpression") node = node.expression;
     if (node.type === "LogicalExpression" && node.operator === "&&")
       return visit(node.left) && visit(node.right);
-    if (
-      node.type !== "BinaryExpression" ||
-      (node.operator !== "==" && node.operator !== "===") ||
-      node.left.type === "PrivateIdentifier"
-    )
-      return false;
-    for (const [side, other] of [
-      [node.left, node.right],
-      [node.right, node.left],
-    ] as const) {
-      const field = candidateField(side);
-      const value = field === null ? null : findValue(other, condition);
-      if (field !== null && value !== null) {
-        filters.push({ field, value });
-        return true;
-      }
-    }
-    return false;
+    const filter = equalityOf(node, condition);
+    if (!filter) return false;
+    filters.push(filter);
+    return true;
   };
   const node = parseExpressionAt(condition, 0, { ecmaVersion: "latest", preserveParens: true });
   let bare: Expression = node;
@@ -658,59 +644,17 @@ export function findProblems(
   return problems;
 }
 
-/** The dataset operations an automation's steps invoke, by name, once each. */
-export function operationsOf(automation: Automation): string[] {
-  const names = new Set<string>();
-  for (const { step } of everyStep(orderSteps(automation.do))) {
-    if (
-      (step.kind === "set" || step.kind === "add-record" || step.kind === "find") &&
-      step.operation !== null
-    )
-      names.add(step.operation);
-    if (step.kind === "invoke") names.add(step.operation);
+function recordlessStarter(trigger: AutomationTrigger): string | null {
+  switch (trigger.kind) {
+    case "schedule":
+      return "A schedule";
+    case "group-message":
+      return "A Group message";
+    case "record-removed":
+      return "A record removal";
+    default:
+      return null;
   }
-  return [...names];
-}
-
-/**
- * Why this executor cannot run an automation yet, or null when it can. The
- * executor subscribes only automations it can run; the ⚡ panel shows the
- * reason for the rest.
- */
-export function unsupportedReason(automation: Automation): string | null {
-  const DATASET =
-    "This document Collection's automations cannot name a table or a Collection action. Remove those names from the automation.";
-  if ("table" in automation.when && automation.when.table !== null) return DATASET;
-  for (const { step } of stepsInOrder(automation)) {
-    if (
-      (step.kind === "set" || step.kind === "add-record" || step.kind === "find") &&
-      step.operation !== null
-    )
-      return DATASET;
-    if (step.kind === "invoke") return DATASET;
-  }
-  return shapeProblem(automation, (condition) => {
-    const query = findQueryOf(condition);
-    if ("problem" in query) return query;
-    return query.match === "all" ? [] : [query.value];
-  });
-}
-
-/**
- * Why a Find cannot compare with the trigger record: a schedule or a Group
- * message starts the automation, and neither has one. Null for a trigger
- * that has a record.
- */
-function noTriggerRecord(trigger: AutomationTrigger): string | null {
-  const starter =
-    trigger.kind === "schedule"
-      ? "A schedule"
-      : trigger.kind === "group-message"
-        ? "A Group message"
-        : null;
-  return starter === null
-    ? null
-    : `${starter} starts this automation, so a Find cannot compare with trigger.record. Compare with a value instead.`;
 }
 
 /**
@@ -723,7 +667,7 @@ export function shapeProblem(
   automation: Automation,
   findValues: (condition: string, ordinal: number) => readonly FindValue[] | { problem: string },
 ): string | null {
-  const recordless = noTriggerRecord(automation.when);
+  const recordless = recordlessStarter(automation.when);
   const steps = orderSteps(automation.do);
   const bindings = bindingsOf(steps);
   let finds = 0;
@@ -747,7 +691,7 @@ export function shapeProblem(
         );
         formulas += inputs.length;
         if (recordless !== null && inputs.some(readsTriggerRecord)) {
-          return `${automation.when.kind === "schedule" ? "A schedule" : "A Group message"} starts this automation, so an action's input cannot use trigger.record. Use a value instead.`;
+          return `${recordless} starts this automation, so an action's input cannot use trigger.record. Use a value instead.`;
         }
         break;
       }
@@ -764,7 +708,7 @@ export function shapeProblem(
               (value.kind === "formula" && readsTriggerRecord(value.expression)),
           )
         ) {
-          return recordless;
+          return `${recordless} starts this automation, so a Find cannot compare with trigger.record. Compare with a value instead.`;
         }
         formulas += values.filter((value) => value.kind === "formula").length;
         break;
@@ -804,8 +748,8 @@ export function shapeProblem(
             : [];
         formulas += headerFormulas.length + bodyFormulas.length;
         if (step.body?.kind === "text") formulas += 1;
-        if (recordless !== null && [...headerFormulas, ...bodyFormulas].some(readsTriggerRecord)) {
-          return `${automation.when.kind === "schedule" ? "A schedule" : "A Group message"} starts this automation, so a webhook step cannot use trigger.record. Use a value instead.`;
+        if (recordless !== null && formulasIn(step)?.some(readsTriggerRecord)) {
+          return `${recordless} starts this automation, so a webhook step cannot use trigger.record. Use a value instead.`;
         }
         break;
       }
@@ -841,21 +785,14 @@ export function fieldsNamedBy(
   if (trigger.kind === "record-changed") {
     for (const field of trigger.fields ?? []) named.push({ collection: collectionPath, field });
   }
-  const steps = orderSteps(automation.do);
-  const bindings = bindingsOf(steps);
-  for (const { step } of everyStep(steps)) {
-    if (step.kind === "set") {
-      const bound = step.records === null ? null : bindings.get(step.records);
-      const collection = bound?.collection ?? collectionPath;
-      for (const { field } of step.values) named.push({ collection, field });
-    } else if (step.kind === "add-record") {
-      for (const { field } of step.values)
-        named.push({ collection: step.collection ?? collectionPath, field });
-    } else if (step.kind === "find") {
+  for (const { collection, field } of fieldWritesOf(automation))
+    named.push({ collection: collection ?? collectionPath, field });
+  for (const { step } of stepsInOrder(automation)) {
+    if (step.kind === "find") {
       const query = findQueryOf(step.condition);
       if ("match" in query && query.match === "field") {
         named.push({ collection: step.collection ?? collectionPath, field: query.field });
-        if (query.value.kind === "trigger-field")
+        if (query.value.kind === "trigger-field" && query.value.field !== "id")
           named.push({ collection: collectionPath, field: query.value.field });
       }
     }
@@ -886,68 +823,17 @@ export function subscriptionFor(
   }
 }
 
-/**
- * The dataset ledger subscription a dataset Collection's automation needs:
- * its table, and its watched fields as field ids of the approved rules. Null
- * for a button, whose presses claim instead, and for a schedule or a Group
- * message, which the engine claims. Or why the automation cannot run on the
- * dataset.
- */
-export function datasetSubscriptionFor(
-  automation: Automation,
-  definition: DatasetDefinition,
-):
-  | { tableId: string; kinds: AutomationChangeKind[]; fieldIds: string[] | null }
-  | { problem: string }
-  | null {
-  const trigger = automation.when;
-  if (trigger.kind === "schedule" || trigger.kind === "group-message") return null;
-  const table =
-    trigger.table === null
-      ? definition.tables.length === 1
-        ? definition.tables[0]
-        : undefined
-      : definition.tables.find((candidate) => candidate.name === trigger.table);
-  if (table === undefined) {
-    return {
-      problem:
-        trigger.table === null
-          ? `${definition.name} has several tables. Name the one this automation watches.`
-          : `${definition.name} has no table named ${trigger.table}.`,
-    };
-  }
-  if (trigger.kind === "button") {
-    return table.fields.some((field) => field.type === "button" && field.name === trigger.field)
-      ? null
-      : { problem: `${table.name} has no button named ${trigger.field}.` };
-  }
-  const { kinds, fields } = subscriptionFor(trigger)!;
-  const fieldIds: string[] = [];
-  for (const name of fields ?? []) {
-    const field = table.fields.find((candidate) => candidate.name === name);
-    if (field === undefined) return { problem: `${table.name} has no field named ${name}.` };
-    fieldIds.push(field.fieldId);
-  }
-  return {
-    tableId: table.tableId,
-    kinds: [...kinds].sort(),
-    fieldIds: fields === undefined ? null : fieldIds.sort(),
-  };
-}
-
 /** The Group whose messages start the automation, as the reach check reads it. */
 function groupTriggerReach(automation: Automation, chat: ChatDirectory | null): ReachStep[] {
   if (automation.when.kind !== "group-message") return [];
-  const group = chat?.group(automation.when.group);
-  return [
-    {
-      kind: "read-group",
-      group:
-        group && !("problem" in group)
-          ? { channelWireId: group.wireId, name: group.name }
-          : { channelWireId: null, name: automation.when.group },
-    },
-  ];
+  return [{ kind: "read-group", group: reachGroup(automation.when.group, chat) }];
+}
+
+function reachGroup(name: string, chat: ChatDirectory | null) {
+  const group = chat?.group(name);
+  return group && !("problem" in group)
+    ? { channelWireId: group.wireId, name: group.name }
+    : { channelWireId: null, name };
 }
 
 /** The Group, people, or person's own reach one chat step reaches. Any other step reaches no chat. */
@@ -957,18 +843,8 @@ function chatReachOf(
   chat: ChatDirectory | null,
 ): ReachStep[] {
   switch (step.kind) {
-    case "post": {
-      const group = chat?.group(step.group);
-      return [
-        {
-          kind: "post",
-          group:
-            group && !("problem" in group)
-              ? { channelWireId: group.wireId, name: group.name }
-              : { channelWireId: null, name: step.group },
-        },
-      ];
-    }
+    case "post":
+      return [{ kind: "post", group: reachGroup(step.group, chat) }];
     case "wake-agent":
       // A personal step: it acts as its person, so it reaches only what they do alone.
       return [
@@ -1114,37 +990,14 @@ const recordScope = (record: RunRecord): JsonObject => ({
  */
 export function localIsoTime(ms: number, timeZone?: string): string {
   const offset =
-    timeZone === undefined ? -new Date(ms).getTimezoneOffset() : zoneOffsetMinutes(ms, timeZone);
+    timeZone === undefined
+      ? -new Date(ms).getTimezoneOffset()
+      : Math.round(zoneOffset(timeZone)(ms) / 60_000);
   const local = new Date(ms + offset * 60_000).toISOString().slice(0, -1);
   const sign = offset < 0 ? "-" : "+";
   const hours = String(Math.floor(Math.abs(offset) / 60)).padStart(2, "0");
   const minutes = String(Math.abs(offset) % 60).padStart(2, "0");
   return `${local}${sign}${hours}:${minutes}`;
-}
-
-// The zone's UTC offset at `ms`, in whole minutes.
-function zoneOffsetMinutes(ms: number, timeZone: string): number {
-  const format = new Intl.DateTimeFormat("en-US", {
-    timeZone,
-    hourCycle: "h23",
-    year: "numeric",
-    month: "numeric",
-    day: "numeric",
-    hour: "numeric",
-    minute: "numeric",
-    second: "numeric",
-  });
-  const fields = new Map(format.formatToParts(ms).map((part) => [part.type, Number(part.value)]));
-  const field = (type: Intl.DateTimeFormatPartTypes) => fields.get(type) ?? 0;
-  const local = Date.UTC(
-    field("year"),
-    field("month") - 1,
-    field("day"),
-    field("hour"),
-    field("minute"),
-    field("second"),
-  );
-  return Math.round((local - Math.floor(ms / 1_000) * 1_000) / 60_000);
 }
 
 type Fact = AutomationClaim["change"]["fields"][number];
@@ -1241,13 +1094,8 @@ export function triggerMatches(
       const fact = change.fields.find((candidate) => candidate.field === trigger.field);
       if (!fact && change.fieldsOmitted === 0) return false;
       if (trigger.to === null || trigger.to.kind === "formula") return true;
-      const next = fact ? factValue(fact.next) : "truncated";
-      // A value too large for the claim is read from the record instead.
-      const value = next === "truncated" ? { value: record?.values[trigger.field] ?? null } : next;
-      return isDeepStrictEqual(value?.value ?? null, trigger.to.value);
+      return isDeepStrictEqual(changedTo(claim, trigger.field, record), trigger.to.value);
     }
-    default:
-      return false;
   }
 }
 
@@ -1271,8 +1119,7 @@ type Slot =
   | { kind: "http-header"; ordinal: number; name: string }
   | { kind: "http-body-field"; ordinal: number; key: string }
   | { kind: "http-body-text"; ordinal: number }
-  // A code step's answer. Later steps read its output by `as`.
-  | { kind: "code"; ordinal: number; as: string | null };
+  | { kind: "code"; ordinal: number };
 
 type Guards = NonNullable<AutomationFormula["when"]>;
 type CodeItem = { kind: "code"; source: string };
@@ -1647,7 +1494,12 @@ export function filterValues(
 ): JsonValue[] {
   return values.map((value, index) => {
     if (value.kind === "literal") return value.value;
-    if (value.kind === "trigger-field") return record?.values[value.field] ?? null;
+    if (value.kind === "trigger-field") {
+      if (!record) return null;
+      return value.field === "id"
+        ? (record.key ?? record.id)
+        : (record.values[value.field] ?? null);
+    }
     return answers.get(`find:${index}`) ?? null;
   });
 }
@@ -1679,7 +1531,7 @@ export function stepRequest(
     return {
       scope,
       items: [{ kind: "code", source: code }],
-      slots: [{ kind: "code", ordinal, as: step.as }],
+      slots: [{ kind: "code", ordinal }],
     };
   } else if (step.kind === "post" || step.kind === "notify" || step.kind === "wake-agent") {
     slots.push({ kind: "text", ordinal });
@@ -1888,8 +1740,6 @@ function slotSubject(slot: Slot): string {
 }
 
 // A notice's title and body, as the relay bounds them.
-const NOTICE_TITLE_MAX_CHARS = 120;
-const NOTICE_BODY_MAX_CHARS = 500;
 const NOTICE_CONTROL_CHARS = /[\u0000-\u0008\u000b-\u001f\u007f]/gu;
 
 function noticeText(text: string): string {
@@ -2261,12 +2111,7 @@ export function planStep(
             : (extra.codeRecords.get(codeRecordKey(change.collection, change.id, change.table)) ??
               null);
         if (target === null) {
-          const starter =
-            automation.when.kind === "schedule"
-              ? "A schedule"
-              : automation.when.kind === "group-message"
-                ? "A Group message"
-                : null;
+          const starter = recordlessStarter(automation.when);
           return {
             problem:
               change.id === null

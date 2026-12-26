@@ -1,3 +1,4 @@
+import { AUTOMATION_CHAIN_DEPTH_CAP } from "@dohc/workspace-contracts/http-step-approvals";
 import { createHash } from "node:crypto";
 import {
   NOTICE_BODY_MAX_CHARS,
@@ -13,10 +14,6 @@ import { cutText } from "@dohc/workspace-contracts/names";
 // news again. The notice for an automation's newest failed run replaces the
 // one before it on this computer.
 
-// Mirrors of crates/dohc-engine-domain/src/automations.rs: the chain depth
-// cap, and the failure reasons the engine records for a chain stop and for a
-// run that did not finish.
-const AUTOMATION_CHAIN_DEPTH_CAP = 4;
 /** The failure a claim at the chain depth cap is inserted with, in the engine and the dataset ledger. */
 export const AUTOMATION_CHAIN_STOPPED = "chain-stopped";
 const AUTOMATION_RECLAIM_EXHAUSTED = "reclaim-exhausted";
@@ -163,6 +160,8 @@ function plain(text: string): string {
 }
 
 function sentence(text: string): string {
+  if (text === AUTOMATION_RECLAIM_EXHAUSTED)
+    return "dohc stopped retrying a run that did not finish.";
   const trimmed = plain(text).trim();
   if (trimmed.length === 0) return "The automation failed.";
   return /[.!?]$/u.test(trimmed) ? trimmed : `${trimmed}.`;
@@ -174,15 +173,10 @@ function automationTarget(
   collectionPath: string | null,
   claimId: string | null,
 ): AutomationFailedNotice["target"] {
-  const path = collectionPath === null ? undefined : `${collectionPath}/automations.yaml`;
-  const target = {
-    automation: automationId,
-    ...{ path },
-    ...(claimId !== null ? { run: claimId } : {}),
-  };
-  return isNoticeTarget(target)
-    ? target
-    : { automation: automationId, ...(claimId !== null ? { run: claimId } : {}) };
+  const target = { automation: automationId, ...(claimId !== null ? { run: claimId } : {}) };
+  if (collectionPath === null) return target;
+  const withPath = { ...target, path: `${collectionPath}/automations.yaml` };
+  return isNoticeTarget(withPath) ? withPath : target;
 }
 
 // The automation as a notice names it, in quotes, within `room` characters.
@@ -232,26 +226,15 @@ export function automationFailedNotice(input: {
       ? failure.error.slice(AUTOMATION_SWITCHED_OFF_BODY.length).trim()
       : failure.error;
     what = `${AUTOMATION_SWITCHED_OFF_BODY}${detail ? ` ${sentence(detail)}` : ""}`;
-  } else if (
-    failure.chainStopped &&
-    (failure.datasetInstance === null || failure.error === AUTOMATION_CHAIN_STOPPED)
-  ) {
+  } else if (failure.chainStopped) {
     title = "An automation chain stopped";
     what = chainStopped(failure, input.name);
   } else if (failure.error === AUTOMATION_RECLAIM_EXHAUSTED) {
     title = `Automation ${quoted(NOTICE_TITLE_MAX_CHARS - "Automation  did not finish".length)} did not finish`;
-    what = "dohc stopped retrying a run that did not finish.";
+    what = sentence(failure.error);
   } else {
     title = `Automation ${quoted(NOTICE_TITLE_MAX_CHARS - "Automation  failed".length)} failed`;
-    const reason =
-      failure.datasetInstance !== null && failure.chainStopped
-        ? failure.error === "claim-limit"
-          ? "This change triggered too many automation runs. Make a smaller change."
-          : failure.error === "record-id-too-long"
-            ? "This record's ID is too long for an automation run. Use a shorter ID."
-            : `The automation could not read this change. ${failure.error || "Check the Collection's records."}`
-        : failure.error;
-    what = sentence(reason);
+    what = sentence(failure.error);
   }
   const room = NOTICE_BODY_MAX_CHARS - [...count].length - [...where].length;
   const controls =

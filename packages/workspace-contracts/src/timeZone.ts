@@ -20,10 +20,6 @@ export function canonicalTimeZoneName(value: string): string | null {
   }
 }
 
-export function isTimeZoneName(value: string): boolean {
-  return canonicalTimeZoneName(value) !== null;
-}
-
 /**
  * Minutes since midnight (0..1439) for `nowMs` in `timeZone`, or null if this
  * runtime does not recognize `timeZone`.

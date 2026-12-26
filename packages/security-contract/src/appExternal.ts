@@ -1,3 +1,5 @@
+import { isRecord } from "@dohc/workspace-core/records";
+import type { AppBackendJson } from "./appBackend";
 import {
   HTTP_HEADER_NAME_PATTERN,
   HTTP_HEADER_VALUE_PATTERN,
@@ -17,7 +19,6 @@ export const APP_EXTERNAL_MAX_BODY_TEMPLATE_BYTES = 16 * 1024;
 export const APP_EXTERNAL_MAX_INPUT_BYTES = 16 * 1024;
 export const APP_EXTERNAL_MIN_RESPONSE_BYTES = 1024;
 export const APP_EXTERNAL_MAX_RESPONSE_BYTES = 192 * 1024;
-export const APP_EXTERNAL_DEFAULT_RESPONSE_BYTES = APP_EXTERNAL_MAX_RESPONSE_BYTES;
 export const APP_EXTERNAL_TIMEOUT_MS = 10_000;
 
 export type AppExternalMethod = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
@@ -31,13 +32,7 @@ export type AppExternalParam = (
   | { type: "string"; maxLength: number }
 ) & { optional?: true };
 
-export type AppExternalJson =
-  | string
-  | number
-  | boolean
-  | null
-  | AppExternalJson[]
-  | { [key: string]: AppExternalJson };
+export type AppExternalJson = AppBackendJson;
 
 /** One request an app may ask its host to send. Only `params` vary, and only in `{{slot}}` places. */
 export interface AppExternalOperation {
@@ -75,11 +70,9 @@ const RESERVED = new Set(["__proto__", "prototype", "constructor"]);
 const encoder = new TextEncoder();
 const bytes = (value: string) => encoder.encode(value).byteLength;
 
-const fail = (message: string): never => {
+function fail(message: string): never {
   throw new Error(message);
-};
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-  !!value && typeof value === "object" && !Array.isArray(value);
+}
 function keys(value: unknown, required: string[], optional: string[], what: string) {
   if (!isRecord(value)) return fail(`${what} must be an object.`);
   for (const key of Object.keys(value))
@@ -125,7 +118,7 @@ function parseParamType(what: string, value: unknown): AppExternalParam {
     const row = keys(value, ["type", "values"], ["optional"], what);
     if (!Array.isArray(row.values) || row.values.length < 1 || row.values.length > 64)
       fail(`${what} needs 1 to 64 values.`);
-    const values = (row.values as unknown[]).map((v) => text(v, 128, `${what} value`));
+    const values = row.values.map((v) => text(v, 128, `${what} value`));
     if (new Set(values).size !== values.length) fail(`${what} repeats a value.`);
     return { type, values };
   }
@@ -280,7 +273,7 @@ export function parseAppExternalDeclaration(value: unknown): AppExternalOperatio
         : { bodyFormat: row.bodyFormat }),
       params: row.params ?? {},
       secret: { name: secret.name, header: secret.header, prefix: secret.prefix ?? "" },
-      response: { maxBytes: row.maxResponseBytes ?? APP_EXTERNAL_DEFAULT_RESPONSE_BYTES },
+      response: { maxBytes: row.maxResponseBytes ?? APP_EXTERNAL_MAX_RESPONSE_BYTES },
       access: row.access ?? "owner",
     });
   });
@@ -319,10 +312,7 @@ export function parseAppExternalOperation(value: unknown): AppExternalOperation 
   if (!isRecord(row.params) || Object.keys(row.params).length > APP_EXTERNAL_MAX_PARAMS)
     fail(`${what} declares at most ${APP_EXTERNAL_MAX_PARAMS} inputs.`);
   const params = sorted(
-    Object.entries(row.params as Record<string, unknown>).map(([key, param]) => [
-      key,
-      parseParam(key, param),
-    ]),
+    Object.entries(row.params).map(([key, param]) => [key, parseParam(key, param)]),
   );
   const used = new Set<string>();
   const needed = new Set<string>();
@@ -335,7 +325,7 @@ export function parseAppExternalOperation(value: unknown): AppExternalOperation 
     bytes(path) > APP_EXTERNAL_MAX_PATH_BYTES
   )
     fail(`${what} path must start with "/" and stay under ${APP_EXTERNAL_MAX_PATH_BYTES} bytes.`);
-  const segments = (path as string).slice(1).split("/");
+  const segments = path.slice(1).split("/");
   segments.forEach((segment, index) => {
     const slot = slotOf(segment);
     if (slot) {
@@ -350,7 +340,7 @@ export function parseAppExternalOperation(value: unknown): AppExternalOperation 
       return;
     }
     if (
-      (!segment && index !== segments.length - 1 && segments.length > 1) ||
+      (!segment && index !== segments.length - 1) ||
       segment === "." ||
       segment === ".." ||
       !PATH_LITERAL.test(segment) ||
@@ -362,7 +352,7 @@ export function parseAppExternalOperation(value: unknown): AppExternalOperation 
   if (!isRecord(row.query) || Object.keys(row.query).length > APP_EXTERNAL_MAX_QUERY)
     fail(`${what} has at most ${APP_EXTERNAL_MAX_QUERY} query fields.`);
   const query = sorted(
-    Object.entries(row.query as Record<string, unknown>).map(([key, raw]) => {
+    Object.entries(row.query).map(([key, raw]) => {
       if (!QUERY_KEY.test(key)) fail(`${what} query field "${key}" is not allowed.`);
       const value = text(raw, 512, `${what} query field "${key}"`);
       note(value, `${what} query field "${key}"`);
@@ -374,13 +364,10 @@ export function parseAppExternalOperation(value: unknown): AppExternalOperation 
     fail(`${what} sets at most ${APP_EXTERNAL_MAX_HEADERS} headers.`);
   const seen = new Set<string>();
   const headers = sorted(
-    Object.entries(row.headers as Record<string, unknown>).map(([key, raw]) => {
+    Object.entries(row.headers).map(([key, raw]) => {
       const header = parseHeaderName(key, `${what} header`);
       const lower = header.toLowerCase();
-      if (
-        ["authorization", "content-type", "proxy-authorization"].includes(lower) ||
-        seen.has(lower)
-      )
+      if (["authorization", "content-type"].includes(lower) || seen.has(lower))
         fail(`${what} header "${header}" can't be set here.`);
       seen.add(lower);
       const value = text(raw, 512, `${what} header "${header}"`);
@@ -442,19 +429,19 @@ export function parseAppExternalOperation(value: unknown): AppExternalOperation 
     name,
     method,
     host: host!,
-    path: path as string,
+    path,
     query,
     headers,
     body,
     ...(form ? { bodyFormat: "form" as const } : {}),
     params,
     secret: {
-      name: secretRow.name as string,
+      name: secretRow.name,
       header: secretHeader,
-      prefix: secretRow.prefix as string,
+      prefix: secretRow.prefix,
     },
     response: { maxBytes: response.maxBytes as number },
-    access: row.access as "owner" | "viewers",
+    access: row.access,
   };
 }
 
@@ -483,9 +470,9 @@ function inputValue(
   value: unknown,
 ): string | number | boolean {
   const param = op.params[name]!;
-  const bad = (why: string): never => {
+  function bad(why: string): never {
     throw new AppExternalInputError(`Input "${name}" ${why}`);
-  };
+  }
   switch (param.type) {
     case "integer":
       if (
@@ -498,10 +485,10 @@ function inputValue(
     case "enum":
       if (typeof value !== "string" || !param.values.includes(value))
         bad(`must be one of: ${param.values.join(", ")}.`);
-      return value as string;
+      return value;
     case "boolean":
       if (typeof value !== "boolean") bad("must be true or false.");
-      return value as boolean;
+      return value;
     case "string":
       if (
         typeof value !== "string" ||
@@ -510,7 +497,7 @@ function inputValue(
         CONTROL.test(value)
       )
         bad(`must be text of 1 to ${param.maxLength} characters.`);
-      return value as string;
+      return value;
   }
 }
 

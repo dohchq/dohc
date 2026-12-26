@@ -41,9 +41,6 @@ export const WorkspaceSettings = z
     files: z
       .object({
         attachmentLocation: z.enum(ATTACHMENT_LOCATIONS),
-        // The settings UI enforces the same bound on its input:
-        // mergeWorkspaceSettings re-parses and throws on an over-long value,
-        // and it is called straight from a React change handler.
         attachmentFolderName: z
           .string()
           .max(

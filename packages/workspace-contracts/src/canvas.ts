@@ -1,6 +1,6 @@
 import { fileKindForPath } from "./kinds";
 import { z } from "zod";
-import { BROWSER_URL_MAX, cleanStartPageUrl } from "./browserUrl";
+import { BROWSER_URL_MAX, cleanStartPageUrl, isWebAddress, parseUrl } from "./browserUrl";
 import { WorkReference } from "./links";
 
 export const canvasFolder = (id: string) => "canvas-" + id;
@@ -91,19 +91,10 @@ const BrowserStartUrl = z
   .string()
   .min(1)
   .max(BROWSER_URL_MAX)
-  .refine((value) => {
-    try {
-      const url = new URL(value);
-      return (
-        (url.protocol === "http:" || url.protocol === "https:") &&
-        url.hostname.length > 0 &&
-        !url.username &&
-        !url.password
-      );
-    } catch {
-      return false;
-    }
-  }, "Use an http or https address without a name or password.");
+  .refine(
+    (value) => isWebAddress(parseUrl(value)),
+    "Use an http or https address without a name or password.",
+  );
 /** A web page placed on the canvas. Each card is its own browser, even for the same address. */
 export const BrowserCard = z.looseObject({
   id: z.uuid(),

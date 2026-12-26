@@ -519,6 +519,16 @@ describe("reach on a dataset Collection", () => {
   });
 });
 
+it("combines pending grants for the same email when previewing a new share", () => {
+  const roster = owner(grant({ email: ana.email }, { paths: ["Budget"], access: "edit" }));
+  const preview = (recipientEmail: string) =>
+    shareImpactOf(roster, { paths: ["Trip"], versionId: null, access: "edit", recipientEmail }, [
+      { id: "move", collection: trip, codeFiles: [], steps: [change(budget)] },
+    ]);
+  expect(preview(ana.email.toUpperCase())).toEqual([]);
+  expect(preview(ben.email)).toHaveLength(1);
+});
+
 it("sends a webhook while workspace members can only view or comment, and holds it for one who can edit", () => {
   const member = (level: "view" | "comment" | "edit"): RosterGrant => ({
     grantId: "membership",

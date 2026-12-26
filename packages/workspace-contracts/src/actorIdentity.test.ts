@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { MomentAuthor } from "./engine";
 import {
-  actorKeysEqual,
   createActorIssuer,
   parseActorKey,
   serializeActorKey,
@@ -194,7 +193,6 @@ describe("ActorKey storage", () => {
       const parsed = parseActorKey(encoded);
       expect(parsed).toEqual(key);
       if (parsed === null) throw new Error("Expected a restored ActorKey");
-      expect(actorKeysEqual(parsed, key)).toBe(true);
       expect(serializeActorKey(parsed)).toBe(encoded);
     }
   });

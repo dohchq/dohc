@@ -1,17 +1,14 @@
 // The dohc MCP server. The user's AI tool (Claude Code, Codex) is the client,
 // launching it as a stdio child via its own config:
 //   { mcpServers: { dohc: { command, args: ["--workspace", root, "--home", home] } } }
-// Stdio is scoped by construction — only the configured tool talks to it — so
-// there is no shared-secret auth to manage (a persistent HTTP server would
-// need one). Every tool routes through src/tools.ts, which contains all path
-// validation; this file is only registration + transport.
+// The file tools in src/tools.ts validate workspace paths.
 
 import { McpServer, type ToolCallback } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { ToolAnnotations } from "@modelcontextprotocol/sdk/types.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { resolve } from "node:path";
+import { isEntryModule } from "@dohc/cli/entry";
 import { Readable } from "node:stream";
-import { pathToFileURL } from "node:url";
 import { z } from "zod";
 import { en } from "zod/locales";
 import { CanvasFolder, WidgetBounds, WidgetView } from "@dohc/workspace-contracts/canvas";
@@ -43,7 +40,9 @@ import {
   documentEditTextSchema,
   reportedAgentPartSchema,
   requestIdSchema,
-  versionResolutionSchema,
+  cliRequestSchemas,
+  callerArgs,
+  streamPositionSchema,
 } from "@dohc/cli/protocol";
 import {
   isShareAccessValue,
@@ -178,8 +177,8 @@ const RENAMED_TOOLS: Readonly<Record<string, McpToolName>> = {
 };
 
 export function parseArgs(argv: string[]): ToolContext {
-  let root = nonEmptyArg(process.cwd(), "workspace root");
-  let home = nonEmptyArg(process.env.HOME ?? process.cwd(), "home path");
+  let root = process.cwd();
+  let home = process.env.HOME || process.cwd();
   let shareAccess: ShareAccess | undefined;
   let agentId: string | undefined;
   const tools = new Set<McpToolName>();
@@ -240,17 +239,10 @@ function agentIdArg(value: string | undefined): string {
 }
 
 function pathArg(value: string | undefined, name: string): string {
-  const trimmed = (value ?? "").trim();
-  if (!trimmed || trimmed.startsWith("-")) {
+  if (!value?.trim() || value.startsWith("-")) {
     throw new Error(`${name} requires a non-empty path value (use ./ for a path starting with -).`);
   }
-  return trimmed;
-}
-
-function nonEmptyArg(value: string, name: string): string {
-  const trimmed = value.trim();
-  if (!trimmed) throw new Error(`${name} requires a non-empty value`);
-  return trimmed;
+  return value;
 }
 
 // An unreadable level is refused, never read as the narrowest one: a guess
@@ -359,25 +351,7 @@ const HINTS = {
   "change-server": CHANGE_SERVER,
 } as const;
 
-function chatInstruction(
-  exposes: (name: keyof typeof MCP_TOOL_CAPABILITIES) => boolean,
-): string | null {
-  if (!exposes("dohc_reply_to_chat")) return null;
-  const reads = exposes("dohc_read_chat");
-  const waits = exposes("dohc_wait_for_messages");
-  const readAnswers =
-    reads && waits
-      ? ", and read answers back from that thread with dohc_read_chat (or dohc_wait_for_messages when polling)"
-      : reads
-        ? ", and read answers back from that thread with dohc_read_chat"
-        : waits
-          ? ", and wait for answers with dohc_wait_for_messages when polling"
-          : "";
-  return `- When working on a dohc chat request, carry routine work through on sensible defaults, then reply in that thread with dohc_reply_to_chat, saying what you did and chose, instead of your host tool's replies or question box${readAnswers}. Skip routine progress updates and "what next?" menus. Set needsDecision (with options) only when blocked on a choice only the person can make: widening access, another person's data, spending money or using credentials, publishing outside dohc, or an irreversible action.`;
-}
-
 function buildInstructions(exposes: (name: McpToolName) => boolean): string {
-  const chat = chatInstruction(exposes);
   const inWorkspace = (
     ["dohc_dataset", "dohc_call", "dohc_collection_access", "dohc_publish_app"] as const
   ).filter(exposes);
@@ -425,9 +399,16 @@ function buildInstructions(exposes: (name: McpToolName) => boolean): string {
         ]
       : [],
     [
-      '- Give each page, Collection, and app you create an emoji icon: a page\'s frontmatter icon (dohc_set_record_fields after dohc_create_document), a Document Collection\'s icon in collection.yaml, a Data Collection\'s "icon" in collection-views/<datasetId>/<tableId>.json (never dataset.json), and an app\'s "icon" (plus an optional short single-line "summary") in its folder\'s dohc.json. A folder with only index.html takes no dohc.json, or it stops being an app.',
+      "- Give new pages and Markdown records a frontmatter emoji icon with dohc_set_record_fields after dohc_create_document. Set a Document Collection's icon in collection.yaml. Skip icons for Data Collections and preserve existing views. For an app with app.publish.json, set the icon and optional short single-line summary in its folder's dohc.json. Skip icons for index.html-only apps. Adding dohc.json hides them from the app list.",
     ],
-    chat ? [chat] : [],
+    exposes("dohc_reply_to_chat")
+      ? [
+          "- When working on a dohc chat request, carry routine work through on sensible defaults, then reply in that thread with dohc_reply_to_chat, saying what you did and chose, instead of your host tool's replies or question box.",
+          "Read answers back from that thread with dohc_read_chat.",
+          "Wait for answers with dohc_wait_for_messages when polling.",
+          'Skip routine progress updates and "what next?" menus. Set needsDecision (with options) only when blocked on a choice only the person can make: widening access, another person\'s data, spending money or using credentials, publishing outside dohc, or an irreversible action.',
+        ]
+      : [],
     [
       `- Read a guide before you author: ${Object.keys(GUIDES)
         .map((name) => `dohc://guides/${name}`)
@@ -806,7 +787,7 @@ export function createDohcMcpServer(ctx: ToolContext): McpServer {
     {
       description:
         "List the workspace's versions and which one is active. Archived versions are hidden unless includeArchived is true. canMergeIntoMain is true for a version that started from Main. A version's madeFromVersionId is the id of the version it was made from. Owner workspace only.",
-      inputSchema: { includeArchived: z.boolean().optional() },
+      inputSchema: cliRequestSchemas.versionList.shape.args.omit(callerArgs).shape,
       annotations: READ,
     },
     async (args) => text(await listVersions(ctx, args)),
@@ -816,10 +797,7 @@ export function createDohcMcpServer(ctx: ToolContext): McpServer {
     {
       description:
         "Read one page of files that differ between a version and Main. Name the version by its name or id from dohc_list_versions. currentText is Main's text and incomingText the version's; binary files carry no text. Files History does not track and secret files are left out. Continue with afterPath set to nextAfterPath until it is null. Owner workspace only.",
-      inputSchema: {
-        version: z.string().min(1).max(200),
-        afterPath: z.string().min(1).max(4096).optional(),
-      },
+      inputSchema: cliRequestSchemas.versionCompare.shape.args.omit(callerArgs).shape,
       annotations: READ,
     },
     async (args) => text(await compareVersion(ctx, args)),
@@ -829,7 +807,7 @@ export function createDohcMcpServer(ctx: ToolContext): McpServer {
     {
       description:
         "Read one page of open conflicts from merges and from sync, with each side's text. origin sync means two computers changed the file; waiting says another computer's newer version waits until that conflict is resolved. When two computers changed one note, dohc asks only about words both changed in different ways, and this computer's own text from before is in the note's history: call dohc_list_changes with its path. Files History does not track are left out. Continue with afterConflictId set to nextAfterConflictId until it is null. Owner workspace only.",
-      inputSchema: { afterConflictId: z.string().min(1).max(200).optional() },
+      inputSchema: cliRequestSchemas.versionConflicts.shape.args.omit(callerArgs).shape,
       annotations: READ,
     },
     async (args) => text(await listVersionConflicts(ctx, args)),
@@ -839,7 +817,7 @@ export function createDohcMcpServer(ctx: ToolContext): McpServer {
     {
       description:
         "Switch the workspace folder to a version, named by its name or id from dohc_list_versions. dohc first saves the active version's files and the edits open in dohc, then checks every file it has to change. When a file stops that, nothing switches, and the reason names the file when dohc can tell which one. If a file could not be replaced after the switch, the reason says so. Switch to the same version again to finish just those files. Owner workspace only.",
-      inputSchema: { version: z.string().min(1).max(200) },
+      inputSchema: cliRequestSchemas.versionSwitch.shape.args.omit(callerArgs).shape,
       annotations: CHANGE,
     },
     async (args) => text(await switchVersion(ctx, args)),
@@ -849,7 +827,7 @@ export function createDohcMcpServer(ctx: ToolContext): McpServer {
     {
       description:
         "Merge a version into Main, named by its name or id from dohc_list_versions. Only versions made from Main can merge into Main. Returns the merged and conflict counts and the first page of open conflicts, as dohc_list_version_conflicts does. First saves the edits open in dohc, and refuses when it can't. Owner workspace only.",
-      inputSchema: { version: z.string().min(1).max(200) },
+      inputSchema: cliRequestSchemas.versionMerge.shape.args.omit(callerArgs).shape,
       annotations: CHANGE,
     },
     async (args) => text(await mergeVersion(ctx, args)),
@@ -859,7 +837,7 @@ export function createDohcMcpServer(ctx: ToolContext): McpServer {
     {
       description:
         "Bring Main's changes into a version made from Main, named by its name or id from dohc_list_versions. Returns the merged and conflict counts, the count of protected files both sides changed (left as the version has them), and the first page of open conflicts. In an update's conflicts, current is the version and incoming is Main. First saves the edits open in dohc, and refuses when it can't. Owner workspace only.",
-      inputSchema: { version: z.string().min(1).max(200) },
+      inputSchema: cliRequestSchemas.versionUpdate.shape.args.omit(callerArgs).shape,
       annotations: CHANGE,
     },
     async (args) => text(await updateVersion(ctx, args)),
@@ -879,15 +857,12 @@ export function createDohcMcpServer(ctx: ToolContext): McpServer {
     {
       description:
         "Resolve an open conflict from dohc_list_version_conflicts. keep current or incoming keeps that side; keep combined with text replaces both. For a sync conflict, pass review set to its review.id: the answer is then given to the sides as you read them, and is refused if they changed since. In a merge, current is Main and incoming is the version; in an update, current is the version and incoming is Main; in sync, current is this computer. A binary conflict takes no combined text. Returns the open conflicts that remain. Owner workspace only.",
-      inputSchema: { conflictId: z.string().min(1).max(200), resolution: versionResolutionSchema },
+      inputSchema: cliRequestSchemas.versionResolve.shape.args.omit(callerArgs).shape,
       annotations: CHANGE,
     },
     async (args) => text(await resolveVersionConflict(ctx, args)),
   );
 
-  // Cloud sync is automatic per workspace via the sync relay. Use
-  // dohc_list_changes for workspace history and dohc_workspace_status to see
-  // whether a workspace is cloud-synced.
   register(
     "dohc_list_changes",
     {
@@ -955,10 +930,7 @@ export function createDohcMcpServer(ctx: ToolContext): McpServer {
     {
       description:
         "Save a live document's kept edits next to the document. Kept edits are edits the server refused, which dohc keeps on this computer, or on the server for a document it hosts (`storedOn`); dohc_workspace_status lists them as `keptEdits`. dohc writes a readable Markdown copy next to the document when it can read the edits as a document; `copyPath` is null when it cannot. Kept edits the note has no place for, such as text typed into a part someone else deleted, are listed at the end of the copy, and `notInNote` counts them. dohc also keeps a recovery package with every kept edit on this computer, at `packagePath` in .dohc/local/live-recovery, which does not sync. dohc writes these files itself, not as the agent that asked. For edits the server keeps, dohc then tells the server the copy is saved, and the `recovery` becomes `copied`. `keptEdits` is `kept` when the edits stay where `storedOn` says, `copied` when the server may now release them, and `ended` for edits a Stop could not write: dohc no longer keeps those, and the copy holds them, or the package when `copyPath` is null. Accepts every `recovery`. Pass the `incident` from `keptEdits` to save exactly those kept edits; without it, dohc saves edits a Stop could not write first. Owner workspace only.",
-      inputSchema: {
-        path: z.string().min(1).max(4096),
-        incident: z.string().min(1).max(1024).optional(),
-      },
+      inputSchema: cliRequestSchemas.saveRecoveryCopy.shape.args.omit(callerArgs).shape,
       annotations: ADD,
     },
     async (args) => text(await saveRecoveryCopy(ctx, args)),
@@ -969,7 +941,7 @@ export function createDohcMcpServer(ctx: ToolContext): McpServer {
     {
       description:
         "Send a live document's kept edits to the server once more, as Try again does in dohc. Take `path` and `incident` from `keptEdits` in dohc_workspace_status. Accepts a `recovery` of `paused`, or `copied` for edits the server keeps. When saveOnly is true, save a recovery copy instead. If recovery is unreadable, retry reads the edits again. Then read dohc_workspace_status: `retrying` until the server answers, `paused` with a new `incident` if it refuses again. A `not-written` or `stopping` document needs dohc_stop_again instead. Owner workspace only.",
-      inputSchema: { path: z.string().min(1).max(4096), incident: z.string().min(1).max(1024) },
+      inputSchema: cliRequestSchemas.retryKeptEdits.shape.args.omit(callerArgs).shape,
       annotations: CHANGE,
     },
     async (args) => text(await retryKeptEdits(ctx, args)),
@@ -980,7 +952,7 @@ export function createDohcMcpServer(ctx: ToolContext): McpServer {
     {
       description:
         "Stop live editing again for a document whose Stop kept its edits, as Try again does on its row in dohc. Take `path` and `incident` from `keptEdits` in dohc_workspace_status. Accepts a `recovery` of `not-written`, where dohc writes the kept edits into the file, or `stopping`, where it asks the server again to stop live editing. `keptEdits` is `recovered` once the file holds the edits, `kept` while dohc still keeps them, and `none` when it kept none. dohc refuses while the document is open in an editor. Owner workspace only.",
-      inputSchema: { path: z.string().min(1).max(4096), incident: z.string().min(1).max(1024) },
+      inputSchema: cliRequestSchemas.stopAgain.shape.args.omit(callerArgs).shape,
       annotations: CHANGE,
     },
     async (args) => text(await stopAgain(ctx, args)),
@@ -991,7 +963,7 @@ export function createDohcMcpServer(ctx: ToolContext): McpServer {
     {
       description:
         "Keep a live note's outside change, as Keep a copy does in dohc. Take `path` from dohc_list_outside_changes. dohc saves the file's bytes beside it as a copy, then writes the note's last saved text back into the file. `kept` is false when the file no longer holds an outside change. Owner workspace only.",
-      inputSchema: { path: z.string().min(1).max(4096) },
+      inputSchema: cliRequestSchemas.keepOutsideChange.shape.args.omit(callerArgs).shape,
       annotations: CHANGE,
     },
     async (args) => text(await keepOutsideChange(ctx, args)),
@@ -1009,7 +981,7 @@ export function createDohcMcpServer(ctx: ToolContext): McpServer {
         " `record` is the server's record of the note: `state` (`off`, `starting`, `live`, or `stopping`), `reason` and `cause` for an off note, `generation`, `since`, and `changedBy`. `movedTo` is the path a note moved to; once stopped, pass `movedTo` to dohc_resume_live_editing to resume directly at that path." +
         " `historyHeld` `{ since, limitBytes }` is on a `ready` row whose History is behind: the server keeps its edits, and History catches up on its own. `limitBytes` is the server's read limit it is over." +
         " `stopping` is true on a document the server stopped that this computer finishes stopping once it has the server's last edits. `quarantine` is the `recovery` of edits the server refused, with `storedOn` and `incident` as in `keptEdits`; `stopping` means a Stop waits for the server. Pass `nextCursor` as `cursor` until it is null. Owner workspace only.",
-      inputSchema: { cursor: z.string().min(1).max(4096).optional() },
+      inputSchema: cliRequestSchemas.liveDocuments.shape.args.omit(callerArgs).shape,
       annotations: READ,
     },
     async (args) => text(await listLiveDocuments(ctx, args)),
@@ -1020,10 +992,7 @@ export function createDohcMcpServer(ctx: ToolContext): McpServer {
     {
       description:
         "Stop live editing for a document. dohc_resume_live_editing starts it again. dohc records the Stop as this agent's when the server says this request stopped it; `already: true` means live editing was already stopped, and dohc records no one. Pass the row's `objectId` from dohc_list_live_documents to stop the server's document when its file moved or is gone; dohc then stops that document, whatever path it has now. `keptEdits` is `recovered` when dohc wrote edits the server refused into the file, `kept` while dohc still keeps them (see `keptEdits` in dohc_workspace_status), and `none` when there were none. Unlike Stop live editing in the dohc window, dohc refuses while the document is open in an editor, where someone may be typing; ask the person using dohc to close it. Owner workspace only.",
-      inputSchema: {
-        path: z.string().min(1).max(4096),
-        objectId: z.string().min(1).max(512).optional(),
-      },
+      inputSchema: cliRequestSchemas.liveStop.shape.args.omit(callerArgs).shape,
       annotations: CHANGE,
     },
     async (args) => text(await stopLiveEditing(ctx, args)),
@@ -1227,7 +1196,10 @@ export function createDohcMcpServer(ctx: ToolContext): McpServer {
         path: z.string().min(1).max(4096),
         content: z.string(),
         encoding: z.enum(["utf8", "base64"]).optional(),
-        expectedSha256: z.string().length(64).optional(),
+        expectedSha256: z
+          .string()
+          .regex(/^[a-f0-9]{64}$/u)
+          .optional(),
       },
       annotations: CHANGE,
     },
@@ -1451,14 +1423,7 @@ export function createDohcMcpServer(ctx: ToolContext): McpServer {
       inputSchema: {
         threadId: z.string().min(1).max(200).optional(),
         group: z.string().min(1).max(500).optional(),
-        before: z
-          .object({
-            createdAtMs: z.number().int().nonnegative(),
-            lane: z.enum(["posts", "chat"]),
-            id: z.string().min(1).max(200),
-          })
-          .strict()
-          .optional(),
+        before: streamPositionSchema.optional(),
         limit: z.number().int().min(1).max(100).optional(),
       },
       annotations: READ_SERVER,
@@ -1807,6 +1772,6 @@ async function main() {
 }
 
 // Run only when invoked as the entry binary, not when imported by tests.
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (isEntryModule(import.meta)) {
   void main();
 }

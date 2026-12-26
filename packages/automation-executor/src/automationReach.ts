@@ -320,17 +320,10 @@ export function looseKey(path: string): string {
 export function memberLevel(files: FileScope, path: string): ShareAccess | null {
   const reach = files.memberReach;
   if (!reach) return null;
-  const rules = accessRuleSet(
-    reach.rules.map(
-      ([folder, level]) =>
-        [folder, level === null ? null : { members: level, people: new Map() }] as const,
-    ),
-  );
+  const rules = accessRuleSet(reach.rules);
   return fileLevel(
     rules,
-    reach.role === "admin"
-      ? { role: "admin" }
-      : { role: "member", level: reach.level, verifiedEmail: null },
+    reach.role === "admin" ? { role: "admin" } : { role: "member", level: reach.level },
     path,
   );
 }
@@ -758,16 +751,9 @@ export function checkAutomationReach(
     return automation.steps.map(() => stop(problemReason(roster.problem, collection)));
   const people = roster.kind === "owner" ? peopleOf(roster) : [];
   const editors = editorsOf(people, sources);
-  const activePeople =
-    roster.kind === "owner"
-      ? peopleOf({
-          ...roster,
-          grants: roster.grants.filter(
-            (grant) => !(grant.recipientUserId === null && grant.recipientEmail !== null),
-          ),
-        })
-      : [];
-  const activeEditors = editorsOf(activePeople, sources);
+  const activeEditors = editors.filter(
+    (person) => person.userId !== null || person.link !== undefined,
+  );
   // Formulas and code read the Collection's records, so everyone who can
   // change them, even through automations.yaml or a code file alone, must
   // be able to view the Collection. A step that stops for its own reason
@@ -793,11 +779,7 @@ export function checkAutomationReach(
     const member = stepEditors.find((person) =>
       person.grants.some((grant) => grant.files?.memberReach?.role === "member"),
     );
-    const memberFiles = member?.grants.find(
-      (grant) => grant.files?.memberReach?.role === "member",
-    )?.files;
-    const rule =
-      memberFiles && [...sources, ...(target ? [target.path] : [])].find(isFolderMarkerPath);
+    const rule = member && [...sources, ...(target ? [target.path] : [])].find(isFolderMarkerPath);
     if (member && rule) return stop(`${nameOf(member)} cannot edit ${rule}.`, nameOf(member));
     if (roster.kind === "owner") {
       const reach = checkOwnerStep(roster, collection, step, people, stepEditors);
@@ -841,15 +823,21 @@ export function shareImpactOf(
     email === undefined
       ? undefined
       : roster.grants.find((grant) => grant.recipientEmail?.toLowerCase() === email);
+  const recipientUserId =
+    known?.recipientUserId ?? (email !== undefined ? "pending-share-preview" : null);
   const after: ReachRoster = {
     ...roster,
     grants: [
-      ...roster.grants,
+      ...roster.grants.map((grant) =>
+        email !== undefined &&
+        grant.recipientUserId === null &&
+        grant.recipientEmail?.toLowerCase() === email
+          ? { ...grant, recipientUserId }
+          : grant,
+      ),
       {
         grantId: known?.grantId ?? "",
-        recipientUserId:
-          known?.recipientUserId ??
-          (share.recipientEmail !== null ? "pending-share-preview" : null),
+        recipientUserId,
         recipientEmail: known?.recipientEmail ?? share.recipientEmail,
         // The relay stores each shared path in this normalized form.
         files: {

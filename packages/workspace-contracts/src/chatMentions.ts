@@ -1,8 +1,5 @@
 import { nameByteLength } from "./names";
-// Pure @-mention scanning shared by storage/indexing and renderer surfaces.
-// Every layer uses the same token boundaries, ignored Markdown code ranges
-// and file links.
-
+// Keep mention boundaries in sync with the engine index.
 type MentionKind = "user" | "agent";
 
 export interface MentionCandidate {
@@ -111,8 +108,6 @@ function codeCover(body: string): (position: number) => boolean {
   };
 }
 
-// Candidate-agnostic source scanner used by the engine mention index and by
-// renderer candidate resolution. Tokens are returned in document order.
 export function scanMentionTokens(body: string, options: MentionScanOptions = {}): MentionToken[] {
   const inCode = options.ignoreCode ? codeCover(body) : () => false;
   const found: MentionToken[] = [];
@@ -180,16 +175,6 @@ export interface ChatFileReferenceToken extends ChatFileReference {
   start: number;
   end: number;
   text: string;
-}
-
-// The tokens `@[path]` and `@[path#heading]` outside code, in order: a path
-// with no "#", then an optional "#" and a heading, neither empty, and no "]"
-// or line break before the closing "]". It reads one opener at a time from
-// the end of the last token, as a regular expression would, but every check
-// at an opener is a lookup into arrays built in one backward pass, so its
-// time grows linearly with the body.
-function extractChatFileReferenceTokens(body: string): ChatFileReferenceToken[] {
-  return scanChatLinks(body).files;
 }
 
 // A link to a work reference in a chat message: `@[work:REF]`. It names a
@@ -334,7 +319,7 @@ export function projectChatFileLinks(
 // shows.
 export function chatMentionTokens(
   body: string,
-  fileTokens: readonly ChatFileReferenceToken[] = extractChatFileReferenceTokens(body),
+  fileTokens: readonly ChatFileReferenceToken[] = scanChatLinks(body).files,
 ) {
   return outsideFileLinks(scanMentionTokens(body, { ignoreCode: true }), fileTokens);
 }
@@ -342,7 +327,7 @@ export function chatMentionTokens(
 export function chatMentions(
   body: string,
   candidates: readonly MentionCandidate[],
-  fileTokens: readonly ChatFileReferenceToken[] = extractChatFileReferenceTokens(body),
+  fileTokens: readonly ChatFileReferenceToken[] = scanChatLinks(body).files,
 ) {
   return outsideFileLinks(findMentions(body, candidates, { ignoreCode: true }), fileTokens);
 }
@@ -363,7 +348,7 @@ function outsideFileLinks<Mention extends { start: number; end: number }>(
 export function extractChatFileReferences(body: string): ChatFileReference[] {
   const seen = new Set<string>();
   const references: ChatFileReference[] = [];
-  for (const token of extractChatFileReferenceTokens(body)) {
+  for (const token of scanChatLinks(body).files) {
     const key = `${token.path}\0${token.headingAnchor ?? ""}`;
     if (seen.has(key)) continue;
     seen.add(key);

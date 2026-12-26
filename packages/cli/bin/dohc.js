@@ -1,17 +1,11 @@
 #!/usr/bin/env node
 import { spawn } from "node:child_process";
-import * as nodeModule from "node:module";
+import { createRequire } from "node:module";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-try {
-  nodeModule.enableCompileCache?.();
-} catch {
-  // Best-effort compile cache; ignore restricted cache directories.
-}
-
 const here = dirname(fileURLToPath(import.meta.url));
-const requireFromHere = nodeModule.createRequire(import.meta.url);
+const requireFromHere = createRequire(import.meta.url);
 
 // Launcher-local failure lines. The library's error formatting lives in
 // src/errors.ts (cliErrorLine); the launcher runs under plain node before the

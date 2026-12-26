@@ -1,24 +1,17 @@
 import { CAPABILITIES } from "@dohc/workspace-contracts/capabilities";
-import { MCP_TOOL_CAPABILITIES } from "./tools";
+import {
+  EVERY_MCP_LEVEL,
+  type McpAccessLevel,
+} from "@dohc/workspace-contracts/operation-declaration";
+import { MCP_TOOL_CAPABILITIES, type McpToolName } from "./tools";
 
-const MCP_ACCESS_LEVELS = ["owner", "view", "comment", "edit"] as const;
-type McpAccessLevel = (typeof MCP_ACCESS_LEVELS)[number];
-
-export function deriveMcpToolLevels<Tool extends string, Id extends string>(
-  tools: Readonly<Record<Tool, readonly Id[]>>,
-  capabilities: Readonly<
-    Record<
-      Id,
-      {
-        readonly mcp: Readonly<Record<McpAccessLevel, readonly string[]>>;
-      }
-    >
-  >,
-): Record<Tool, readonly McpAccessLevel[]> {
-  const levels = {} as Record<Tool, readonly McpAccessLevel[]>;
-  for (const name of Object.keys(tools) as Tool[]) {
-    levels[name] = MCP_ACCESS_LEVELS.filter((level) => {
-      const offered = tools[name].map((id) => capabilities[id].mcp[level].includes(name));
+function deriveMcpToolLevels() {
+  const levels = {} as Record<McpToolName, readonly McpAccessLevel[]>;
+  for (const name of Object.keys(MCP_TOOL_CAPABILITIES) as McpToolName[]) {
+    levels[name] = EVERY_MCP_LEVEL.filter((level) => {
+      const offered = MCP_TOOL_CAPABILITIES[name].map((id) =>
+        CAPABILITIES[id].mcp[level].includes(name),
+      );
       if (offered.some((value) => value !== offered[0])) {
         throw new Error(`MCP capability ids disagree for ${name} at ${level}`);
       }
@@ -29,4 +22,4 @@ export function deriveMcpToolLevels<Tool extends string, Id extends string>(
 }
 
 // Validate every level at module load, before any server can advertise a tool.
-export const MCP_TOOL_LEVELS = deriveMcpToolLevels(MCP_TOOL_CAPABILITIES, CAPABILITIES);
+export const MCP_TOOL_LEVELS = deriveMcpToolLevels();

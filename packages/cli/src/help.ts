@@ -54,7 +54,7 @@ function fieldLines(verb: CliVerbSpec): string[] {
     (isOptional ? optional : required).push(name);
   }
   return [
-    `Fields: ${required.join(", ")}`,
+    ...(required.length > 0 ? [`Fields: ${required.join(", ")}`] : []),
     ...(optional.length > 0 ? [`Optional fields: ${optional.join(", ")}`] : []),
   ];
 }

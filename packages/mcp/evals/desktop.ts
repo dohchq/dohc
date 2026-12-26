@@ -5,19 +5,30 @@
 // as an error instead of grading an agent against an app that does not answer.
 
 import { createHash } from "node:crypto";
-import { appendFile, mkdir, readFile, writeFile } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { appendFile, mkdir, readdir, readFile, writeFile } from "node:fs/promises";
+import { dirname, join, relative, sep } from "node:path";
 import type { ToolContext } from "../src/tools";
 import type { DesktopAnswer } from "./case";
 
 type DesktopRequest = NonNullable<ToolContext["request"]>;
 type Args = Record<string, unknown>;
 
+/** Workspace files a sample can report, excluding desktop state. */
+export async function sampleFiles(root: string) {
+  const entries = await readdir(root, { recursive: true, withFileTypes: true });
+  return entries.flatMap((entry) => {
+    if (!entry.isFile()) return [];
+    const absolute = join(entry.parentPath, entry.name);
+    const rel = relative(root, absolute).split(sep).join("/");
+    return rel === ".dohc" || rel.startsWith(".dohc/") ? [] : [{ absolute, rel }];
+  });
+}
+
 async function readText(root: string, path: string): Promise<string | undefined> {
   return readFile(join(root, path), "utf8").catch(() => undefined);
 }
 
-async function writeText(
+export async function writeText(
   root: string,
   path: string,
   content: string | Buffer,

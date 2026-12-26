@@ -11,11 +11,22 @@ import type { PlannedEffect, StepOutput } from "./automationPlan";
 import { StoredReachVerdictSchema, type StoredReachVerdict } from "./reachVerdicts";
 import {
   SharedFileUpdateSchema,
+  type SharedFileUpdate,
   UndoWriteSchema,
   type UndoWrite,
 } from "@dohc/workspace-contracts/shared-file-settlement";
-import { sharedFileUpdateKey } from "./sharedFileSettlement";
-export { sharedFileUpdateKey } from "./sharedFileSettlement";
+
+export function sharedFileUpdateKey(draft: SharedFileUpdate): string {
+  return JSON.stringify([
+    draft.outboxId,
+    draft.binding.mainVersionId,
+    draft.binding.objectId,
+    draft.binding.lineageClaimId,
+    draft.binding.restoreFenceGeneration,
+    draft.nativeHeadSequence,
+    draft.appendKey,
+  ]);
+}
 export type { UndoWrite } from "@dohc/workspace-contracts/shared-file-settlement";
 
 const AppliedWriteSchema = z.object({ of: z.string(), draft: SharedFileUpdateSchema.optional() });
@@ -226,7 +237,6 @@ const OutputSchema = z.union([
   z.object({ kind: z.literal("if"), branch: z.boolean() }),
   z.object({ kind: z.literal("code"), value: JsonValueSchema }),
 ]);
-// A step as it was planned: its effects, and what it leaves for later steps.
 const CollectionRefSchema = z.object({ collectionId: z.string().min(1), path: z.string().min(1) });
 // A step as it was planned: its effects, what it leaves for later steps, and
 // each Collection it writes that the run had not named before it.
@@ -267,11 +277,15 @@ export function sharedReversalsOf(
       : [{ ...write, state: state ?? "pending" }];
   });
 }
-export function recordedReversalsOf(runs: readonly StoredRun[]): UndoWrite[] {
+export function recordedReversalsOf(
+  runs: readonly StoredRun[],
+  additional: readonly UndoWrite[] = [],
+): UndoWrite[] {
   return [
     ...new Map(
       runs
         .flatMap((run) => run.undoWrites ?? [])
+        .concat(additional)
         .map((write) => [JSON.stringify([write.recordId, write.field]), write]),
     ).values(),
   ];
@@ -413,6 +427,8 @@ const UndoRequestSchema = z.object({
   operationId: z.string(),
   version: z.number().int().positive(),
   values: z.record(z.string(), JsonValueSchema),
+  // Local replay metadata. Older requests recorded only the fields sent.
+  keptFieldIds: z.array(z.string()).optional(),
 });
 // A dataset Undo's call, exactly as it is sent: the reverse of an action the
 // runs ran, by the commit it made, or the delete of a record they added.
@@ -440,7 +456,9 @@ const UndoCallSchema = z.union([
     idempotencyKey: z.string(),
   }),
 ]);
-const StoredRunSchema = z.object({
+// The first JSONL line names the format and holds everything but progress.
+const HeaderSchema = z.object({
+  kind: z.literal("header"),
   version: z.literal(13),
   durableEffects: z.number().int().nonnegative().default(0),
   claimId: z.string().min(1),
@@ -449,13 +467,6 @@ const StoredRunSchema = z.object({
   keySeed: z.string().min(1),
   startedAtMs: z.number(),
   finishedAtMs: z.number().nullable(),
-  steps: z.array(StepSchema),
-  applied: z.array(AppliedSchema),
-  created: z.array(CreatedSchema),
-  replans: z.array(ReplanSchema),
-  undoRequests: z.array(UndoRequestSchema),
-  undoCalls: z.array(UndoCallSchema),
-  undoCovers: z.array(z.string()),
   readableFields: z.array(z.string()).nullable(),
   collections: z.array(CollectionRefSchema),
   rules: DatasetRulesSchema.nullable(),
@@ -474,8 +485,6 @@ const StoredRunSchema = z.object({
     }),
   ),
   sharedSettlements: z.array(SettlementSchema).optional(),
-  undoWrites: z.array(UndoWriteSchema).optional(),
-  appliedWrites: z.array(AppliedWriteSchema).optional(),
   settled: z.boolean(),
   outcome: z
     .union([
@@ -490,18 +499,6 @@ const StoredRunSchema = z.object({
     .nullable(),
 });
 
-// The first JSONL line names the format and holds everything but progress.
-const HeaderSchema = StoredRunSchema.omit({
-  steps: true,
-  applied: true,
-  created: true,
-  replans: true,
-  undoRequests: true,
-  undoCalls: true,
-  undoCovers: true,
-  undoWrites: true,
-  appliedWrites: true,
-}).extend({ kind: z.literal("header") });
 // When each folder of saved runs next holds a claim past its 30 days, and
 // the claims in it that expiry asks about on every pass.
 const ExpirySchema = z.object({
@@ -511,6 +508,11 @@ const ExpirySchema = z.object({
   ),
 });
 
+const RestoreReceiptSchema = z.object({
+  path: z.string(),
+  restoredMomentId: z.string(),
+  removed: z.boolean().optional(),
+});
 const PendingRestoreSchema = z.object({
   id: z.string().min(1),
   claims: z.array(z.string().min(1)),
@@ -530,13 +532,7 @@ const PendingRestoreSchema = z.object({
       undoingFiles: z.boolean().optional(),
       restoreGrants: z.array(z.string().min(1)).optional(),
       nextGrants: z.array(z.string().min(1)).optional(),
-      receipts: z.array(
-        z.object({
-          path: z.string(),
-          restoredMomentId: z.string(),
-          removed: z.boolean().optional(),
-        }),
-      ),
+      receipts: z.array(RestoreReceiptSchema),
       intents: z.array(z.string().min(1)).optional(),
       // The desktop validates its outcome with the bridge contract on recovery.
       result: z.unknown(),
@@ -545,13 +541,7 @@ const PendingRestoreSchema = z.object({
 });
 export type PendingRestore = z.infer<typeof PendingRestoreSchema>;
 export type PendingRestoreUpdate = Pick<PendingRestore, "id"> & Partial<Omit<PendingRestore, "id">>;
-const RestoreReceiptSchema = z.object({
-  path: z.string(),
-  restoredMomentId: z.string(),
-  removed: z.boolean().optional(),
-});
-const RestoreLineSchema = z.discriminatedUnion("kind", [
-  z.object({ version: z.literal(2), kind: z.literal("restore"), entry: PendingRestoreSchema }),
+const RestoreProgressSchema = z.discriminatedUnion("kind", [
   z.object({
     version: z.literal(2),
     kind: z.literal("intents"),
@@ -574,6 +564,10 @@ const RestoreLineSchema = z.discriminatedUnion("kind", [
   }),
 ]);
 
+const RestoreLineSchema = z.union([
+  z.object({ version: z.literal(2), kind: z.literal("restore"), entry: PendingRestoreSchema }),
+  RestoreProgressSchema,
+]);
 /**
  * What one effect did: a field the automation wrote, a record it added, a
  * field someone else had changed since the plan (kept as they left it), or a
@@ -1269,20 +1263,12 @@ export class AutomationStoreNotOpenedError extends Error {
 
 /**
  * The run store under `automations` in `home`. Reads make no folders.
- * Tests lower `expireBatchRuns` to cross batches with a few runs.
  */
 export function createAutomationRunStore(
   home: AutomationStoreFolder,
   assertCurrent: () => void = () => {},
-  {
-    expireBatchRuns = EXPIRE_BATCH_RUNS,
-    listSharedUpdates = false,
-  }: { expireBatchRuns?: number; listSharedUpdates?: boolean } = {},
+  { listSharedUpdates = false }: { listSharedUpdates?: boolean } = {},
 ): AutomationRunStore {
-  if (!Number.isInteger(expireBatchRuns) || expireBatchRuns < 1)
-    throw new RangeError(
-      `An expiry batch must read at least one plan file, not ${expireBatchRuns}.`,
-    );
   const writeCurrentUnlocked = (path: string, text: string) => {
     assertCurrent();
     return writeDurablyUnlocked(path, text, assertCurrent);
@@ -1302,6 +1288,8 @@ export function createAutomationRunStore(
   };
   // The store's folder for a write, made inside the host's folder when missing.
   const base = async () => realFolder(join(await home.forWrite(), "automations"));
+  const writeState = async (name: string, state: object) =>
+    writeCurrent(join(await base(), name), `${JSON.stringify(state)}\n`);
   // Runs `work` on the store's folder at `segments` for a read: null when it
   // does not exist, and "unusable" when something other than a folder only
   // this user can change is there. Returns REFUSED when the host refuses its
@@ -1382,26 +1370,7 @@ export function createAutomationRunStore(
         else {
           const session = entries.get(entry.id)?.session;
           if (!session) throw new Error("Restore receipt without a session");
-          if (entry.kind === "intents")
-            session.intents = [...new Set([...(session.intents ?? []), ...entry.momentIds])];
-          else {
-            if (entry.kind === "receipts")
-              session.receipts = [
-                ...new Map(
-                  [...session.receipts, ...entry.receipts].map((receipt) => [
-                    receipt.restoredMomentId,
-                    receipt,
-                  ]),
-                ).values(),
-              ];
-            else
-              session.receipts = session.receipts.filter(
-                (file) => !entry.momentIds.includes(file.restoredMomentId),
-              );
-            session.intents = session.intents?.filter(
-              (id) => !entry.originalMomentIds.includes(id),
-            );
-          }
+          applyRestoreLine(session, entry);
         }
       }
       setRestores([...entries.values()]);
@@ -1414,6 +1383,49 @@ export function createAutomationRunStore(
     !refresh && restores !== undefined
       ? restores
       : parseRestores(await readStored("restoring.json"));
+  type Progress = z.infer<typeof RestoreProgressSchema>;
+  function applyRestoreLine(session: NonNullable<PendingRestore["session"]>, entry: Progress) {
+    if (entry.kind === "intents")
+      session.intents = [...new Set([...(session.intents ?? []), ...entry.momentIds])];
+    else {
+      if (entry.kind === "receipts")
+        session.receipts = [
+          ...new Map(
+            [...session.receipts, ...entry.receipts].map((receipt) => [
+              receipt.restoredMomentId,
+              receipt,
+            ]),
+          ).values(),
+        ];
+      else
+        session.receipts = session.receipts.filter(
+          (file) => !entry.momentIds.includes(file.restoredMomentId),
+        );
+      session.intents = session.intents?.filter((id) => !entry.originalMomentIds.includes(id));
+    }
+  }
+  const appendRestore = (
+    id: string,
+    progress:
+      | { kind: "intents"; momentIds: readonly string[] }
+      | {
+          kind: "receipts";
+          receipts: readonly z.infer<typeof RestoreReceiptSchema>[];
+          originalMomentIds: readonly string[];
+        }
+      | {
+          kind: "undo-receipts";
+          momentIds: readonly string[];
+          originalMomentIds: readonly string[];
+        },
+  ) =>
+    serial(async () => {
+      const session = (await readRestores())?.get(id)?.session;
+      if (!session) throw new Error("dohc could not save this restore's progress.");
+      const entry = RestoreProgressSchema.parse({ version: 2, id, ...progress });
+      await appendDurableLine(await restoresFile(), entry, MAX_RUN_FILE_BYTES);
+      applyRestoreLine(session, entry);
+    });
   const changeRestore = (id: string, entry?: PendingRestoreUpdate, whilePending?: string) =>
     serial(async () => {
       const path = await restoresFile();
@@ -1531,15 +1543,10 @@ export function createAutomationRunStore(
       } else if (entry.data.kind === "effect") {
         const { kind: _kind, ...applied } = entry.data;
         run.applied.push(applied);
-      } else if (entry.data.kind === "replan")
-        run.replans.push({
-          effect: entry.data.effect,
-          replan: entry.data.replan,
-          version: entry.data.version,
-          fields: entry.data.fields,
-          kept: entry.data.kept,
-        });
-      else if (entry.data.kind === "undo-request") {
+      } else if (entry.data.kind === "replan") {
+        const { kind: _kind, ...replan } = entry.data;
+        run.replans.push(replan);
+      } else if (entry.data.kind === "undo-request") {
         const { kind: _kind, ...request } = entry.data;
         run.undoRequests.push(request);
       } else if (entry.data.kind === "undo-calls") {
@@ -1600,15 +1607,10 @@ export function createAutomationRunStore(
     const path = join(folder, `${name}${RUN_SUFFIX}`);
     return appendDurableLine(path, line, MAX_RUN_PROGRESS_BYTES);
   };
-  const appendDurableLine = async (path: string, line: unknown, limit: number, create = false) => {
+  const appendDurableLine = async (path: string, line: unknown, limit: number) => {
     return withFile(path, async () => {
       const text = `${JSON.stringify(line)}\n`;
       const existing = await lstat(path).catch(() => null);
-      if (existing === null && create) {
-        if (Buffer.byteLength(text) > limit) throw tooLarge();
-        await writeCurrentUnlocked(path, text);
-        return;
-      }
       // A file dohc does not trust is not one to add to.
       if (existing === null || ownedFileRefusal(existing) !== null)
         throw new Error("dohc could not read this run's saved changes in .dohc/local/automations.");
@@ -1811,35 +1813,20 @@ export function createAutomationRunStore(
           unique.map((claimId) => [claimId, { runs: [] as StoredRun[], unreadable: false }]),
         );
       if (runs === "unusable") return unreadableAll();
-      const byHash = new Map<string, string[]>();
+      const byHash = Map.groupBy(unique, hashName);
       const results = new Map<string, { runs: StoredRun[]; unreadable: boolean }>();
-      for (const claimId of unique) {
-        results.set(claimId, { runs: [], unreadable: false });
-        const hashed = hashName(claimId);
-        const bucket = byHash.get(hashed);
-        if (bucket === undefined) byHash.set(hashed, [claimId]);
-        else bucket.push(claimId);
-      }
-      const matched = new Map<string, string[]>();
+      for (const claimId of unique) results.set(claimId, { runs: [], unreadable: false });
       for (const file of await readdir(runs)) {
         if (!file.endsWith(RUN_SUFFIX)) continue;
         const dash = file.indexOf("-");
         if (dash <= 0) continue;
-        const prefix = file.slice(0, dash);
-        if (!byHash.has(prefix)) continue;
-        const list = matched.get(prefix);
-        if (list === undefined) matched.set(prefix, [file]);
-        else list.push(file);
-      }
-      for (const [prefix, files] of matched) {
-        const claims = byHash.get(prefix)!;
-        for (const file of files) {
-          const run = await readRun(runs, file.slice(0, -RUN_SUFFIX.length), automationId);
-          for (const claimId of claims) {
-            const entry = results.get(claimId)!;
-            if (run?.claimId === claimId) entry.runs.push(run);
-            else entry.unreadable = true;
-          }
+        const claims = byHash.get(file.slice(0, dash));
+        if (!claims) continue;
+        const run = await readRun(runs, file.slice(0, -RUN_SUFFIX.length), automationId);
+        for (const claimId of claims) {
+          const entry = results.get(claimId)!;
+          if (run?.claimId === claimId) entry.runs.push(run);
+          else entry.unreadable = true;
         }
       }
       return results;
@@ -1907,59 +1894,16 @@ export function createAutomationRunStore(
       return changeRestore(entry.id, entry, whilePending);
     },
     recordRestoreIntents(id, momentIds) {
-      return serial(async () => {
-        const session = (await readRestores())?.get(id)?.session;
-        if (!session) throw new Error("dohc could not save this restore's progress.");
-        const saved = z.array(z.string().min(1)).parse(momentIds);
-        await appendDurableLine(
-          await restoresFile(),
-          { version: 2, kind: "intents", id, momentIds: saved },
-          MAX_RUN_FILE_BYTES,
-        );
-        session.intents = [...new Set([...(session.intents ?? []), ...saved])];
-      });
+      return appendRestore(id, { kind: "intents", momentIds });
     },
     recordRestoreReceipts(id, receipts, originalMomentIds = []) {
-      return serial(async () => {
-        const known = await readRestores();
-        const entry = known?.get(id);
-        if (!entry?.session) throw new Error("dohc could not save this restore's progress.");
-        const saved = z.array(RestoreReceiptSchema).parse(receipts);
-        await appendDurableLine(
-          await restoresFile(),
-          { version: 2, kind: "receipts", id, receipts: saved, originalMomentIds },
-          MAX_RUN_FILE_BYTES,
-        );
-        entry.session.receipts = [
-          ...new Map(
-            [...entry.session.receipts, ...saved].map((receipt) => [
-              receipt.restoredMomentId,
-              receipt,
-            ]),
-          ).values(),
-        ];
-        entry.session.intents = entry.session.intents?.filter(
-          (id) => !originalMomentIds.includes(id),
-        );
-      });
+      return appendRestore(id, { kind: "receipts", receipts, originalMomentIds });
     },
     removePendingRestore(id) {
       return changeRestore(id);
     },
     undoRestoreReceipts(id, momentIds, originalMomentIds = []) {
-      return serial(async () => {
-        const session = (await readRestores())?.get(id)?.session;
-        if (!session) throw new Error("dohc could not save this restore's progress.");
-        await appendDurableLine(
-          await restoresFile(),
-          { version: 2, kind: "undo-receipts", id, momentIds, originalMomentIds },
-          MAX_RUN_FILE_BYTES,
-        );
-        session.receipts = session.receipts.filter(
-          (file) => !momentIds.includes(file.restoredMomentId),
-        );
-        session.intents = session.intents?.filter((id) => !originalMomentIds.includes(id));
-      });
+      return appendRestore(id, { kind: "undo-receipts", momentIds, originalMomentIds });
     },
     recordUndoWrites(run, writes) {
       return serial(() => appendLine(run, { kind: "undo-writes", writes: [...writes] }));
@@ -2152,13 +2096,10 @@ export function createAutomationRunStore(
               });
               tmps.delete(run);
             }
-            const groups = new Map<string, string[]>();
-            for (const run of published) {
-              if (!whole && !recheck.has(claimOf(run))) continue;
-              const bucket = groups.get(claimOf(run));
-              if (bucket === undefined) groups.set(claimOf(run), [run]);
-              else bucket.push(run);
-            }
+            const groups = Map.groupBy(
+              [...published].filter((run) => whole || recheck.has(claimOf(run))),
+              claimOf,
+            );
             // A folder read whole is read whole again 30 days on, at the latest.
             expiring = {
               folder: name,
@@ -2180,7 +2121,7 @@ export function createAutomationRunStore(
           index < current.claims.length;
           index += 1
         ) {
-          if (read >= expireBatchRuns) return `${name}/${index}`;
+          if (read >= EXPIRE_BATCH_RUNS) return `${name}/${index}`;
           const names = current.claims[index]!;
           read += names.length;
           let weighed = await weigh(current.path, names, now, standing);
@@ -2253,10 +2194,7 @@ export function createAutomationRunStore(
     },
     saveSubscriptions(subscriptions) {
       return serial(async () => {
-        await writeCurrent(
-          join(await base(), "subscriptions.json"),
-          `${JSON.stringify({ version: 1, subscriptions })}\n`,
-        );
+        await writeState("subscriptions.json", { version: 1, subscriptions });
       });
     },
     async readReachVerdicts() {
@@ -2274,27 +2212,13 @@ export function createAutomationRunStore(
       };
       if (read === undefined) return { ...none, unreadable: false, missing: true };
       const parsed = ReachVerdictsSchema.safeParse(read);
-      return parsed.success
-        ? {
-            verdicts: parsed.data.verdicts,
-            hostRecord: parsed.data.hostRecord,
-            unproven: parsed.data.unproven,
-            unprovenAll: parsed.data.unprovenAll,
-            unprovenFolders: parsed.data.unprovenFolders,
-            unprovenPaths: parsed.data.unprovenPaths,
-            pending: parsed.data.pending,
-            taken: parsed.data.taken,
-            unreadable: false,
-            missing: false,
-          }
-        : { ...none, unreadable: true, missing: false };
+      if (!parsed.success) return { ...none, unreadable: true, missing: false };
+      const { version: _version, ...reach } = parsed.data;
+      return { ...reach, unreadable: false, missing: false };
     },
     saveReachVerdicts(reach) {
       return serial(async () => {
-        await writeCurrent(
-          join(await base(), "reach.json"),
-          `${JSON.stringify({ version: 3, ...reach })}\n`,
-        );
+        await writeState("reach.json", { version: 3, ...reach });
       });
     },
     async reachVerdictsPath() {
@@ -2316,10 +2240,7 @@ export function createAutomationRunStore(
     saveTimeouts(timeouts) {
       return serial(async () => {
         const entries = [...timeouts].map(([automationId, count]) => ({ automationId, count }));
-        await writeCurrent(
-          join(await base(), "timeouts.json"),
-          `${JSON.stringify({ version: 1, timeouts: entries })}\n`,
-        );
+        await writeState("timeouts.json", { version: 1, timeouts: entries });
       });
     },
     async readCircuitBreakers() {
@@ -2339,10 +2260,7 @@ export function createAutomationRunStore(
           ),
           breaker,
         ];
-        await writeCurrent(
-          join(await base(), "circuit-breakers.json"),
-          `${JSON.stringify({ version: 1, breakers })}\n`,
-        );
+        await writeState("circuit-breakers.json", { version: 1, breakers });
       });
     },
     clearCircuitBreaker(run) {
@@ -2355,10 +2273,7 @@ export function createAutomationRunStore(
           (entry) => entry.automationId !== run.automationId || entry.claimId !== run.claimId,
         );
         if (breakers.length === parsed.data.breakers.length) return;
-        await writeCurrent(
-          join(await base(), "circuit-breakers.json"),
-          `${JSON.stringify({ version: 1, breakers })}\n`,
-        );
+        await writeState("circuit-breakers.json", { version: 1, breakers });
       });
     },
     async readReportedFailures() {
@@ -2367,10 +2282,7 @@ export function createAutomationRunStore(
     },
     saveReportedFailures(failures) {
       return serial(async () => {
-        await writeCurrent(
-          join(await base(), "failures.json"),
-          `${JSON.stringify({ version: 1, failures })}\n`,
-        );
+        await writeState("failures.json", { version: 1, failures });
       });
     },
     async readEnabledAutomations() {
@@ -2384,10 +2296,7 @@ export function createAutomationRunStore(
     saveEnabledAutomations(enabled) {
       return serial(async () => {
         const collections = [...enabled].map(([path, ids]) => ({ path, enabled: [...ids] }));
-        await writeCurrent(
-          join(await base(), "enabled.json"),
-          `${JSON.stringify({ version: 1, collections })}\n`,
-        );
+        await writeState("enabled.json", { version: 1, collections });
       });
     },
   };

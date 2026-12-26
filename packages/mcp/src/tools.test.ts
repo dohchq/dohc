@@ -16,6 +16,8 @@ import { describe, expect, it } from "vitest";
 import {
   createWorkspaceDirectory,
   createApp,
+  detectApps,
+  listWorkspaces,
   deleteWorkspacePath,
   importData,
   listWorkspaceFiles,
@@ -112,6 +114,53 @@ const TRAVERSALS = [
 ];
 
 describe("mcp tool path containment", () => {
+  it("distinguishes an unreadable registry from a first launch", async () => {
+    await withWorkspace(async (ctx) => {
+      expect(await listWorkspaces(ctx)).toEqual({ workspaces: [] });
+      await writeFile(join(ctx.home, "dohc-workspaces.json"), "{");
+      await expect(listWorkspaces(ctx)).rejects.toThrow("workspace registry");
+    });
+  });
+
+  it("uses the current canvas listing for app discovery, entry checks and database reads", async () => {
+    await withWorkspace(async (ctx) => {
+      const folder = "canvas-311cc01e-efad-4dd1-8f21-78ed4ec9492f";
+      const appRoot = folder + "/site";
+      const entry = appRoot + "/index.html";
+      const databasePath = folder + "/data.sqlite";
+      await mkdir(join(ctx.root, appRoot), { recursive: true });
+      await writeFile(join(ctx.root, entry), "<title>Plans</title>");
+      await writeFile(join(ctx.root, databasePath), "");
+      const shareView = {
+        shareId: "received",
+        grantedSelector: { paths: [folder], access: "view", versionId: null },
+      };
+      await writeFile(
+        join(ctx.home, "dohc-workspaces.json"),
+        JSON.stringify({ workspaces: [{ rootPath: ctx.root, workspaceId: "ws", shareView }] }),
+      );
+      const calls: string[] = [];
+      const shared: ToolContext = {
+        ...ctx,
+        shareAccess: "view",
+        agentId: "helper",
+        request: async (request) => {
+          calls.push(request.verb);
+          return { paths: [entry, databasePath] };
+        },
+      };
+      expect(await detectApps(shared)).toMatchObject({
+        ok: true,
+        apps: [{ root: appRoot, entry }],
+      });
+      expect(await testApp(shared, { appRoot })).toMatchObject({ ok: true, app: { entry } });
+      expect(
+        await queryDatabase(shared, { databasePath, sql: "SELECT 1 AS number -- one" }),
+      ).toMatchObject({ ok: true, rows: [{ number: 1 }] });
+      expect(calls).toEqual(["fileList", "fileList", "fileList"]);
+    });
+  });
+
   it("uses the live desktop file list for every received canvas read, search and listing", async () => {
     await withWorkspace(async (ctx) => {
       const folder = "canvas-311cc01e-efad-4dd1-8f21-78ed4ec9492f";
@@ -410,6 +459,28 @@ describe("mcp tools operate on allowed paths", () => {
       await expect(readWorkspaceFile(ctx, { path: "environment.md" })).resolves.toMatchObject({
         ok: true,
       });
+    });
+  });
+
+  it("resolves a built entry under its app and prefers configured output, then dist, before build", async () => {
+    await withWorkspace(async (ctx) => {
+      for (const dir of ["site", "build", "dist"]) {
+        await mkdir(join(ctx.root, "site", dir), { recursive: true });
+        await writeFile(join(ctx.root, "site", dir, "index.html"), "<title>Plans</title>");
+      }
+      const check = async (config: object, entry: string) => {
+        await writeFile(
+          join(ctx.root, "site/dohc.json"),
+          JSON.stringify({ type: "app", ...config }),
+        );
+        await expect(testApp(ctx, { appRoot: "site" })).resolves.toMatchObject({
+          ok: true,
+          app: { entry },
+        });
+      };
+      await check({ build: { output: "site" } }, "site/site/index.html");
+      await check({}, "site/dist/index.html");
+      await check({ preview: { entry: "site/build/index.html" } }, "site/build/index.html");
     });
   });
 

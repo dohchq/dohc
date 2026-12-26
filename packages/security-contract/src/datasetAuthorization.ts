@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { parseAppBackendCaller, type AppBackendCaller } from "./appBackend";
 import {
+  failDatasetMetadata as fail,
   parseDatasetAlias,
   parseDatasetRevision,
   parseDatasetBindingReference,
@@ -13,10 +14,6 @@ import {
   type DatasetOperation,
 } from "./dataset";
 import { generateDatasetOperations } from "./datasetOperations";
-
-function fail(reason?: string): never {
-  throw new Error(reason ? `Invalid dataset metadata: ${reason}` : "Invalid dataset metadata.");
-}
 
 /** Only hosts reading artifact-verified catalog revisions may supply this lookup. */
 export type GeneratedDatasetVerdictLookup = (approved: DatasetRevision) => boolean;
@@ -91,9 +88,7 @@ export function parseDatasetBinding(
       );
   }
   for (const restriction of result.createFields ?? []) {
-    const operation = approved.definition.operations.find(
-      (operation) => operation.operationId === restriction.operationId,
-    );
+    const operation = operations.get(restriction.operationId);
     if (
       !operation ||
       operation.kind !== "create" ||
@@ -273,12 +268,10 @@ export interface AppDatasetDrift {
 
 function fieldNamesLabel(
   tables: readonly DatasetRevision["definition"]["tables"][number][],
-  tableId: string | undefined,
+  tableId: string,
   ids: readonly string[],
 ): string {
-  const fields = tableId
-    ? tables.filter((t) => t.tableId === tableId).flatMap((t) => t.fields)
-    : [];
+  const fields = tables.filter((t) => t.tableId === tableId).flatMap((t) => t.fields);
   const names = ids
     .map((id) => fields.find((f) => f.fieldId === id)?.name)
     .filter((n): n is string => Boolean(n));
@@ -502,7 +495,8 @@ export function assessAppDatasetDrift(
       );
     }
     const nextTable = target.definition.tables.find((t) => t.tableId === next.tableId);
-    const nextColumns = nextTable ? datasetColumnFields(nextTable) : [];
+    if (!nextTable) fail();
+    const nextColumns = datasetColumnFields(nextTable);
     const oldTable = pinned?.definition.tables.find((t) => t.tableId === next.tableId);
     const oldColumns = oldTable
       ? new Map(datasetColumnFields(oldTable).map((f) => [f.fieldId, f]))
@@ -521,7 +515,6 @@ export function assessAppDatasetDrift(
           oldF.relation?.tableId !== nextF.relation?.tableId ||
           oldF.relation?.fieldId !== nextF.relation?.fieldId ||
           ((oldF.type === "select" || oldF.type === "multi-select") &&
-            nextF.type === oldF.type &&
             (oldF.options ?? []).some((opt) => !(nextF.options ?? []).includes(opt)))
         )
           formatChanged.push(id);
@@ -532,18 +525,16 @@ export function assessAppDatasetDrift(
       const names = fieldNamesLabel(allTables, next.tableId, formatChanged);
       push(`Action "${next.label}" changed the input format for ${names || "submitted fields"}.`);
     }
-    const missingRequired = nextTable
-      ? nextColumns
-          .filter(
-            (f) =>
-              f.required &&
-              f.default === undefined &&
-              f.sqlColumn !== nextTable.primaryKey &&
-              (targetGenerated || next.fieldIds.includes(f.fieldId)) &&
-              !restriction.fieldIds.includes(f.fieldId),
-          )
-          .map((f) => f.fieldId)
-      : [];
+    const missingRequired = nextColumns
+      .filter(
+        (f) =>
+          f.required &&
+          f.default === undefined &&
+          f.sqlColumn !== nextTable.primaryKey &&
+          (targetGenerated || next.fieldIds.includes(f.fieldId)) &&
+          !restriction.fieldIds.includes(f.fieldId),
+      )
+      .map((f) => f.fieldId);
     const allRequired = [...new Set([...newlyRequired, ...missingRequired])];
     if (allRequired.length > 0) {
       const names = fieldNamesLabel(allTables, next.tableId, allRequired);

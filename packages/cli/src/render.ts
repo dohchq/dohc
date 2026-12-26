@@ -9,8 +9,9 @@ import {
   type CliResultByVerb,
 } from "./protocol";
 import type { PrivateCopyLastMerge } from "@dohc/workspace-contracts/private-copy";
-import { renderAuthorDisplayName } from "./chatIdentity";
 import {
+  counted,
+  decisionCount,
   formatStreamPosition,
   messageMetadata,
   renderDecisionOptions,
@@ -19,29 +20,15 @@ import {
 import { DohcCliError } from "./errors";
 import { formatStoredBytes } from "./account";
 
-type GroupsResult = CliResultByVerb["groups"];
-type ThreadsResult = CliResultByVerb["threads"];
-type InboxResult = CliResultByVerb["inbox"];
 type NoticesResult = CliResultByVerb["notices"];
 type ShowResult = CliResultByVerb["show"];
-type PostResult = CliResultByVerb["post"];
-type ReplyResult = CliResultByVerb["reply"];
-type ReactResult = CliResultByVerb["react"];
-type ExportResult = CliResultByVerb["export"];
 
 function lineSafe(value: string): string {
   return value.replace(/\s+/g, " ").trim();
 }
 
-function counted(count: number, one: string, many: string): string {
-  return `${count} ${count === 1 ? one : many}`;
-}
-
 function conflictLines(
-  page: Pick<
-    Extract<CliResultByVerb["versionConflicts"], { ok: true }>,
-    "conflicts" | "nextAfterConflictId"
-  >,
+  page: Pick<Ok<"versionConflicts">, "conflicts" | "nextAfterConflictId">,
 ): string[] {
   return [
     ...page.conflicts.flatMap((conflict) => [
@@ -96,9 +83,7 @@ function renderAccountDeletionPreview(preview: CliResultByVerb["accountDeletePre
   ].join("\n");
 }
 
-function renderEndedCopyPreview(
-  preview: Extract<CliResultByVerb["endedCopyPreview"], { ok: true }>,
-): string {
+function renderEndedCopyPreview(preview: Ok<"endedCopyPreview">): string {
   const more = preview.unsentTotal - preview.unsent.length;
   const ended = preview.membership ? "Your membership ended" : "The share ended";
   return [
@@ -135,16 +120,7 @@ function renderEndedCopyPreview(
   ].join("\n");
 }
 
-type CopyAnswer<
-  Verb extends
-    | "privateCopyCreate"
-    | "privateCopyList"
-    | "privateCopyUpdate"
-    | "privateCopyReview"
-    | "privateCopyResolve"
-    | "privateCopyMerge"
-    | "privateCopyFinish",
-> = Extract<CliResultByVerb[Verb], { ok: true }>;
+type Ok<Verb extends keyof CliResultByVerb> = Extract<CliResultByVerb[Verb], { ok: true }>;
 
 function listOf(paths: readonly string[], total = paths.length): string[] {
   return [
@@ -156,7 +132,7 @@ function listOf(paths: readonly string[], total = paths.length): string[] {
 function copyChanges({
   changes,
   changesTotal,
-}: Pick<CopyAnswer<"privateCopyReview">, "changes" | "changesTotal">): string[] {
+}: Pick<Ok<"privateCopyReview">, "changes" | "changesTotal">): string[] {
   return listOf(
     changes.map(({ change, path, from, edited }) =>
       from === undefined
@@ -205,7 +181,7 @@ const notMerged = (paths: readonly string[], intro: string, total?: number): str
 const copyRecords = ({
   records,
   recordsLeftOut,
-}: Pick<CopyAnswer<"privateCopyCreate">, "records" | "recordsLeftOut">): string[] => [
+}: Pick<Ok<"privateCopyCreate">, "records" | "recordsLeftOut">): string[] => [
   ...(records.length === 0
     ? []
     : [
@@ -225,7 +201,7 @@ const copyRecords = ({
       ]),
 ];
 
-function renderCopyCreate(made: CopyAnswer<"privateCopyCreate">): string {
+function renderCopyCreate(made: Ok<"privateCopyCreate">): string {
   return [
     `Copied ${counted(made.files, "file", "files")} from ${lineSafe(made.workspace)} to:`,
     `  ${lineSafe(made.folder)}`,
@@ -243,7 +219,7 @@ const COPY_STATES = {
   missing: ". Its folder is gone. Finish it to take it off this list",
 } as const;
 
-function renderCopyList({ copies }: CopyAnswer<"privateCopyList">): string {
+function renderCopyList({ copies }: Ok<"privateCopyList">): string {
   if (copies.length === 0) return "No private copies. Make one with dohc copy create <name>.";
   return copies
     .flatMap((copy) => [
@@ -255,7 +231,7 @@ function renderCopyList({ copies }: CopyAnswer<"privateCopyList">): string {
     .join("\n");
 }
 
-function renderCopyReview(review: CopyAnswer<"privateCopyReview">): string {
+function renderCopyReview(review: Ok<"privateCopyReview">): string {
   return [
     ...(review.mergeStopped ? ["A merge stopped partway. Merge again to finish it."] : []),
     ...lastMergeLine(review),
@@ -280,14 +256,6 @@ function dateOnly(atMs: number): string {
   return dateTime(atMs).slice(0, 10);
 }
 
-function countLabel(count: number, singular: string, plural = `${singular}s`): string {
-  return `${count} ${count === 1 ? singular : plural}`;
-}
-
-function decisionCount(count: number): string {
-  return count === 0 ? "none" : String(count);
-}
-
 function renderShowMarkdown(result: ShowResult): string {
   return "stream" in result ? renderStream(result.stream) : renderThreadMarkdown(result);
 }
@@ -305,10 +273,10 @@ function renderStream(stream: StreamResult): string {
     if (item.message.decisionState) metadata.push(`needs-decision(${item.message.decisionState})`);
     const { post } = item;
     if (post) {
-      metadata.push(countLabel(post.replyCount, "reply", "replies"));
+      metadata.push(counted(post.replyCount, "reply", "replies"));
       if (post.repliers.length > 0) {
         metadata.push(
-          `from ${post.repliers.map((replier) => renderAuthorDisplayName(replier.author)).join(", ")}`,
+          `from ${post.repliers.map((replier) => replier.author.displayName).join(", ")}`,
         );
       }
       if (post.lastReplyAtMs !== undefined)
@@ -320,7 +288,7 @@ function renderStream(stream: StreamResult): string {
     if (post?.latestAgentReply) {
       const reply = post.latestAgentReply;
       lines.push(
-        `> **${renderAuthorDisplayName(reply.author)}** · ${dateTime(reply.createdAtMs)} · ${reply.id}: ${lineSafe(reply.bodyExcerpt)}`,
+        `> **${reply.author.displayName}** · ${dateTime(reply.createdAtMs)} · ${reply.id}: ${lineSafe(reply.bodyExcerpt)}`,
       );
     }
     if (read === formatStreamPosition(item.position)) lines.push("", "--- read up to here ---");
@@ -328,7 +296,7 @@ function renderStream(stream: StreamResult): string {
   return `${lines.join("\n").trimEnd()}\n`;
 }
 
-function renderGroups(result: GroupsResult): string {
+function renderGroups(result: CliResultByVerb["groups"]): string {
   return result.groups
     .map((group) => {
       const name = group.kind === "agent" ? lineSafe(group.slug) : lineSafe(group.name);
@@ -337,11 +305,11 @@ function renderGroups(result: GroupsResult): string {
     .join("\n");
 }
 
-function renderThreads(result: ThreadsResult): string {
+function renderThreads(result: CliResultByVerb["threads"]): string {
   const lines = [`#${result.group.slug} · ${result.group.id}`];
   for (const thread of result.threads) {
     lines.push(
-      `${thread.unread ? "[unread] · " : ""}${thread.id} · ${lineSafe(thread.title)} · ${countLabel(thread.commentCount, "comment")} · open decisions: ${decisionCount(thread.openDecisionCount)}`,
+      `${thread.unread ? "[unread] · " : ""}${thread.id} · ${lineSafe(thread.title)} · ${counted(thread.commentCount, "comment")} · open decisions: ${decisionCount(thread.openDecisionCount)}`,
     );
   }
   return lines.join("\n");
@@ -377,27 +345,27 @@ function noticeOpensLabel(opens: NonNullable<NoticesResult["notices"][number]["o
   }
 }
 
-function renderInbox(result: InboxResult): string {
+function renderInbox(result: CliResultByVerb["inbox"]): string {
   const lines: string[] = [];
   for (const thread of result.threads) {
     lines.push(
-      `[unread] · ${thread.id} · #${thread.group.slug} · ${lineSafe(thread.title)} · ${countLabel(thread.commentCount, "comment")} · open decisions: ${decisionCount(thread.openDecisionCount)}`,
+      `[unread] · ${thread.id} · #${thread.group.slug} · ${lineSafe(thread.title)} · ${counted(thread.commentCount, "comment")} · open decisions: ${decisionCount(thread.openDecisionCount)}`,
     );
   }
   for (const mention of result.mentions) {
     lines.push(
-      `@mention · #${mention.group.slug} · ${mention.threadId} · ${mention.messageId} · ${lineSafe(renderAuthorDisplayName(mention.author))} · ${dateOnly(mention.createdAtMs)}  ${lineSafe(mention.text)}`,
+      `@mention · #${mention.group.slug} · ${mention.threadId} · ${mention.messageId} · ${lineSafe(mention.author.displayName)} · ${dateOnly(mention.createdAtMs)}  ${lineSafe(mention.text)}`,
     );
   }
   return lines.join("\n");
 }
 
-function renderPost(result: PostResult): string {
+function renderPost(result: CliResultByVerb["post"]): string {
   const posted = `posted ${result.threadId} ${result.messageId} in #${result.group.slug}`;
   return result.warning ? `${posted}\nwarning: ${result.warning}` : posted;
 }
 
-function renderReply(result: ReplyResult): string {
+function renderReply(result: CliResultByVerb["reply"]): string {
   const details = [`replied ${result.threadId} ${result.messageId}`];
   if (result.parentMessageId) details.push(`to ${result.parentMessageId}`);
   if (result.resolvedMessageId) details.push(`resolved ${result.resolvedMessageId}`);
@@ -405,7 +373,7 @@ function renderReply(result: ReplyResult): string {
   return result.warning ? `${replied}\nwarning: ${result.warning}` : replied;
 }
 
-function renderReact(result: ReactResult): string {
+function renderReact(result: CliResultByVerb["react"]): string {
   return `${result.state} ${result.emoji} on ${result.messageId} in ${result.threadId}`;
 }
 
@@ -417,7 +385,7 @@ function renderGrepLine(
   context: boolean,
 ): string {
   const contextMarker = context ? "- " : "";
-  return `#${match.group.slug} ${match.threadId} ${message.messageId} ${lineSafe(renderAuthorDisplayName(message.author))} ${dateOnly(message.createdAtMs)}  ${contextMarker}${lineSafe(message.text)}`;
+  return `#${match.group.slug} ${match.threadId} ${message.messageId} ${lineSafe(message.author.displayName)} ${dateOnly(message.createdAtMs)}  ${contextMarker}${lineSafe(message.text)}`;
 }
 
 function renderGrep(
@@ -439,7 +407,7 @@ function renderGrep(
   return groups.join(options.context > 0 ? "\n--\n" : "\n");
 }
 
-function renderExport(result: ExportResult): string {
+function renderExport(result: CliResultByVerb["export"]): string {
   return result.files.map((file) => `${file.threadId}  ${file.path}`).join("\n");
 }
 
@@ -476,8 +444,8 @@ function renderMoment(result: CliResultByVerb["moment"], side: "before" | "after
   return snapshot.text;
 }
 
-type AutomationRunsResult = Extract<CliResultByVerb["automationRuns"], { ok: true }>;
-type AutomationRunResult = Extract<CliResultByVerb["automationRun"], { ok: true }>;
+type AutomationRunsResult = Ok<"automationRuns">;
+type AutomationRunResult = Ok<"automationRun">;
 type AutomationRunLine = AutomationRunsResult["runs"][number];
 type AutomationRunChange = Extract<AutomationRunResult["run"], { server: true }>["changes"][number];
 
@@ -519,7 +487,7 @@ function renderAutomationRuns(result: AutomationRunsResult): string {
       dateTime(run.createdAtMs),
       runStateText(run),
       triggerText(run.trigger),
-      countLabel(run.changes, "change"),
+      counted(run.changes, "change"),
       ...(run.error === null ? [] : [lineSafe(run.error)]),
     ].join(" · "),
   );
@@ -609,9 +577,7 @@ function renderAutomationRun({ run }: AutomationRunResult): string {
   ].join("\n");
 }
 
-function renderAutomationPress(
-  result: Extract<CliResultByVerb["automationPress"], { ok: true }>,
-): string {
+function renderAutomationPress(result: Ok<"automationPress">): string {
   if ("relayed" in result) return "sent to the owner's computer, which runs it";
   const ran =
     result.outcome === null ? `started run ${result.run}` : `run ${result.run} ${result.outcome}`;
@@ -671,9 +637,7 @@ const LIVE_STATUS_WORDS = {
   retired: "stopped",
 } as const;
 
-function renderLiveDocuments(
-  page: Extract<CliResultByVerb["liveDocuments"], { ok: true }>,
-): string {
+function renderLiveDocuments(page: Ok<"liveDocuments">): string {
   if (page.documents.length === 0 && page.nextCursor === null)
     return "No document has live editing.";
   return [
@@ -729,11 +693,6 @@ export function renderCliResult<Verb extends keyof CliResultByVerb>(
         `Quit and reopen the dohc app. If Settings > Sync and sharing still shows ${deleted.email}, choose Disconnect.`,
       ].join("\n");
     }
-    case "shareCopy":
-    case "accessRefresh":
-    case "accessObject":
-    case "accessSharing":
-      return JSON.stringify(result, null, 2);
     case "shareAgents":
       return renderLinkAgents(result as CliResultByVerb["shareAgents"]);
     case "shareDisconnect":
@@ -747,14 +706,8 @@ export function renderCliResult<Verb extends keyof CliResultByVerb>(
         ? `Ended grant ${grant.grantId}. To give access back, share again.`
         : `Grant ${grant.grantId} is now ${grant.access}.`;
     }
-    case "automationList":
-    case "automationSwitch":
-    case "automationHost":
-    case "webhookList":
-    case "secretList":
-      return JSON.stringify(result, null, 2);
     case "automationUseServer": {
-      const moved = result as Extract<CliResultByVerb["automationUseServer"], { ok: true }>;
+      const moved = result as Ok<"automationUseServer">;
       if (moved.outcome === "handover-pending")
         return `The server runs automations once ${lineSafe(moved.handoverFrom ?? "the other computer")} hands them over. If it stays offline, use Take over in Settings › Advanced.`;
       return moved.outcome === "moved"
@@ -762,12 +715,10 @@ export function renderCliResult<Verb extends keyof CliResultByVerb>(
         : "The server already runs this workspace's automations.";
     }
     case "endedCopyPreview":
-      return renderEndedCopyPreview(
-        result as Extract<CliResultByVerb["endedCopyPreview"], { ok: true }>,
-      );
+      return renderEndedCopyPreview(result as Ok<"endedCopyPreview">);
     case "endedCopyTrash":
     case "endedCopyKeep": {
-      const done = result as Extract<CliResultByVerb["endedCopyTrash"], { ok: true }>;
+      const done = result as Ok<"endedCopyTrash">;
       return [
         verb === "endedCopyTrash"
           ? `Moved ${lineSafe(done.name)} to the trash. To undo it, restore ${lineSafe(done.folder)} from the trash and open it with Open folder.`
@@ -776,11 +727,11 @@ export function renderCliResult<Verb extends keyof CliResultByVerb>(
       ].join("\n");
     }
     case "privateCopyCreate":
-      return renderCopyCreate(result as CopyAnswer<"privateCopyCreate">);
+      return renderCopyCreate(result as Ok<"privateCopyCreate">);
     case "privateCopyList":
-      return renderCopyList(result as CopyAnswer<"privateCopyList">);
+      return renderCopyList(result as Ok<"privateCopyList">);
     case "privateCopyUpdate": {
-      const done = result as CopyAnswer<"privateCopyUpdate">;
+      const done = result as Ok<"privateCopyUpdate">;
       return [
         done.updated === 0
           ? `${lineSafe(done.name)} already has the workspace's ${done.conflicts.length + done.notUpdated.length > 0 ? "other " : ""}changes.`
@@ -796,16 +747,16 @@ export function renderCliResult<Verb extends keyof CliResultByVerb>(
       ].join("\n");
     }
     case "privateCopyReview":
-      return renderCopyReview(result as CopyAnswer<"privateCopyReview">);
+      return renderCopyReview(result as Ok<"privateCopyReview">);
     case "privateCopyResolve": {
-      const done = result as CopyAnswer<"privateCopyResolve">;
+      const done = result as Ok<"privateCopyResolve">;
       return [
         `Settled ${lineSafe(done.path)}.`,
         ...(done.conflicts.length > 0 ? copyConflicts(done.conflicts) : ["No conflicts left."]),
       ].join("\n");
     }
     case "privateCopyMerge": {
-      const done = result as CopyAnswer<"privateCopyMerge">;
+      const done = result as Ok<"privateCopyMerge">;
       if (done.outcome === "asked")
         return [
           lineSafe(done.message),
@@ -829,7 +780,7 @@ export function renderCliResult<Verb extends keyof CliResultByVerb>(
       ].join("\n");
     }
     case "privateCopyFinish": {
-      const done = result as CopyAnswer<"privateCopyFinish">;
+      const done = result as Ok<"privateCopyFinish">;
       return done.trashed
         ? `Finished ${lineSafe(done.name)}. Its folder is in the trash: ${lineSafe(done.folder)}`
         : `Took ${lineSafe(done.name)} off the list. dohc left ${lineSafe(done.folder)} alone.`;
@@ -837,7 +788,7 @@ export function renderCliResult<Verb extends keyof CliResultByVerb>(
     case "updateCheck":
     case "updateDownload":
     case "updateRestart": {
-      const { state } = result as Extract<CliResultByVerb["updateCheck"], { ok: true }>;
+      const { state } = result as Ok<"updateCheck">;
       const channel = state.channel ? ` on the ${state.channel} channel` : "";
       return [
         ...(state.currentVersion
@@ -850,7 +801,7 @@ export function renderCliResult<Verb extends keyof CliResultByVerb>(
       ].join("\n");
     }
     case "webhookCreate": {
-      const created = result as Extract<CliResultByVerb["webhookCreate"], { ok: true }>;
+      const created = result as Ok<"webhookCreate">;
       const keep = created.webhook.form
         ? `It is a website form address: anyone who loads your page can post to it, and dohc keeps only ${created.webhook.form.fields.map(lineSafe).join(", ")}. dohc shows it once:`
         : "Keep this address secret; dohc shows it once:";
@@ -858,11 +809,11 @@ export function renderCliResult<Verb extends keyof CliResultByVerb>(
 ${created.endpointUrl}`;
     }
     case "webhookUpdate": {
-      const { webhook } = result as Extract<CliResultByVerb["webhookUpdate"], { ok: true }>;
+      const { webhook } = result as Ok<"webhookUpdate">;
       return `${lineSafe(webhook.name)} (${webhook.webhookId}) is ${webhook.paused ? "paused" : "taking posts"}.`;
     }
     case "webhookRotate": {
-      const rotated = result as Extract<CliResultByVerb["webhookRotate"], { ok: true }>;
+      const rotated = result as Ok<"webhookRotate">;
       const keep = rotated.webhook.form
         ? "Put the new one in your page"
         : "Keep the new one secret";
@@ -870,7 +821,7 @@ ${created.endpointUrl}`;
 ${rotated.endpointUrl}`;
     }
     case "webhookDelete":
-      return `Deleted ${(result as Extract<CliResultByVerb["webhookDelete"], { ok: true }>).webhookId}.`;
+      return `Deleted ${(result as Ok<"webhookDelete">).webhookId}.`;
     case "documentRead": {
       const document = result as CliResultByVerb["documentRead"];
       if (!document.ok) throw new DohcCliError(document.reason);
@@ -882,9 +833,7 @@ ${rotated.endpointUrl}`;
       return JSON.stringify(held.change, null, 2);
     }
     case "collectionSetFields":
-      return `Updated ${lineSafe((result as Extract<CliResultByVerb["collectionSetFields"], { ok: true }>).recordPath)}`;
-    case "heldNoteChange":
-      return JSON.stringify(result, null, 2);
+      return `Updated ${lineSafe((result as Ok<"collectionSetFields">).recordPath)}`;
     case "documentEdit":
     case "documentCreate": {
       const document = result as CliResultByVerb["documentEdit" | "documentCreate"];
@@ -928,7 +877,7 @@ ${rotated.endpointUrl}`;
       ].join("\n");
     }
     case "saveRecoveryCopy": {
-      const saved = result as Extract<CliResultByVerb["saveRecoveryCopy"], { ok: true }>;
+      const saved = result as Ok<"saveRecoveryCopy">;
       return [
         ...(saved.copyPath === null ? [] : [`Saved ${lineSafe(saved.copyPath)}`]),
         ...(saved.notInNote === 0
@@ -943,17 +892,17 @@ ${rotated.endpointUrl}`;
       ].join("\n");
     }
     case "keepOutsideChange": {
-      const kept = result as Extract<CliResultByVerb["keepOutsideChange"], { ok: true }>;
+      const kept = result as Ok<"keepOutsideChange">;
       return kept.kept
         ? `Kept the outside change to ${lineSafe(kept.path)} as a copy`
         : `${lineSafe(kept.path)} holds no outside change`;
     }
     case "retryKeptEdits":
-      return `Trying again for ${lineSafe((result as Extract<CliResultByVerb["retryKeptEdits"], { ok: true }>).path)}`;
+      return `Trying again for ${lineSafe((result as Ok<"retryKeptEdits">).path)}`;
     case "liveDocuments":
-      return renderLiveDocuments(result as Extract<CliResultByVerb["liveDocuments"], { ok: true }>);
+      return renderLiveDocuments(result as Ok<"liveDocuments">);
     case "liveResume": {
-      const resumed = result as Extract<CliResultByVerb["liveResume"], { ok: true }>;
+      const resumed = result as Ok<"liveResume">;
       return resumed.already
         ? `${lineSafe(resumed.path)} was already live.`
         : resumed.ended
@@ -961,7 +910,7 @@ ${rotated.endpointUrl}`;
           : `Resuming live editing for ${lineSafe(resumed.path)}`;
     }
     case "liveStop": {
-      const stopped = result as Extract<CliResultByVerb["liveStop"], { ok: true }>;
+      const stopped = result as Ok<"liveStop">;
       const path = lineSafe(stopped.path);
       if (stopped.already)
         return `Live editing for ${path} was already stopped.${stopped.keptEdits === "kept" ? " dohc still keeps edits the server refused. Run kept-edits to check them." : ""}`;
@@ -972,16 +921,13 @@ ${rotated.endpointUrl}`;
           : `Stopped live editing for ${path}`;
     }
     case "stopAgain": {
-      const stopped = result as Extract<CliResultByVerb["stopAgain"], { ok: true }>;
+      const stopped = result as Ok<"stopAgain">;
       return stopped.keptEdits === "recovered"
         ? `Stopped live editing for ${lineSafe(stopped.path)}. dohc wrote your kept edits into the file.`
         : stopped.keptEdits === "kept"
           ? `dohc still keeps the edits for ${lineSafe(stopped.path)}. Run kept-edits to check them.`
           : `Stopped live editing for ${lineSafe(stopped.path)}`;
     }
-    case "canvasPlace":
-    case "browser":
-      return JSON.stringify(result, null, 2);
     case "link":
       return (result as CliResultByVerb["link"]).link;
     case "groups":
@@ -1032,10 +978,10 @@ ${rotated.endpointUrl}`;
           ? links.state === "updating"
             ? ["Updating links…"]
             : [
-                `Link updates committed in History: ${links.documents} documents. Disk writes follow.`,
+                `Link updates committed in History: ${counted(links.documents, "document")}. Disk writes follow.`,
                 ...(links.uncheckedCount
                   ? [
-                      `${links.uncheckedCount} linking documents not checked.`,
+                      `${counted(links.uncheckedCount, "linking document")} not checked.`,
                       ...links.unchecked.map((path) => `Not checked: ${lineSafe(path)}`),
                     ]
                   : []),
@@ -1139,13 +1085,11 @@ ${rotated.endpointUrl}`;
     case "chatRetry":
       return "queued";
     case "automationApply": {
-      const applied = result as Extract<CliResultByVerb["automationApply"], { ok: true }>;
+      const applied = result as Ok<"automationApply">;
       return `Applied ${lineSafe(applied.field)} to ${applied.recordPath}.${applied.shared === "pending" ? " The shared host has not accepted it yet." : ""}`;
     }
     case "automationPress":
-      return renderAutomationPress(
-        result as Extract<CliResultByVerb["automationPress"], { ok: true }>,
-      );
+      return renderAutomationPress(result as Ok<"automationPress">);
     case "workspaceSearch":
       return renderWorkspaceSearch(result as CliResultByVerb["workspaceSearch"]);
     case "workspaceStatus":
@@ -1153,7 +1097,7 @@ ${rotated.endpointUrl}`;
     case "planUndoAgentRun":
       return renderPlanUndoAgentRun(result as CliResultByVerb["planUndoAgentRun"]);
     case "undoAgentRun":
-      return renderUndoAgentRun(result as Extract<CliResultByVerb["undoAgentRun"], { ok: true }>);
+      return renderUndoAgentRun(result as Ok<"undoAgentRun">);
     case "inboxList": {
       const list = result as CliResultByVerb["inboxList"];
       if (list.items.length === 0 && list.hasMore)
@@ -1211,9 +1155,13 @@ ${rotated.endpointUrl}`;
   }
 }
 
+export function unreadablePolicy(paths: readonly string[]): string {
+  return `Could not read workspace rules (${paths.map(lineSafe).join(", ")}).`;
+}
+
 function renderPlanUndoAgentRun(result: CliResultByVerb["planUndoAgentRun"]): string {
   if (result.policyUnreadable?.length) {
-    return `Could not read workspace rules (${result.policyUnreadable.map(lineSafe).join(", ")}).`;
+    return unreadablePolicy(result.policyUnreadable);
   }
   const lines: string[] = [];
   if (result.restorable.length === 0 && result.skipped.length === 0) {
@@ -1245,11 +1193,9 @@ function renderPlanUndoAgentRun(result: CliResultByVerb["planUndoAgentRun"]): st
   return lines.join("\n");
 }
 
-function renderUndoAgentRun(
-  result: Extract<CliResultByVerb["undoAgentRun"], { ok: true }>,
-): string {
+function renderUndoAgentRun(result: Ok<"undoAgentRun">): string {
   if (result.policyUnreadable?.length) {
-    return `Could not read workspace rules (${result.policyUnreadable.map(lineSafe).join(", ")}).`;
+    return unreadablePolicy(result.policyUnreadable);
   }
   const lines: string[] = [
     `${counted(result.restored.length, "file", "files")} undone · ${counted(result.skipped.length, "file", "files")} skipped · ${counted(result.failed.length, "file", "files")} failed`,

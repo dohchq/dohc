@@ -4,15 +4,6 @@ import type { McpAccessLevel, OperationDeclaration } from "./operationDeclaratio
 import type { WriteDeclaration } from "./writeDeclaration";
 import { WRITE_DECLARATION_FAMILIES } from "./allWriteDeclarations";
 
-export const CAPABILITY_WAYS = [
-  "control",
-  "palette",
-  "menu",
-  "shortcut",
-  "cli",
-  "mcp",
-  "app",
-] as const;
 export const CAPABILITY_ID_PATTERN = /^[a-z][a-z0-9]*(?:\.[a-z][a-z0-9]*)+$/;
 export const RETIRED_CAPABILITY_IDS: readonly string[] = [
   // Private copies replaced new Versions.
@@ -79,35 +70,17 @@ export interface CapabilityMetadata {
   readonly mcp: Readonly<Record<McpAccessLevel, readonly string[]>>;
 }
 
-// These doors keep their own approvals and reach. B1 adds no tags or exposure.
-export const SEPARATE_CAPABILITY_DOORS = {
-  app: {
-    source: "packages/security-contract/src/app-publication.ts",
-    reason: "Owner-approved data capabilities, independent of local operation metadata.",
-  },
-  automationExecutor: {
-    source: "packages/automation-executor/src",
-    reason: "Executor steps retain their configured reach and approval checks.",
-  },
-  shareLink: {
-    source: "services/share-web/src/remoteMcp.ts",
-    reason:
-      "Credential, selector, version, generation, and live-host checks; adoption is a separate reviewed change.",
-  },
-} as const;
-
 const SHARED_COLLECTION_ACCESS = {
   view: ["dohc_collection_access"],
   comment: ["dohc_collection_access"],
   edit: ["dohc_collection_access"],
 } as const;
 
-const publishAppTool = {
-  owner: ["dohc_publish_app"],
-  view: ["dohc_publish_app"],
-  comment: ["dohc_publish_app"],
-  edit: ["dohc_publish_app"],
-};
+function allLevels(tool: string) {
+  return { owner: [tool], view: [tool], comment: [tool], edit: [tool] };
+}
+
+const publishAppTool = allLevels("dohc_publish_app");
 
 // Omitted MCP levels offer no tool.
 function capability(
@@ -331,12 +304,7 @@ const LISTED_CAPABILITIES = {
     mcp: { owner: ["dohc_resolve_version_conflict"] },
   }),
   "file.kept.list": capability("List kept file copies.", {
-    mcp: {
-      owner: ["dohc_list_kept_copies"],
-      view: ["dohc_list_kept_copies"],
-      comment: ["dohc_list_kept_copies"],
-      edit: ["dohc_list_kept_copies"],
-    },
+    mcp: allLevels("dohc_list_kept_copies"),
   }),
   "file.kept.save": capability("Save a kept copy beside its file.", {
     mcp: { owner: ["dohc_save_kept_copy"] },
@@ -439,12 +407,7 @@ const LISTED_CAPABILITIES = {
   "automation.host.choose": capability("Choose the computer that runs schedules."),
   "automation.host.takeover": capability("Take over scheduled work."),
   "notice.list": capability("List Notices rows and where each opens.", {
-    mcp: {
-      owner: ["dohc_list_notices"],
-      view: ["dohc_list_notices"],
-      comment: ["dohc_list_notices"],
-      edit: ["dohc_list_notices"],
-    },
+    mcp: allLevels("dohc_list_notices"),
   }),
   "notice.mark": capability("Mark Notices."),
   "document.typing.kept.list": capability("List typing kept for workspaces no longer in the list."),
@@ -533,12 +496,7 @@ const LISTED_CAPABILITIES = {
     "Show what the work links in chat messages name, and where each opens.",
   ),
   "group.list": capability("List the Groups in this workspace.", {
-    mcp: {
-      owner: ["dohc_list_groups"],
-      view: ["dohc_list_groups"],
-      comment: ["dohc_list_groups"],
-      edit: ["dohc_list_groups"],
-    },
+    mcp: allLevels("dohc_list_groups"),
   }),
   "chat.threads.list": capability("List the threads in a Group."),
   "chat.inbox.read": capability(
@@ -566,12 +524,7 @@ const LISTED_CAPABILITIES = {
   "chat.search": capability("Search message text and thread titles."),
   "chat.export": capability("Save threads as Markdown files, one file per thread."),
   "history.list": capability("List changes to files, newest first.", {
-    mcp: {
-      owner: ["dohc_list_changes"],
-      view: ["dohc_list_changes"],
-      comment: ["dohc_list_changes"],
-      edit: ["dohc_list_changes"],
-    },
+    mcp: allLevels("dohc_list_changes"),
   }),
   "history.operation.read": capability("Read the paths changed by one operation.", {
     mcp: { owner: ["dohc_read_operation"] },
@@ -584,44 +537,19 @@ const LISTED_CAPABILITIES = {
   ),
   "history.agent.run.undo": capability("Undo safe file changes saved during an agent run."),
   "history.read": capability("Print a file's text as one change left it.", {
-    mcp: {
-      owner: ["dohc_read_change"],
-      view: ["dohc_read_change"],
-      comment: ["dohc_read_change"],
-      edit: ["dohc_read_change"],
-    },
+    mcp: allLevels("dohc_read_change"),
   }),
   "file.chats.list": capability("List chats linked to a workspace file.", {
-    mcp: {
-      owner: ["dohc_list_file_chats"],
-      view: ["dohc_list_file_chats"],
-      comment: ["dohc_list_file_chats"],
-      edit: ["dohc_list_file_chats"],
-    },
+    mcp: allLevels("dohc_list_file_chats"),
   }),
   "chat.read": capability("Read a chat thread.", {
-    mcp: {
-      owner: ["dohc_read_chat"],
-      view: ["dohc_read_chat"],
-      comment: ["dohc_read_chat"],
-      edit: ["dohc_read_chat"],
-    },
+    mcp: allLevels("dohc_read_chat"),
   }),
   "collection.query": capability("Query a Collection.", {
-    mcp: {
-      owner: ["dohc_query_collection"],
-      view: ["dohc_query_collection"],
-      comment: ["dohc_query_collection"],
-      edit: ["dohc_query_collection"],
-    },
+    mcp: allLevels("dohc_query_collection"),
   }),
   "collection.record.read": capability("Read one Collection record.", {
-    mcp: {
-      owner: ["dohc_read_record"],
-      view: ["dohc_read_record"],
-      comment: ["dohc_read_record"],
-      edit: ["dohc_read_record"],
-    },
+    mcp: allLevels("dohc_read_record"),
   }),
   "collection.record.edit": capability("Edit fields on a Collection record.", {
     mcp: { owner: ["dohc_set_record_fields"], edit: ["dohc_set_record_fields"] },
@@ -638,12 +566,7 @@ const LISTED_CAPABILITIES = {
   "file.move": capability("Move a workspace path.", { mcp: { owner: ["dohc_move_path"] } }),
   "file.delete": capability("Delete a workspace path.", { mcp: { owner: ["dohc_delete_path"] } }),
   "document.read": capability("Read the current Markdown, including edits in an open editor.", {
-    mcp: {
-      owner: ["dohc_read_document"],
-      view: ["dohc_read_document"],
-      comment: ["dohc_read_document"],
-      edit: ["dohc_read_document"],
-    },
+    mcp: allLevels("dohc_read_document"),
   }),
   "document.held.read": capability(
     "Read a change dohc held: the file on disk and what saving the change would write.",
@@ -674,12 +597,7 @@ const LISTED_CAPABILITIES = {
   "automation.list": capability(
     "Read a Collection's automation definitions and on/off file state.",
     {
-      mcp: {
-        owner: ["dohc_list_automations"],
-        view: ["dohc_list_automations"],
-        comment: ["dohc_list_automations"],
-        edit: ["dohc_list_automations"],
-      },
+      mcp: allLevels("dohc_list_automations"),
     },
   ),
   "automation.switch": capability("Switch one automation on or off in its file.", {
@@ -699,23 +617,13 @@ const LISTED_CAPABILITIES = {
   "automation.button.press": capability(
     "Press a Button field on one record, as a person clicks it in dohc.",
     {
-      mcp: {
-        owner: ["dohc_press_button"],
-        view: ["dohc_press_button"],
-        comment: ["dohc_press_button"],
-        edit: ["dohc_press_button"],
-      },
+      mcp: allLevels("dohc_press_button"),
     },
   ),
   "automation.buttons.inspect": capability(
     "Inspect Button fields and the actions they require you to confirm.",
     {
-      mcp: {
-        owner: ["dohc_inspect_buttons"],
-        view: ["dohc_inspect_buttons"],
-        comment: ["dohc_inspect_buttons"],
-        edit: ["dohc_inspect_buttons"],
-      },
+      mcp: allLevels("dohc_inspect_buttons"),
     },
   ),
   "dataset.list": capability("List Collections.", {
@@ -941,81 +849,41 @@ const LISTED_CAPABILITIES = {
     { mcp: publishAppTool },
   ),
   "workspace.list": capability("List registered workspaces.", {
-    mcp: {
-      owner: ["dohc_list_workspaces"],
-      view: ["dohc_list_workspaces"],
-      comment: ["dohc_list_workspaces"],
-      edit: ["dohc_list_workspaces"],
-    },
+    mcp: allLevels("dohc_list_workspaces"),
   }),
   "workspace.sync.stop": capability("Stop this device's workspace sync.", {
     mcp: { owner: ["dohc_stop_workspace_sync"] },
   }),
   "workspace.status": capability("Read workspace sync status.", {
-    mcp: {
-      owner: ["dohc_workspace_status"],
-      view: ["dohc_workspace_status"],
-      comment: ["dohc_workspace_status"],
-      edit: ["dohc_workspace_status"],
-    },
+    mcp: allLevels("dohc_workspace_status"),
   }),
   "file.list": capability("List workspace files.", {
-    mcp: {
-      owner: ["dohc_list_files"],
-      view: ["dohc_list_files"],
-      comment: ["dohc_list_files"],
-      edit: ["dohc_list_files"],
-    },
+    mcp: allLevels("dohc_list_files"),
   }),
   "file.read": capability("Read settled file content.", {
-    mcp: {
-      owner: ["dohc_read_file"],
-      view: ["dohc_read_file"],
-      comment: ["dohc_read_file"],
-      edit: ["dohc_read_file"],
-    },
+    mcp: allLevels("dohc_read_file"),
   }),
   "file.search": capability("Search workspace file content.", {
-    mcp: {
-      owner: ["dohc_search_files"],
-      view: ["dohc_search_files"],
-      comment: ["dohc_search_files"],
-      edit: ["dohc_search_files"],
-    },
+    mcp: allLevels("dohc_search_files"),
   }),
   "folder.create": capability("Create a workspace folder.", {
     mcp: { owner: ["dohc_create_directory"] },
   }),
   "app.detect": capability("Find apps in workspace source.", {
-    mcp: {
-      owner: ["dohc_detect_apps"],
-      view: ["dohc_detect_apps"],
-      comment: ["dohc_detect_apps"],
-      edit: ["dohc_detect_apps"],
-    },
+    mcp: allLevels("dohc_detect_apps"),
   }),
   "app.create": capability("Create app source in the workspace.", {
     mcp: { owner: ["dohc_create_app"] },
   }),
   "app.test": capability("Check an app in the workspace.", {
-    mcp: {
-      owner: ["dohc_test_app"],
-      view: ["dohc_test_app"],
-      comment: ["dohc_test_app"],
-      edit: ["dohc_test_app"],
-    },
+    mcp: allLevels("dohc_test_app"),
   }),
   "data.import": capability("Import data into the local database.", {
     mcp: { owner: ["dohc_import_data"] },
   }),
   "data.import.undo": capability("Remove an unchanged database imported during this app run."),
   "data.query": capability("Query the local database.", {
-    mcp: {
-      owner: ["dohc_query_database"],
-      view: ["dohc_query_database"],
-      comment: ["dohc_query_database"],
-      edit: ["dohc_query_database"],
-    },
+    mcp: allLevels("dohc_query_database"),
   }),
   "document.shared.admission.wait": capability(
     "Wait until a shared document is ready for live editing.",

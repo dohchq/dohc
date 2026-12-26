@@ -42,6 +42,7 @@ import {
   claimPerson,
   RULES_CHANGED_ERROR,
   type CollectionAutomationRunDependencies,
+  failed,
   type CollectionAutomationRunOutcome,
 } from "./collectionAutomationRun";
 import {
@@ -96,7 +97,7 @@ import {
 export const ACCESS_NARROWED_ERROR =
   "Someone who edits this automation can no longer read a field it used, so dohc stopped the rest of this run.";
 // Reads keep no receipt, so they share one key.
-const READ_KEY = "automation-read";
+export const READ_KEY = "automation-read";
 
 /** The caller a dataset host gives one run: every invocation the run makes carries it. */
 export interface DatasetAutomationContext {
@@ -134,37 +135,7 @@ export interface DatasetRunHost {
   active(datasetId: string): boolean;
 }
 
-export interface DatasetAutomationRunDependencies
-  extends
-    Pick<
-      CollectionAutomationRunDependencies,
-      | "makeDurable"
-      | "targets"
-      | "evaluator"
-      | "store"
-      | "nowMs"
-      | "personName"
-      | "chat"
-      | "postNotice"
-      | "recipientVerdicts"
-      | "readMessageBody"
-      | "readCode"
-      | "onUsageSuccess"
-      | "beforeEffect"
-      | "onRunEnded"
-    >,
-    Partial<
-      Pick<
-        CollectionAutomationRunDependencies,
-        | "withReads"
-        | "withRecordWrites"
-        | "collectionIdOf"
-        | "collectionPathOf"
-        | "isIndexReading"
-        | "checkReach"
-        | "serverSends"
-      >
-    > {
+export interface DatasetAutomationRunDependencies extends CollectionAutomationRunDependencies {
   /** The dataset host; resolves null when it is not open. */
   withHost<T>(work: (host: DatasetRunHost) => T | Promise<T>): Promise<T | null>;
   /** Who can edit the workspace's Collections now, as last read, for the check before each record effect. */
@@ -219,12 +190,6 @@ export interface DatasetAutomationRunInput {
   stopped: AbortSignal;
 }
 
-const failed = (error: string, timedOut = false): CollectionAutomationRunOutcome => ({
-  kind: "failed",
-  error,
-  timedOut,
-});
-
 type Rules = { datasetId: string; revision: number; revisionSha256: string };
 /** A record as a generated read returns it: its id, version, and values by field id. */
 export type DatasetRow = {
@@ -232,22 +197,18 @@ export type DatasetRow = {
   version: number;
   values: Record<string, JsonValue>;
 };
-type Row = DatasetRow;
+export function resultObject(value: JsonValue | undefined): JsonObject | undefined {
+  return value !== null && typeof value === "object" && !Array.isArray(value) ? value : undefined;
+}
 
 /** Rows from a generated read's result. */
-export function rowsOf(result: DatasetInvocationResult): Row[] {
-  const value = result.result;
-  const rows =
-    value !== null && typeof value === "object" && !Array.isArray(value) ? value.rows : undefined;
-  if (!Array.isArray(rows))
-    throw new Error(
-      "This Collection returned an invalid record list. Ask the owner to check its rules.",
-    );
+export function rowsOf(result: DatasetInvocationResult): DatasetRow[] {
+  const rows = resultObject(result.result)?.rows;
+  const invalid = () =>
+    new Error("This Collection returned an invalid record list. Ask the owner to check its rules.");
+  if (!Array.isArray(rows)) throw invalid();
   return rows.map((row) => {
-    if (row === null || typeof row !== "object" || Array.isArray(row))
-      throw new Error(
-        "This Collection returned an invalid record list. Ask the owner to check its rules.",
-      );
+    if (row === null || typeof row !== "object" || Array.isArray(row)) throw invalid();
     const { id, version, values } = row;
     if (
       (typeof id !== "string" && typeof id !== "number") ||
@@ -256,9 +217,7 @@ export function rowsOf(result: DatasetInvocationResult): Row[] {
       typeof values !== "object" ||
       Array.isArray(values)
     ) {
-      throw new Error(
-        "This Collection returned an invalid record list. Ask the owner to check its rules.",
-      );
+      throw invalid();
     }
     return { id, version, values };
   });
@@ -269,7 +228,7 @@ export function rowsOf(result: DatasetInvocationResult): Row[] {
  * formulas, and the record's whole identity where a document has its path.
  */
 export function datasetRunRecordOf(
-  row: Row,
+  row: DatasetRow,
   datasetId: string,
   table: DatasetTable,
   readable: ReadonlySet<string>,
@@ -359,31 +318,7 @@ async function invoke(
   return await host.invoke(context, { ...rules, operationId, input, idempotencyKey, signal });
 }
 
-/**
- * One record by its id, through a generated read, or null when it is gone.
- * A read that shows the primary key filters on it. Otherwise the read pages
- * by (sort value, id) in primary key order, from a cursor just before the id:
- * a whole number's predecessor, or for text the smallest id, "\u0000", which
- * starts the first page itself.
- */
-function readRecord(
-  host: DatasetRunHost,
-  context: DatasetAutomationContext,
-  rules: Rules,
-  read: DatasetOperation,
-  table: DatasetTable,
-  recordId: DatasetRecordId,
-  signal: AbortSignal,
-): Promise<DatasetRow | null> {
-  return readDatasetRecord(
-    (operationId, input) => invoke(host, context, rules, operationId, input, READ_KEY, signal),
-    read,
-    table,
-    recordId,
-  );
-}
-
-const DATASET_READ_PAGE = 100;
+export const DATASET_READ_PAGE = 100;
 
 function compareDatasetRecordIds(left: DatasetRecordId, right: DatasetRecordId): number {
   if (typeof left === "number" && typeof right === "number") return left - right;
@@ -397,7 +332,18 @@ function isResourceLimitError(error: unknown): boolean {
   );
 }
 
-/** One record by its id through `call`, as readRecord describes. */
+function pageFrom(id: DatasetRecordId, limit: number): JsonObject {
+  if (typeof id === "number") return { limit, after: { id, value: id - 1 } };
+  return id === "\u0000" ? { limit } : { limit, after: { id: "\u0000", value: id } };
+}
+
+/**
+ * One record by its id, through a generated read, or null when it is gone.
+ * A read that shows the primary key filters on it. Otherwise the read pages
+ * by (sort value, id) in primary key order, from a cursor just before the id:
+ * a whole number's predecessor, or for text the smallest id, "\u0000", which
+ * starts the first page itself.
+ */
 export async function readDatasetRecord(
   call: (operationId: string, input: JsonObject) => Promise<DatasetInvocationResult>,
   read: DatasetOperation,
@@ -409,11 +355,7 @@ export async function readDatasetRecord(
   )!;
   const input: JsonObject = read.fieldIds.includes(key.fieldId)
     ? { limit: 1, filters: [{ fieldId: key.fieldId, value: recordId }] }
-    : typeof recordId === "number"
-      ? { limit: 1, after: { id: recordId, value: recordId - 1 } }
-      : recordId === "\u0000"
-        ? { limit: 1 }
-        : { limit: 1, after: { id: "\u0000", value: recordId } };
+    : pageFrom(recordId, 1);
   const [row] = rowsOf(await call(read.operationId, input));
   return row !== undefined && row.id === recordId ? row : null;
 }
@@ -434,12 +376,6 @@ export async function readDatasetRecords(
 ): Promise<Map<DatasetRecordId, DatasetRow>> {
   const ordered = [...new Set(recordIds)];
   const found = new Map<DatasetRecordId, DatasetRow>();
-  if (ordered.length === 0) return found;
-  if (ordered.length === 1) {
-    const row = await readDatasetRecord(call, read, table, ordered[0]!);
-    if (row !== null) found.set(row.id, row);
-    return found;
-  }
   ordered.sort(compareDatasetRecordIds);
   const remaining = new Set<DatasetRecordId>(ordered);
   let maxLimit = DATASET_READ_PAGE;
@@ -459,12 +395,7 @@ export async function readDatasetRecords(
       continue;
     }
     const limit = Math.min(maxLimit, need * 2);
-    const input: JsonObject =
-      typeof id === "number"
-        ? { limit, after: { id, value: id - 1 } }
-        : id === "\u0000"
-          ? { limit }
-          : { limit, after: { id: "\u0000", value: id } };
+    const input = pageFrom(id, limit);
     let result: DatasetInvocationResult;
     try {
       result = await call(read.operationId, input);
@@ -606,18 +537,9 @@ export function datasetStepEffects(
   collectionPath: string,
   /** The approved deletes an Undo may use on a record added to a table. */
   deletes: (tableId: string) => string[],
-): StoredStep["effects"] | { problem: string } {
-  const own: StoredStep["effects"] = [];
-  for (const effect of planned) {
-    const mapped = datasetEffect(effect);
-    if ("problem" in mapped) return mapped;
-    own.push(mapped);
-  }
-  return own;
-
-  function datasetEffect(
-    effect: PlannedEffect,
-  ): StoredStep["effects"][number] | { problem: string } {
+): StoredStep["effects"] {
+  return planned.map(datasetEffect);
+  function datasetEffect(effect: PlannedEffect): StoredStep["effects"][number] {
     if (effect.kind === "message" || effect.kind === "wake" || effect.kind === "http")
       return effect;
     if (effect.kind === "notice") return datasetNotice(effect, collectionPath);
@@ -673,7 +595,7 @@ export function datasetStepEffects(
 
 export async function applyDatasetEffect(
   context: {
-    dependencies: DatasetAutomationRunDependencies;
+    dependencies: Pick<DatasetAutomationRunDependencies, "store">;
     host: DatasetRunHost;
     context: DatasetAutomationContext;
     run: StoredRun;
@@ -725,14 +647,8 @@ export async function applyDatasetEffect(
     if ("refused" in result)
       throw new Error(`${label} refused this run: ${result.refused.message}`);
     // The host commits a reversible action only with its undo, so Undo can run the reverse.
-    const landed = result.value.result;
     const undo =
-      action?.reversedBy !== undefined &&
-      landed !== null &&
-      typeof landed === "object" &&
-      !Array.isArray(landed)
-        ? landed.undo
-        : undefined;
+      action?.reversedBy === undefined ? undefined : resultObject(result.value.result)?.undo;
     const reverse = context.datasetRules.definition.operations.find(
       (operation) => operation.name === action?.reversedBy && operation.kind === "action",
     );
@@ -766,15 +682,7 @@ export async function applyDatasetEffect(
       ),
     );
     if ("refused" in result) throw new Error(result.refused.message);
-    const created = result.value.result;
-    const id =
-      created !== null && typeof created === "object" && !Array.isArray(created)
-        ? created.id
-        : undefined;
-    const version =
-      created !== null && typeof created === "object" && !Array.isArray(created)
-        ? created.version
-        : undefined;
+    const { id, version } = resultObject(result.value.result) ?? {};
     if ((typeof id !== "string" && typeof id !== "number") || typeof version !== "number")
       throw new Error(
         "This Collection did not identify the record it added. Ask the owner to check its rules.",
@@ -814,21 +722,12 @@ export async function applyDatasetEffect(
       ),
     );
     if (!("refused" in result)) {
-      const landed = result.value.result;
-      const prior =
-        landed !== null && typeof landed === "object" && !Array.isArray(landed)
-          ? landed.priorValues
-          : undefined;
-      const next =
-        landed !== null && typeof landed === "object" && !Array.isArray(landed)
-          ? landed.version
-          : undefined;
+      const { priorValues: prior, version: next } = resultObject(result.value.result) ?? {};
       if (typeof next !== "number")
         throw new Error(
           "This Collection did not return the updated record's version. Ask the owner to check its rules.",
         );
-      const priorValues =
-        prior !== null && typeof prior === "object" && !Array.isArray(prior) ? prior : {};
+      const priorValues = resultObject(prior) ?? {};
       return [
         ...kept,
         {
@@ -871,25 +770,16 @@ export async function applyDatasetEffect(
           ),
         )
       : null;
-    const reader =
-      context.reader ??
-      (code === null
-        ? datasetStepsOf(automation, context.datasetRules).rereads.get(ordinal)
-        : "problem" in code
-          ? undefined
-          : code);
+    const reader = context.reader ?? (code && !("problem" in code) ? code : undefined);
     if (reader === undefined)
       throw new Error(
         `${table.name} changed, and dohc has no approved read of it to check the record again.`,
       );
-    const row = await readRecord(
-      host,
-      context.context,
-      effect.rules,
+    const row = await readDatasetRecord(
+      (op, input) => invoke(host, context.context, effect.rules, op, input, READ_KEY, signal),
       reader,
       table,
       recordId,
-      signal,
     );
     if (row === null)
       return [
@@ -989,9 +879,6 @@ function datasetSource(input: DatasetAutomationRunInput): RunSource {
     },
     reads({ dataset, remember }, inventory) {
       const { rules, steps } = inventory.datasets.get(collection.path)!;
-      const read = (operation: DatasetOperation, table: DatasetTable, id: DatasetRecordId) =>
-        dataset(collection.path, operation, table, id);
-      const keep = (row: DatasetRow, table: DatasetTable) => remember(collection.path, row, table);
       return {
         async trigger() {
           const fact = held.source === "dataset" ? held.claim.fact : null;
@@ -1006,8 +893,8 @@ function datasetSource(input: DatasetAutomationRunInput): RunSource {
                   path: datasetRecordKey(datasetId, table.tableId, fact.recordId),
                   values: {},
                 };
-          const row = await read(operation, table, fact.recordId);
-          return row === null ? null : keep(row, table);
+          const row = await dataset(collection.path, operation, table, fact.recordId);
+          return row === null ? null : remember(collection.path, row, table);
         },
       };
     },

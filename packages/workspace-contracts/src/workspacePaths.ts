@@ -248,18 +248,10 @@ function validateWorkspacePath(
 ): WritePathValidation {
   if (relativePath.includes("\0")) return { ok: false, reason: "invalid" };
   if (isAbsolutePathLike(relativePath)) return { ok: false, reason: "absolute" };
-  // Percent-encoded dots/separators are traversal in disguise; decode until
-  // stable so double-encoding (%252e -> %2e -> .) cannot slip through.
-  let decoded = relativePath;
-  for (;;) {
-    const next = decoded
-      .replace(/%25/gi, "%")
-      .replace(/%2e/gi, ".")
-      .replace(/%2f/gi, "/")
-      .replace(/%5c/gi, "\\");
-    if (next === decoded) break;
-    decoded = next;
-  }
+  // Only %25 can begin another escape. Consume the whole chain in one pass.
+  const decoded = relativePath.replace(/%(?:25)*(25|2e|2f|5c)/gi, (_, code: string) =>
+    String.fromCharCode(Number.parseInt(code, 16)),
+  );
   // Decoding may reveal an absolute path (%2fetc, C%3A is out of scope but
   // drive letters survive decoding as-is).
   if (isAbsolutePathLike(decoded)) return { ok: false, reason: "absolute" };
