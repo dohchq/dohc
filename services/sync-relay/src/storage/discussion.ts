@@ -88,7 +88,7 @@ function discussionMessageStorageBytes(input: {
   );
 }
 
-function validDiscussionDeletingUserId(value: unknown): value is string {
+export function validDiscussionUserId(value: unknown): value is string {
   return (
     typeof value === "string" &&
     value.length > 0 &&
@@ -124,6 +124,26 @@ export type AppendLinkDiscussionMessageInput = (
   createdAtMs: number;
   guard?: () => void;
 };
+
+const MESSAGE_COLUMNS = `message_id, share_id, idempotency_key, request_hash,
+  author_kind, author_user_id, link_grant_id, link_principal_id,
+  display_name_snapshot, body, created_at_ms, deleted_at_ms,
+  deleted_by_user_id, discussion_revision, storage_bytes`;
+
+const LINK_MESSAGES = "author_kind = 'link' AND link_principal_id = ?";
+const NAMED_MESSAGES = "share_id = ? AND author_kind = 'named' AND author_user_id = ?";
+const NON_OWNER_MESSAGES = "share_id = ? AND author_kind IN ('named', 'link')";
+
+function countMessages(
+  storage: StorageContext,
+  where: string,
+  ...params: (string | number)[]
+): number {
+  const row = storage.db
+    .prepare(`SELECT COUNT(*) AS count FROM sync_relay_share_discussion_messages WHERE ${where}`)
+    .get(...params);
+  return Number(row?.count ?? 0);
+}
 
 export function appendLinkDiscussionMessage(
   storage: StorageContext,
@@ -174,10 +194,7 @@ export function appendLinkDiscussionMessage(
     if (principal) {
       const replayRow = storage.db
         .prepare(
-          `SELECT message_id, share_id, idempotency_key, request_hash,
-                    author_kind, author_user_id, link_grant_id, link_principal_id,
-                    display_name_snapshot, body, created_at_ms, deleted_at_ms,
-                     deleted_by_user_id, discussion_revision, storage_bytes
+          `SELECT ${MESSAGE_COLUMNS}
              FROM sync_relay_share_discussion_messages
              WHERE share_id = ?
                AND author_kind = 'link'
@@ -216,42 +233,21 @@ export function appendLinkDiscussionMessage(
       return { ok: false, reason: "principal-limit" };
 
     if (principal) {
-      const rateCount = Number(
-        storage.db
-          .prepare(
-            `SELECT COUNT(*) AS count
-               FROM sync_relay_share_discussion_messages
-               WHERE author_kind = 'link'
-                 AND link_principal_id = ?
-                 AND created_at_ms > ?`,
-          )
-          .get(principal.principalId, createdAtMs - DISCUSSION_MESSAGE_RATE_WINDOW_MS)?.count ?? 0,
+      const rateCount = countMessages(
+        storage,
+        `${LINK_MESSAGES} AND created_at_ms > ?`,
+        principal.principalId,
+        createdAtMs - DISCUSSION_MESSAGE_RATE_WINDOW_MS,
       );
       if (rateCount >= storage.options.discussionMessageRateLimit) {
         return { ok: false, reason: "rate-limit" };
       }
-      const lifetimeCount = Number(
-        storage.db
-          .prepare(
-            `SELECT COUNT(*) AS count
-               FROM sync_relay_share_discussion_messages
-               WHERE author_kind = 'link' AND link_principal_id = ?`,
-          )
-          .get(principal.principalId)?.count ?? 0,
-      );
+      const lifetimeCount = countMessages(storage, LINK_MESSAGES, principal.principalId);
       if (lifetimeCount >= storage.options.discussionLifetimeMessageLimit) {
         return { ok: false, reason: "lifetime-limit" };
       }
     }
-    const shareRowCount = Number(
-      storage.db
-        .prepare(
-          `SELECT COUNT(*) AS count
-             FROM sync_relay_share_discussion_messages
-             WHERE share_id = ? AND author_kind IN ('named', 'link')`,
-        )
-        .get(shareId)?.count ?? 0,
-    );
+    const shareRowCount = countMessages(storage, NON_OWNER_MESSAGES, shareId);
     if (shareRowCount >= storage.options.discussionNonOwnerShareRowLimit) {
       return { ok: false, reason: "share-limit" };
     }
@@ -303,16 +299,13 @@ export function appendLinkDiscussionMessage(
           discussionRevision,
         });
 
-    storage.db
+    const message = storage.db
       .prepare(
-        `INSERT INTO sync_relay_share_discussion_messages (
-             message_id, share_id, idempotency_key, request_hash, author_kind,
-             author_user_id, link_grant_id, link_principal_id,
-             display_name_snapshot, body, created_at_ms, deleted_at_ms,
-             deleted_by_user_id, discussion_revision, storage_bytes, agent_connection_id
-           ) VALUES (?, ?, ?, ?, 'link', NULL, ?, ?, ?, ?, ?, NULL, NULL, ?, ?, ?)`,
+        `INSERT INTO sync_relay_share_discussion_messages (${MESSAGE_COLUMNS}, agent_connection_id)
+         VALUES (?, ?, ?, ?, 'link', NULL, ?, ?, ?, ?, ?, NULL, NULL, ?, ?, ?)
+         RETURNING ${MESSAGE_COLUMNS}`,
       )
-      .run(
+      .get(
         messageId,
         shareId,
         input.idempotencyKey,
@@ -328,16 +321,6 @@ export function appendLinkDiscussionMessage(
       );
     if (agentConnectionId !== null)
       recordAgentConnectionActionInTransaction(storage, agentConnectionId, createdAtMs);
-    const message = storage.db
-      .prepare(
-        `SELECT message_id, share_id, idempotency_key, request_hash,
-                  author_kind, author_user_id, link_grant_id, link_principal_id,
-                  display_name_snapshot, body, created_at_ms, deleted_at_ms,
-                  deleted_by_user_id, discussion_revision, storage_bytes
-           FROM sync_relay_share_discussion_messages
-           WHERE message_id = ?`,
-      )
-      .get(messageId);
     if (!message) throw new Error("inserted discussion message is missing");
     return {
       ok: true,
@@ -366,7 +349,7 @@ export function appendAuthenticatedDiscussionMessage(
   if (
     body === null ||
     !input.shareId ||
-    !validDiscussionDeletingUserId(input.authorUserId) ||
+    !validDiscussionUserId(input.authorUserId) ||
     displayName === null ||
     displayName !== input.displayName ||
     !validLinkDiscussionIdempotencyKey(input.idempotencyKey) ||
@@ -397,10 +380,7 @@ export function appendAuthenticatedDiscussionMessage(
 
     const replayRow = storage.db
       .prepare(
-        `SELECT message_id, share_id, idempotency_key, request_hash,
-                  author_kind, author_user_id, link_grant_id, link_principal_id,
-                  display_name_snapshot, body, created_at_ms, deleted_at_ms,
-                  deleted_by_user_id, discussion_revision, storage_bytes
+        `SELECT ${MESSAGE_COLUMNS}
            FROM sync_relay_share_discussion_messages
            WHERE share_id = ?
              AND author_kind IN ('owner', 'named')
@@ -429,45 +409,26 @@ export function appendAuthenticatedDiscussionMessage(
     const authorKind = authorRole === "owner" ? "owner" : "named";
 
     if (authorRole === "recipient") {
-      const rateCount = Number(
-        storage.db
-          .prepare(
-            `SELECT COUNT(*) AS count
-               FROM sync_relay_share_discussion_messages
-               WHERE share_id = ?
-                 AND author_kind = 'named'
-                 AND author_user_id = ?
-                 AND created_at_ms > ?`,
-          )
-          .get(input.shareId, input.authorUserId, createdAtMs - DISCUSSION_MESSAGE_RATE_WINDOW_MS)
-          ?.count ?? 0,
+      const rateCount = countMessages(
+        storage,
+        `${NAMED_MESSAGES} AND created_at_ms > ?`,
+        input.shareId,
+        input.authorUserId,
+        createdAtMs - DISCUSSION_MESSAGE_RATE_WINDOW_MS,
       );
       if (rateCount >= storage.options.discussionMessageRateLimit) {
         return { ok: false, reason: "rate-limit" };
       }
-      const lifetimeCount = Number(
-        storage.db
-          .prepare(
-            `SELECT COUNT(*) AS count
-               FROM sync_relay_share_discussion_messages
-               WHERE share_id = ?
-                 AND author_kind = 'named'
-                 AND author_user_id = ?`,
-          )
-          .get(input.shareId, input.authorUserId)?.count ?? 0,
+      const lifetimeCount = countMessages(
+        storage,
+        NAMED_MESSAGES,
+        input.shareId,
+        input.authorUserId,
       );
       if (lifetimeCount >= storage.options.discussionLifetimeMessageLimit) {
         return { ok: false, reason: "lifetime-limit" };
       }
-      const shareRowCount = Number(
-        storage.db
-          .prepare(
-            `SELECT COUNT(*) AS count
-               FROM sync_relay_share_discussion_messages
-               WHERE share_id = ? AND author_kind IN ('named', 'link')`,
-          )
-          .get(input.shareId)?.count ?? 0,
-      );
+      const shareRowCount = countMessages(storage, NON_OWNER_MESSAGES, input.shareId);
       if (shareRowCount >= storage.options.discussionNonOwnerShareRowLimit) {
         return { ok: false, reason: "share-limit" };
       }
@@ -497,16 +458,13 @@ export function appendAuthenticatedDiscussionMessage(
     }
     const discussionRevision = nextShareDiscussionRevision(storage, input.shareId);
 
-    storage.db
+    const message = storage.db
       .prepare(
-        `INSERT INTO sync_relay_share_discussion_messages (
-             message_id, share_id, idempotency_key, request_hash, author_kind,
-             author_user_id, link_grant_id, link_principal_id,
-             display_name_snapshot, body, created_at_ms, deleted_at_ms,
-             deleted_by_user_id, discussion_revision, storage_bytes
-           ) VALUES (?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?, ?, NULL, NULL, ?, ?)`,
+        `INSERT INTO sync_relay_share_discussion_messages (${MESSAGE_COLUMNS})
+         VALUES (?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?, ?, NULL, NULL, ?, ?)
+         RETURNING ${MESSAGE_COLUMNS}`,
       )
-      .run(
+      .get(
         messageId,
         input.shareId,
         input.idempotencyKey,
@@ -519,16 +477,6 @@ export function appendAuthenticatedDiscussionMessage(
         discussionRevision,
         messageStorageBytes,
       );
-    const message = storage.db
-      .prepare(
-        `SELECT message_id, share_id, idempotency_key, request_hash,
-                  author_kind, author_user_id, link_grant_id, link_principal_id,
-                  display_name_snapshot, body, created_at_ms, deleted_at_ms,
-                  deleted_by_user_id, discussion_revision, storage_bytes
-           FROM sync_relay_share_discussion_messages
-           WHERE message_id = ?`,
-      )
-      .get(messageId);
     if (!message) throw new Error("inserted discussion message is missing");
     return {
       ok: true,
@@ -536,6 +484,26 @@ export function appendAuthenticatedDiscussionMessage(
       message: rowToShareDiscussionMessageRow(message),
     };
   });
+}
+
+const MESSAGES_WITH_PRINCIPAL = `SELECT message.message_id, message.share_id,
+  message.idempotency_key, message.request_hash, message.author_kind, message.author_user_id,
+  message.link_grant_id, message.link_principal_id, message.display_name_snapshot, message.body,
+  message.created_at_ms, message.deleted_at_ms, message.deleted_by_user_id,
+  message.discussion_revision, message.storage_bytes,
+  principal.blocked_at_ms AS link_principal_blocked_at_ms
+  FROM sync_relay_share_discussion_messages AS message
+  LEFT JOIN sync_relay_link_principals AS principal
+    ON principal.principal_id = message.link_principal_id
+   AND principal.grant_id = message.link_grant_id
+  WHERE message.share_id = ?`;
+
+function messageWithPrincipal(row: Record<string, unknown>) {
+  return {
+    ...rowToShareDiscussionMessageRow(row),
+    linkPrincipalBlocked:
+      row.author_kind === "link" ? row.link_principal_blocked_at_ms !== null : null,
+  };
 }
 
 export function listShareDiscussionMessages(
@@ -571,64 +539,23 @@ export function listShareDiscussionMessages(
            WHERE share_id = ?`,
       )
       .get(input.shareId);
-    const rows = (
+    const order = direction === "newest-first" ? "DESC" : "ASC";
+    const comparison = direction === "newest-first" ? "<" : ">";
+    const boundary =
       cursor === null
-        ? storage.db
-            .prepare(
-              `SELECT message.message_id, message.share_id,
-                        message.idempotency_key, message.request_hash,
-                        message.author_kind, message.author_user_id,
-                        message.link_grant_id, message.link_principal_id,
-                        message.display_name_snapshot, message.body,
-                        message.created_at_ms, message.deleted_at_ms,
-                        message.deleted_by_user_id, message.discussion_revision,
-                        message.storage_bytes,
-                        principal.blocked_at_ms AS link_principal_blocked_at_ms
-                 FROM sync_relay_share_discussion_messages AS message
-                 LEFT JOIN sync_relay_link_principals AS principal
-                   ON principal.principal_id = message.link_principal_id
-                  AND principal.grant_id = message.link_grant_id
-                 WHERE message.share_id = ?
-                  ORDER BY message.created_at_ms ${direction === "newest-first" ? "DESC" : "ASC"},
-                           message.message_id ${direction === "newest-first" ? "DESC" : "ASC"}
-                  LIMIT ?`,
-            )
-            .all(input.shareId, input.limit + 1)
-        : storage.db
-            .prepare(
-              `SELECT message.message_id, message.share_id,
-                        message.idempotency_key, message.request_hash,
-                        message.author_kind, message.author_user_id,
-                        message.link_grant_id, message.link_principal_id,
-                        message.display_name_snapshot, message.body,
-                        message.created_at_ms, message.deleted_at_ms,
-                        message.deleted_by_user_id, message.discussion_revision,
-                        message.storage_bytes,
-                        principal.blocked_at_ms AS link_principal_blocked_at_ms
-                 FROM sync_relay_share_discussion_messages AS message
-                 LEFT JOIN sync_relay_link_principals AS principal
-                   ON principal.principal_id = message.link_principal_id
-                  AND principal.grant_id = message.link_grant_id
-                 WHERE message.share_id = ?
-                    AND (message.created_at_ms ${direction === "newest-first" ? "<" : ">"} ? OR
-                         (message.created_at_ms = ? AND
-                          message.message_id ${direction === "newest-first" ? "<" : ">"} ?))
-                  ORDER BY message.created_at_ms ${direction === "newest-first" ? "DESC" : "ASC"},
-                           message.message_id ${direction === "newest-first" ? "DESC" : "ASC"}
-                  LIMIT ?`,
-            )
-            .all(
-              input.shareId,
-              cursor.createdAtMs,
-              cursor.createdAtMs,
-              cursor.messageId,
-              input.limit + 1,
-            )
-    ).map((row) => ({
-      ...rowToShareDiscussionMessageRow(row),
-      linkPrincipalBlocked:
-        row.author_kind === "link" ? row.link_principal_blocked_at_ms !== null : null,
-    }));
+        ? ""
+        : `AND (message.created_at_ms ${comparison} ? OR
+            (message.created_at_ms = ? AND message.message_id ${comparison} ?))`;
+    const params =
+      cursor === null ? [] : [cursor.createdAtMs, cursor.createdAtMs, cursor.messageId];
+    const rows = storage.db
+      .prepare(
+        `${MESSAGES_WITH_PRINCIPAL} ${boundary}
+         ORDER BY message.created_at_ms ${order}, message.message_id ${order}
+         LIMIT ?`,
+      )
+      .all(input.shareId, ...params, input.limit + 1)
+      .map(messageWithPrincipal);
     const hasMore = rows.length > input.limit;
     const messages = hasMore ? rows.slice(0, input.limit) : rows;
     const last = messages.at(-1);
@@ -710,30 +637,13 @@ export function listShareDiscussionActivity(
     const cursorRevision = hasMore ? changedRevisions[input.limit - 1]! : latestRevision;
     const messages = storage.db
       .prepare(
-        `SELECT message.message_id, message.share_id,
-                  message.idempotency_key, message.request_hash,
-                  message.author_kind, message.author_user_id,
-                  message.link_grant_id, message.link_principal_id,
-                  message.display_name_snapshot, message.body,
-                  message.created_at_ms, message.deleted_at_ms,
-                  message.deleted_by_user_id, message.discussion_revision,
-                  message.storage_bytes,
-                  principal.blocked_at_ms AS link_principal_blocked_at_ms
-           FROM sync_relay_share_discussion_messages AS message
-           LEFT JOIN sync_relay_link_principals AS principal
-             ON principal.principal_id = message.link_principal_id
-            AND principal.grant_id = message.link_grant_id
-           WHERE message.share_id = ?
+        `${MESSAGES_WITH_PRINCIPAL}
              AND message.discussion_revision > ?
              AND message.discussion_revision <= ?
            ORDER BY message.created_at_ms, message.message_id`,
       )
       .all(input.shareId, input.sinceRevision, cursorRevision)
-      .map((row) => ({
-        ...rowToShareDiscussionMessageRow(row),
-        linkPrincipalBlocked:
-          row.author_kind === "link" ? row.link_principal_blocked_at_ms !== null : null,
-      }));
+      .map(messageWithPrincipal);
     const principals = storage.db
       .prepare(
         `SELECT principal.principal_id, principal.grant_id,
@@ -807,7 +717,7 @@ export function setLinkPrincipalBlocked(
   },
 ): boolean {
   if (
-    !validDiscussionDeletingUserId(input.actorUserId) ||
+    !validDiscussionUserId(input.actorUserId) ||
     (input.blockedAtMs !== null &&
       (!Number.isSafeInteger(input.blockedAtMs) || input.blockedAtMs < 0))
   ) {
@@ -855,7 +765,7 @@ export function setShareLinkWritesPaused(
   },
 ): boolean {
   if (
-    !validDiscussionDeletingUserId(input.actorUserId) ||
+    !validDiscussionUserId(input.actorUserId) ||
     (input.pausedAtMs !== null && (!Number.isSafeInteger(input.pausedAtMs) || input.pausedAtMs < 0))
   ) {
     return false;
@@ -899,7 +809,7 @@ export function deleteShareDiscussionMessage(
   if (
     !Number.isSafeInteger(input.deletedAtMs) ||
     input.deletedAtMs < 0 ||
-    !validDiscussionDeletingUserId(input.actorUserId)
+    !validDiscussionUserId(input.actorUserId)
   ) {
     return null;
   }
