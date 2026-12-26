@@ -158,9 +158,7 @@ export function previewArgs(paths) {
 }
 
 export async function startNoUpdateFeed() {
-  const requests = [];
-  const server = createServer((request, response) => {
-    requests.push({ at: new Date().toISOString(), url: request.url });
+  const server = createServer((_request, response) => {
     response.writeHead(200, { "content-type": "text/yaml" });
     response.end(NO_UPDATE_FEED);
   });
@@ -170,7 +168,6 @@ export async function startNoUpdateFeed() {
   });
   return {
     url: `http://127.0.0.1:${server.address().port}`,
-    requests,
     close: () =>
       new Promise((done) => {
         server.closeAllConnections();
@@ -188,11 +185,9 @@ function alive(pid) {
   }
 }
 
-const defaultSpawn = (executable, args, options) => spawn(executable, args, options);
-
 export async function launchPreview(
   deliveryDir,
-  { spawnApp = defaultSpawn, signal, log = console.log, env = process.env } = {},
+  { spawnApp = spawn, signal, log = console.log, env = process.env } = {},
 ) {
   signal?.throwIfAborted();
   deliveryDir = resolve(deliveryDir);
@@ -256,8 +251,7 @@ export async function launchPreview(
       );
     signal?.addEventListener("abort", remindQuit, { once: true });
     if (signal?.aborted) remindQuit();
-    const result = await exited;
-    return { ...result, session, feedRequests: feed.requests };
+    return await exited;
   } finally {
     if (logDescriptor !== undefined) closeSync(logDescriptor);
     if (remindQuit) signal?.removeEventListener("abort", remindQuit);

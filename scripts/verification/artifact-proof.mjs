@@ -5,11 +5,6 @@ import { prepare } from "./build.mjs";
 import { repoRoot, run } from "./process.mjs";
 
 const output = join(repoRoot, ".agent-artifacts/verification", `artifact-proof-${randomUUID()}`);
-function files(root) {
-  return readdirSync(root, { withFileTypes: true }).flatMap((entry) =>
-    entry.isDirectory() ? files(join(root, entry.name)) : [join(root, entry.name)],
-  );
-}
 try {
   await prepare();
   let failed = false;
@@ -32,7 +27,9 @@ try {
   }
   if (!failed || !existsSync(output))
     throw new Error("The intentional failure did not produce an artifact directory.");
-  const artifacts = files(output);
+  const artifacts = readdirSync(output, { recursive: true, withFileTypes: true })
+    .filter((entry) => !entry.isDirectory())
+    .map((entry) => join(entry.parentPath, entry.name));
   const log = artifacts.find((path) => path.endsWith("desktop.jsonl"));
   if (!log || !readFileSync(log, "utf8").includes("verification-artifact-sentinel"))
     throw new Error("Desktop logs were lost during failed-run cleanup.");

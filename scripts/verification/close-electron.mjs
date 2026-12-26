@@ -152,13 +152,15 @@ export async function closeElectronApplication(app, child, graceMs = 5000) {
   assertCleanExit(child);
 }
 
-async function captureBeforeClose(action, timeoutMs) {
+const ARTIFACT_TIMEOUT_MS = 5000;
+
+async function captureBeforeClose(action) {
   let timer;
   try {
     await Promise.race([
       Promise.resolve().then(action),
       new Promise((resolve) => {
-        timer = setTimeout(resolve, timeoutMs);
+        timer = setTimeout(resolve, ARTIFACT_TIMEOUT_MS);
       }),
     ]);
   } catch {
@@ -168,24 +170,17 @@ async function captureBeforeClose(action, timeoutMs) {
   }
 }
 
-export async function closeDebugApplication(
-  app,
-  child,
-  directory,
-  { artifactTimeoutMs = 5000, closeTimeoutMs = 5000 } = {},
-) {
+export async function closeDebugApplication(app, child, directory, closeTimeoutMs) {
   try {
     const pages = app.windows();
     for (const [index, page] of pages.entries()) {
       const name = pages.length === 1 ? "last-screen.png" : `last-screen-${index + 1}.png`;
-      await captureBeforeClose(
-        () => page.screenshot({ path: join(directory, name), timeout: artifactTimeoutMs }),
-        artifactTimeoutMs,
+      await captureBeforeClose(() =>
+        page.screenshot({ path: join(directory, name), timeout: ARTIFACT_TIMEOUT_MS }),
       );
     }
-    await captureBeforeClose(
-      () => app.context().tracing.stop({ path: join(directory, "trace.zip") }),
-      artifactTimeoutMs,
+    await captureBeforeClose(() =>
+      app.context().tracing.stop({ path: join(directory, "trace.zip") }),
     );
   } finally {
     await closeElectronApplication(app, child, closeTimeoutMs);
