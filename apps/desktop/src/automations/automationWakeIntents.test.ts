@@ -75,40 +75,26 @@ describe("durable agent wakes", () => {
 
 const second: PendingAutomationWake = { ...pending, noticeId: "automation-wake:" + "b".repeat(64) };
 
-function gate() {
-  const started = deferred();
-  const released = deferred();
-  let used = false;
-  return {
-    started: started.promise,
-    release: () => released.resolve(),
-    hold: async () => {
-      if (used) return;
-      used = true;
-      started.resolve();
-      await released.promise;
-    },
-  };
-}
-
 describe("agent wakes stopped at quit", () => {
   it("admits no intent when stopped during the pending read, and a restart replays both saved rows", async () => {
     const w = await world();
     await w.intents.save({ ...pending, claimed: false });
     await w.intents.save({ ...second, claimed: true });
-    const g = gate();
+    const started = deferred();
+    const released = deferred();
     const read = vi.fn(async (): Promise<PendingAutomationWake[]> => []);
     const consumer = createAutomationWakeConsumer({
       ...w.deps,
       pending: async () => {
-        await g.hold();
+        started.resolve();
+        await released.promise;
         return await read();
       },
     });
     const running = consumer.resume();
-    await g.started;
+    await started.promise;
     expect(consumer.stop()).toBe(running);
-    g.release();
+    released.resolve();
     await running;
     expect(read).toHaveBeenCalledOnce();
     for (const dependency of [

@@ -61,9 +61,8 @@ function thread(
     getThreadDispatchPauseState: async () => null,
     latestRunForThread: async () => null,
   } as unknown as AwaitableAgentDispatchStore;
-  const read = async (readEarlier?: string) =>
+  const read = async () =>
     buildRunnerThreadContext({
-      ...(readEarlier ? { readEarlier } : {}),
       store: store as never,
       source: (await store.getThread()) as never,
       dispatchStore,

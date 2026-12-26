@@ -32,14 +32,13 @@ function harness() {
   let context: unknown = Symbol("attachment and credential session");
   const list = vi.fn(async (): Promise<RosterAnswer> => answered);
   const make = (
-    saveRoster = store.setShareRoster,
     onUnanswered?: (id: string) => void,
     markRosterPulled = store.markShareRosterPulled,
   ) =>
     createShareRosters({
       onUnanswered,
       findWorkspace: store.find,
-      saveRoster,
+      saveRoster: store.setShareRoster,
       markRosterPulled,
       listRoster: list,
       localUserId: async () => null,
@@ -52,7 +51,6 @@ function harness() {
     });
   return {
     store,
-    entry,
     list,
     make,
     retire: () => {
@@ -158,7 +156,7 @@ it("cannot publish a listing after its roster is retired, even before replacemen
 it("tells its owner when a listing gets no answer, so a run that relied on it can stop", async () => {
   const h = harness();
   const unanswered = vi.fn();
-  const r = h.make(undefined, unanswered);
+  const r = h.make(unanswered);
   await r.requestRefresh("w");
   expect(unanswered).not.toHaveBeenCalled();
   await h.advance(SHARE_ROSTER_FRESH_MS);
@@ -185,7 +183,7 @@ it("stays fresh through a pull that brought nothing, and a Room check lists agai
 
 it("reads as stale when a pull mark can't be saved", async () => {
   const failing = harness();
-  const unsaved = failing.make(undefined, undefined, () => {
+  const unsaved = failing.make(undefined, () => {
     throw new Error("disk full");
   });
   await unsaved.requestRefresh("w");
@@ -288,7 +286,7 @@ it("lists again at once after a pull that applied changes, with one listing runn
 it("lists again for a Room at most every 15 s while listings get no answer, telling its owner once", async () => {
   const h = harness();
   const unanswered = vi.fn();
-  const r = h.make(undefined, unanswered);
+  const r = h.make(unanswered);
   await r.requestRefresh("w");
   r.pullStarting("w")();
   h.list.mockResolvedValue({ kind: "unanswered", next: "timeout", partial: false });

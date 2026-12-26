@@ -1,10 +1,5 @@
-import { join } from "node:path";
-import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it } from "vitest";
-import { datasetPrincipalKey } from "@dohc/security-contract/dataset-artifacts";
-
 import { type ReachRoster } from "@dohc/automation-executor/automation-reach";
-
 import { datasetAutomationFixture } from "./collectionAutomationDatasetTestSupport";
 
 const {
@@ -14,7 +9,6 @@ const {
   STATUS,
   LIST,
   STATUS_ONLY,
-  definition,
   closePaid,
   AUTHORED_OPERATIONS,
   world,
@@ -49,23 +43,7 @@ describe("Collection automations on a dataset", () => {
     const withAna: ReachRoster = { kind: "owner", ownerUserId: "user-owner", grants: [ana] };
     const f = await world({ roster: withAna });
     // Ana may use the list and the status edit, which show every field but ID.
-    const store = new DatabaseSync(join(f.root, ".dohc", "local", "datasets", "state.sqlite"));
-    try {
-      store.prepare("INSERT INTO dohc_dataset_data_grants VALUES(?,?,?,?,?)").run(
-        "workspace",
-        definition.datasetId,
-        datasetPrincipalKey("workspace", "g-ana", "u-ana"),
-        JSON.stringify({
-          operationIds: [LIST, STATUS_ONLY],
-          discover: true,
-          revision: f.rules.revision,
-          revisionSha256: f.rules.revisionSha256,
-        }),
-        "token",
-      );
-    } finally {
-      store.close();
-    }
+    f.grant("g-ana", "u-ana", [LIST, STATUS_ONLY]);
     await f.executor.open();
     expect(await f.executor.automationsIn("Budget")).toMatchObject({
       automations: [{ cannotRun: null }],

@@ -1,8 +1,6 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it } from "vitest";
-import { datasetPrincipalKey } from "@dohc/security-contract/dataset-artifacts";
 import { type LocalDatasetAgent } from "../workspaces/localDatasetHost";
 import { generateDatasetFormSources } from "../workspaces/datasetFormGenerator";
 import { prepareLocalAppPublication } from "../workspaces/ownerAppPublication";
@@ -36,14 +34,14 @@ const {
 } = datasetAutomationFixture();
 
 describe("dataset agent wakes", () => {
-  const ask = (when: string, person = "user-owner") => `  - id: ask
+  const ask = (when: string) => `  - id: ask
     name: Ask
     when: {${when}}
     do:
       - if: 'true'
         do:
           - wake-agent: Review this
-            person: ${person}
+            person: user-owner
 `;
   const ASK = `collection:${BUDGET}#ask`;
 
@@ -434,11 +432,9 @@ automations:
 });
 
 describe("code steps on a dataset", () => {
-  const coded = (code: string, ...after: string[]) =>
+  const coded = (code: string) =>
     closePaid(
-      ["      - run: |", ...code.split("\n").map((line) => `          ${line}`), ...after].join(
-        "\n",
-      ) + "\n",
+      ["      - run: |", ...code.split("\n").map((line) => `          ${line}`)].join("\n") + "\n",
     );
 
   it("refuses a code step when an editor has no grant for an operation it can pick, before its code runs", async () => {
@@ -451,23 +447,7 @@ describe("code steps on a dataset", () => {
     };
     const f = await world({ roster: { kind: "owner", ownerUserId: "user-owner", grants: [ana] } });
     // Ana may read the table and set Status. The code can pick any edit or create on the table, and she cannot use those.
-    const store = new DatabaseSync(join(f.root, ".dohc", "local", "datasets", "state.sqlite"));
-    try {
-      store.prepare("INSERT INTO dohc_dataset_data_grants VALUES(?,?,?,?,?)").run(
-        "workspace",
-        definition.datasetId,
-        datasetPrincipalKey("workspace", "g-ana", "u-ana"),
-        JSON.stringify({
-          operationIds: [LIST, STATUS_ONLY],
-          discover: true,
-          revision: f.rules.revision,
-          revisionSha256: f.rules.revisionSha256,
-        }),
-        "token",
-      );
-    } finally {
-      store.close();
-    }
+    f.grant("g-ana", "u-ana", [LIST, STATUS_ONLY]);
     await f.writeAutomations(coded("return { set: { Status: 'Closed', Notes: 'by code' } };"));
     await f.executor.open();
     const { id: invoice } = await f.create({});

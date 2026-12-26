@@ -2,13 +2,14 @@ import { createHash } from "node:crypto";
 import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { afterAll, afterEach, vi } from "vitest";
+import { afterAll, afterEach } from "vitest";
 import { createDatasetFixtureCompiler } from "../testing/datasetFixtureCompiler";
 import { datasetPrincipalKey } from "@dohc/security-contract/dataset-artifacts";
 import { type JsonValue } from "@dohc/app-backend-runtime";
 import { type DatasetDefinition } from "@dohc/security-contract/dataset";
 import { parseAutomationsFile } from "@dohc/workspace-contracts/automations";
-import { VersionedLiveAdapter, type AutomationClaim } from "@dohc/workspace-engine-client";
+import { sourceCaptureAdapter } from "../testing/sourceCaptureAdapter";
+import type { AutomationClaim } from "@dohc/workspace-engine-client";
 import { generateDatasetSources } from "../workspaces/datasetGenerator";
 import {
   createLocalDatasetHost,
@@ -27,17 +28,12 @@ import {
   type AutomationFormulaEvaluator,
 } from "@dohc/automation-executor/automation-evaluator-host";
 import { type ReachRoster } from "@dohc/automation-executor/automation-reach";
-import { type AutomationFailure } from "@dohc/automation-executor/automation-failed-notice";
-import {
-  createAutomationRunStore,
-  type AutomationRunStore,
-} from "@dohc/automation-executor/automation-run-store";
+import { createAutomationRunStore } from "@dohc/automation-executor/automation-run-store";
 import { preparedAutomationStoreFolder, openedLocalState } from "../testing/preparedLocalState";
 import {
   CollectionAutomations,
   type AutomationFailureReport,
   type CollectionAutomationEngine,
-  type CollectionAutomationsOptions,
 } from "@dohc/automation-executor/collection-automations";
 import { definitionHash } from "@dohc/automation-executor/automation-plan";
 import { SHARED_BUTTON_DENIED } from "@dohc/automation-executor/button-presser";
@@ -45,8 +41,6 @@ import { type RelayButtonAuthority } from "@dohc/workspace-contracts/relay";
 import { unguardedCollections } from "../testing/collectionsHolder";
 
 export function datasetAutomationFixture() {
-  const sha256 = (text: string | Uint8Array) => createHash("sha256").update(text).digest("hex");
-
   const id = (number: number) => `00000000-0000-4000-8000-${String(number).padStart(12, "0")}`;
 
   const OWNER: ReachRoster = { kind: "owner", ownerUserId: "user-owner", grants: [] };
@@ -228,9 +222,7 @@ for (const [name, operation] of Object.entries(globalThis.operations)) {
 }
 `;
 
-  const SETTLE = id(14),
-    HOLD = id(15),
-    RELEASE = id(16);
+  const SETTLE = id(14);
 
   const ACTION_DESCRIPTOR =
     JSON.stringify(
@@ -248,28 +240,6 @@ for (const [name, operation] of Object.entries(globalThis.operations)) {
             readOnly: false,
             fieldIds: [STATUS],
           },
-          // Hold puts an invoice on hold, and Release puts back the status it had.
-          {
-            operationId: HOLD,
-            name: "invoices.hold",
-            label: "Hold",
-            tableId: TABLE,
-            kind: "action",
-            access: "owner",
-            readOnly: false,
-            fieldIds: [STATUS],
-            reversedBy: "invoices.release",
-          },
-          {
-            operationId: RELEASE,
-            name: "invoices.release",
-            label: "Release",
-            tableId: TABLE,
-            kind: "action",
-            access: "owner",
-            readOnly: false,
-            fieldIds: [STATUS],
-          },
         ],
       },
       null,
@@ -281,18 +251,6 @@ globalThis.operations["invoices.settle"] = (ctx, input) => {
   if (ctx.caller.kind !== "automation") ctx.refuse("automations_only", "Only an automation settles an invoice.");
   const changed = ctx.db.execute('UPDATE invoices SET status=?, "_record_version"="_record_version"+1 WHERE id=?', ["Settled by " + ctx.caller.automationId + ": " + input.note, input.id]);
   if (changed.changes !== 1) ctx.refuse("not_found", "This invoice is gone.");
-  return { id: input.id };
-};
-globalThis.operations["invoices.hold"] = (ctx, input) => {
-  const [row] = ctx.db.query("SELECT status FROM invoices WHERE id=?", [input.id]);
-  if (!row) ctx.refuse("not_found", "This invoice is gone.");
-  ctx.db.execute('UPDATE invoices SET status=?, "_record_version"="_record_version"+1 WHERE id=?', ["On hold", input.id]);
-  return { undo: { id: input.id, status: row.status } };
-};
-globalThis.operations["invoices.release"] = (ctx, input) => {
-  const [row] = ctx.db.query("SELECT status FROM invoices WHERE id=?", [input.id]);
-  if (!row || row.status !== "On hold") ctx.refuse("changed", "This invoice is no longer on hold.");
-  ctx.db.execute('UPDATE invoices SET status=?, "_record_version"="_record_version"+1 WHERE id=?', [input.status, input.id]);
   return { id: input.id };
 };
 `;
@@ -340,9 +298,10 @@ globalThis.operations["invoices.release"] = (ctx, input) => {
       afterInvoke?: () => Promise<void>;
     } = {},
   ) {
-    // Runs once, after the next invocation of an operation as the owner commits and before its caller hears back.
-    let afterOwnerInvoke: { operationId: string; run: () => Promise<void> } | undefined;
+    // Simulate a stop after this owner operation commits, before its caller hears back.
+    let stopAfterOperation: string | undefined;
     const root = await createTestScratch("dohc-dataset-automations-");
+    const sources = new Map<string, string>();
     for (const [path, text] of Object.entries(files)) {
       await mkdir(join(root, dirname(path)), { recursive: true });
       const given =
@@ -351,7 +310,9 @@ globalThis.operations["invoices.release"] = (ctx, input) => {
           : path === "Budget/dataset.json"
             ? options.descriptor
             : undefined;
-      await writeFile(join(root, path), given ?? text);
+      const source = given ?? text;
+      sources.set(path, source);
+      await writeFile(join(root, path), source);
     }
     const writeAutomations = (body: string) =>
       writeFile(join(root, "Budget", "automations.yaml"), `version: 1\nautomations:\n${body}`);
@@ -406,54 +367,7 @@ globalThis.operations["invoices.release"] = (ctx, input) => {
     });
     hosts.push(host);
     drains.push(settledChecks);
-    const blobs = new Map<string, Uint8Array>();
-    const adapter = new VersionedLiveAdapter(
-      {
-        close() {},
-        async sendRequest(request) {
-          const params = request.params as Record<string, unknown>;
-          if (request.method === "versionedText.captureSources") {
-            const selected = await Promise.all(
-              [...(params.paths as string[])].sort().map(async (path) => {
-                const bytes = await readFile(join(root, path)),
-                  digest = sha256(bytes);
-                blobs.set(digest, bytes);
-                return {
-                  path,
-                  objectId: path,
-                  contentKind: "text",
-                  sha256: digest,
-                  byteLength: bytes.byteLength,
-                  latestMomentId: "m",
-                };
-              }),
-            );
-            return {
-              id: request.id,
-              result: {
-                workspaceId: "workspace",
-                versionId: "main",
-                files: selected,
-                totalBytes: selected.reduce((sum, file) => sum + file.byteLength, 0),
-                sourceDigest: sha256(
-                  JSON.stringify(["dohc-source-capture-v1", "workspace", "main", selected]),
-                ),
-              },
-            };
-          }
-          const bytes = blobs.get(String(params.sha256))!;
-          return {
-            id: request.id,
-            result: {
-              bytesBase64: Buffer.from(bytes).toString("base64"),
-              byteLength: bytes.byteLength,
-            },
-          };
-        },
-      },
-      "owner",
-      { workspaceId: "workspace" },
-    );
+    const adapter = sourceCaptureAdapter(sources, { workspaceId: "workspace" });
     const prepared = await host.prepare({ descriptorPath: "Budget/dataset.json", adapter });
     const approved = await host.approve({
       preparationId: prepared.preparationId,
@@ -484,25 +398,6 @@ globalThis.operations["invoices.release"] = (ctx, input) => {
         idempotencyKey: `owner-${keys++}`,
       });
     };
-    const record = async (recordId: string) => {
-      for (let after: JsonValue = null; ;) {
-        const page = (
-          await host.query({
-            ...rules,
-            operationId: LIST,
-            input: after === null ? { limit: 100 } : { limit: 100, after },
-            idempotencyKey: "read",
-          })
-        ).result as {
-          rows: Array<{ id: string; version: number; values: Record<string, JsonValue> }>;
-          nextCursor: JsonValue;
-        };
-        const found = page.rows.find((row) => row.id === recordId);
-        if (found) return found;
-        if (page.nextCursor === null) return null;
-        after = page.nextCursor;
-      }
-    };
     const records = async () =>
       (
         (
@@ -516,6 +411,8 @@ globalThis.operations["invoices.release"] = (ctx, input) => {
           rows: Array<{ id: string; version: number; values: Record<string, JsonValue> }>;
         }
       ).rows;
+    const record = async (recordId: string) =>
+      (await records()).find((row) => row.id === recordId) ?? null;
 
     const documents = new Map<string, { id: string; path: string; status: string }>();
     const authorities = new Map<string, RelayButtonAuthority>();
@@ -527,7 +424,6 @@ globalThis.operations["invoices.release"] = (ctx, input) => {
     const documentPath = "Log";
     // Claims the engine holds for this Collection's automations, as a schedule or a Group message makes them.
     const engineClaims: AutomationClaim[] = [];
-    const engineFailures: Array<Omit<AutomationFailure, "datasetInstance" | "neverStarted">> = [];
     const engine = {
       pressAutomation: async ({
         pressId,
@@ -652,36 +548,10 @@ globalThis.operations["invoices.release"] = (ctx, input) => {
         Object.assign(claim, { state: "pending", attempts: claim.attempts - 1 });
         wake();
       },
-      // Pages as the engine does: newest first by when each claim was made, then by id.
-      listAutomationClaims: async ({
-        automationId,
-        before,
-        limit = 20,
-      }: {
-        automationId: string;
-        before?: string;
-        limit?: number;
-      }) => {
-        const [atMs, id] =
-          before === undefined
-            ? [Infinity, ""]
-            : [Number(before.slice(0, before.indexOf(":"))), before.slice(before.indexOf(":") + 1)];
-        const listed = engineClaims
-          .filter(
-            (claim) =>
-              claim.automationId === automationId &&
-              (claim.createdAtMs < atMs || (claim.createdAtMs === atMs && claim.claimId < id)),
-          )
-          .sort(
-            (left, right) =>
-              right.createdAtMs - left.createdAtMs || (left.claimId < right.claimId ? 1 : -1),
-          );
-        const last = listed[limit - 1];
-        return {
-          claims: listed.slice(0, limit),
-          next: listed.length > limit && last ? `${last.createdAtMs}:${last.claimId}` : null,
-        };
-      },
+      listAutomationClaims: async ({ automationId }: { automationId: string }) => ({
+        claims: engineClaims.filter((claim) => claim.automationId === automationId),
+        next: null,
+      }),
       getAutomationClaim: async (
         input: { claimId: string } | { automationId: string; key: string },
       ) => {
@@ -695,12 +565,7 @@ globalThis.operations["invoices.release"] = (ctx, input) => {
         return { claim: claim ?? null };
       },
       pruneAutomationHistory: async () => ({ pruned: 0, more: false }),
-      listAutomationFailures: async () => ({ failures: engineFailures }),
-      retryAutomationClaim: async ({ claimId }: { claimId: string }) => {
-        const claim = engineClaims.find((candidate) => candidate.claimId === claimId)!;
-        Object.assign(claim, { state: "pending", run: claim.run + 1 });
-        return claim;
-      },
+      listAutomationFailures: async () => ({ failures: [] }),
       readAutomationGroupSkips: async () => ({ aheadAtMs: null, lateAtMs: null }),
     } as unknown as CollectionAutomationEngine;
     let roster = options.roster ?? OWNER;
@@ -709,19 +574,7 @@ globalThis.operations["invoices.release"] = (ctx, input) => {
     const messages: AutomationChatMessage[] = [];
     const notices: AutomationNotice[] = [];
     const failureReports: AutomationFailureReport[] = [];
-    const store = ((): AutomationRunStore => {
-      const base = createAutomationRunStore(preparedAutomationStoreFolder(root));
-      return {
-        ...base,
-        expire: async (now, standing, from) => {
-          const next = await base.expire(now, standing, from);
-          if (next === null) {
-            wake();
-          }
-          return next;
-        },
-      };
-    })();
+    const store = createAutomationRunStore(preparedAutomationStoreFolder(root));
     const withRecordWrites: ConstructorParameters<
       typeof CollectionAutomations
     >[0]["withRecordWrites"] = async (_signal, work) => {
@@ -747,15 +600,19 @@ globalThis.operations["invoices.release"] = (ctx, input) => {
         },
       });
     };
-    const readText = vi.fn(async (path: string) => {
+    const readText = async (path: string) => {
       try {
         const text = await readFile(join(root, path), "utf8");
-        return { text, truncated: false as const, contentHash: sha256(text) };
+        return {
+          text,
+          truncated: false as const,
+          contentHash: createHash("sha256").update(text).digest("hex"),
+        };
       } catch {
         return null;
       }
-    });
-    const makeExecutor = (extra: Partial<CollectionAutomationsOptions> = {}) =>
+    };
+    const makeExecutor = () =>
       (executor = new CollectionAutomations({
         resolveRelayedPress: resolveAuthority,
         resolveButtonInspection: async (id) => {
@@ -842,7 +699,7 @@ globalThis.operations["invoices.release"] = (ctx, input) => {
                     return result;
                   },
                 };
-          const afterOwner = afterOwnerInvoke;
+          const afterOwner = stopAfterOperation;
           const automations =
             afterOwner === undefined
               ? invoking
@@ -850,17 +707,15 @@ globalThis.operations["invoices.release"] = (ctx, input) => {
                   ...invoking,
                   invokeAsOwner: async (...args: Parameters<typeof invoking.invokeAsOwner>) => {
                     const result = await invoking.invokeAsOwner(...args);
-                    if (args[0].operationId !== afterOwner.operationId) return result;
-                    afterOwnerInvoke = undefined;
-                    await afterOwner.run();
-                    return result;
+                    if (args[0].operationId !== afterOwner) return result;
+                    stopAfterOperation = undefined;
+                    throw new Error("dohc stopped.");
                   },
                 };
           const result = await work(automations);
           wake();
           return result;
         },
-        ...extra,
       }));
     makeExecutor();
     return {
@@ -904,26 +759,21 @@ globalThis.operations["invoices.release"] = (ctx, input) => {
         roster = next;
       },
       crashAfterOwnerInvoke: (operationId: string) => {
-        afterOwnerInvoke = {
-          operationId,
-          run: async () => {
-            throw new Error("dohc stopped.");
-          },
-        };
+        stopAfterOperation = operationId;
       },
       /** Gives a person the data grant on these operations, as the share dialog would. */
-      grant: (grantId: string, userId: string, operationIds: string[], reference = rules) => {
+      grant: (grantId: string, userId: string, operationIds: string[]) => {
         const store = new DatabaseSync(join(root, ".dohc", "local", "datasets", "state.sqlite"));
         try {
           store.prepare("INSERT OR REPLACE INTO dohc_dataset_data_grants VALUES(?,?,?,?,?)").run(
             "workspace",
-            reference.datasetId,
+            rules.datasetId,
             datasetPrincipalKey("workspace", grantId, userId),
             JSON.stringify({
               operationIds,
               discover: true,
-              revision: reference.revision,
-              revisionSha256: reference.revisionSha256,
+              revision: rules.revision,
+              revisionSha256: rules.revisionSha256,
             }),
             "token",
           );
