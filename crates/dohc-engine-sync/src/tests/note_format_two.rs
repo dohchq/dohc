@@ -449,6 +449,48 @@ fn a_converted_note_projects_the_same_bytes_in_format_two() {
 }
 
 #[test]
+fn a_note_whose_edits_cannot_be_projected_keeps_its_original_lineage() {
+    use yrs::{Map, ReadTxn, Transact};
+
+    // A retained frontmatter source with body text cannot be spliced back
+    // into Markdown. The live note still has text missing from its file.
+    let draft = dohc_engine_collab::Ydoc::wire();
+    draft.richdoc_append_paragraph("unsaved edit");
+    let source = yrs::Doc::new();
+    let meta = source.get_or_insert_map("meta");
+    meta.insert(
+        &mut source.transact_mut(),
+        "dohcFrontmatterSource",
+        "---\ntitle: Draft\n---\nbody",
+    );
+    draft
+        .apply(
+            &source
+                .transact()
+                .encode_state_as_update_v1(&Default::default()),
+        )
+        .unwrap();
+    let (_scratch, mut store, key) = owner(&draft.encode_full_state());
+    let original = claim(&store, &key).unwrap();
+    let loaded = dohc_engine_collab::load_persisted(&store, &key)
+        .unwrap()
+        .unwrap()
+        .doc;
+    assert!(matches!(
+        loaded.project(ContentKind::Richdoc),
+        Err(dohc_engine_collab::CollabError::FrontmatterEditRefused)
+    ));
+
+    let result = store.write_with(&NoFaults, |tx| {
+        convert_note_to_format_two_in_tx(tx, &key, 21)
+    });
+    assert!(result.is_err(), "{result:?}");
+    assert_eq!(claim(&store, &key), Some(original));
+    assert!(carriers(&store).is_empty());
+    assert_eq!(text(&mut store), NOTE);
+}
+
+#[test]
 fn a_crash_at_each_commit_converts_once() {
     for point in [
         FaultPoint::StorageBeforePersist,
