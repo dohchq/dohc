@@ -5,7 +5,7 @@ use dohc_engine_collab::owner_outbox::{
     draft::append_draft_in_tx,
     enrollment::{OwnerEnrollmentPreparation, prepare_in},
     list_restore_fenced_in,
-    publication::{PublicationContentKind, PublicationProof, contains_in},
+    publication::{PublicationContentKind, PublicationProof, PublicationReader},
     read_pending, refuse_entry_in_tx,
     retirement::{RETIRED_REASON, close_retired_in_tx, retired_in, stranded_in},
 };
@@ -99,23 +99,6 @@ fn close_stranded(tx: &rusqlite::Transaction<'_>) -> Result<usize, OwnerOutboxEr
     Ok(keys.len())
 }
 
-/// Every owner binding left has a text head in its main version, at its
-/// object and its current path.
-fn assert_bindings_have_text_heads(store: &EngineStore) {
-    let headless: i64 = store
-        .read_with(|conn| {
-            conn.query_row(
-                "SELECT COUNT(*) FROM ydoc_owner_bindings b WHERE NOT EXISTS(SELECT 1 FROM snapshots s \
-                 WHERE s.workspace_id=b.workspace_id AND s.version_id=b.main_version_id AND s.object_id=b.object_id \
-                   AND s.content_kind='text' AND s.path=json_extract(b.binding_json,'$.currentPath'))",
-                [],
-                |row| row.get(0),
-            )
-        })
-        .unwrap();
-    assert_eq!(headless, 0, "an owner binding outlived its text head");
-}
-
 type Queue = (String, String, Option<String>, Option<String>, i64);
 
 /// Each queue: id, state, reason, kept checkpoint, pending entries.
@@ -193,7 +176,6 @@ fn recovery_copy(store: &EngineStore, outbox_id: &str) -> (Vec<Vec<u8>>, String)
 /// The closed generation is save-only, unbound, and skipped by delivery.
 fn assert_retired(owner: &RestoreOwner, outbox_id: &str, checkpoint_digest: &str, pending: i64) {
     assert_eq!(count(&owner.store, "ydoc_owner_bindings"), 0);
-    assert_bindings_have_text_heads(&owner.store);
     assert_eq!(count(&owner.store, "ydoc_owner_applied_frames"), 0);
     assert_eq!(
         queues(&owner.store),
@@ -221,8 +203,7 @@ fn assert_retired(owner: &RestoreOwner, outbox_id: &str, checkpoint_digest: &str
         .store
         .read_with(|conn| {
             assert_eq!(
-                contains_in(
-                    conn,
+                PublicationReader::new(&conn.unchecked_transaction().unwrap()).contains(
                     &key(),
                     &binding.current_path,
                     Some(&binding.lineage_claim_id),

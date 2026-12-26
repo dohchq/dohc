@@ -49,7 +49,9 @@ impl<'a> PublicationReader<'a> {
         }
     }
 
-    /// [`contains_in`] within this reader's snapshot.
+    /// Check containment within this reader's snapshot. Unbound means this
+    /// exact native object has never been owner-bound. NotContained keeps
+    /// its immutable origin coordinate pending. Imported audit history is not read.
     pub fn contains(
         &mut self,
         key: &DocKey,
@@ -59,160 +61,122 @@ impl<'a> PublicationReader<'a> {
         digest: &str,
         remaining: &mut usize,
     ) -> Result<PublicationProof, OwnerOutboxError> {
-        prove(
-            self.conn,
-            &mut self.last,
-            key,
-            path,
-            lineage,
-            kind,
-            digest,
-            remaining,
-        )
-    }
-}
-
-/// Unbound means this exact native object has never been owner-bound. NotContained keeps
-/// its immutable origin coordinate pending. Imported audit history is not read.
-pub fn contains_in(
-    conn: &Connection,
-    key: &DocKey,
-    path: &str,
-    lineage: Option<&str>,
-    kind: PublicationContentKind,
-    digest: &str,
-    remaining: &mut usize,
-) -> Result<PublicationProof, OwnerOutboxError> {
-    prove(conn, &mut None, key, path, lineage, kind, digest, remaining)
-}
-
-#[allow(clippy::too_many_arguments)]
-fn prove(
-    conn: &Connection,
-    last: &mut Option<AcceptedRead>,
-    key: &DocKey,
-    path: &str,
-    lineage: Option<&str>,
-    kind: PublicationContentKind,
-    digest: &str,
-    remaining: &mut usize,
-) -> Result<PublicationProof, OwnerOutboxError> {
-    validate_digest(digest)?;
-    let bound:bool=conn.query_row("SELECT EXISTS(SELECT 1 FROM live_device_application_bindings WHERE workspace_id=?1 AND main_version_id=?2 AND object_id=?3) OR EXISTS(SELECT 1 FROM ydoc_owner_bindings WHERE workspace_id=?1 AND main_version_id=?2 AND object_id=?3)", params![key.workspace_id,key.version_id,key.object_id],|r|r.get(0)).map_err(read_sql)?;
-    if !bound {
-        return Ok(PublicationProof::Unbound);
-    }
-    let mut budget_exhausted = false;
-    let proof = (|| -> Result<bool, OwnerOutboxError> {
-        let paid = last
-            .as_ref()
-            .is_some_and(|read| read.key == *key && read.paid);
-        if !paid && super::draft::descriptor_for_key_in(conn, key)?.is_none() {
-            let update = matches!(kind, PublicationContentKind::Ydoc);
-            let proved = crate::live_update_application::prove_native_in(
-                conn, key, path, lineage, update, digest, remaining,
-            )
-            .map_err(|error| {
-                budget_exhausted = matches!(
+        let conn = self.conn;
+        let last = &mut self.last;
+        validate_digest(digest)?;
+        let bound:bool=conn.query_row("SELECT EXISTS(SELECT 1 FROM live_device_application_bindings WHERE workspace_id=?1 AND main_version_id=?2 AND object_id=?3) OR EXISTS(SELECT 1 FROM ydoc_owner_bindings WHERE workspace_id=?1 AND main_version_id=?2 AND object_id=?3)", params![key.workspace_id,key.version_id,key.object_id],|r|r.get(0)).map_err(read_sql)?;
+        if !bound {
+            return Ok(PublicationProof::Unbound);
+        }
+        let mut budget_exhausted = false;
+        let proof = (|| -> Result<bool, OwnerOutboxError> {
+            let paid = last
+                .as_ref()
+                .is_some_and(|read| read.key == *key && read.paid);
+            if !paid && super::draft::descriptor_for_key_in(conn, key)?.is_none() {
+                let update = matches!(kind, PublicationContentKind::Ydoc);
+                let proved = crate::live_update_application::prove_native_in(
+                    conn, key, path, lineage, update, digest, remaining,
+                )
+                .map_err(|error| {
+                    budget_exhausted = matches!(
                     error,
                     crate::live_update_application::ApplicationError::ConfiguredByteBudgetExceeded
                 );
-                OwnerOutboxError::Frozen
-            })?;
-            if proved {
-                return Ok(true);
-            }
-        }
-        let read = match last.take() {
-            Some(mut read) if read.key == *key => {
-                if !read.paid {
-                    if read.charged > *remaining {
-                        budget_exhausted = true;
-                        return Err(OwnerOutboxError::Frozen);
-                    }
-                    *remaining -= read.charged;
-                    read.paid = true;
-                }
-                read
-            }
-            other => {
-                drop(other);
-                let before = *remaining;
-                let (binding, namespace, doc) =
-                    accepted_in(conn, key, remaining, &mut budget_exhausted)?;
-                AcceptedRead {
-                    key: key.clone(),
-                    binding,
-                    namespace,
-                    doc,
-                    charged: before - *remaining,
-                    paid: true,
-                }
-            }
-        };
-        let AcceptedRead {
-            binding,
-            namespace,
-            doc: accepted,
-            ..
-        } = &*last.insert(read);
-        if binding.current_path != path
-            || lineage.is_some_and(|id| id != binding.lineage_claim_id)
-            || accepted.has_pending_dependencies()
-        {
-            return Ok(false);
-        }
-        match kind {
-            PublicationContentKind::Ydoc => {
-                let update = read_blob(conn, digest, remaining, &mut budget_exhausted)?;
-                let before = bounded(accepted)?;
-                accepted.apply(&update).map_err(collab)?;
-                Ok(!accepted.has_pending_dependencies() && bounded(accepted)? == before)
-            }
-            PublicationContentKind::Projection => {
-                // The file written at bootstrap, every adopted activation's source, and
-                // audited settlements retain exact projection digests even after
-                // accepted state advances.
-                let proved:bool=conn.query_row("SELECT EXISTS(SELECT 1 FROM live_device_bootstraps b JOIN moments m ON m.workspace_id=b.workspace_id AND m.version_id=b.main_version_id AND m.object_id=b.object_id AND m.moment_id=b.bootstrap_moment_id WHERE b.relay_database_namespace=?1 AND b.workspace_id=?2 AND b.main_version_id=?3 AND b.object_id=?4 AND b.lineage_claim_id=?5 AND m.after_content_kind='text' AND m.after_blob_sha256=?6 AND b.binding_json=?7) OR EXISTS(SELECT 1 FROM live_owner_activations WHERE relay_database_namespace=?1 AND workspace_id=?2 AND main_version_id=?3 AND object_id=?4 AND lineage_claim_id=?5 AND evidence_digest IS NOT NULL AND source_digest=?6 AND binding_json=?7) OR EXISTS(SELECT 1 FROM live_device_settlements WHERE relay_database_namespace=?1 AND workspace_id=?2 AND main_version_id=?3 AND object_id=?4 AND lineage_claim_id=?5 AND markdown_digest=?6 AND binding_json=?7)",params![namespace,key.workspace_id,key.version_id,key.object_id,binding.lineage_claim_id,digest,binding_json(binding)?],|r|r.get(0)).map_err(read_sql)?;
+                    OwnerOutboxError::Frozen
+                })?;
                 if proved {
                     return Ok(true);
                 }
-                let projection = accepted
-                    .project(crate::ContentKind::Richdoc)
-                    .map_err(collab)?;
-                if hex_sha256(projection.content.as_bytes()) == digest {
-                    return Ok(true);
+            }
+            let read = match last.take() {
+                Some(mut read) if read.key == *key => {
+                    if !read.paid {
+                        if read.charged > *remaining {
+                            budget_exhausted = true;
+                            return Err(OwnerOutboxError::Frozen);
+                        }
+                        *remaining -= read.charged;
+                        read.paid = true;
+                    }
+                    read
                 }
-                // Initial observed enrollment proves that the original claimed
-                // base is contained, including its delete set, before installing.
-                let original = Ydoc::wire();
-                original
-                    .apply(&read_blob(
-                        conn,
-                        &binding.lineage_claim_id,
-                        remaining,
-                        &mut budget_exhausted,
-                    )?)
-                    .map_err(collab)?;
-                let before = bounded(accepted)?;
-                accepted.apply(&bounded(&original)?).map_err(collab)?;
-                if accepted.has_pending_dependencies() || bounded(accepted)? != before {
-                    return Ok(false);
+                other => {
+                    drop(other);
+                    let before = *remaining;
+                    let (binding, namespace, doc) =
+                        accepted_in(conn, key, remaining, &mut budget_exhausted)?;
+                    AcceptedRead {
+                        key: key.clone(),
+                        binding,
+                        namespace,
+                        doc,
+                        charged: before - *remaining,
+                        paid: true,
+                    }
                 }
-                let projection = original
-                    .project(crate::ContentKind::Richdoc)
-                    .map_err(collab)?
-                    .content;
-                if hex_sha256(projection.as_bytes()) == digest
-                    || original
-                        .preserved_markdown_source(&projection)
-                        .is_some_and(|source| hex_sha256(source.as_bytes()) == digest)
-                {
-                    return Ok(true);
+            };
+            let AcceptedRead {
+                binding,
+                namespace,
+                doc: accepted,
+                ..
+            } = &*last.insert(read);
+            if binding.current_path != path
+                || lineage.is_some_and(|id| id != binding.lineage_claim_id)
+                || accepted.has_pending_dependencies()
+            {
+                return Ok(false);
+            }
+            match kind {
+                PublicationContentKind::Ydoc => {
+                    let update = read_blob(conn, digest, remaining, &mut budget_exhausted)?;
+                    let before = bounded(accepted)?;
+                    draft::holds(accepted, &before, &update)
                 }
-                // A handover with no new edits has no settlement row. Its accepted
-                // projection still proves the next publication's predecessor.
-                match crate::live_update_application::adoption_contains_predecessor_in(
+                PublicationContentKind::Projection => {
+                    // The file written at bootstrap, every adopted activation's source, and
+                    // audited settlements retain exact projection digests even after
+                    // accepted state advances.
+                    let proved:bool=conn.query_row("SELECT EXISTS(SELECT 1 FROM live_device_bootstraps b JOIN moments m ON m.workspace_id=b.workspace_id AND m.version_id=b.main_version_id AND m.object_id=b.object_id AND m.moment_id=b.bootstrap_moment_id WHERE b.relay_database_namespace=?1 AND b.workspace_id=?2 AND b.main_version_id=?3 AND b.object_id=?4 AND b.lineage_claim_id=?5 AND m.after_content_kind='text' AND m.after_blob_sha256=?6 AND b.binding_json=?7) OR EXISTS(SELECT 1 FROM live_owner_activations WHERE relay_database_namespace=?1 AND workspace_id=?2 AND main_version_id=?3 AND object_id=?4 AND lineage_claim_id=?5 AND evidence_digest IS NOT NULL AND source_digest=?6 AND binding_json=?7) OR EXISTS(SELECT 1 FROM live_device_settlements WHERE relay_database_namespace=?1 AND workspace_id=?2 AND main_version_id=?3 AND object_id=?4 AND lineage_claim_id=?5 AND markdown_digest=?6 AND binding_json=?7)",params![namespace,key.workspace_id,key.version_id,key.object_id,binding.lineage_claim_id,digest,binding_json(binding)?],|r|r.get(0)).map_err(read_sql)?;
+                    if proved {
+                        return Ok(true);
+                    }
+                    let projection = accepted
+                        .project(crate::ContentKind::Richdoc)
+                        .map_err(collab)?;
+                    if hex_sha256(projection.content.as_bytes()) == digest {
+                        return Ok(true);
+                    }
+                    // Initial observed enrollment proves that the original claimed
+                    // base is contained, including its delete set, before installing.
+                    let original = Ydoc::wire();
+                    original
+                        .apply(&read_blob(
+                            conn,
+                            &binding.lineage_claim_id,
+                            remaining,
+                            &mut budget_exhausted,
+                        )?)
+                        .map_err(collab)?;
+                    let before = bounded(accepted)?;
+                    if !draft::holds(accepted, &before, &bounded(&original)?)? {
+                        return Ok(false);
+                    }
+                    let projection = original
+                        .project(crate::ContentKind::Richdoc)
+                        .map_err(collab)?
+                        .content;
+                    if hex_sha256(projection.as_bytes()) == digest
+                        || original
+                            .preserved_markdown_source(&projection)
+                            .is_some_and(|source| hex_sha256(source.as_bytes()) == digest)
+                    {
+                        return Ok(true);
+                    }
+                    // A handover with no new edits has no settlement row. Its accepted
+                    // projection still proves the next publication's predecessor.
+                    match crate::live_update_application::adoption_contains_predecessor_in(
                     conn, key, namespace, binding, digest, remaining,
                 ) {
                     Ok(true) => return Ok(true),
@@ -222,24 +186,25 @@ fn prove(
                     }
                     _ => {}
                 }
-                Ok(false)
+                    Ok(false)
+                }
             }
+        })();
+        // Failure to prove containment never uploads the bytes. Durable corruption
+        // remains recoverable at the original queued coordinate.
+        let proof = if budget_exhausted {
+            PublicationProof::BudgetExhausted
+        } else if proof.unwrap_or(false) {
+            PublicationProof::Contained
+        } else {
+            PublicationProof::NotContained
+        };
+        // A refused proof may have applied unaccepted bytes to the reused state.
+        if proof != PublicationProof::Contained {
+            *last = None;
         }
-    })();
-    // Failure to prove containment never uploads the bytes. Durable corruption
-    // remains recoverable at the original queued coordinate.
-    let proof = if budget_exhausted {
-        PublicationProof::BudgetExhausted
-    } else if proof.unwrap_or(false) {
-        PublicationProof::Contained
-    } else {
-        PublicationProof::NotContained
-    };
-    // A refused proof may have applied unaccepted bytes to the reused state.
-    if proof != PublicationProof::Contained {
-        *last = None;
+        Ok(proof)
     }
-    Ok(proof)
 }
 
 /// The owner draft's accepted checkpoint, or the native accepted history.
@@ -335,8 +300,5 @@ pub fn contains_observed_update_in(
         return Err(OwnerOutboxError::Corrupt);
     }
     let before = bounded(&doc)?;
-    doc.apply(update).map_err(collab)?;
-    Ok(Some(
-        !doc.has_pending_dependencies() && bounded(&doc)? == before,
-    ))
+    draft::holds(&doc, &before, update).map(Some)
 }

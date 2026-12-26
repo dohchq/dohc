@@ -336,49 +336,8 @@ pub fn release_in_tx(
     }
     let accepted_cursor = accepted_cursor.ok_or(OwnerOutboxError::StopConflict)?;
     stop.kept_snapshot = kept_snapshot.map(str::to_owned);
-    let observed = read_observed_in(tx, binding)
-        .map_err(|error| match error {
-            OwnerOutboxError::ParentMismatch => OwnerOutboxError::StopConflict,
-            other => other,
-        })?
-        .ok_or(OwnerOutboxError::StopConflict)?;
-    require_not_host_in(tx, &key)?;
-    crate::live_update_application::require_restore_open(tx, &key)
-        .map_err(|_| OwnerOutboxError::Corrupt)?;
-    let outboxes = {
-        let mut stmt=tx.prepare("SELECT outbox_id,restore_fence_generation,state,quarantine_reason FROM owner_ydoc_outboxes WHERE workspace_id=?1 AND main_version_id=?2 AND object_id=?3 AND lineage_claim_id=?4 ORDER BY created_at_ms,outbox_id").map_err(read_sql)?;
-        let rows = stmt
-            .query_map(
-                params![
-                    binding.workspace_id,
-                    binding.main_version_id,
-                    binding.object_id,
-                    binding.lineage_claim_id
-                ],
-                |r| {
-                    Ok((
-                        r.get::<_, String>(0)?,
-                        r.get::<_, i64>(1)?,
-                        r.get::<_, String>(2)?,
-                        r.get::<_, Option<String>>(3)?,
-                    ))
-                },
-            )
-            .map_err(read_sql)?;
-        rows.collect::<Result<Vec<_>, _>>().map_err(read_sql)?
-    };
-    let mut current = Vec::new();
-    for (id, generation, state, reason) in outboxes {
-        if generation > binding.restore_fence_generation {
-            return Err(OwnerOutboxError::Corrupt);
-        }
-        if generation == binding.restore_fence_generation {
-            if state == "quarantined" && reason.as_deref() == Some("restore-fenced") {
-                return Err(OwnerOutboxError::RestorePending);
-            }
-            current.push(id);
-        }
-    }
+    let observed = stop_binding(tx, &key, binding)?;
+    let current = current_outboxes(tx, binding)?;
     // Released behind the server's last save, the file would miss it. The
     // Stop waits for this computer to catch up and never asks the server again.
     if observed.accepted_cursor < accepted_cursor {
@@ -441,20 +400,13 @@ pub fn release_in_tx(
     )?
     .into_iter();
     credited.retain(|_| !contained.next().unwrap_or(false));
-    // Unbinding would strand even a ready settlement: its replay joins this
-    // binding. Let the delivery pass apply it before retrying Stop.
-    let held: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM owner_pending_settlements WHERE workspace_id=?1 AND main_version_id=?2 AND object_id=?3 AND lineage_claim_id=?4 AND relay_namespace=?5 AND applied=0)", params![binding.workspace_id,binding.main_version_id,binding.object_id,binding.lineage_claim_id,observed.relay_database_namespace], |r| r.get(0)).map_err(read_sql)?;
-    if held {
-        return Err(OwnerOutboxError::StopConflict);
-    }
+    require_no_pending_settlement(tx, binding, &observed.relay_database_namespace)?;
     // The relay saves every edit it took before it answers a Stop, so the
     // accepted state holds them by now. One it does not hold keeps the Stop.
     if !super::taken::read_in(tx, binding)?.is_empty() {
         return Err(OwnerOutboxError::StopConflict);
     }
-    super::taken::clear_in(tx, binding)?;
-    tx.execute("DELETE FROM ydoc_owner_bindings WHERE workspace_id=?1 AND main_version_id=?2 AND object_id=?3 AND lineage_claim_id=?4",params![binding.workspace_id,binding.main_version_id,binding.object_id,binding.lineage_claim_id]).map_err(write_sql)?;
-    tx.execute("DELETE FROM ydoc_owner_applied_frames WHERE workspace_id=?1 AND main_version_id=?2 AND object_id=?3 AND lineage_claim_id=?4",params![binding.workspace_id,binding.main_version_id,binding.object_id,binding.lineage_claim_id]).map_err(write_sql)?;
+    unbind_in_tx(tx, binding)?;
     let credited = credited_runs(tx, &key, credited)?;
     stop.record_facts = crate::durable::record_credited_updates_in_tx(
         tx,
@@ -465,21 +417,7 @@ pub fn release_in_tx(
     )
     .map_err(collab)?;
     for id in current {
-        let mut stmt=tx.prepare("SELECT base_blob_digest FROM owner_ydoc_outboxes WHERE outbox_id=?1 UNION SELECT recovery_checkpoint_digest FROM owner_ydoc_outboxes WHERE outbox_id=?1 AND recovery_checkpoint_digest IS NOT NULL UNION SELECT update_blob_digest FROM owner_ydoc_outbox_entries WHERE outbox_id=?1 AND update_blob_digest IS NOT NULL UNION SELECT terminal_blob_digest FROM owner_ydoc_outbox_entries WHERE outbox_id=?1 AND terminal_blob_digest IS NOT NULL").map_err(read_sql)?;
-        for r in stmt
-            .query_map([&id], |r| r.get::<_, String>(0))
-            .map_err(read_sql)?
-        {
-            blobs.insert(r.map_err(read_sql)?);
-        }
-        drop(stmt);
-        tx.execute(
-            "DELETE FROM owner_ydoc_outbox_entries WHERE outbox_id=?1",
-            [&id],
-        )
-        .map_err(write_sql)?;
-        tx.execute("DELETE FROM owner_ydoc_outboxes WHERE outbox_id=?1", [&id])
-            .map_err(write_sql)?;
+        drop_outbox_in_tx(tx, &id, &mut blobs)?;
     }
     // Each recorded update stored its own blob; a merged run's edits no longer
     // need theirs.
@@ -495,6 +433,125 @@ pub fn release_in_tx(
     stop.retirement_owed = false;
     save_in_tx(tx, &key, &stop, now_ms)?;
     Ok(stop)
+}
+
+fn current_outboxes(
+    tx: &rusqlite::Transaction<'_>,
+    binding: &LiveObjectBinding,
+) -> Result<Vec<String>, OwnerOutboxError> {
+    let outboxes = {
+        let mut stmt=tx.prepare("SELECT outbox_id,restore_fence_generation,state,quarantine_reason FROM owner_ydoc_outboxes WHERE workspace_id=?1 AND main_version_id=?2 AND object_id=?3 AND lineage_claim_id=?4 ORDER BY created_at_ms,outbox_id").map_err(read_sql)?;
+        let rows = stmt
+            .query_map(
+                params![
+                    binding.workspace_id,
+                    binding.main_version_id,
+                    binding.object_id,
+                    binding.lineage_claim_id
+                ],
+                |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, i64>(1)?,
+                        r.get::<_, String>(2)?,
+                        r.get::<_, Option<String>>(3)?,
+                    ))
+                },
+            )
+            .map_err(read_sql)?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(read_sql)?
+    };
+    let mut current = Vec::new();
+    for (id, generation, state, reason) in outboxes {
+        if generation > binding.restore_fence_generation {
+            return Err(OwnerOutboxError::Corrupt);
+        }
+        if generation == binding.restore_fence_generation {
+            if state == "quarantined" && reason.as_deref() == Some("restore-fenced") {
+                return Err(OwnerOutboxError::RestorePending);
+            }
+            current.push(id);
+        }
+    }
+    Ok(current)
+}
+
+fn stop_binding(
+    tx: &rusqlite::Transaction<'_>,
+    key: &DocKey,
+    binding: &LiveObjectBinding,
+) -> Result<super::draft::ObservedOwnerBinding, OwnerOutboxError> {
+    let observed = read_observed_in(tx, binding)
+        .map_err(|error| match error {
+            OwnerOutboxError::ParentMismatch => OwnerOutboxError::StopConflict,
+            other => other,
+        })?
+        .ok_or(OwnerOutboxError::StopConflict)?;
+    require_not_host_in(tx, key)?;
+    crate::live_update_application::require_restore_open(tx, key)
+        .map_err(|_| OwnerOutboxError::Corrupt)?;
+    Ok(observed)
+}
+
+fn require_no_pending_settlement(
+    tx: &rusqlite::Transaction<'_>,
+    binding: &LiveObjectBinding,
+    namespace: &str,
+) -> Result<(), OwnerOutboxError> {
+    // Unbinding would strand even a ready settlement: its replay joins this
+    // binding. Let the delivery pass apply it before retrying Stop.
+    let held: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM owner_pending_settlements WHERE workspace_id=?1 AND main_version_id=?2 AND object_id=?3 AND lineage_claim_id=?4 AND relay_namespace=?5 AND applied=0)", params![binding.workspace_id,binding.main_version_id,binding.object_id,binding.lineage_claim_id,namespace], |r| r.get(0)).map_err(read_sql)?;
+    if held {
+        return Err(OwnerOutboxError::StopConflict);
+    }
+    Ok(())
+}
+
+pub(super) fn unbind_in_tx(
+    tx: &rusqlite::Transaction<'_>,
+    binding: &LiveObjectBinding,
+) -> Result<(), OwnerOutboxError> {
+    super::taken::clear_in(tx, binding)?;
+    let scope = params![
+        binding.workspace_id,
+        binding.main_version_id,
+        binding.object_id,
+        binding.lineage_claim_id
+    ];
+    tx.execute(
+        &format!("DELETE FROM ydoc_owner_applied_frames WHERE {SCOPE}"),
+        scope,
+    )
+    .map_err(write_sql)?;
+    tx.execute(
+        &format!("DELETE FROM ydoc_owner_bindings WHERE {SCOPE}"),
+        scope,
+    )
+    .map_err(write_sql)?;
+    Ok(())
+}
+
+fn drop_outbox_in_tx(
+    tx: &rusqlite::Transaction<'_>,
+    id: &str,
+    blobs: &mut BTreeSet<String>,
+) -> Result<(), OwnerOutboxError> {
+    let mut stmt=tx.prepare("SELECT base_blob_digest FROM owner_ydoc_outboxes WHERE outbox_id=?1 UNION SELECT recovery_checkpoint_digest FROM owner_ydoc_outboxes WHERE outbox_id=?1 AND recovery_checkpoint_digest IS NOT NULL UNION SELECT update_blob_digest FROM owner_ydoc_outbox_entries WHERE outbox_id=?1 AND update_blob_digest IS NOT NULL UNION SELECT terminal_blob_digest FROM owner_ydoc_outbox_entries WHERE outbox_id=?1 AND terminal_blob_digest IS NOT NULL").map_err(read_sql)?;
+    for r in stmt
+        .query_map([id], |r| r.get::<_, String>(0))
+        .map_err(read_sql)?
+    {
+        blobs.insert(r.map_err(read_sql)?);
+    }
+    drop(stmt);
+    tx.execute(
+        "DELETE FROM owner_ydoc_outbox_entries WHERE outbox_id=?1",
+        [id],
+    )
+    .map_err(write_sql)?;
+    tx.execute("DELETE FROM owner_ydoc_outboxes WHERE outbox_id=?1", [id])
+        .map_err(write_sql)?;
+    Ok(())
 }
 
 fn copy_digest_in(conn: &Connection, key: &DocKey) -> Result<Option<String>, OwnerOutboxError> {
@@ -566,7 +623,7 @@ fn pause_in_tx(
     if input.applied_cursor < 0
         || input.row_cursor < 0
         || input.copy_path.is_empty()
-        || !(0..=9_007_199_254_740_991).contains(&input.now_ms)
+        || !(0..=SAFE).contains(&input.now_ms)
     {
         return Err(OwnerOutboxError::InvalidInput("invalid pause"));
     }
@@ -578,15 +635,7 @@ fn pause_in_tx(
             _ => Err(OwnerOutboxError::StopConflict),
         };
     }
-    let observed = read_observed_in(tx, binding)
-        .map_err(|error| match error {
-            OwnerOutboxError::ParentMismatch => OwnerOutboxError::StopConflict,
-            other => other,
-        })?
-        .ok_or(OwnerOutboxError::StopConflict)?;
-    require_not_host_in(tx, &key)?;
-    crate::live_update_application::require_restore_open(tx, &key)
-        .map_err(|_| OwnerOutboxError::Corrupt)?;
+    let observed = stop_binding(tx, &key, binding)?;
     // The route reconnects and sends again until the note holds A and the
     // rows through N are here. The note can hold more than A: the relay goes
     // on taking the owner's own rows after it pauses.
@@ -597,24 +646,8 @@ fn pause_in_tx(
     if observed.accepted_cursor < input.applied_cursor || !rows_through_n {
         return Err(OwnerOutboxError::AcceptedStateIncomplete);
     }
-    // Unbinding would strand a ready settlement; let the delivery pass apply
-    // it first, then the pause runs again.
-    let held: bool = tx
-        .query_row(
-            "SELECT EXISTS(SELECT 1 FROM owner_pending_settlements WHERE workspace_id=?1 AND main_version_id=?2 AND object_id=?3 AND lineage_claim_id=?4 AND relay_namespace=?5 AND applied=0)",
-            params![
-                binding.workspace_id,
-                binding.main_version_id,
-                binding.object_id,
-                binding.lineage_claim_id,
-                observed.relay_database_namespace
-            ],
-            |r| r.get(0),
-        )
-        .map_err(read_sql)?;
-    if held {
-        return Err(OwnerOutboxError::StopConflict);
-    }
+    require_no_pending_settlement(tx, binding, &observed.relay_database_namespace)?;
+    let current = current_outboxes(tx, binding)?;
     // The copy holds only the current draft, and the pause frees every outbox
     // of this generation. Refused edits there must be kept edits first.
     let refused: bool = tx
@@ -633,7 +666,15 @@ fn pause_in_tx(
     if refused && input.kept_snapshot.is_none() {
         return Err(OwnerOutboxError::StopConflict);
     }
-    let mut parts = super::draft::layered_parts_in(tx, binding, observed.revision, layer)?;
+    // Quarantined entries are already in the kept snapshot. The pause
+    // copy still needs the accepted note, room rows and any active draft.
+    let mut parts = super::draft::layered_parts_in(
+        tx,
+        binding,
+        observed.revision,
+        layer,
+        super::draft::PendingReplay::Checkpoint,
+    )?;
     // After the rows held here, so a room copy that cannot render leaves
     // out only what this computer never received.
     parts.rows.extend(input.room_copy.clone());
@@ -647,51 +688,22 @@ fn pause_in_tx(
             markdown.as_bytes(),
         )?)
     };
-    let outboxes = {
-        let mut stmt = tx
-            .prepare("SELECT outbox_id,restore_fence_generation FROM owner_ydoc_outboxes WHERE workspace_id=?1 AND main_version_id=?2 AND object_id=?3 AND lineage_claim_id=?4")
-            .map_err(read_sql)?;
-        let rows = stmt
-            .query_map(
-                params![
-                    binding.workspace_id,
-                    binding.main_version_id,
-                    binding.object_id,
-                    binding.lineage_claim_id
-                ],
-                |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)),
-            )
-            .map_err(read_sql)?;
-        rows.collect::<Result<Vec<_>, _>>().map_err(read_sql)?
-    };
-    super::taken::clear_in(tx, binding)?;
-    tx.execute("DELETE FROM ydoc_owner_bindings WHERE workspace_id=?1 AND main_version_id=?2 AND object_id=?3 AND lineage_claim_id=?4",params![binding.workspace_id,binding.main_version_id,binding.object_id,binding.lineage_claim_id]).map_err(write_sql)?;
-    tx.execute("DELETE FROM ydoc_owner_applied_frames WHERE workspace_id=?1 AND main_version_id=?2 AND object_id=?3 AND lineage_claim_id=?4",params![binding.workspace_id,binding.main_version_id,binding.object_id,binding.lineage_claim_id]).map_err(write_sql)?;
+    // The unsaved fields now belong to the copy. The original record
+    // returns to its accepted state in the same transaction as unbinding.
+    let native = crate::load_doc_in(tx, &key).map_err(collab)?;
+    index_frontmatter_in_tx(
+        tx,
+        binding,
+        &native,
+        Some("owner-draft-pause"),
+        None,
+        None,
+        input.now_ms,
+    )?;
+    unbind_in_tx(tx, binding)?;
     let mut blobs = BTreeSet::from([observed.checkpoint_digest.clone()]);
-    for (id, generation) in outboxes {
-        if generation > binding.restore_fence_generation {
-            return Err(OwnerOutboxError::Corrupt);
-        }
-        if generation < binding.restore_fence_generation {
-            continue;
-        }
-        // The render read every pending entry of this outbox in this
-        // transaction, so the copy holds what these rows held.
-        let mut stmt=tx.prepare("SELECT base_blob_digest FROM owner_ydoc_outboxes WHERE outbox_id=?1 UNION SELECT recovery_checkpoint_digest FROM owner_ydoc_outboxes WHERE outbox_id=?1 AND recovery_checkpoint_digest IS NOT NULL UNION SELECT update_blob_digest FROM owner_ydoc_outbox_entries WHERE outbox_id=?1 AND update_blob_digest IS NOT NULL UNION SELECT terminal_blob_digest FROM owner_ydoc_outbox_entries WHERE outbox_id=?1 AND terminal_blob_digest IS NOT NULL").map_err(read_sql)?;
-        for r in stmt
-            .query_map([&id], |r| r.get::<_, String>(0))
-            .map_err(read_sql)?
-        {
-            blobs.insert(r.map_err(read_sql)?);
-        }
-        drop(stmt);
-        tx.execute(
-            "DELETE FROM owner_ydoc_outbox_entries WHERE outbox_id=?1",
-            [&id],
-        )
-        .map_err(write_sql)?;
-        tx.execute("DELETE FROM owner_ydoc_outboxes WHERE outbox_id=?1", [&id])
-            .map_err(write_sql)?;
+    for id in current {
+        drop_outbox_in_tx(tx, &id, &mut blobs)?;
     }
     let stop = OwnerLiveStop {
         binding: Some(binding.clone()),

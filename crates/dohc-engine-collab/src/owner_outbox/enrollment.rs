@@ -67,13 +67,6 @@ fn native_state(
     Ok((marker, bounded(&doc)?))
 }
 
-pub fn capture_in(
-    conn: &Connection,
-    binding: &LiveObjectBinding,
-) -> Result<OwnerEnrollmentCapture, OwnerOutboxError> {
-    capture(conn, binding, false)
-}
-
 fn capture(
     conn: &Connection,
     binding: &LiveObjectBinding,
@@ -133,7 +126,7 @@ pub fn prepare_in(
         return Ok(OwnerEnrollmentPreparation::Retired);
     }
     Ok(OwnerEnrollmentPreparation::Capture {
-        captured: capture_in(conn, binding)?,
+        captured: capture(conn, binding, false)?,
     })
 }
 
@@ -211,8 +204,8 @@ pub fn enroll_in_tx(
     validate_identifier(&input.relay_database_namespace, "invalid relay namespace")?;
     validate_digest(&input.captured.local_state_digest)?;
     limits.validate()?;
-    if !(0..=9_007_199_254_740_991).contains(&now_ms)
-        || !(0..=9_007_199_254_740_991).contains(&input.journal_cursor)
+    if !(0..=SAFE).contains(&now_ms)
+        || !(0..=SAFE).contains(&input.journal_cursor)
         || input.checkpoint.len() > crate::limits::MAX_YDOC_UPDATE_BYTES
         || input.host_vector.len() > crate::limits::MAX_YDOC_UPDATE_BYTES
     {
@@ -257,8 +250,7 @@ pub fn enroll_in_tx(
         return Err(OwnerOutboxError::ParentMismatch);
     }
     let checkpoint = bounded(&host)?;
-    host.apply(&original.encode_full_state()).map_err(collab)?;
-    if host.has_pending_dependencies() || bounded(&host)? != checkpoint {
+    if !draft::holds(&host, &checkpoint, &original.encode_full_state())? {
         return Err(OwnerOutboxError::ParentMismatch);
     }
     if let Some(previous) = previous {
@@ -371,7 +363,7 @@ fn recover_in_tx(
     let revision = previous
         .revision
         .checked_add(1)
-        .filter(|n| *n < 9_007_199_254_740_991)
+        .filter(|n| *n < SAFE)
         .ok_or(OwnerOutboxError::Frozen)?;
     tx.execute("UPDATE owner_ydoc_outbox_entries SET pending=0,terminal_blob_digest=update_blob_digest,update_blob_digest=NULL,terminal_reason=?2 WHERE outbox_id=?1 AND pending=1", params![parent.outbox_id,parent.quarantine_reason]).map_err(write_sql)?;
     if previous.binding == input.binding {
@@ -415,7 +407,7 @@ pub(crate) fn install_native_checkpoint_in_tx(
         marker
             .head_update_seq
             .checked_add(1)
-            .filter(|n| *n <= 9_007_199_254_740_991)
+            .filter(|n| *n <= SAFE)
             .ok_or(OwnerOutboxError::Frozen)?
     };
     if head != marker.head_update_seq {
@@ -436,4 +428,4 @@ pub(crate) fn install_native_checkpoint_in_tx(
 
 #[cfg(test)]
 #[path = "enrollment_tests.rs"]
-mod tests;
+pub(super) mod tests;
