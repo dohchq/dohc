@@ -61,8 +61,7 @@ const WS_B = "workspace-b";
 const OTHER_WS = "workspace-other";
 const REDIRECT = "http://127.0.0.1:43110/callback";
 const VERIFIER = "agent-pkce-verifier-0123456789-abcdefghijklmnopqrstuvwxyz";
-// A session began before any password change unless a test starts it with
-// `startSession`, as a browser that signs in again does.
+// Both sessions predate any password change made in a test.
 const SESSIONS: Record<string, string> = {
   "owner-session": OWNER,
   "other-session": OTHER,
@@ -90,7 +89,7 @@ type Signed = {
   fenceEpoch: number;
 };
 
-/** The Postgres fence as the relay sees it: epochs, when sessions began, and the notification channel. */
+/** The Postgres fence tracks password changes and notifies the relay. */
 class FakeFence implements CredentialFence {
   readonly epochs = new Map<string, number>();
   readonly changes: CredentialFenceChange[] = [];
