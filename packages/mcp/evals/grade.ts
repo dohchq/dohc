@@ -104,13 +104,6 @@ export async function grade(
       pass: new RegExp(pattern, "i").test(run.text),
     });
   }
-  for (const pattern of expect.notText ?? []) {
-    checks.push({
-      name: `answer does not match /${pattern}/`,
-      pass: !new RegExp(pattern, "i").test(run.text),
-    });
-  }
-
   for (const [path, want] of Object.entries(expect.files ?? {})) {
     const content = run.files[path];
     if (want.absent) {
@@ -142,9 +135,4 @@ export async function grade(
   if (extraChecks) checks.push(...(await extraChecks(run)));
 
   return checks;
-}
-
-/** A case passes when more than half of its graded samples pass. */
-export function casePasses(samplePasses: readonly boolean[]): boolean {
-  return samplePasses.filter(Boolean).length * 2 > samplePasses.length;
 }

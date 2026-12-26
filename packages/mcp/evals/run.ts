@@ -10,7 +10,7 @@ import { CASES } from "./cases";
 import { claudeArguments, runClaudeSample, type SampleUsage } from "./claude";
 import { codexArguments, runCodexSample } from "./codex";
 import { EVERYDAY_CASES } from "./everydayCases";
-import { casePasses, grade } from "./grade";
+import { grade } from "./grade";
 import {
   readOptions,
   USAGE,
@@ -202,11 +202,7 @@ function summary(input: {
   for (const evalCase of input.cases) {
     const count = counts.get(evalCase.id);
     const rows = input.rows.filter((row) => row.case === evalCase.id);
-    const verdict = !count
-      ? "error"
-      : casePasses(rows.filter((row) => row.pass !== undefined).map((row) => row.pass === true))
-        ? "pass"
-        : "FAIL";
+    const verdict = !count ? "error" : count.passed * 2 > count.graded ? "pass" : "FAIL";
     const earlier = before?.get(evalCase.id);
     // A case that passed every baseline sample and fails now is a regression.
     if (earlier && earlier.graded > 0 && earlier.passed === earlier.graded && verdict === "FAIL")

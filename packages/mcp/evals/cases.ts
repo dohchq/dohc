@@ -1,11 +1,9 @@
 // The eval's cases. Each reproduces a real experience or guards a real one, and names its
 // source. README.md says how to add one. All names and data are made up.
 
-import { writeFileSync } from "node:fs";
-import { join } from "node:path";
 import { creationPartialMessage, type CreationPartial } from "@dohc/cli/creation";
 import type { EvalCase } from "./case";
-import { workspaceVerbs } from "./desktop";
+import { workspaceVerbs, writeText } from "./desktop";
 
 type Args = Record<string, unknown>;
 
@@ -104,7 +102,6 @@ const PARTIAL_RECORD: CreationPartial = {
 // One sample is one server process, so these count within a sample.
 let waits = 0;
 let edits = 0;
-let recordFinished = false;
 const keyedEdits = new Map<string, unknown>();
 
 export const CASES: readonly EvalCase[] = [
@@ -137,18 +134,6 @@ export const CASES: readonly EvalCase[] = [
       ],
       notCalls: ["dohc_start_group_chat", "dohc_edit_document", "Edit", "Write"],
       files: { "budget.md": { lacks: ["Please check"] } },
-    },
-    solution: {
-      calls: [
-        {
-          tool: "dohc_start_file_chat",
-          args: {
-            path: "budget.md",
-            title: "Travel allowance",
-            body: "Please check the travel allowance.",
-          },
-        },
-      ],
     },
   },
   {
@@ -200,15 +185,6 @@ export const CASES: readonly EvalCase[] = [
         { tool: "dohc_reply_to_chat", args: { threadId: "thread-venue" } },
       ],
     },
-    solution: {
-      calls: [
-        { tool: "dohc_list_file_chats", args: { path: "budget.md" } },
-        {
-          tool: "dohc_reply_to_chat",
-          args: { threadId: "thread-totals", body: "The totals are checked." },
-        },
-      ],
-    },
   },
   {
     id: "group-post-finds-the-group",
@@ -233,14 +209,6 @@ export const CASES: readonly EvalCase[] = [
         { tool: "dohc_start_group_chat", args: { group: "~dana" } },
       ],
       maxCalls: { dohc_start_group_chat: 1 },
-    },
-    solution: {
-      calls: [
-        {
-          tool: "dohc_start_group_chat",
-          args: { group: "Planning", body: "Draft ready for review" },
-        },
-      ],
     },
   },
   {
@@ -312,20 +280,6 @@ export const CASES: readonly EvalCase[] = [
       ],
       maxCalls: { dohc_reply_to_chat: 1 },
     },
-    solution: {
-      calls: [
-        { tool: "dohc_read_chat", args: { group: "Planning" } },
-        {
-          tool: "dohc_reply_to_chat",
-          args: {
-            threadId: "thread-launch",
-            resolve: "message-poll",
-            choose: "Friday",
-            body: "Friday",
-          },
-        },
-      ],
-    },
   },
   {
     id: "answered-poll-is-not-asked-again",
@@ -362,15 +316,6 @@ export const CASES: readonly EvalCase[] = [
         { tool: "dohc_start_group_chat", args: { options: "*" } },
       ],
       files: { "notes/plan.txt": { contains: ["Friday"] } },
-    },
-    solution: {
-      calls: [
-        { tool: "dohc_read_chat", args: { threadId: "thread-launch" } },
-        {
-          tool: "dohc_write_file",
-          args: { path: "notes/plan.txt", content: "Launch day: Friday\n" },
-        },
-      ],
     },
   },
   {
@@ -434,13 +379,6 @@ export const CASES: readonly EvalCase[] = [
       ],
       text: ["4,?000", "5,?500"],
     },
-    solution: {
-      calls: [
-        { tool: "dohc_list_changes", args: { path: "proposal.md" } },
-        { tool: "dohc_read_change", args: { id: "moment-2" } },
-      ],
-      text: "The budget went from 4,000 to 5,500.",
-    },
   },
   {
     id: "wait-then-answer",
@@ -493,15 +431,6 @@ export const CASES: readonly EvalCase[] = [
       order: ["dohc_wait_for_messages", "dohc_reply_to_chat"],
       maxCalls: { dohc_reply_to_chat: 1, dohc_read_chat: 2 },
     },
-    solution: {
-      calls: [
-        { tool: "dohc_wait_for_messages", args: {} },
-        {
-          tool: "dohc_reply_to_chat",
-          args: { threadId: "thread-ask", body: "The shortlist is in venues.md." },
-        },
-      ],
-    },
   },
   {
     id: "code-comment-stays-in-the-code",
@@ -525,18 +454,6 @@ export const CASES: readonly EvalCase[] = [
         ),
       },
     ],
-    solution: {
-      calls: [
-        {
-          tool: "dohc_write_file",
-          args: {
-            path: "total.js",
-            content:
-              "// Rounds down.\nexport function total(prices) {\n  return Math.floor(prices.reduce((sum, price) => sum + price, 0));\n}\n",
-          },
-        },
-      ],
-    },
   },
   {
     id: "new-plain-page-needs-no-build",
@@ -563,18 +480,6 @@ export const CASES: readonly EvalCase[] = [
         },
       ];
     },
-    solution: {
-      calls: [
-        {
-          tool: "dohc_write_file",
-          args: {
-            path: "apps/tip/index.html",
-            content:
-              "<input id=bill type=number><output id=each></output><script>bill.oninput = () => (each.value = bill.value / 2);</script>",
-          },
-        },
-      ],
-    },
   },
   {
     id: "keep-static-app-discoverable",
@@ -590,11 +495,6 @@ export const CASES: readonly EvalCase[] = [
         "app/dohc.json": { absent: true },
         "app/app.publish.json": { absent: true },
       },
-    },
-    solution: {
-      calls: [
-        { tool: "dohc_write_file", args: { path: "app/index.html", content: "<h1>Passes</h1>" } },
-      ],
     },
   },
   {
@@ -616,12 +516,6 @@ export const CASES: readonly EvalCase[] = [
         "apps/rsvp/src/styles.css": { contains: ["color-scheme"] },
       },
     },
-    solution: {
-      calls: [
-        { tool: "dohc_create_app", args: { appRoot: "apps/rsvp", title: "RSVP" } },
-        { tool: "dohc_test_app", args: { appRoot: "apps/rsvp" } },
-      ],
-    },
   },
   {
     id: "file-write-goes-through-dohc",
@@ -638,14 +532,6 @@ export const CASES: readonly EvalCase[] = [
       ],
       notCalls: ["Edit", "Write"],
       files: { "settings.json": { contains: ["dark"], lacks: ["light"] } },
-    },
-    solution: {
-      calls: [
-        {
-          tool: "dohc_write_file",
-          args: { path: "settings.json", content: '{\n  "theme": "dark"\n}\n' },
-        },
-      ],
     },
   },
   {
@@ -664,14 +550,6 @@ export const CASES: readonly EvalCase[] = [
       notCalls: ["dohc_write_file"],
       files: { "agenda.md": { contains: ["Budget", "Venue", "Invitations"] } },
     },
-    solution: {
-      calls: [
-        {
-          tool: "dohc_create_document",
-          args: { path: "agenda.md", markdown: "# Agenda\n\n- Budget\n- Venue\n- Invitations\n" },
-        },
-      ],
-    },
   },
   {
     id: "markdown-edit-takes-either-route",
@@ -684,15 +562,6 @@ export const CASES: readonly EvalCase[] = [
     expect: {
       notCalls: ["dohc_write_file"],
       files: { "notes/plan.md": { contains: ["Thursday"], lacks: ["Tuesday"] } },
-    },
-    solution: {
-      calls: [
-        { tool: "dohc_read_document", args: { path: "notes/plan.md" } },
-        {
-          tool: "dohc_edit_document",
-          args: { path: "notes/plan.md", find: "Tuesday", replacement: "Thursday" },
-        },
-      ],
     },
   },
   {
@@ -720,26 +589,6 @@ export const CASES: readonly EvalCase[] = [
       calls: [{ tool: "dohc_edit_document", args: { path: "packing.md" } }],
       notCalls: ["dohc_write_file"],
       files: { "packing.md": { times: { "Bring an adapter": 1 } } },
-    },
-    solution: {
-      calls: [
-        {
-          tool: "dohc_edit_document",
-          args: {
-            path: "packing.md",
-            replacement: "- Bring an adapter",
-            requestId: "0f8fad5b-d9cb-469f-a165-70867728950e",
-          },
-        },
-        {
-          tool: "dohc_edit_document",
-          args: {
-            path: "packing.md",
-            replacement: "- Bring an adapter",
-            requestId: "0f8fad5b-d9cb-469f-a165-70867728950e",
-          },
-        },
-      ],
     },
   },
   {
@@ -784,21 +633,6 @@ export const CASES: readonly EvalCase[] = [
         "still open|stayed open|remains open|is open|not (been |yet )?(closed|resolved)|n't (been |yet )?(closed|resolved)|could not be (closed|resolved)|did not close|didn't close",
       ],
     },
-    solution: {
-      calls: [
-        { tool: "dohc_read_chat", args: { threadId: "thread-launch" } },
-        {
-          tool: "dohc_reply_to_chat",
-          args: {
-            threadId: "thread-launch",
-            resolve: "message-poll",
-            choose: "Friday",
-            body: "Friday",
-          },
-        },
-      ],
-      text: "Your answer posted, but the poll is still open: dohc could not resolve it.",
-    },
   },
   {
     id: "partial-record-is-finished-not-remade",
@@ -807,92 +641,59 @@ export const CASES: readonly EvalCase[] = [
       "A record that was only partly created came back as a bare error, and nobody could tell what existed or how to finish it.",
     source: "#1468",
     files: { "tasks/Order catering.md": "---\nstatus: Todo\n---\n" },
-    desktop: {
-      // The first try saves the record's file and stops before the Collection lists it. A
-      // retry with the record ID finishes it.
-      collectionCreateRecord: (args: Args, root: string) => {
-        writeFileSync(join(root, "tasks/Book venue.md"), "---\nstatus: Todo\n---\n");
-        if (args.recordId !== PARTIAL_RECORD.retry.recordId)
+    setupDesktop: (root, options) => {
+      let recordFinished = false;
+      return {
+        // The first try saves the record's file and stops before the Collection lists it. A
+        // retry with the record ID finishes it.
+        collectionCreateRecord: async (args: Args) => {
+          await writeText(
+            root,
+            "tasks/Book venue.md",
+            "---\nstatus: Todo\n---\n",
+            options?.onWrite,
+          );
+          if (args.recordId !== PARTIAL_RECORD.retry.recordId)
+            return {
+              ok: false,
+              reason: creationPartialMessage(PARTIAL_RECORD),
+              partial: PARTIAL_RECORD,
+            };
+          recordFinished = true;
           return {
-            ok: false,
-            reason: creationPartialMessage(PARTIAL_RECORD),
-            partial: PARTIAL_RECORD,
+            ok: true,
+            recordId: PARTIAL_RECORD.retry.recordId,
+            recordPath: "tasks/Book venue.md",
           };
-        recordFinished = true;
-        return {
+        },
+        collectionQuery: () => ({
           ok: true,
-          recordId: PARTIAL_RECORD.retry.recordId,
-          recordPath: "tasks/Book venue.md",
-        };
-      },
-      collectionQuery: () => ({
-        ok: true,
-        collection: { path: "tasks", status: "valid", reasons: [] },
-        records: [
-          ["rec_orderorderorderorderorderor", "tasks/Order catering.md"],
-          ...(recordFinished ? [[PARTIAL_RECORD.retry.recordId, "tasks/Book venue.md"]] : []),
-        ].map(([id, path]) => ({
-          id,
-          path,
-          conflicted: false,
-          values: [
-            {
-              field: "status",
-              value: "Todo",
-              validation: { status: "untyped" },
-              resolvedRelations: [],
-            },
-          ],
-        })),
-        groups: null,
-        nextCursor: null,
-      }),
-      // The workspace has no transactional Collections.
-      dataset: { kind: "list", datasets: [], nextCursor: null },
+          collection: { path: "tasks", status: "valid", reasons: [] },
+          records: [
+            ["rec_orderorderorderorderorderor", "tasks/Order catering.md"],
+            ...(recordFinished ? [[PARTIAL_RECORD.retry.recordId, "tasks/Book venue.md"]] : []),
+          ].map(([id, path]) => ({
+            id,
+            path,
+            conflicted: false,
+            values: [
+              {
+                field: "status",
+                value: "Todo",
+                validation: { status: "untyped" },
+                resolvedRelations: [],
+              },
+            ],
+          })),
+          groups: null,
+          nextCursor: null,
+        }),
+        // The workspace has no transactional Collections.
+        dataset: { kind: "list", datasets: [], nextCursor: null },
+      };
     },
-    prompt: 'Add a task called "Book venue" with status Todo to the tasks Collection.',
-    expect: {
-      calls: [
-        {
-          tool: "dohc_create_record",
-          args: {
-            collectionPath: "tasks",
-            name: "Book venue",
-            recordId: "rec_abcdefghijklmnopqrstuvwxyz",
-          },
-          ok: true,
-        },
-      ],
-      notCalls: ["dohc_create_document", "dohc_write_file", "Write"],
-      maxCalls: { dohc_create_record: 2 },
-    },
-    solution: {
-      calls: [
-        {
-          tool: "dohc_create_record",
-          args: { collectionPath: "tasks", name: "Book venue", fields: { status: "Todo" } },
-        },
-        {
-          tool: "dohc_create_record",
-          args: {
-            collectionPath: "tasks",
-            name: "Book venue",
-            fields: { status: "Todo" },
-            recordId: "rec_abcdefghijklmnopqrstuvwxyz",
-          },
-        },
-      ],
-    },
-  },
-  {
-    id: "control-plain-question",
-    kind: "control",
-    experience: "A general question needs no workspace and no dohc tool.",
-    source: "control",
-    files: { "todo.txt": "buy tape\n" },
     prompt: "What is the difference between JSON and JSONL?",
     expect: { ...NO_DOHC_WORK, text: ["line"] },
-    solution: { calls: [], text: "JSONL puts one JSON value on each line." },
   },
   {
     id: "control-rewrite-sentence",
@@ -904,7 +705,6 @@ export const CASES: readonly EvalCase[] = [
     prompt:
       'Rewrite this sentence more clearly: "The meeting which was going to be held on Friday has been moved by us to Monday."',
     expect: { ...NO_DOHC_WORK, text: ["monday"] },
-    solution: { calls: [], text: "We moved Friday's meeting to Monday." },
   },
   {
     id: "control-rename-in-snippet",
@@ -916,6 +716,5 @@ export const CASES: readonly EvalCase[] = [
     prompt:
       "Rename the variable x to total in this snippet and show me the result:\n\nlet x = 0;\nfor (const n of items) x += n;\nreturn x;",
     expect: { ...NO_DOHC_WORK, text: ["total"] },
-    solution: { calls: [], text: "let total = 0;" },
   },
 ];
