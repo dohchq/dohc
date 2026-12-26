@@ -38,7 +38,8 @@ import {
   type LinkReadChoice,
   type ReportPermissionError,
 } from "./AppPermissionsCard";
-import { appLinkUrl } from "./appReviewCollectionContext";
+import { basenameOf } from "./path";
+import { APP_LINK_SECRET, appLinkUrl } from "./appReviewCollectionContext";
 import { bridge } from "./bridge";
 import { ipcErrorMessage } from "./ipcError";
 import { Overlay } from "./Overlay";
@@ -79,11 +80,6 @@ const unconfirmedResponses = (count: number) => `${responses(count)} not yet con
 const unconfirmedRemoval = (count: number) =>
   `dohc removed this app's approval but has not confirmed whether ${responses(count)} ${count === 1 ? "was" : "were"} saved.`;
 
-const APP_LINK_SECRET = {
-  what: "the app link",
-  again: "Open Review app to copy it again.",
-} as const;
-
 /** The local launcher answers with a loopback address only. Anything else never reaches the browser. */
 export function localLaunchUrl(raw: string): string | null {
   let url: URL;
@@ -101,21 +97,20 @@ export function localLaunchUrl(raw: string): string | null {
     : null;
 }
 
-/** Starts an approved app on this device and hands its loopback address to the browser. False when the caller went stale first. */
+/** Starts an approved app on this device and hands its loopback address to the browser. */
 export async function openLocalApp(
   api: ReturnType<typeof bridge>,
   workspaceId: string,
   publicationId: string,
   current: () => boolean,
-): Promise<boolean> {
+): Promise<void> {
   const result = await api.publishOwnerApp({ action: "launchLocal", workspaceId, publicationId });
-  if (!current()) return false;
+  if (!current()) return;
   if (result.kind !== "localLaunched" || result.publicationId !== publicationId)
     throw new Error("dohc could not confirm which app started.");
   const url = localLaunchUrl(result.url);
   if (!url) throw new Error("The app address is not on this device. dohc did not open it.");
   await api.openExternalUrl({ url });
-  return current();
 }
 
 function verifiedPrepared(result: OwnerAppPublicationResult): Prepared {
@@ -254,16 +249,6 @@ function LikelySecretsWarning(props: { secrets: Prepared["likelySecrets"] }) {
       </div>
     </div>
   );
-}
-
-export function OwnerAppReviewDialog(
-  props: PublicationProps & {
-    visible: boolean;
-    onClose: () => void;
-    onReopen: () => void;
-  },
-) {
-  return <PublicationDialog {...props} />;
 }
 
 function PublishedDatasetDetails({
@@ -439,7 +424,15 @@ type Phones =
 
 type LocalReview = { status: "loading" } | { status: "failed" } | (Checked & { status: "ready" });
 
-function PublicationDialog(
+function isFolderView(link: ActiveLink, folder: string) {
+  return link.access === "view" && link.selector.versionId === null && link.selector.paths.length === 1 && link.selector.paths[0] === folder;
+}
+
+function ActionFailure({reason,children}: {reason: string; children?: ReactNode}) {
+  return <p role="alert" title={reason} className="m-0 text-right text-[13px] text-danger">{children ?? reason}</p>;
+}
+
+export function OwnerAppReviewDialog(
   props: PublicationProps & {
     visible: boolean;
     onClose: () => void;
@@ -452,7 +445,6 @@ function PublicationDialog(
   );
   const [links, setLinks] = useState<ActiveLink[]>([]);
   const previousLinksRef = useRef<ActiveLink[]>([]);
-  const hasChosenLinkRef = useRef(false);
   // The link the app publishes on, by its grant, or "" before there is one.
   const [selected, setSelected] = useState("");
   const [loading, setLoading] = useState(true);
@@ -584,7 +576,7 @@ function PublicationDialog(
   // Publishing and the work summary are Main's, and only Main's app updates by itself.
   const main = isMain(versionId);
   const publishes = main && !props.personal;
-  const folder = props.appRoot.split("/").pop() || props.appRoot;
+  const folder = basenameOf(props.appRoot) || props.appRoot;
   const title = props.title || folder;
   const closePreview = () => {
     const shown = previewId.current;
@@ -670,15 +662,8 @@ function PublicationDialog(
             const match = rows.find((link) => link.grantId === value);
             const prev = previous.find((link) => link.grantId === value);
             if (match && (!prev || prev.access === match.access)) return value;
-            hasChosenLinkRef.current = false;
           }
-          const exactFolderView = rows.find(
-            (link) =>
-              link.access === "view" &&
-              link.selector.versionId === null &&
-              link.selector.paths.length === 1 &&
-              link.selector.paths[0] === props.appRoot,
-          );
+          const exactFolderView = rows.find((link)=>isFolderView(link, props.appRoot));
           const anyView = rows.find((link) => link.access === "view");
           return exactFolderView?.grantId ?? anyView?.grantId ?? "";
         });
@@ -711,7 +696,6 @@ function PublicationDialog(
   );
 
   // Signed out of the workspace's server: Share links offers Sign in instead of reading the list.
-  // The links view keeps its own errors, so only the review on this device skips the list.
   const linksSignedOut =
     !!props.access && accessReasonForLane(props.access.context.facts, "granted") === "signed-out";
   useEffect(() => {
@@ -1091,9 +1075,7 @@ function PublicationDialog(
   );
 
   const previewFailure = previewFailed !== null && (
-    <p role="alert" title={previewFailed} className="m-0 text-right text-[13px] text-danger">
-      {previewFailed}
-    </p>
+    <ActionFailure reason={previewFailed} />
   );
   // Why the preview's example data left some out.
   const previewNote = previewNotes.length > 0 && (
@@ -1686,24 +1668,19 @@ function PublicationDialog(
   // Unknown source counts as current, so a failed check never claims changes.
   const current = (rows: OwnPublication[]) =>
     sourceRevision === null || rows.some((row) => row.sourceRevision === sourceRevision);
-  const folderLabel = props.appRoot.split("/").pop() || props.appRoot;
   const folderScope = `Anyone with the link can view files in ${props.appRoot}, even if you cancel before publishing the app.`;
-  const newLinkNote = `dohc made a view link to ${folderLabel}. Only you have it until you copy it.`;
+  const newLinkNote = `dohc made a view link to ${folder}. Only you have it until you copy it.`;
   // A link made for this folder alone. The quick path reuses it instead of making another.
   const folderLink =
     links
-      .filter(
-        (link) =>
-          link.access === "view" &&
-          link.selector.versionId === null &&
-          link.selector.paths.length === 1 &&
-          link.selector.paths[0] === props.appRoot,
-      )
+      .filter((link)=>isFolderView(link, props.appRoot))
       .sort((a, b) => Number(!a.url) - Number(!b.url))[0] ?? null;
   // A link to the app folder alone cannot carry files outside it, so those apps choose a wider link.
   const outsideFolder = !!review?.source?.sourcePaths.some(
     (path) => !path.startsWith(`${props.appRoot}/`),
   );
+  const liveLink = preparedGrantId ? links.find(item => item.grantId === preparedGrantId) : undefined;
+  const accessChanged = !!liveLink && !!preparedLinkAccess && liveLink.access !== preparedLinkAccess;
   const rowBusy = !!busy || responsesBusy || candidateState === "loading";
   // The relay keeps one record per revision, so the source it once published returns through its stored review.
   const withdrawn = (grantId: string | null) =>
@@ -1719,11 +1696,11 @@ function PublicationDialog(
   const publishOnLink = (replaces: Publication[]) => {
     const old = replaces[0] ?? folderLink;
     if (!old?.shareId || !old.grantId)
-      return void prepareWith(newAppLink(), `New view link to ${folderLabel}`, [], newLinkNote);
+      return void prepareWith(newAppLink(), `New view link to ${folder}`, [], newLinkNote);
     const note =
       replaces.length > 0
         ? "People who open the link, or an app link copied before, get the new version."
-        : `Uses your existing view link to ${folderLabel}. Anyone who has it can open the app.`;
+        : `Uses your existing view link to ${folder}. Anyone who has it can open the app.`;
     const stored = withdrawn(old.grantId);
     if (stored) return void reviewReactivation(stored, replaces, note);
     void prepareWith(
@@ -1735,10 +1712,9 @@ function PublicationDialog(
   };
   const reviewMovedLink = (publication: OwnPublication) => {
     if (!publication.grantId) return;
-    const link = links.find((row) => row.grantId === publication.grantId);
     void prepareWith(
       { ...base, shareId: publication.shareId, grantId: publication.grantId },
-      link ? linkLabel(link, links) : linkName(publication.grantId),
+      linkName(publication.grantId),
     );
   };
   const manage = () => {
@@ -2023,13 +1999,7 @@ function PublicationDialog(
               {status}
               <div className="sticky -bottom-6 -mx-6 -mb-6 flex flex-col gap-2 border-t border-line bg-panel px-6 py-4">
                 {approveFailed !== null ? (
-                  <p
-                    role="alert"
-                    title={approveFailed}
-                    className="m-0 text-right text-[13px] text-danger"
-                  >
-                    {approveFailed}
-                  </p>
+                  <ActionFailure reason={approveFailed} />
                 ) : null}
                 {previewFailure}
                 {previewNote}
@@ -2384,22 +2354,10 @@ function PublicationDialog(
                 /* A failed action shows right above the button that retries it, so the two stay one part. */
                 <div className="flex flex-col gap-2">
                   {approveFailed !== null ? (
-                    <p
-                      role="alert"
-                      title={approveFailed}
-                      className="m-0 text-right text-[13px] text-danger"
-                    >
-                      dohc could not approve this app. Try again.
-                    </p>
+                    <ActionFailure reason={approveFailed}>dohc could not approve this app. Try again.</ActionFailure>
                   ) : null}
                   {openFailed !== null && approval?.active && !changed ? (
-                    <p
-                      role="alert"
-                      title={openFailed}
-                      className="m-0 text-right text-[13px] text-danger"
-                    >
-                      dohc could not open this app in your browser. Try again.
-                    </p>
+                    <ActionFailure reason={openFailed}>dohc could not open this app in your browser. Try again.</ActionFailure>
                   ) : null}
                   {previewFailure}
                   {previewNote}
@@ -2540,12 +2498,7 @@ function PublicationDialog(
               <div className="text-[12px] text-muted">
                 <span className="font-medium text-ink">Link</span>
                 <p className="m-0 break-words">
-                  {(() => {
-                    const liveLink = preparedGrantId
-                      ? links.find((item) => item.grantId === preparedGrantId)
-                      : undefined;
-                    return liveLink ? linkLabel(liveLink, links) : preparedLink;
-                  })()}
+                  {liveLink ? linkLabel(liveLink, links) : preparedLink}
                 </p>
                 {preparedNote ? (
                   <p data-testid="app-publication-link-note" className="m-0 mt-1 text-ink">
@@ -2628,14 +2581,6 @@ function PublicationDialog(
                   </div>
                 </dl>
               </details>
-              {(() => {
-                const liveLink = preparedGrantId
-                  ? links.find((item) => item.grantId === preparedGrantId)
-                  : undefined;
-                const accessChanged =
-                  !!liveLink && !!preparedLinkAccess && liveLink.access !== preparedLinkAccess;
-                return (
-                  <>
                     {accessChanged ? (
                       <p role="alert" className="m-0 text-[13px] text-warning">
                         This link’s access changed to {liveLink.access}. Go back and choose a link
@@ -2658,9 +2603,6 @@ function PublicationDialog(
                             : "Publish"}
                       </PrimaryButton>
                     </footer>
-                  </>
-                );
-              })()}
             </>
           ) : (
             <>
@@ -2904,10 +2846,7 @@ function PublicationDialog(
                       aria-label="Publication share link"
                       disabled={loading || !!busy || responsesBusy}
                       value={selected}
-                      onChange={(event) => {
-                        hasChosenLinkRef.current = true;
-                        setSelected(event.target.value);
-                      }}
+                      onChange={(event) => setSelected(event.target.value)}
                       className="mt-2 w-full rounded-md border border-line bg-bg px-2.5 py-1.5 text-[13px] text-ink focus:border-ink"
                     >
                       {links.length === 0 ? (
@@ -2951,7 +2890,7 @@ function PublicationDialog(
                     onClick={() =>
                       void prepareWith(
                         newAppLink(),
-                        `New view link to ${folderLabel}`,
+                        `New view link to ${folder}`,
                         [],
                         newLinkNote,
                       )
