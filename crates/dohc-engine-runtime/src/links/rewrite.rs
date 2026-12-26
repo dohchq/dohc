@@ -494,12 +494,34 @@ mod tests {
     }
 
     #[test]
+    fn an_escaped_pipe_alone_cannot_start_a_table() {
+        let (before, after) = renamed(&["plan.md", "home.md"], "plan.md", "next.md");
+        let body = "See [[plan\\|notes]] for details.\n| --- |";
+        assert_eq!(
+            forward(body, "home.md", "plan.md", "next.md", &before, &after).unwrap(),
+            (body.to_owned(), 0)
+        );
+    }
+
+    #[test]
+    fn indented_delimiters_do_not_turn_prose_into_a_table() {
+        let (before, after) = renamed(&["plan.md", "home.md"], "plan.md", "next.md");
+        for indent in ["    ", "\t"] {
+            let body = format!("| [[plan\\|notes]] |\n{indent}| --- |");
+            assert_eq!(
+                forward(&body, "home.md", "plan.md", "next.md", &before, &after).unwrap(),
+                (body, 0)
+            );
+        }
+    }
+
+    #[test]
     fn rename_keeps_table_labels_and_nested_link_text() {
         let (before, after) = renamed(&["plan.md", "home.md"], "plan.md", "next.md");
-        let body = "| Title |\n| --- |\n| [[plan\\|Title]] |\n\n[see [1]](plan.md)\n\n- a\n  - b\n    - [[plan]]";
+        let body = "| [[plan\\|Heading]] |\n| --- |\n| [[plan\\|Title]] |\n\n[see [1]](plan.md)\n\n- a\n  - b\n    - [[plan]]";
         let (renamed, count) =
             forward(body, "home.md", "plan.md", "next.md", &before, &after).unwrap();
-        assert_eq!(count, 3);
+        assert_eq!(count, 4);
         assert_eq!(renamed, body.replace("plan", "next"));
         assert_eq!(
             inverse_budgeted(body, &renamed, &renamed)

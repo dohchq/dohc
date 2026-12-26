@@ -270,6 +270,8 @@ fn table_rows(text: &str, mask: &[bool]) -> Vec<bool> {
         let body = line.trim();
         if body.is_empty()
             || mask[start]
+            || line.starts_with("    ")
+            || line.starts_with('\t')
             || thematic_break(body.as_bytes())
             || list_content(body.as_bytes()).is_some()
             || body.starts_with(['#', '>'])
@@ -277,19 +279,23 @@ fn table_rows(text: &str, mask: &[bool]) -> Vec<bool> {
             width = None;
             continue;
         }
-        let cells = body.strip_prefix('|').unwrap_or(body);
-        let cells = cells.strip_suffix('|').unwrap_or(cells);
-        let count = cells
+        // Count genuine separators before dropping the optional outer pipes.
+        let separators = body
             .match_indices('|')
-            .filter(|(i, _)| !escaped(cells.as_bytes(), *i))
-            .count()
-            + 1;
+            .filter(|(i, _)| !escaped(body.as_bytes(), *i))
+            .count();
+        let closed = body.ends_with('|') && !escaped(body.as_bytes(), body.len() - 1);
+        let count = separators + 1 - usize::from(body.starts_with('|')) - usize::from(closed);
         if width.is_some_and(|columns| count > columns) {
             width = None;
         }
         if width.is_none()
-            && body.contains('|')
+            && separators > 0
+            && !body.starts_with('<')
             && let Some(next) = lines.peek()
+            && !mask[offset]
+            && !next.starts_with("    ")
+            && !next.contains('\t')
         {
             let rule = next.trim();
             let rule = rule.strip_prefix('|').unwrap_or(rule);
