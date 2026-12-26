@@ -470,14 +470,9 @@ export function automationWorkspaceInfo(
   workspaceId: string,
 ): { ownerUserId: string; everShared: boolean } | null {
   return storage.readTx(() => {
-    const row = storage.db
-      .prepare("SELECT owner_user_id FROM sync_relay_workspaces WHERE workspace_id=?")
-      .get(workspaceId);
-    return row
-      ? {
-          ownerUserId: String(row.owner_user_id),
-          everShared: workspaceEverHadEditor(storage, workspaceId),
-        }
-      : null;
+    const ownerUserId = ownerOf(storage, workspaceId);
+    return ownerUserId === null
+      ? null
+      : { ownerUserId, everShared: workspaceEverHadEditor(storage, workspaceId) };
   });
 }

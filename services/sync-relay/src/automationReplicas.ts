@@ -1,6 +1,7 @@
+import { pathExists } from "./pathExists";
 import { workspaceIsDeleted } from "./storage/accountDeletion";
 import { createHash, randomBytes } from "node:crypto";
-import { mkdir, open as openFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, open as openFile, readdir, rename, rm, writeFile } from "node:fs/promises";
 import { basename, join } from "node:path";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
@@ -94,6 +95,25 @@ export function isPublicHttpsOrigin(value: string): boolean {
 }
 
 const REQUEST_DEADLINE_MS = 30_000;
+
+function requester(nextRequestId: () => number) {
+  return async (
+    engineClient: EngineClient,
+    method: string,
+    params: { [key: string]: JsonValue },
+    workspace?: string,
+  ) => {
+    const response = await engineClient.sendRequest({
+      id: nextRequestId(),
+      method,
+      params,
+      ...(workspace ? { workspace } : {}),
+      deadlineMs: REQUEST_DEADLINE_MS,
+    });
+    return response.result;
+  };
+}
+
 // A pass pushes and pulls each copy at most this many rounds, so one busy
 // workspace cannot hold the pass; the next pass carries on where it stopped.
 const ROUNDS_PER_PASS = 4;
@@ -196,6 +216,7 @@ export async function startAutomationReplicas(options: {
   let starting: Promise<{ engine: EngineClient; exited: AbortController }> | undefined;
   let requestId = 0;
   const nextRequestId = () => ++requestId;
+  const request = requester(nextRequestId);
   // A pass asked for, with the delay before it. The first one asked for keeps its delay.
   const wakes = Effect.runSync(Queue.dropping<number>(1));
   // Open while no pass is asked for, waiting, running, or retrying.
@@ -297,22 +318,6 @@ export async function startAutomationReplicas(options: {
     return starting;
   }
 
-  async function request(
-    engineClient: EngineClient,
-    method: string,
-    params: { [key: string]: JsonValue },
-    workspace?: string,
-  ) {
-    const response = await engineClient.sendRequest({
-      id: nextRequestId(),
-      method,
-      params,
-      ...(workspace ? { workspace } : {}),
-      deadlineMs: REQUEST_DEADLINE_MS,
-    });
-    return response.result;
-  }
-
   const logHead = (workspaceId: string) => storage.automationWorkspaceLogHead(workspaceId);
 
   const unfinishedIncarnations = (workspaceId: string) =>
@@ -345,7 +350,7 @@ export async function startAutomationReplicas(options: {
     if (replicas.get(workspaceId)?.incarnation === incarnation)
       throw new Error("A copy's phone writes settle only once it is closed.");
     const home = join(folderOf(workspaceId), String(incarnation));
-    if (await missing(home)) await settleOperations(storage, records, null, reason, nowMs());
+    if (!(await pathExists(home))) await settleOperations(storage, records, null, reason, nowMs());
     else {
       const reader = (await engine()).engine;
       // A handle the read left open keeps the folder until a removal path closes it.
@@ -920,7 +925,7 @@ export async function startAutomationReplicas(options: {
               // The server lost this replica's folder, and its engine with it.
               // The phone's writes in that folder can never publish, and none replays in a new one.
               const home = join(folderOf(workspaceId), String(row.incarnation));
-              if (await missing(home)) {
+              if (!(await pathExists(home))) {
                 await settleCopy(workspaceId, row.incarnation, COULD_NOT_SEND);
                 opening = storage.replaceLostAutomationReplica({
                   workspaceId,
@@ -1164,7 +1169,9 @@ export async function startAutomationReplicas(options: {
   function untilDeadline(): number | undefined {
     let next = Number.POSITIVE_INFINITY;
     for (const row of storage.listAutomationWorkspaces()) {
-      if (failedSyncs.has(row.workspaceId)) continue;
+      if (row.leftAtMs === null && row.unwantedSinceMs === null) continue;
+      if (failedSyncs.has(row.workspaceId) || workspaceIsDeleted(storage, row.workspaceId))
+        continue;
       if (row.leftAtMs !== null)
         next = Math.min(
           next,
@@ -1484,7 +1491,7 @@ function untilAborted<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
 // Beside the engine's folder: settlement read this incarnation's folder, so its unsent writes are final.
 const SETTLED_MARKER = "settled";
 
-const isSettled = async (home: string) => !(await missing(join(home, SETTLED_MARKER)));
+const isSettled = (home: string) => pathExists(join(home, SETTLED_MARKER));
 
 /**
  * Marks an incarnation's folder settled, durably, so no later open, after a
@@ -1539,16 +1546,6 @@ async function discard(path: string): Promise<void> {
   await rm(discarded, { recursive: true, force: true });
 }
 
-async function missing(path: string): Promise<boolean> {
-  try {
-    await stat(path);
-    return false;
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return true;
-    throw error;
-  }
-}
-
 function replicaFolder(root: string, namespace: string, workspaceId: string): string {
   return join(
     root,
@@ -1559,29 +1556,10 @@ function replicaFolder(root: string, namespace: string, workspaceId: string): st
 }
 
 /**
- * A copy's folder was read, and the engine didn't answer that its handle
- * closed, so the folder may still be open. It names only the handle and the
- * workspace: it is logged, and the engine client holds its credential.
- */
-class CopyFolderStillOpen extends Error {
-  readonly handle: string;
-  readonly workspaceId: string;
-  constructor(handle: string, workspaceId: string, cause: unknown) {
-    super(`The engine didn't close the copy of workspace "${workspaceId}" after reading it.`, {
-      cause,
-    });
-    this.name = "CopyFolderStillOpen";
-    this.handle = handle;
-    this.workspaceId = workspaceId;
-  }
-}
-
-/**
  * Opens a copy's workspace folder that no replica holds open, with no relay,
  * only to read the receipts of the phone's writes in it, then closes it.
- * A close that fails tells `unclosed` the handle it left open. After a read
- * that succeeded, it then throws CopyFolderStillOpen, so the caller keeps the
- * folder. After a read that failed, the read's failure is the one thrown.
+ * Report an unclosed handle so the caller keeps the folder. If both the read
+ * and the close fail, propagate the read failure.
  */
 async function readFolder<T>(
   engineClient: EngineClient,
@@ -1591,17 +1569,8 @@ async function readFolder<T>(
   read: (reader: ReceiptReader) => Promise<T>,
   unclosed?: (handle: string) => void,
 ): Promise<T> {
-  const send = async (method: string, params: { [key: string]: JsonValue }, workspace?: string) =>
-    (
-      await engineClient.sendRequest({
-        id: nextRequestId(),
-        method,
-        params,
-        ...(workspace ? { workspace } : {}),
-        deadlineMs: REQUEST_DEADLINE_MS,
-      })
-    ).result;
-  const opened = (await send("workspace.open", {
+  const send = requester(nextRequestId);
+  const opened = (await send(engineClient, "workspace.open", {
     rootDir: root,
     workspaceId,
     captureMode: "none",
@@ -1614,14 +1583,17 @@ async function readFolder<T>(
   try {
     result = await read(receiptReader({ client: engineClient, nextRequestId }, handle));
   } catch (error) {
-    await send("workspace.close", {}, handle).catch(() => unclosed?.(handle));
+    await send(engineClient, "workspace.close", {}, handle).catch(() => unclosed?.(handle));
     throw error;
   }
   try {
-    await send("workspace.close", {}, handle);
+    await send(engineClient, "workspace.close", {}, handle);
   } catch (error) {
     unclosed?.(handle);
-    throw new CopyFolderStillOpen(handle, workspaceId, error);
+    throw new Error(
+      `The engine didn't close the copy of workspace "${workspaceId}" after reading it.`,
+      { cause: error },
+    );
   }
   return result;
 }
@@ -1648,7 +1620,7 @@ export async function removeAutomationReplicas(
   storage.forgetAutomationWorkspaces(kept);
   if (kept.length === 0) {
     // Each copy's folder goes whole or not at all, so a later server that keeps copies never reopens a settled one.
-    if (!(await missing(root)))
+    if (await pathExists(root))
       for (const entry of await readdir(root)) await discard(join(root, entry));
     await rm(root, { recursive: true, force: true });
     return;
@@ -1687,7 +1659,7 @@ async function settleRemovedCopies(
         const records = storage.listUnfinishedAccountOperations({ workspaceId, incarnation });
         const home = join(replicaFolder(root, settle.namespace, workspaceId), String(incarnation));
         try {
-          if (await missing(home))
+          if (!(await pathExists(home)))
             await settleOperations(storage, records, null, COULD_NOT_SEND, Date.now());
           else
             await readFolder(
