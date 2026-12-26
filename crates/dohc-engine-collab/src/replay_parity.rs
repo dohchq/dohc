@@ -85,18 +85,9 @@ mod update_inspection;
 
 pub use update_inspection::{inspect_update, StructuralHold, UpdateInspection};
 
-/// The structural identity of one live non-string clock. String units are
-/// stored directly in [`IdentitySpan::StringRun`]. The kind tag plus canonical
-/// payload fingerprint covers binary, embed, format, type, doc, and any.
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct ClockIdentity {
-    kind: u8,
-    payload: String,
-}
-
 /// A contiguous run of live identities for one client. Contiguous string
 /// clocks keep their UTF-16 units together; every non-string identity remains
-/// a one-clock span so kind and payload probes retain their exact old meaning.
+/// a one-clock span with its kind and canonical payload fingerprint.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum IdentitySpan {
     StringRun(Vec<u16>),
@@ -240,60 +231,7 @@ impl ClockIdentityIndex {
         }
     }
 
-    fn coalesce_string_span(&mut self, client: ClientID, mut start: u32) {
-        loop {
-            let left_start = self.clients.get(&client).and_then(|spans| {
-                spans
-                    .range(..start)
-                    .next_back()
-                    .and_then(|(&candidate_start, candidate)| {
-                        (matches!(candidate, IdentitySpan::StringRun(_))
-                            && Self::span_end(candidate_start, candidate) == start)
-                            .then_some(candidate_start)
-                    })
-            });
-            let Some(left_start) = left_start else {
-                break;
-            };
-            let Some(IdentitySpan::StringRun(current)) = self.remove_raw(client, start) else {
-                unreachable!("the coalesced span is a string run")
-            };
-            let Some(IdentitySpan::StringRun(mut left)) = self.remove_raw(client, left_start)
-            else {
-                unreachable!("the adjacent left span is a string run")
-            };
-            left.extend(current);
-            self.insert_raw(client, left_start, IdentitySpan::StringRun(left));
-            start = left_start;
-        }
-
-        loop {
-            let end = self
-                .clients
-                .get(&client)
-                .and_then(|spans| spans.get(&start))
-                .map(|span| Self::span_end(start, span))
-                .expect("the coalesced string run remains present");
-            let right_is_string = self
-                .clients
-                .get(&client)
-                .and_then(|spans| spans.get(&end))
-                .is_some_and(|span| matches!(span, IdentitySpan::StringRun(_)));
-            if !right_is_string {
-                break;
-            }
-            let Some(IdentitySpan::StringRun(right)) = self.remove_raw(client, end) else {
-                unreachable!("the adjacent right span is a string run")
-            };
-            let Some(IdentitySpan::StringRun(mut current)) = self.remove_raw(client, start) else {
-                unreachable!("the coalesced span is a string run")
-            };
-            current.extend(right);
-            self.insert_raw(client, start, IdentitySpan::StringRun(current));
-        }
-    }
-
-    fn insert_string_run(&mut self, client: ClientID, start: u32, units: Vec<u16>) {
+    fn insert_string_run(&mut self, client: ClientID, mut start: u32, mut units: Vec<u16>) {
         if units.is_empty() {
             return;
         }
@@ -302,28 +240,37 @@ impl ClockIdentityIndex {
             .checked_add(len)
             .expect("a validated string run cannot overflow its client clock");
         self.remove_range(client, start..end);
-        self.insert_raw(client, start, IdentitySpan::StringRun(units));
-        self.coalesce_string_span(client, start);
-    }
-
-    fn insert_identity(&mut self, client: ClientID, clock: u32, identity: ClockIdentity) {
-        if let Some(end) = clock.checked_add(1) {
-            self.remove_range(client, clock..end);
-        } else if self
+        // Existing runs are maximal. Only the immediate neighbours can join.
+        if let Some((&left, IdentitySpan::StringRun(previous))) = self
             .clients
             .get(&client)
-            .is_some_and(|spans| spans.contains_key(&clock))
+            .and_then(|spans| spans.range(..start).next_back())
         {
-            self.remove_raw(client, clock);
+            if previous.len() == (start - left) as usize {
+                let Some(IdentitySpan::StringRun(mut previous)) = self.remove_raw(client, left)
+                else {
+                    unreachable!("left neighbour is a string run")
+                };
+                previous.extend(units);
+                start = left;
+                units = previous;
+            }
         }
-        self.insert_raw(
-            client,
-            clock,
-            IdentitySpan::Typed {
-                kind: identity.kind,
-                payload: identity.payload,
-            },
-        );
+        if matches!(
+            self.clients.get(&client).and_then(|spans| spans.get(&end)),
+            Some(IdentitySpan::StringRun(_))
+        ) {
+            let Some(IdentitySpan::StringRun(next)) = self.remove_raw(client, end) else {
+                unreachable!("right neighbour is a string run")
+            };
+            units.extend(next);
+        }
+        self.insert_raw(client, start, IdentitySpan::StringRun(units));
+    }
+
+    fn insert_identity(&mut self, client: ClientID, clock: u32, kind: u8, payload: String) {
+        self.remove_range(client, clock..clock.saturating_add(1));
+        self.insert_raw(client, clock, IdentitySpan::Typed { kind, payload });
     }
 
     fn identity_at(&self, client: ClientID, clock: u32) -> Option<ClockIdentityRef<'_>> {
@@ -338,6 +285,37 @@ impl ClockIdentityIndex {
     #[cfg(test)]
     fn is_empty(&self) -> bool {
         self.clients.is_empty()
+    }
+
+    /// Probe only the clocks a candidate claims. A resend must agree with
+    /// every live identity already held at those clocks.
+    fn content_parity_conflict(&self, candidate: &WireStructure) -> bool {
+        if self.clients.is_empty() {
+            return false;
+        }
+        if candidate
+            .identities
+            .any_identity(|client, clock, candidate_identity| {
+                self.identity_at(client, clock)
+                    .is_some_and(|identity| identity != candidate_identity)
+            })
+        {
+            return true;
+        }
+
+        // A live identity takes priority over a tombstone at the same clock.
+        // A tombstone alone must also be covered by the candidate's delete set.
+        for (client, tombstones) in &candidate.tombstone_ranges {
+            for &(start, end) in tombstones {
+                if self.any_identity_in_range(*client, start, end, |clock, _| {
+                    !candidate.identities.contains_clock(*client, clock)
+                        && !candidate.delete_set_covers(*client, clock)
+                }) {
+                    return true;
+                }
+            }
+        }
+        false
     }
 
     fn any_identity<F>(&self, mut predicate: F) -> bool
@@ -386,21 +364,6 @@ impl ClockIdentityIndex {
         false
     }
 
-    fn fact_count(&self) -> usize {
-        self.clients
-            .values()
-            .flat_map(BTreeMap::values)
-            .map(|span| span.len() as usize)
-            .sum()
-    }
-
-    fn semantically_equal(&self, other: &Self) -> bool {
-        self.fact_count() == other.fact_count()
-            && !self.any_identity(|client, clock, identity| {
-                other.identity_at(client, clock) != Some(identity)
-            })
-    }
-
     fn approx_bytes(&self) -> usize {
         self.approx_bytes
     }
@@ -426,21 +389,6 @@ impl ClockIdentityIndex {
             .flat_map(BTreeMap::values)
             .filter(|span| matches!(span, IdentitySpan::StringRun(_)))
             .count()
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    fn poison_string_run_for_test(&mut self) -> bool {
-        for spans in self.clients.values_mut() {
-            for span in spans.values_mut() {
-                if let IdentitySpan::StringRun(units) = span {
-                    if let Some(unit) = units.first_mut() {
-                        *unit ^= 1;
-                        return true;
-                    }
-                }
-            }
-        }
-        false
     }
 }
 
@@ -564,15 +512,6 @@ impl WireStructure {
             .get(&client)
             .is_some_and(|ranges| normalized_ranges_cover(ranges, clock))
     }
-
-    /// Whether this wire tombstones `(client, clock)` via a `ContentDeleted`
-    /// item — the range-based replacement for a per-clock `Tombstone` identity
-    /// lookup (see [`WireStructure::tombstone_ranges`]).
-    fn tombstone_covers(&self, client: ClientID, clock: u32) -> bool {
-        self.tombstone_ranges
-            .get(&client)
-            .is_some_and(|ranges| normalized_ranges_cover(ranges, clock))
-    }
 }
 
 /// Append-stable base facts consumed by replay-parity checks 1-3.
@@ -653,13 +592,12 @@ impl IntegratedFrontier {
 
     /// Advance from one accepted candidate in work proportional to the
     /// candidate facts. Deleted items retain their identities and scalar interiors.
-    fn fold(&mut self, delta: IntegratedFrontierDelta) -> (usize, usize) {
+    fn fold(&mut self, delta: IntegratedFrontierDelta) {
         self.fold_with_audit(delta, true)
     }
 
-    fn fold_with_audit(&mut self, delta: IntegratedFrontierDelta, audit: bool) -> (usize, usize) {
+    fn fold_with_audit(&mut self, delta: IntegratedFrontierDelta, audit: bool) {
         let _ = audit;
-        let previous_approx_bytes = self.approx_bytes;
         let identities_before = self.identities.approx_bytes();
 
         // A delete set does not discard payload. Explicit collected input cannot
@@ -699,11 +637,8 @@ impl IntegratedFrontier {
                         if !self.collected_claims.contains(&id)
                             || self.identities.contains_clock(client, start)
                         {
-                            self.identities.insert_identity(
-                                client,
-                                start,
-                                ClockIdentity { kind, payload },
-                            );
+                            self.identities
+                                .insert_identity(client, start, kind, payload);
                         }
                     }
                 }
@@ -771,48 +706,18 @@ impl IntegratedFrontier {
                 "incremental frontier byte accounting diverged"
             );
         }
-        (previous_approx_bytes, self.approx_bytes)
-    }
-
-    /// Candidate-oriented equivalent of [`content_parity_conflict`]. Ordinary
-    /// appends probe only the clocks they claim instead of traversing every
-    /// established live identity.
-    fn content_parity_conflict(&self, candidate: &WireStructure) -> bool {
-        if candidate
-            .identities
-            .any_identity(|client, clock, candidate_identity| {
-                self.identities
-                    .identity_at(client, clock)
-                    .is_some_and(|identity| identity != candidate_identity)
-            })
-        {
-            return true;
-        }
-
-        // The cold predicate gives a live identity priority if a malformed wire
-        // claims both live content and a tombstone at the same clock. Preserve
-        // that order exactly here.
-        for (client, tombstones) in &candidate.tombstone_ranges {
-            for &(start, end) in tombstones {
-                if self
-                    .identities
-                    .any_identity_in_range(*client, start, end, |clock, _| {
-                        !candidate.identities.contains_clock(*client, clock)
-                            && !candidate.delete_set_covers(*client, clock)
-                    })
-                {
-                    return true;
-                }
-            }
-        }
-        false
     }
 
     fn deletion_endpoint_contains(&self, id: &ID) -> bool {
         self.delete_coverage.get(&id.client).is_some_and(|ranges| {
+            // Ranges are disjoint and ordered. Only the first one ending at
+            // or after this clock can have it as either endpoint.
+            let index = ranges
+                .as_slice()
+                .partition_point(|(range, ())| range.end < id.clock);
             ranges
-                .iter()
-                .any(|(range, ())| range.start == id.clock || range.end == id.clock)
+                .get(index)
+                .is_some_and(|(range, ())| range.start == id.clock || range.end == id.clock)
         })
     }
 
@@ -865,53 +770,18 @@ impl IntegratedFrontier {
     /// cached serve in test/debug builds.
     #[cfg(any(test, debug_assertions))]
     pub(crate) fn assert_matches_doc(&self, doc: &Ydoc) -> Result<(), CollabError> {
-        let fresh = scan_v1(&doc.encode_full_state())?;
         assert!(
-            self.identities.semantically_equal(&fresh.identities),
-            "FR1-VALID violated: frontier identities diverge from fresh base scan"
-        );
-        assert_eq!(
-            self.unsafe_boundaries, fresh.unsafe_boundaries,
-            "FR1-VALID violated: frontier unsafe interiors diverge from fresh base scan"
-        );
-        assert_eq!(
-            self.deletion_boundaries(),
-            fresh.deletion_boundaries,
-            "FR1-VALID violated: frontier deletion endpoints diverge from fresh base scan"
+            self.matches_doc(doc)?,
+            "FR1-VALID violated: frontier diverges from fresh base scan"
         );
         Ok(())
     }
 
     pub(crate) fn matches_doc(&self, doc: &Ydoc) -> Result<bool, CollabError> {
         let fresh = scan_v1(&doc.encode_full_state())?;
-        Ok(self.identities.semantically_equal(&fresh.identities)
+        Ok(self.identities == fresh.identities
             && self.unsafe_boundaries == fresh.unsafe_boundaries
             && self.deletion_boundaries() == fresh.deletion_boundaries)
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub(crate) fn fact_counts(&self) -> (usize, usize, usize) {
-        (
-            self.identities.fact_count(),
-            self.unsafe_boundaries.len(),
-            self.deletion_boundaries().len(),
-        )
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub(crate) fn poison_identity_for_test(&mut self) {
-        if self.identities.poison_string_run_for_test() {
-            return;
-        }
-        let Some((client, clock)) = self
-            .identities
-            .clients
-            .iter()
-            .find_map(|(&client, spans)| spans.keys().next().map(|&clock| (client, clock)))
-        else {
-            panic!("frontier poison seam requires at least one live identity");
-        };
-        self.identities.remove_raw(client, clock);
     }
 }
 
@@ -1018,21 +888,6 @@ thread_local! {
     static PANIC_INJECT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-#[cfg(any(test, feature = "test-support"))]
-thread_local! {
-    /// Test seam for the scratch-apply error lifecycle. The mutation
-    /// probe is set before this fires, matching a real `Ydoc::apply` failure.
-    static SCRATCH_APPLY_ERROR_INJECT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    static REPLAY_VALIDATION_CALLS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
-}
-
-/// Replay validations on this thread, including cached and deferred gates.
-#[cfg(any(test, feature = "test-support"))]
-#[doc(hidden)]
-pub fn replay_validation_calls_for_test() -> u64 {
-    REPLAY_VALIDATION_CALLS.with(std::cell::Cell::get)
-}
-
 /// Run `f` with the replay gate armed: while armed, any gate invocation fails
 /// closed, so an outcome other than that failure proves the path never reached
 /// the gate. Disarms on return and on unwind, so a panicking closure cannot
@@ -1046,23 +901,6 @@ pub(crate) fn with_armed_gate<T>(f: impl FnOnce() -> T) -> T {
         }
     }
     PANIC_INJECT.with(|cell| cell.set(true));
-    let _disarm = Disarm;
-    f()
-}
-
-/// Run `f` with resident gate-scratch applies forced to return an error after
-/// setting the mutation probe. Tests use this to prove that callers
-/// evict a scratch whose in-place apply did not complete.
-#[cfg(any(test, feature = "test-support"))]
-#[doc(hidden)]
-pub fn with_armed_scratch_apply_error_for_test<T>(f: impl FnOnce() -> T) -> T {
-    struct Disarm;
-    impl Drop for Disarm {
-        fn drop(&mut self) {
-            SCRATCH_APPLY_ERROR_INJECT.with(|cell| cell.set(false));
-        }
-    }
-    SCRATCH_APPLY_ERROR_INJECT.with(|cell| cell.set(true));
     let _disarm = Disarm;
     f()
 }
@@ -1318,8 +1156,6 @@ fn validate_replay_parity_contained(
     audit_scratch: bool,
     see_deletions: bool,
 ) -> Result<GateValidation, CollabError> {
-    #[cfg(any(test, feature = "test-support"))]
-    REPLAY_VALIDATION_CALLS.with(|calls| calls.set(calls.get() + 1));
     let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         validate_replay_parity_inner(
             base,
@@ -1408,18 +1244,19 @@ fn validate_replay_parity_inner(
     // candidate's delete-set) is a hostile redefinition. No honest peer ever
     // redefines a `(client, clock)` it has already used as live content, so
     // this can only reject a hostile/corrupt input.
-    let base_content_conflict = match frontier {
-        Some(frontier) => frontier.content_parity_conflict(&candidate_structure),
-        None => content_parity_conflict(
-            &candidate_structure,
+    let established = match frontier {
+        Some(frontier) => &frontier.identities,
+        None => {
             &base_structure
                 .as_ref()
                 .expect("a cold gate scans its base")
-                .identities,
-        ),
+                .identities
+        }
     };
-    if base_content_conflict
-        || content_parity_conflict(&candidate_structure, &pending_structure.identities)
+    if established.content_parity_conflict(&candidate_structure)
+        || pending_structure
+            .identities
+            .content_parity_conflict(&candidate_structure)
     {
         return Err(CollabError::ReplayParityViolation {
             reason: "a candidate re-encodes an already-known clock with different content"
@@ -1520,38 +1357,29 @@ fn validate_replay_parity_inner(
             // apply error, check-4 refusal, or later transaction rollback must
             // evict the mutated resident scratch because yrs has no rollback.
             *persistent_scratch_mutated.expect("a resident scratch has a mutation probe") = true;
-            #[cfg(any(test, feature = "test-support"))]
-            if SCRATCH_APPLY_ERROR_INJECT.with(std::cell::Cell::get) {
-                return Err(CollabError::MalformedUpdate {
-                    reason: "injected persistent gate scratch apply failure".to_owned(),
-                });
-            }
             scratch.apply(candidate)?;
             scratch
         }
         None => {
-            let scratch = match base_full.as_deref() {
-                Some(bytes) => replay_gate_scratch_from_bytes(
-                    bytes,
-                    pending_bytes.as_deref(),
-                    candidate,
-                    merged.as_mut(),
-                )?,
-                None => {
-                    replay_gate_scratch(base, pending_bytes.as_deref(), candidate, merged.as_mut())?
-                }
-            };
-            rebuilt_scratch = Some(scratch);
-            rebuilt_scratch
-                .as_ref()
-                .expect("the cold check-4 scratch was just built")
+            let bytes = base_full.unwrap_or_else(|| base.encode_full_state());
+            rebuilt_scratch.insert(replay_gate_scratch_from_bytes(
+                &bytes,
+                pending_bytes.as_deref(),
+                candidate,
+                merged.as_mut(),
+            )?)
         }
     };
 
     let scratch_facts = gate_scratch_facts(scratch)?;
     #[cfg(any(test, debug_assertions))]
     if audit_scratch && persistent_scratch.is_some() {
-        let fresh = replay_gate_scratch(base, pending_bytes.as_deref(), candidate, None)?;
+        let fresh = replay_gate_scratch_from_bytes(
+            &base.encode_full_state(),
+            pending_bytes.as_deref(),
+            candidate,
+            None,
+        )?;
         let fresh_facts = gate_scratch_facts(&fresh)?;
         if scratch_facts != fresh_facts {
             std::panic::panic_any(
@@ -1620,16 +1448,6 @@ fn gate_scratch_facts(scratch: &Ydoc) -> Result<GateScratchFacts, CollabError> {
     })
 }
 
-fn replay_gate_scratch(
-    base: &Ydoc,
-    pending: Option<&[u8]>,
-    candidate: &[u8],
-    merged: Option<&mut IdSet>,
-) -> Result<Ydoc, CollabError> {
-    let base_full = base.encode_full_state();
-    replay_gate_scratch_from_bytes(&base_full, pending, candidate, merged)
-}
-
 /// `merged`, when given, receives what applying the candidate deleted.
 fn replay_gate_scratch_from_bytes(
     base_full: &[u8],
@@ -1637,11 +1455,7 @@ fn replay_gate_scratch_from_bytes(
     candidate: &[u8],
     merged: Option<&mut IdSet>,
 ) -> Result<Ydoc, CollabError> {
-    let scratch = Ydoc::wire();
-    scratch.apply(base_full)?;
-    if let Some(pending) = pending {
-        scratch.apply(pending)?;
-    }
+    let scratch = rebuild_persistent_gate_scratch(base_full, pending)?;
     match merged {
         Some(merged) => scratch.apply_seeing_deletions(candidate, |deleted| {
             merged.clone_from(deleted);
@@ -1652,7 +1466,7 @@ fn replay_gate_scratch_from_bytes(
 }
 
 /// Rebuild the tuple-keyed check-4 scratch from an exact replay base. This
-/// helper is only for cache installation/rebasing; callers must never expose
+/// helper is for replay checks only. Callers must never expose
 /// the returned full-state fork as content or use it for durable bytes.
 pub(crate) fn rebuild_persistent_gate_scratch(
     base_full: &[u8],
@@ -1677,44 +1491,9 @@ pub(crate) fn persistent_gate_scratch_matches_base(
     Ok(gate_scratch_facts(scratch)? == gate_scratch_facts(&fresh)?)
 }
 
-/// True when `candidate` redefines a clock the established side (`base` or a
-/// still-parked update) already holds as live content, in a way that would
-/// diverge yjs<->yrs. Asymmetric on purpose: only a clock that is live on the
-/// established side is compared. A clock the established side holds as a
-/// tombstone (`ContentDeleted`) "renders neither way," so a resend that
-/// references or re-encodes it is never false-rejected; a clock the established
-/// side never claims is new and untouched here.
-///
-/// At a base-live clock the candidate also claims, three cases:
-///   - the candidate presents the identical identity — a clean resend, fine;
-///   - the candidate tombstones the clock (`ContentDeleted`) and covers it in
-///     its own delete-set — a legitimate delete/GC (the normal reconnect
-///     full-state resend carries a deleted clock this way), fine;
-///   - otherwise the candidate presents a different live identity (string
-///     units or a different kind/payload) OR a bare `ContentDeleted` not in
-///     its delete-set — a hostile redefinition, rejected. No honest peer ever
-///     redefines an already-used clock's live content without deleting it.
-fn content_parity_conflict(candidate: &WireStructure, established: &ClockIdentityIndex) -> bool {
-    established.any_identity(|client, clock, established_identity| {
-        // Every identity the established side stores is live content
-        // (tombstones live in `tombstone_ranges`, not here), so each entry is a
-        // clock a conflicting candidate could diverge.
-        if let Some(candidate_identity) = candidate.identities.identity_at(client, clock) {
-            return candidate_identity != established_identity;
-        }
-        // No candidate live identity here. If the candidate instead
-        // TOMBSTONES this clock, that is a legitimate delete/GC only when its
-        // own delete-set also covers it; a bare tombstone is hostile.
-        if candidate.tombstone_covers(client, clock) {
-            return !candidate.delete_set_covers(client, clock);
-        }
-        false
-    })
-}
-
 /// A canonical, order-independent fingerprint of an `Any` value: the tagged,
 /// length-delimited encoding ([`append_canonical_any`]) hashed. Map keys are
-/// sorted (constraint 2), so two encodings of the same logical value fingerprint
+/// sorted, so two encodings of the same logical value fingerprint
 /// identically even if yrs re-encoded a map's keys in a different order — a
 /// legitimate full-state resend is never false-flagged.
 ///
@@ -1781,17 +1560,6 @@ fn append_canonical_any(out: &mut Vec<u8>, value: &Any) {
             }
         }
     }
-}
-
-fn record_identity(
-    structure: &mut WireStructure,
-    client: ClientID,
-    clock: u32,
-    identity: ClockIdentity,
-) {
-    structure
-        .identities
-        .insert_identity(client, clock, identity);
 }
 
 /// Whether `update` holds a block at a clock `note` already holds. yrs keeps
@@ -1902,9 +1670,7 @@ fn safe_read_json(decoder: &mut DecoderV1<'_>) -> Result<Any, CollabError> {
 /// (`safe_read_json` → `Any::from_json`) and this manual path reject at the
 /// same depth. An `Any::Array`/`Any::Map` chain is 2 bytes per level on the
 /// wire (`[tag, len]`), so without this bound a hostile ~20 KB update nests
-/// ~10k deep and overflows the stack — an uncatchable process abort, the same
-/// severity class this shard exists to close. No honest document nests remotely
-/// this deep.
+/// ~10k deep and overflows the stack — an uncatchable process abort.
 const MAX_ANY_DEPTH: usize = 128;
 
 /// A from-scratch, safe reimplementation of yrs' `Any::decode` for
@@ -2248,27 +2014,22 @@ pub(crate) fn reader_metadata_only(checkpoint: &[u8], delta: &[u8]) -> Result<bo
         }
     }
     for (&client, ranges) in &candidate.deleted_ranges {
+        let historical = base
+            .deleted_ranges
+            .get(&client)
+            .map_or(&[][..], Vec::as_slice);
         for &(start, end) in ranges {
-            let mut clock = start;
-            while clock < end {
-                if let Some((_, deleted_end)) =
-                    base.deleted_ranges.get(&client).and_then(|ranges| {
-                        ranges
-                            .iter()
-                            .find(|(start, end)| *start <= clock && clock < *end)
-                    })
-                {
-                    clock = end.min(*deleted_end);
-                    continue;
+            for (mut clock, end) in update_inspection::uncovered(historical, start, end) {
+                while clock < end {
+                    let id = ID::new(client, clock);
+                    if !source_item(&base, &candidate, id) {
+                        return Ok(false);
+                    }
+                    let Some(b) = block(&candidate, id).or_else(|| block(&base, id)) else {
+                        return Ok(false);
+                    };
+                    clock = end.min(b.id.clock + b.len);
                 }
-                let id = ID::new(client, clock);
-                if !source_item(&base, &candidate, id) {
-                    return Ok(false);
-                }
-                let Some(b) = block(&candidate, id).or_else(|| block(&base, id)) else {
-                    return Ok(false);
-                };
-                clock = end.min(b.id.clock + b.len);
             }
         }
     }
@@ -2303,7 +2064,8 @@ fn scan(bytes: &[u8], version: ScanVersion) -> Result<WireStructure, CollabError
             let id = ID::new(client, clock);
             let info = decoder.read_info().map_err(parity_decode_error)?;
             let scanned = match info {
-                BLOCK_SKIP_REF_NUMBER => ScannedBlock {
+                BLOCK_SKIP_REF_NUMBER => BlockDescriptor {
+                    id,
                     len: safe_read_u32(&mut decoder)?,
                     kind: BlockKind::Skip,
                     left_origin: None,
@@ -2311,7 +2073,8 @@ fn scan(bytes: &[u8], version: ScanVersion) -> Result<WireStructure, CollabError
                     parent: None,
                     parent_sub: None,
                 },
-                BLOCK_GC_REF_NUMBER => ScannedBlock {
+                BLOCK_GC_REF_NUMBER => BlockDescriptor {
+                    id,
                     len: safe_read_u32(&mut decoder)?,
                     kind: BlockKind::Gc,
                     left_origin: None,
@@ -2346,26 +2109,14 @@ fn scan(bytes: &[u8], version: ScanVersion) -> Result<WireStructure, CollabError
             if scanned.kind != BlockKind::Skip {
                 structure.cuts.first_held.entry(client).or_insert(clock);
             }
-            if version == ScanVersion::V2 {
-                structure
-                    .blocks
-                    .entry(client)
-                    .or_default()
-                    .push(BlockDescriptor {
-                        id,
-                        len: scanned.len,
-                        kind: scanned.kind,
-                        left_origin: scanned.left_origin,
-                        right_origin: scanned.right_origin,
-                        parent: scanned.parent,
-                        parent_sub: scanned.parent_sub,
-                    });
-            }
             clock = clock
                 .checked_add(scanned.len)
                 .ok_or_else(parity_clock_overflow)?;
             if clock > MAX_BLOCK_END_CLOCK {
                 return Err(past_ordered_clocks());
+            }
+            if version == ScanVersion::V2 {
+                structure.blocks.entry(client).or_default().push(scanned);
             }
         }
         structure.claimed_clocks.insert(client, clock);
@@ -2486,22 +2237,13 @@ fn document_structure_v2(doc: &Ydoc) -> Result<DocumentStructureV2, CollabError>
     })
 }
 
-struct ScannedBlock {
-    len: u32,
-    kind: BlockKind,
-    left_origin: Option<ID>,
-    right_origin: Option<ID>,
-    parent: Option<ParentDescriptor>,
-    parent_sub: Option<String>,
-}
-
 fn scan_item(
     decoder: &mut DecoderV1<'_>,
     info: u8,
     id: ID,
     structure: &mut WireStructure,
     version: ScanVersion,
-) -> Result<ScannedBlock, CollabError> {
+) -> Result<BlockDescriptor, CollabError> {
     let has_origin = info & HAS_ORIGIN != 0;
     let has_right_origin = info & HAS_RIGHT_ORIGIN != 0;
     let left_origin = if has_origin {
@@ -2545,7 +2287,8 @@ fn scan_item(
     };
     let content_ref = info & 0b0000_1111;
     let len = scan_content(decoder, content_ref, id, structure, version)?;
-    Ok(ScannedBlock {
+    Ok(BlockDescriptor {
+        id,
         len,
         kind: BlockKind::Item(content_ref),
         left_origin,
@@ -2562,7 +2305,7 @@ fn scan_content(
     structure: &mut WireStructure,
     version: ScanVersion,
 ) -> Result<u32, CollabError> {
-    match content_ref {
+    let payload = match content_ref {
         BLOCK_ITEM_DELETED_REF_NUMBER => {
             // A deleted-content item: `len` tombstone clocks (render nothing).
             // `len` is an attacker-controlled wire varint up to `u32::MAX`, and
@@ -2582,7 +2325,7 @@ fn scan_content(
                 .entry(id.client)
                 .or_default()
                 .push((id.clock, end));
-            Ok(len)
+            return Ok(len);
         }
         BLOCK_ITEM_JSON_REF_NUMBER => {
             // Yjs reads this item as `len` strings. yrs reads `len + 1` and
@@ -2590,70 +2333,39 @@ fn scan_content(
             // items, and yrs cannot read back the state it writes for one.
             // Yjs builds none of its own. It keeps the item to carry forward
             // documents older than its plain values, which no dohc note is.
-            Err(CollabError::ReplayParityViolation {
+            return Err(CollabError::ReplayParityViolation {
                 reason: "the update holds a legacy JSON item, which Yjs and yrs read differently"
                     .to_owned(),
-            })
+            });
         }
         BLOCK_ITEM_BINARY_REF_NUMBER => {
             let bytes = safe_read_buf(decoder)?;
-            record_identity(
-                structure,
-                id.client,
-                id.clock,
-                ClockIdentity {
-                    kind: content_ref,
-                    payload: crate::hex_sha256(bytes),
-                },
-            );
-            Ok(1)
+            crate::hex_sha256(bytes)
         }
         BLOCK_ITEM_STRING_REF_NUMBER => {
             let text = safe_read_string(decoder)?;
-            let mut offset = 0u32;
-            // UTF-8 byte length is an upper bound on UTF-16 unit count, so this
-            // allocates once without making a second document-sized pass.
             let mut code_units = Vec::with_capacity(text.len());
-            for scalar in text.chars() {
-                let mut buf = [0u16; 2];
-                let units = scalar.encode_utf16(&mut buf);
-                for (interior, unit) in units.iter().enumerate() {
-                    let clock = id
-                        .clock
-                        .checked_add(offset)
-                        .and_then(|value| value.checked_add(interior as u32))
-                        .ok_or_else(parity_clock_overflow)?;
-                    code_units.push(*unit);
-                    if interior > 0 {
-                        structure
-                            .unsafe_boundaries
-                            .insert(ID::new(id.client, clock));
-                    }
-                }
-                offset = offset
-                    .checked_add(units.len() as u32)
-                    .ok_or_else(parity_clock_overflow)?;
-            }
+            code_units.extend(text.encode_utf16());
+            let len = u32::try_from(code_units.len()).map_err(|_| parity_clock_overflow())?;
             id.clock
-                .checked_add(offset)
+                .checked_add(len)
                 .ok_or_else(parity_clock_overflow)?;
+            // A low surrogate is the second unit of a non-BMP scalar.
+            for (offset, &unit) in code_units.iter().enumerate() {
+                if (0xdc00..=0xdfff).contains(&unit) {
+                    structure
+                        .unsafe_boundaries
+                        .insert(ID::new(id.client, id.clock + offset as u32));
+                }
+            }
             structure
                 .identities
                 .insert_string_run(id.client, id.clock, code_units);
-            Ok(offset)
+            return Ok(len);
         }
         BLOCK_ITEM_EMBED_REF_NUMBER => {
             let value = safe_read_json(decoder)?;
-            record_identity(
-                structure,
-                id.client,
-                id.clock,
-                ClockIdentity {
-                    kind: content_ref,
-                    payload: any_payload(&value),
-                },
-            );
-            Ok(1)
+            any_payload(&value)
         }
         BLOCK_ITEM_FORMAT_REF_NUMBER => {
             let key = safe_read_string(decoder)?.to_owned();
@@ -2661,64 +2373,40 @@ fn scan_content(
             let mut canonical = (key.len() as u64).to_be_bytes().to_vec();
             canonical.extend_from_slice(key.as_bytes());
             append_canonical_any(&mut canonical, &value);
-            record_identity(
-                structure,
-                id.client,
-                id.clock,
-                ClockIdentity {
-                    kind: content_ref,
-                    payload: crate::hex_sha256(&canonical),
-                },
-            );
-            Ok(1)
+            crate::hex_sha256(&canonical)
         }
         BLOCK_ITEM_TYPE_REF_NUMBER => {
             let fingerprint = safe_read_type_ref_fingerprint(decoder)?;
-            record_identity(
-                structure,
-                id.client,
-                id.clock,
-                ClockIdentity {
-                    kind: content_ref,
-                    payload: crate::hex_sha256(&fingerprint),
-                },
-            );
-            Ok(1)
+            crate::hex_sha256(&fingerprint)
         }
         BLOCK_ITEM_ANY_REF_NUMBER => {
             let len = safe_read_u32(decoder)?;
             for i in 0..len {
                 let value = safe_read_any(decoder, 0)?;
                 let clock = id.clock.checked_add(i).ok_or_else(parity_clock_overflow)?;
-                record_identity(
-                    structure,
+                structure.identities.insert_identity(
                     id.client,
                     clock,
-                    ClockIdentity {
-                        kind: content_ref,
-                        payload: any_payload(&value),
-                    },
+                    content_ref,
+                    any_payload(&value),
                 );
             }
-            Ok(len)
+            return Ok(len);
         }
         BLOCK_ITEM_DOC_REF_NUMBER => {
             let fingerprint = safe_read_options_fingerprint(decoder, version)?;
-            record_identity(
-                structure,
-                id.client,
-                id.clock,
-                ClockIdentity {
-                    kind: content_ref,
-                    payload: crate::hex_sha256(&fingerprint),
-                },
-            );
-            Ok(1)
+            crate::hex_sha256(&fingerprint)
         }
-        _ => Err(CollabError::ReplayParityViolation {
-            reason: "the update uses an unsupported structural content type".to_owned(),
-        }),
-    }
+        _ => {
+            return Err(CollabError::ReplayParityViolation {
+                reason: "the update uses an unsupported structural content type".to_owned(),
+            })
+        }
+    };
+    structure
+        .identities
+        .insert_identity(id.client, id.clock, content_ref, payload);
+    Ok(1)
 }
 
 fn parity_decode_error(error: yrs::encoding::read::Error) -> CollabError {
@@ -3071,15 +2759,6 @@ mod tests {
         );
     }
 
-    /// `scan_v1` whose `Ok` payload (`WireStructure`, deliberately not
-    /// `Debug`) is discarded — asserting only that it rejects.
-    fn scan_err(bytes: &[u8]) -> CollabError {
-        match scan_v1(bytes) {
-            Ok(_) => panic!("expected scan_v1 to reject these bytes"),
-            Err(error) => error,
-        }
-    }
-
     /// varint encoding of `2^53` — the smallest client identifier outside the
     /// 53-bit yjs range (yrs `ClientID::new` debug-asserts on it; in release
     /// it would silently alias client `0`).
@@ -3112,7 +2791,10 @@ mod tests {
         ];
         for (name, bytes) in cases {
             assert!(
-                matches!(scan_err(&bytes), CollabError::ReplayParityViolation { .. }),
+                matches!(
+                    scan_v1(&bytes).unwrap_err(),
+                    CollabError::ReplayParityViolation { .. }
+                ),
                 "{name}"
             );
         }
@@ -3179,7 +2861,7 @@ mod tests {
         }
         bytes.push(126); // innermost: Any::Null
         bytes.push(0x00); // empty delete set
-        let error = scan_err(&bytes);
+        let error = scan_v1(&bytes).unwrap_err();
         assert!(matches!(error, CollabError::ReplayParityViolation { .. }));
     }
 }

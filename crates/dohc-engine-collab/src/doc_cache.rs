@@ -1147,47 +1147,6 @@ impl WriterDocCache {
         }
     }
 
-    /// Replace the cached doc without touching its tuple — a deliberately
-    /// invalid entry for tests that prove the differential check catches a
-    /// doc/tuple divergence. Never call outside tests.
-    #[cfg(any(test, feature = "test-support"))]
-    #[doc(hidden)]
-    pub fn poison_doc_for_test(&mut self, key: &DocKey, doc: Ydoc) {
-        if let Some(entry) = self.entries.get_mut(key) {
-            entry.doc = doc;
-        }
-    }
-
-    /// Corrupt one retained live identity without changing the doc or tuple.
-    /// The next cached serve must trip the FR1-VALID oracle.
-    #[cfg(any(test, feature = "test-support"))]
-    #[doc(hidden)]
-    pub fn poison_frontier_for_test(&mut self, key: &DocKey) {
-        if let Some(entry) = self.entries.get_mut(key) {
-            entry.frontier.poison_identity_for_test();
-        }
-    }
-
-    /// Replace the check-4 scratch with an empty document without changing its
-    /// tuple. The next cached gate must trip FR2-VALID.
-    #[cfg(any(test, feature = "test-support"))]
-    #[doc(hidden)]
-    pub fn poison_gate_scratch_for_test(&mut self, key: &DocKey) {
-        if let Some(entry) = self.entries.get_mut(key) {
-            let replacement = PersistentGateScratch::new(Ydoc::wire());
-            if let Some(previous) = entry.gate_scratch.replace(replacement) {
-                entry.approx_bytes = entry.approx_bytes.saturating_sub(previous.approx_bytes);
-            }
-            entry.approx_bytes = entry.approx_bytes.saturating_add(
-                entry
-                    .gate_scratch
-                    .as_ref()
-                    .expect("the poison scratch was just installed")
-                    .approx_bytes,
-            );
-        }
-    }
-
     /// Differential frontier evidence for mutation tests.
     #[cfg(any(test, feature = "test-support"))]
     #[doc(hidden)]
@@ -1196,15 +1155,6 @@ impl WriterDocCache {
             .get(key)
             .map(|entry| entry.frontier.matches_doc(&entry.doc))
             .transpose()
-    }
-
-    /// `(live identities, unsafe interiors, canonical deletion endpoints)`.
-    #[cfg(any(test, feature = "test-support"))]
-    #[doc(hidden)]
-    pub fn frontier_fact_counts_for_test(&self, key: &DocKey) -> Option<(usize, usize, usize)> {
-        self.entries
-            .get(key)
-            .map(|entry| entry.frontier.fact_counts())
     }
 
     /// Whether the check-4-only scratch is resident for this entry.
