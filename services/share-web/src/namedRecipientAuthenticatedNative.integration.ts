@@ -1,3 +1,4 @@
+import { listenLoopback } from "./testing/nativeLoopback.js";
 import { createServer as createHttpsServer } from "node:https";
 import {
   chromium,
@@ -5,233 +6,61 @@ import {
   type Browser,
   type BrowserContext,
 } from "@playwright/test";
-import { once } from "node:events";
-import { createHash, randomUUID } from "node:crypto";
+import { sha256Hex as hash } from "@dohc/workspace-core/hash";
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { getCookies } from "better-auth/cookies";
-import { Client, Pool } from "pg";
+import { nativeProofDatabase } from "./testing/nativeProofDatabase.js";
 import { expect, it, vi } from "vitest";
-import * as Y from "yjs";
 import { markdownToYDoc } from "@dohc/ydoc-projection";
 import { createLiveValidationExecutor } from "../../sync-relay/src/liveValidation.js";
-import { createLiveMarkdownRegistrationValidator } from "../../../packages/ydoc-projection/src/liveDocumentValidation.js";
-import { createEngineClient } from "../../../packages/workspace-engine-client/src/daemon/engineClient.js";
 import { closeServer, serveFetchHandler } from "@dohc/service-http";
-import { createWorkspaceAuth } from "@dohc/workspace-auth/betterAuth";
 import { createSessionActorResolver } from "@dohc/workspace-auth/session";
 import {
-  initializeRelayDeployment,
-  openRelayDeployment,
-} from "../../sync-relay/src/relayDeployment.js";
+  validationPolicy,
+  frames,
+  browserLimits,
+  routeLimits,
+  namedProofInputs,
+  createProofAccounts,
+  seedProofWorkspace,
+  createProofDeployment,
+  provisionProofWorkspace,
+  registerProofDocument,
+  grantProofShares,
+} from "./testing/namedProof.js";
 import { startServiceLiveHost } from "../../sync-relay/src/serviceLiveHost.js";
 import { startRelay } from "../../sync-relay/src/relay.js";
 import { createNamedFrameChanges } from "../../sync-relay/src/liveHostChanges.js";
 import { createShareWebApplication } from "./server.js";
-import { createLiveGateway } from "./liveGateway.js";
-import { createNamedLiveRelayRoute, namedLiveGatewayRequest } from "./namedLiveRelayRoute.js";
+import { namedTestGateway } from "./testing/namedTestGateway.js";
 import { ensureLocalhostTls } from "./testing/device-control/localhostTls.js";
 
-const hash = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
-// Explicit proof inputs, not product limits or release defaults.
-const validationPolicy = {
-  maxStructVisits: 1_000_000,
-  maxValueNodeVisits: 5_000_000,
-  maxDecodedPayloadByteVisits: 100_000_000,
-  maxStructClientGroupVisits: 1_000_000,
-  maxDeleteClientGroupVisits: 1_000_000,
-  maxDeleteIntervalVisits: 1_000_000,
-  maxIndexOperations: 10_000_000,
-};
-const frames = {
-  receive: {
-    maxFrameBytes: 65536,
-    maxStateVectorBytes: 100000,
-    maxUpdateBytes: 1000000,
-    maxSyncBytes: 2000000,
-  },
-  maxQueuedBytes: 2000000,
-  maxQueuedFrames: 64,
-  maxControlBytes: 131072,
-  maxControlFrames: 8,
-  maxAssemblyBytes: 2000000,
-};
-const browserLimits = {
-  maxPendingRequests: 4,
-  maxRequestBytes: 4096,
-  maxResponseBytes: 8192,
-  timeoutMs: 30000,
-};
-const routeLimits = {
-  maxConnections: 4,
-  maxConnectionsPerWorkspace: 96,
-  reservedOwnerConnections: 0,
-  maxConnectionsPerSession: 3,
-  maxConnectionsPerPrincipal: 3,
-  maxConnectionsPerGrant: 4,
-  maxBufferedBytes: 134217728,
-  maxBufferedBytesPerPrincipal: 100663296,
-  maxBufferedBytesPerShare: 134217728,
-  maxBufferedBytesPerWorkspace: 134217728,
-  maxPendingRequests: 4,
-  maxRequestBytes: 4096,
-  maxResponseBytes: 8192,
-  maxPendingBytes: 2000000,
-  maxFragments: 8,
-  maxBufferedChunks: 64,
-  upgradeTimeoutMs: 30000,
-  idleTimeoutMs: 60000,
-  drainTimeoutMs: 1000,
-};
 const exchangeKey = "native-network-exchange-".repeat(2),
   ticketKey = "native-network-tickets-".repeat(2);
 // Opt-in integration filename. The pinned serial harness must select this file explicitly.
 it("edits through real Chromium invitations, BetterAuth and the native daemon over HTTPS and WSS", async () => {
-  const executable = process.env.DOHC_SERVICE_HOST_PROOF_BINARY
-    ? resolve(process.env.DOHC_SERVICE_HOST_PROOF_BINARY)
-    : undefined;
-  const expectedHash = process.env.DOHC_SERVICE_HOST_PROOF_SHA256?.toLowerCase(),
-    output = process.env.DOHC_SERVICE_HOST_PROOF_OUTPUT;
-  if (!executable || !expectedHash || !output)
-    throw new Error("Pinned named network proof binary, digest, and output are required.");
-  const connectionString = process.env.POSTGRES_URL;
-  if (!connectionString || process.env.DOHC_REQUIRE_POSTGRES !== "1")
-    throw new Error("Explicit POSTGRES_URL and DOHC_REQUIRE_POSTGRES=1 are required.");
-  expect(hash(readFileSync(executable))).toBe(expectedHash);
-  mkdirSync(output, { recursive: true });
+  const { executable, expectedHash, output, connectionString } = namedProofInputs("named network");
   const root = mkdtempSync(join(resolve(output), "named-network-")),
     workspace = join(root, "workspace");
   mkdirSync(workspace);
-  const schema = `share_web_native_${randomUUID().replaceAll("-", "")}`;
-  const admin = new Client({ connectionString, connectionTimeoutMillis: 5000 });
-  const pool = new Pool({
-    connectionString,
-    options: `-c search_path=${schema}`,
-    connectionTimeoutMillis: 5000,
-  });
-  let schemaCreated = false;
+  const database = nativeProofDatabase(connectionString, "share_web_native", 5000);
   const tls = await ensureLocalhostTls();
   const publicHttps = createHttpsServer({
     key: readFileSync(tls.key),
     cert: readFileSync(tls.certificate),
   });
-  publicHttps.listen(0, "127.0.0.1");
-  await once(publicHttps, "listening");
-  const audience = `https://127.0.0.1:${(publicHttps.address() as { port: number }).port}`;
+  const publicHttpsPort = await listenLoopback(publicHttps);
+  const audience = `https://127.0.0.1:${publicHttpsPort}`;
   try {
-    await admin.connect();
-    await admin.query(`CREATE SCHEMA "${schema}"`);
-    schemaCreated = true;
-    for (const migration of ["0001_better_auth.sql", "0007_session_client_kind.sql"])
-      await pool.query(
-        readFileSync(
-          new URL(
-            `../../../packages/workspace-postgres/src/db/migrations/${migration}`,
-            import.meta.url,
-          ),
-          "utf8",
-        ),
-      );
-    const authOptions = {
+    const pool = await database.open();
+    const { auth, relayAuth, ownerUser, password, users } = await createProofAccounts(
       pool,
-      baseURL: "https://auth.example.test",
-      secret: "native-auth-proof-secret-at-least-32-characters",
-      trustedOrigins: [audience],
-      sendEmail: async () => undefined,
-    };
-    const auth = createWorkspaceAuth(authOptions),
-      relayAuth = createWorkspaceAuth(authOptions);
-    const password = "native-auth-proof-password-123";
-    const users: { id: string; name: string; email: string }[] = [];
-    for (const name of ["Alice", "Bob"]) {
-      users.push(
-        (
-          await auth.api.signUpEmail({
-            body: { email: `${name.toLowerCase()}@example.test`, password, name },
-          })
-        ).user,
-      );
-    }
-    const ownerUser = (
-      await auth.api.signUpEmail({
-        body: { email: "owner@example.test", password, name: "Owner" },
-      })
-    ).user;
-    const seed = await createEngineClient({
-      command: executable,
-      authToken: "named-proof-seed",
-      protocolVersion: 2,
-      capabilities: ["core"],
-      connectTimeoutMs: 30000,
-    });
-    let mainVersionId: string;
-    try {
-      const opened = await seed.sendRequest({
-        id: 1,
-        method: "workspace.open",
-        params: { rootDir: workspace, workspaceId: "workspace", captureMode: "none" },
-        deadlineMs: 30000,
-      });
-      const handle = (opened.result as { workspace: string }).workspace;
-      const main = await seed.sendRequest({
-        id: 2,
-        method: "versions.ensureMain",
-        workspace: handle,
-        params: {},
-        deadlineMs: 30000,
-      });
-      mainVersionId = (main.result as { id: string }).id;
-    } finally {
-      seed.close();
-      await seed.waitForExit();
-    }
-    const configPath = join(root, "deployment.json");
-    initializeRelayDeployment({
-      configPath,
-      relayPath: join(root, "relay", "relay.sqlite"),
-      continuityDirectory: join(root, "continuity"),
-    });
-    const deployment = openRelayDeployment(configPath, {
-      liveTickets: {
-        retainedTicketsPerPrincipalGrant: 4,
-        expiredTicketCleanupBatchSize: 2,
-        now: Date.now,
-      },
-    });
-    const serviceConfig = join(root, "service.json");
-    writeFileSync(
-      serviceConfig,
-      JSON.stringify({
-        version: 1,
-        engineExecutable: executable,
-        hostId: "service",
-        instanceId: "instance",
-        workspaces: [{ root: workspace, workspaceId: "workspace", maxRegistrations: 8 }],
-        settlement: { maxApplicationsPerSettlement: 8 },
-        sync: {
-          policy: {
-            maxClientVectorBytes: 100000,
-            maxHostVectorBytes: 100000,
-            maxOutputBytes: 1000000,
-            maxReadBytes: 4000000,
-          },
-          workingReserveBytes: 4000000,
-        },
-        ingress: {
-          aggregateBytes: 512 * 1024 * 1024,
-          applicationWorkingReserveBytes: 8 * 1024 * 1024,
-          maxUploads: 4,
-          uploadDeadlineMs: 30000,
-        },
-        client: {
-          aggregateBytes: 200000000,
-          maxUploads: 4,
-          connectTimeoutMs: 30000,
-          requestDeadlineMs: 30000,
-        },
-      }),
+      audience,
     );
+    const mainVersionId = await seedProofWorkspace(executable, workspace, "named network");
+    const { deployment, serviceConfig } = createProofDeployment(root, workspace, executable);
     const ownerDoc = markdownToYDoc("Hello"),
       sharedChanges = createNamedFrameChanges(16);
     let released!: () => void;
@@ -266,108 +95,25 @@ it("edits through real Chromium invitations, BetterAuth and the native daemon ov
         oversized: () => new Response(null, { status: 404 }),
         failure: () => new Response(null, { status: 500 }),
       });
-      authHttp.listen(0, "127.0.0.1");
-      await once(authHttp, "listening");
+      const authHttpPort = await listenLoopback(authHttp);
       closes.push(() => closeServer(authHttp, 0));
-      const authUrl = `http://127.0.0.1:${(authHttp.address() as { port: number }).port}`;
+      const authUrl = `http://127.0.0.1:${authHttpPort}`;
       const { storage } = deployment;
-      expect(
-        storage.workspaces.claim({
-          workspaceId: "workspace",
-          ownerUserId: ownerUser.id,
-          createdAtMs: 1,
-        }),
-      ).toBe("created");
-      expect(
-        storage.provisionLiveHostControl({
-          mode: "service",
-          hostId: "service",
-          updatedAtMs: 1,
-          guard: storage.captureStanding(),
-        }).ok,
-      ).toBe(true);
+      provisionProofWorkspace(storage, ownerUser.id);
       active = await startServiceLiveHost({
         trustedAccount: (accountId: string) => ({ accountId, name: accountId }),
         configPath: serviceConfig,
         ...deployment,
         frameChanges,
       });
-      const baseline = Y.encodeStateAsUpdate(ownerDoc),
-        document = {
-          workspaceId: "workspace",
-          mainVersionId: mainVersionId!,
-          objectId: "object",
-          lineageClaimId: hash(baseline),
-        };
-      const registration = createLiveMarkdownRegistrationValidator(validationPolicy)({
-        document,
-        currentPath: "docs/a.md",
-        checkpoint: baseline,
-      });
-      if (registration.kind !== "accepted") throw new Error(JSON.stringify(registration));
-      const evidence = registration.evidence,
-        markdown = Buffer.from("Hello\n");
-      expect(hash(markdown)).toBe(evidence.projectedMarkdownSha256);
-      storage.putBlob({
-        workspaceId: "workspace",
-        sha256: hash(markdown),
-        content: markdown,
-        createdAtMs: 2,
-      });
-      storage.appendLogBatch({
-        workspaceId: "workspace",
-        originId: "owner",
-        ops: [
-          {
-            originSeq: 0,
-            opKind: "moment.append",
-            recordedAtMs: 2,
-            payloadJson: JSON.stringify({
-              objectId: "object",
-              momentId: "baseline",
-              versionId: mainVersionId!,
-              recordedAtMs: 2,
-              operation: "write",
-              path: "docs/a.md",
-              payloadAfterPath: "docs/a.md",
-              payloadAfterBlobSha256: evidence.projectedMarkdownSha256,
-              payloadAfterContentKind: "text",
-              payloadAfterByteLength: evidence.projectedMarkdownByteLength,
-            }),
-          },
-        ],
-      });
-      expect(
-        storage.registerLiveDocumentBaseline({
-          host: active.coordinate,
-          evidence,
-          baselineBytes: baseline,
-          registeredAtMs: 3,
-        }).kind,
-      ).toBe("registered");
-      for (const [index, user] of users.entries())
-        storage.createShare({
-          share: {
-            shareId: `share-${index}`,
-            workspaceId: "workspace",
-            granterUserId: ownerUser.id,
-            selectorJson: JSON.stringify({ paths: ["docs"], versionId: null }),
-            createdAtMs: 3,
-          },
-          grant: {
-            grantId: `grant-${index}`,
-            shareId: `share-${index}`,
-            principalKind: "user",
-            principalUserId: user.id,
-            principalEmail: null,
-            access: "edit",
-            generation: 1,
-            status: "active",
-            createdAtMs: 3,
-            revokedAtMs: null,
-            parentGrantId: null,
-          },
-        });
+      const { document } = registerProofDocument(
+        storage,
+        active.coordinate,
+        ownerDoc,
+        mainVersionId,
+        "markdown",
+      );
+      grantProofShares(storage, ownerUser, users);
       // The relay main runs, with this proof's service host, accounts and limits.
       const relay = await startRelay({
         storage,
@@ -426,9 +172,11 @@ it("edits through real Chromium invitations, BetterAuth and the native daemon ov
           drainPollMs: 10,
         },
       });
-      const gateway = createLiveGateway({
+      const gateway = namedTestGateway(application, {
         publicOrigin: audience,
-        publicHosts: new Set([new URL(audience).host]),
+        relayUrl,
+        exchangeKey,
+        handshakeTimeoutMs: 30000,
         limits: {
           maxConnections: 4,
           maxConnectionsPerWorkspace: 96,
@@ -449,18 +197,6 @@ it("edits through real Chromium invitations, BetterAuth and the native daemon ov
           idleTimeoutMs: 60000,
           drainTimeoutMs: 1000,
         },
-        resolveSession: async (request, discriminator, signal) => {
-          const authenticated = namedLiveGatewayRequest(request, audience, signal);
-          return authenticated
-            ? application.resolveNamedBrowserSession(authenticated, discriminator)
-            : null;
-        },
-        openHostRoute: createNamedLiveRelayRoute({
-          relayUrl,
-          publicOrigin: audience,
-          exchangeKey,
-          handshakeTimeoutMs: 30000,
-        }),
       });
       const publicHttp = serveFetchHandler({
         handler: application.handle,
@@ -701,8 +437,6 @@ it("edits through real Chromium invitations, BetterAuth and the native daemon ov
     }
   } finally {
     await new Promise<void>((done) => publicHttps.close(() => done()));
-    await pool.end();
-    if (schemaCreated) await admin.query(`DROP SCHEMA "${schema}" CASCADE`);
-    await admin.end();
+    await database.close();
   }
 }, 120000);

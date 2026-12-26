@@ -1,8 +1,9 @@
+import { closeProof } from "./testing/closeProof.js";
+import { listenLoopback, loopbackRequest } from "./testing/nativeLoopback.js";
 import type { NamedLiveBrowserContext } from "../../sync-relay/src/namedLiveBrowserAuth";
-import { request as httpRequest } from "node:http";
 import { createServer as createHttpsServer } from "node:https";
 import { chromium, expect as browserExpect } from "@playwright/test";
-import { once } from "node:events";
+import { sha256Hex as hash } from "@dohc/workspace-core/hash";
 import { createHash, randomUUID } from "node:crypto";
 import {
   appendFileSync,
@@ -21,7 +22,7 @@ import { fileURLToPath } from "node:url";
 import { DatabaseSync } from "node:sqlite";
 import { WebSocket } from "ws";
 import { getCookies, parseSetCookieHeader } from "better-auth/cookies";
-import { Client, Pool } from "pg";
+import { nativeProofDatabase } from "./testing/nativeProofDatabase.js";
 import { expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import { markdownToYDoc, yDocToMarkdown } from "@dohc/ydoc-projection";
@@ -88,15 +89,12 @@ import { liveNoteStanding } from "../../sync-relay/src/linkRefusal.js";
 import { createLiveHostReports } from "../../sync-relay/src/namedLiveHostReports.js";
 import { createNamedFrameChanges } from "../../sync-relay/src/liveHostChanges.js";
 import { createShareWebApplication } from "./server.js";
-import { createLiveGateway } from "./liveGateway.js";
-import { createNamedLiveRelayRoute, namedLiveGatewayRequest } from "./namedLiveRelayRoute.js";
+import { namedTestGateway } from "./testing/namedTestGateway.js";
 import { ensureLocalhostTls } from "./testing/device-control/localhostTls.js";
 import {
   createNamedLiveBrowserTransport,
   type NamedLiveBrowserState,
 } from "@dohc/ydoc-projection/named-live-browser-transport";
-
-const hash = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
 
 const profile = selfHostLiveProfile();
 const frames = profile.frames,
@@ -160,39 +158,24 @@ async function browserRequest(
   init: RequestInit = {},
   cookie?: string,
 ): Promise<Response> {
-  return new Promise((resolve, reject) => {
-    const request = httpRequest(
-      `http://127.0.0.1:${port}${path}`,
-      {
-        method: init.method ?? "GET",
-        signal: init.signal ?? undefined,
-        headers: {
-          ...Object.fromEntries(new Headers(init.headers)),
-          host: new URL(audience).host,
-          origin: audience,
-          "sec-fetch-site": "same-origin",
-          ...(cookie ? { cookie } : {}),
-        },
-      },
-      (response) => {
-        const bytes: Buffer[] = [];
-        response.on("data", (chunk) => bytes.push(Buffer.from(chunk)));
-        response.once("end", () => {
-          const headers = new Headers();
-          for (let index = 0; index < response.rawHeaders.length; index += 2)
-            headers.append(response.rawHeaders[index]!, response.rawHeaders[index + 1]!);
-          resolve(new Response(Buffer.concat(bytes), { status: response.statusCode, headers }));
-        });
-        response.once("error", reject);
-      },
-    );
-    request.once("error", reject);
-    request.end(init.body);
+  return loopbackRequest(`http://127.0.0.1:${port}${path}`, {
+    ...init,
+    headers: {
+      ...Object.fromEntries(new Headers(init.headers)),
+      host: new URL(audience).host,
+      origin: audience,
+      "sec-fetch-site": "same-origin",
+      ...(cookie ? { cookie } : {}),
+    },
   });
 }
 
 const harness = vi.hoisted(() => ({
-  relayUrl: "",
+  relayPort: 0,
+  get relayUrl() {
+    if (!this.relayPort) throw new Error("The proof relay has not started.");
+    return `http://127.0.0.1:${this.relayPort}`;
+  },
   holdAdoption: true,
   committed: undefined as undefined | (() => void),
   failed: undefined as undefined | ((error: Error) => void),
@@ -240,23 +223,17 @@ vi.mock("../../../packages/workspace-engine-client/src/daemon/index.js", async (
       const configPath = options.env?.DOHC_ENGINE_LIVE_HOST_CONFIG;
       // The service host starts empty and attaches each workspace with its relay, so the loopback rewrite applies to the attach request.
       const loopback = (workspace: { relay: { baseUrl: string } }) => {
-        const destination = new URL(harness.relayUrl);
-        expect(destination.protocol).toBe("http:");
-        expect(destination.hostname).toBe("127.0.0.1");
-        expect(
-          destination.username + destination.password + destination.search + destination.hash,
-        ).toBe("");
         expect(workspace.relay.baseUrl).toBe("https://service-activation-relay.example.test");
         harness.transforms.push({
           from: workspace.relay.baseUrl,
-          to: destination.origin,
+          to: harness.relayUrl,
           insecureLoopbackForTests: true,
         });
         return {
           ...workspace,
           relay: {
             ...workspace.relay,
-            baseUrl: destination.origin,
+            baseUrl: harness.relayUrl,
             allowInsecureLoopbackForTests: true,
           },
         };
@@ -389,6 +366,241 @@ vi.mock("../../../packages/workspace-engine-client/src/daemon/index.js", async (
   };
 });
 
+type ProofClient = Awaited<ReturnType<typeof createEngineClient>>;
+
+function startProofEngine(
+  executable: string,
+  root: string,
+  name: "owner" | "peer",
+  ownerConfigPath?: string,
+) {
+  return createEngineClient({
+    command: executable,
+    authToken: randomUUID(),
+    protocolVersion: 2,
+    capabilities: ["core", "blobs"],
+    connectTimeoutMs: 30000,
+    onStderr: (value) => appendFileSync(join(root, `${name}-stderr.log`), value),
+    privateLiveApplication: profile.nativeClient,
+    env: {
+      ...process.env,
+      DOHC_ENGINE_LIVE_HOST_CONFIG: undefined,
+      DOHC_ENGINE_OWNER_HOST_CONFIG: ownerConfigPath,
+    },
+  });
+}
+
+// The caller owns the client before workspace.open so teardown can still close it on failure.
+async function openProofWorkspace(
+  client: ProofClient,
+  id: number,
+  rootDir: string,
+  relayUrl: string,
+  bearerToken: string,
+) {
+  const opened = await client.sendRequest({
+    id,
+    method: "workspace.open",
+    params: {
+      rootDir,
+      workspaceId: "workspace",
+      captureMode: "none",
+      relay: { baseUrl: relayUrl, bearerToken, allowInsecureLoopbackForTests: true },
+    },
+    deadlineMs: 30000,
+  });
+  return (opened.result as { workspace: string }).workspace;
+}
+
+const pullAll = async (
+  call: (method: string, params: Record<string, unknown>) => Promise<Record<string, unknown>>,
+) => {
+  for (let page = 0; page < 8; page++) {
+    const pulled = await call("sync.applyPull", {
+      workspaceId: "workspace",
+      pageToken: (await call("sync.fetchPull", { workspaceId: "workspace" })).pageToken,
+    });
+    expect(pulled.refusals ?? []).toEqual([]);
+    if (pulled.pendingCursor) {
+      const cursor = { workspaceId: "workspace", pendingCursor: pulled.pendingCursor };
+      expect((await call("sync.materializePendingCursor", cursor)).materialized).toBe(true);
+      expect((await call("sync.commitCursor", cursor)).committed).toBe(true);
+    }
+    if (!pulled.hasMore) return;
+  }
+  throw new Error("Pull exceeded its eight-page bound.");
+};
+
+type ProofFrameHost = ReturnType<typeof captureOwnerLiveFrameHost>;
+
+async function withFrameDocument<T>(
+  host: ProofFrameHost,
+  use: (host: ProofFrameHost, doc: Y.Doc) => Promise<T>,
+) {
+  const doc = new Y.Doc();
+  try {
+    const sync = await host.openSync(Y.encodeStateVector(doc), AbortSignal.timeout(30_000));
+    try {
+      Y.applyUpdate(doc, sync.missingStateUpdate);
+    } finally {
+      sync.close();
+    }
+    return await use(host, doc);
+  } finally {
+    host.close();
+    doc.destroy();
+  }
+}
+
+async function submitFrontmatter(
+  host: ProofFrameHost,
+  doc: Y.Doc,
+  key: string,
+  value: string,
+  attribution: Pick<
+    Parameters<ProofFrameHost["submit"]>[0],
+    "deliveryId" | "authorContext" | "trustedAutomation"
+  > = { deliveryId: randomUUID() },
+) {
+  const before = Y.encodeStateVector(doc);
+  doc.getMap("frontmatter").set(key, value);
+  const updateBytes = Y.encodeStateAsUpdate(doc, before);
+  const submitted = await host.submit(
+    { ...attribution, updateDigest: hash(updateBytes), updateBytes },
+    AbortSignal.timeout(30_000),
+  );
+  if (submitted.result !== "success")
+    throw new Error(`Live edit for ${key} was not accepted: ${JSON.stringify(submitted)}`);
+  return submitted.ack;
+}
+
+function initializeProofRelay(root: string) {
+  const configPath = join(root, "deployment.json");
+  initializeRelayDeployment({
+    configPath,
+    relayPath: join(root, "relay/relay.sqlite"),
+    continuityDirectory: join(root, "continuity"),
+  });
+  return configPath;
+}
+
+function openProofRelay(configPath: string) {
+  return openRelayDeployment(configPath, {
+    liveTickets: {
+      retainedTicketsPerPrincipalGrant: 4,
+      expiredTicketCleanupBatchSize: 2,
+      now: Date.now,
+    },
+  });
+}
+
+function shareProofFolder(
+  storage: ReturnType<typeof openRelayDeployment>["storage"],
+  ownerUserId: string,
+  namedUserId: string,
+  folder?: string,
+) {
+  const suffix = folder === undefined ? "" : `-${folder}`;
+  const shareId = `share${suffix}`;
+  return storage.createShare({
+    share: {
+      shareId,
+      workspaceId: "workspace",
+      granterUserId: ownerUserId,
+      selectorJson: JSON.stringify({ paths: [folder ?? "docs"], versionId: null }),
+      createdAtMs: Date.now(),
+    },
+    grant: {
+      grantId: `grant${suffix}`,
+      shareId,
+      principalKind: "user",
+      principalUserId: namedUserId,
+      principalEmail: null,
+      access: "edit",
+      generation: 1,
+      status: "active",
+      createdAtMs: Date.now(),
+      revokedAtMs: null,
+      parentGrantId: null,
+    },
+  });
+}
+
+function proofReplication({ storage, history }: ReturnType<typeof openRelayDeployment>) {
+  return createServiceHostReplication({
+    activity: { followLog() {} },
+    storage,
+    prefix: "dohc-service-v1.",
+    hostedFeed: true,
+    authorize: (input) =>
+      authorizeServiceHostReplication(storage, {
+        key: Buffer.from(ticketKey),
+        namespace: history.namespace,
+        ...input,
+      }),
+  });
+}
+
+// The long-running proof reopens the owner. Resolve the current client and handle on every call.
+function proofOwnerRequests(
+  owner: () => ProofClient,
+  handle: () => string,
+  nextId: () => number,
+  label: string,
+) {
+  async function rpc(method: string, params: Record<string, any>, idempotencyKey?: string) {
+    try {
+      return (
+        await owner().sendRequest({
+          id: nextId(),
+          workspace: handle(),
+          method,
+          params,
+          deadlineMs: 30000,
+          ...(idempotencyKey === undefined ? {} : { idempotencyKey }),
+        })
+      ).result as Record<string, any>;
+    } catch (cause) {
+      throw new Error(`${label} RPC failed: ${method}`, { cause });
+    }
+  }
+  async function push() {
+    const pages: Record<string, any>[] = [];
+    for (let page = 0; page < 8; page++) {
+      const result = await rpc("sync.push", { workspaceId: "workspace" });
+      pages.push(result);
+      expect(result.status).toBe("complete");
+      expect(result.refusals).toEqual([]);
+      expect(result.sharingDeclined).toEqual([]);
+      expect(result.ownerAdmissionPending).toEqual([]);
+      if (!result.hasMore) return pages;
+    }
+    throw new Error("Owner push exceeded its eight-page bound.");
+  }
+  return { rpc, push };
+}
+
+async function startProofAuth(
+  auth: ReturnType<typeof createWorkspaceAuth>,
+  closes: (() => Promise<void>)[],
+) {
+  const authHttp = serveFetchHandler({
+    handler: (request) => auth.handler(request),
+    maxBodyBytes: () => 8192,
+    oversized: () => new Response(null, { status: 404 }),
+    failure: () => new Response(null, { status: 500 }),
+  });
+  const authHttpPort = await listenLoopback(authHttp);
+  closes.push(() => closeServer(authHttp, 0));
+  return `http://127.0.0.1:${authHttpPort}`;
+}
+
+async function closeProofClient(client: ProofClient | undefined) {
+  if (!client) return;
+  client.close();
+  await client.waitForExit();
+}
+
 function proofInputs() {
   const executable = process.env.DOHC_SERVICE_HOST_PROOF_BINARY
     ? resolve(process.env.DOHC_SERVICE_HOST_PROOF_BINARY)
@@ -416,20 +628,13 @@ it("enrolls a self-hosted document, resumes native activation, and publishes own
   mkdirSync(ownerRoot);
   mkdirSync(join(ownerRoot, "docs"));
   writeFileSync(join(ownerRoot, "docs/a.md"), "Hello\n");
-  const schema = `service_activation_${randomUUID().replaceAll("-", "")}`;
   // A 2 s connect to a healthy Postgres can time out under the full gate.
-  const admin = new Client({ connectionString, connectionTimeoutMillis: 30_000 });
-  const pool = new Pool({
-    connectionString,
-    options: `-c search_path=${schema}`,
-    connectionTimeoutMillis: 30_000,
-  });
-  let schemaCreated = false,
-    active: Awaited<ReturnType<typeof startServiceLiveHost>> | undefined;
+  const database = nativeProofDatabase(connectionString, "service_activation", 30_000);
+  let active: Awaited<ReturnType<typeof startServiceLiveHost>> | undefined;
   let supervisor: Awaited<ReturnType<typeof startSelfHostedLiveHost>> | undefined;
   let enrollment: ReturnType<typeof createServiceHostEnrollmentRoutes> | undefined;
-  let owner: Awaited<ReturnType<typeof createEngineClient>> | undefined;
-  let peer: Awaited<ReturnType<typeof createEngineClient>> | undefined;
+  let owner: ProofClient | undefined;
+  let peer: ProofClient | undefined;
   let deployment: ReturnType<typeof openRelayDeployment> | undefined;
   const closes: (() => Promise<void>)[] = [],
     sockets: WebSocket[] = [],
@@ -438,19 +643,7 @@ it("enrolls a self-hosted document, resumes native activation, and publishes own
   const ownerDoc = markdownToYDoc("Hello"),
     results: Record<string, unknown> = {};
   try {
-    await admin.connect();
-    await admin.query(`CREATE SCHEMA "${schema}"`);
-    schemaCreated = true;
-    for (const migration of ["0001_better_auth.sql", "0007_session_client_kind.sql"])
-      await pool.query(
-        readFileSync(
-          new URL(
-            `../../../packages/workspace-postgres/src/db/migrations/${migration}`,
-            import.meta.url,
-          ),
-          "utf8",
-        ),
-      );
+    const pool = await database.open();
     const authOptions = {
       pool,
       baseURL: "https://auth.example.test",
@@ -469,29 +662,9 @@ it("enrolls a self-hosted document, resumes native activation, and publishes own
     ).user;
     const bearer = (await auth.api.signInEmail({ body: { email: ownerUser.email, password } }))
       .token;
-    const authHttp = serveFetchHandler({
-      handler: (request) => auth.handler(request),
-      maxBodyBytes: () => 8192,
-      oversized: () => new Response(null, { status: 404 }),
-      failure: () => new Response(null, { status: 500 }),
-    });
-    authHttp.listen(0, "127.0.0.1");
-    await once(authHttp, "listening");
-    closes.push(() => closeServer(authHttp, 0));
-    const authUrl = `http://127.0.0.1:${(authHttp.address() as { port: number }).port}`;
-    const configPath = join(root, "deployment.json");
-    initializeRelayDeployment({
-      configPath,
-      relayPath: join(root, "relay/relay.sqlite"),
-      continuityDirectory: join(root, "continuity"),
-    });
-    deployment = openRelayDeployment(configPath, {
-      liveTickets: {
-        retainedTicketsPerPrincipalGrant: 4,
-        expiredTicketCleanupBatchSize: 2,
-        now: Date.now,
-      },
-    });
+    const authUrl = await startProofAuth(auth, closes);
+    const configPath = initializeProofRelay(root);
+    deployment = openProofRelay(configPath);
     const relayRead = new DatabaseSync(join(root, "relay/relay.sqlite"), { readOnly: true });
     closes.push(async () => relayRead.close());
     const validation = createLiveValidationExecutor();
@@ -500,18 +673,7 @@ it("enrolls a self-hosted document, resumes native activation, and publishes own
       frameChanges = createNamedFrameChanges(profile.namedLive.maxListeners),
       validate = validation.validator(profile.validation);
     const resolveActor = createSessionActorResolver(relayAuth);
-    const serviceReplication = createServiceHostReplication({
-      activity: { followLog() {} },
-      storage,
-      prefix: "dohc-service-v1.",
-      hostedFeed: true,
-      authorize: (input) =>
-        authorizeServiceHostReplication(storage, {
-          key: Buffer.from(ticketKey),
-          namespace: history.namespace,
-          ...input,
-        }),
-    });
+    const serviceReplication = proofReplication(deployment);
     let routes: ReturnType<typeof createNamedLiveRoutes> | undefined;
     const relayApp = createSyncRelayHandler({
       storage,
@@ -533,71 +695,22 @@ it("enrolls a self-hosted document, resumes native activation, and publishes own
       oversized: () => new Response(null, { status: 404 }),
       failure: () => new Response(null, { status: 500 }),
     });
-    relayHttp.listen(0, "127.0.0.1");
-    await once(relayHttp, "listening");
+    harness.relayPort = await listenLoopback(relayHttp);
     closes.push(() => closeServer(relayHttp, 0));
-    const relayUrl = `http://127.0.0.1:${(relayHttp.address() as { port: number }).port}`;
-    harness.relayUrl = relayUrl;
+    const relayUrl = harness.relayUrl;
     const ownerConfigPath = join(root, "owner-ingress.json");
     writeFileSync(ownerConfigPath, JSON.stringify(profile.nativeIngress));
-    owner = await createEngineClient({
-      command: executable,
-      authToken: randomUUID(),
-      protocolVersion: 2,
-      capabilities: ["core", "blobs"],
-      connectTimeoutMs: 30000,
-      onStderr: (value) => appendFileSync(join(root, "owner-stderr.log"), value),
-      privateLiveApplication: profile.nativeClient,
-      env: {
-        ...process.env,
-        DOHC_ENGINE_LIVE_HOST_CONFIG: undefined,
-        DOHC_ENGINE_OWNER_HOST_CONFIG: ownerConfigPath,
-      },
-    });
+    owner = await startProofEngine(executable, root, "owner", ownerConfigPath);
     let requestId = 1;
-    const opened = await owner.sendRequest({
-      id: requestId++,
-      method: "workspace.open",
-      params: {
-        rootDir: ownerRoot,
-        workspaceId: "workspace",
-        captureMode: "none",
-        relay: { baseUrl: relayUrl, bearerToken: bearer, allowInsecureLoopbackForTests: true },
-      },
-      deadlineMs: 30000,
-    });
-    let handle = (opened.result as { workspace: string }).workspace;
-    async function rpc(method: string, params: Record<string, any>, idempotencyKey?: string) {
-      try {
-        return (
-          await owner!.sendRequest({
-            id: requestId++,
-            workspace: handle,
-            method,
-            params,
-            deadlineMs: 30000,
-            ...(idempotencyKey === undefined ? {} : { idempotencyKey }),
-          })
-        ).result as Record<string, any>;
-      } catch (cause) {
-        throw new Error(`Service proof source RPC failed: ${method}`, { cause });
-      }
-    }
+    let handle = await openProofWorkspace(owner, requestId++, ownerRoot, relayUrl, bearer);
+    const { rpc, push } = proofOwnerRequests(
+      () => owner!,
+      () => handle,
+      () => requestId++,
+      "Service proof source",
+    );
     results.claim = await rpc("sync.claim", { workspaceId: "workspace" });
     const mainVersionId = (await rpc("versions.ensureMain", {})).id as string;
-    async function push() {
-      const pages: Record<string, any>[] = [];
-      for (let page = 0; page < 8; page++) {
-        const result = await rpc("sync.push", { workspaceId: "workspace" });
-        pages.push(result);
-        expect(result.status).toBe("complete");
-        expect(result.refusals).toEqual([]);
-        expect(result.sharingDeclined).toEqual([]);
-        expect(result.ownerAdmissionPending).toEqual([]);
-        if (!result.hasMore) return pages;
-      }
-      throw new Error("Owner push exceeded its eight-page bound.");
-    }
     results.ownerEnrollmentPush = await push();
     const written = await rpc(
       "versionedText.write",
@@ -642,28 +755,7 @@ it("enrolls a self-hosted document, resumes native activation, and publishes own
     expect(
       relayRead.prepare("SELECT COUNT(*) AS count FROM sync_relay_live_documents").get()!.count,
     ).toBe(0);
-    storage.createShare({
-      share: {
-        shareId: "share",
-        workspaceId: "workspace",
-        granterUserId: ownerUser.id,
-        selectorJson: JSON.stringify({ paths: ["docs"], versionId: null }),
-        createdAtMs: Date.now(),
-      },
-      grant: {
-        grantId: "grant",
-        shareId: "share",
-        principalKind: "user",
-        principalUserId: namedUser.id,
-        principalEmail: null,
-        access: "edit",
-        generation: 1,
-        status: "active",
-        createdAtMs: Date.now(),
-        revokedAtMs: null,
-        parentGrantId: null,
-      },
-    });
+    shareProofFolder(storage, ownerUser.id, namedUser.id);
     const identity = storage.getWorkspaceBootstrap("workspace").identity;
     if (!identity) throw new Error("Ordinary source owner did not establish a relay identity.");
     workspace = join(
@@ -813,22 +905,12 @@ it("enrolls a self-hosted document, resumes native activation, and publishes own
       namedBrowserSessionLimits: browserLimits,
       namedLiveTickets: true,
     });
-    const gateway = createLiveGateway({
+    const gateway = namedTestGateway(application, {
       publicOrigin: audience,
-      publicHosts: new Set([new URL(audience).host]),
+      relayUrl,
+      exchangeKey,
+      handshakeTimeoutMs: 30000,
       limits: profile.gateway,
-      resolveSession: async (request, discriminator, signal) => {
-        const authenticated = namedLiveGatewayRequest(request, audience, signal);
-        return authenticated
-          ? application.resolveNamedBrowserSession(authenticated, discriminator)
-          : null;
-      },
-      openHostRoute: createNamedLiveRelayRoute({
-        relayUrl,
-        publicOrigin: audience,
-        exchangeKey,
-        handshakeTimeoutMs: 30000,
-      }),
     });
     const publicHttp = serveFetchHandler({
       handler: application.handle,
@@ -839,11 +921,9 @@ it("enrolls a self-hosted document, resumes native activation, and publishes own
     publicHttp.on("upgrade", (request, socket, head) => {
       upgrades.push(gateway.handleUpgrade(request, socket, head));
     });
-    publicHttp.listen(0, "127.0.0.1");
-    await once(publicHttp, "listening");
+    const port = await listenLoopback(publicHttp);
     closes.push(() => closeServer(publicHttp, 0));
     closes.push(async () => gateway.close());
-    const port = (publicHttp.address() as { port: number }).port;
     const signedIn = await browserRequest(port, "/api/account/sign-in", {
       method: "POST",
       headers: { "content-type": "application/json" },
@@ -954,32 +1034,8 @@ it("enrolls a self-hosted document, resumes native activation, and publishes own
     concurrentOwner.destroy();
     owner!.close();
     await owner!.waitForExit();
-    owner = await createEngineClient({
-      command: executable,
-      authToken: randomUUID(),
-      protocolVersion: 2,
-      capabilities: ["core", "blobs"],
-      connectTimeoutMs: 30000,
-      onStderr: (value) => appendFileSync(join(root, "owner-stderr.log"), value),
-      privateLiveApplication: profile.nativeClient,
-      env: {
-        ...process.env,
-        DOHC_ENGINE_LIVE_HOST_CONFIG: undefined,
-        DOHC_ENGINE_OWNER_HOST_CONFIG: ownerConfigPath,
-      },
-    });
-    const reopenedOwner = await owner.sendRequest({
-      id: requestId++,
-      method: "workspace.open",
-      params: {
-        rootDir: ownerRoot,
-        workspaceId: "workspace",
-        captureMode: "none",
-        relay: { baseUrl: relayUrl, bearerToken: bearer, allowInsecureLoopbackForTests: true },
-      },
-      deadlineMs: 30000,
-    });
-    handle = (reopenedOwner.result as { workspace: string }).workspace;
+    owner = await startProofEngine(executable, root, "owner", ownerConfigPath);
+    handle = await openProofWorkspace(owner, requestId++, ownerRoot, relayUrl, bearer);
     const beforeNamedCursor = provider.state().lastApplied?.journalCursor ?? 0;
     expect(
       provider.edit(() => provider.doc.getMap("frontmatter").set("named", "after-service-resume")),
@@ -1125,20 +1181,7 @@ it("enrolls a self-hosted document, resumes native activation, and publishes own
     // the explicit marker for that unknown first-seen content.
     const unattributed = [{ kind: "unattributed" }];
     await publication(baselineSettlement, unattributed);
-    for (let page = 0; page < 8; page++) {
-      const pulled = await rpc("sync.applyPull", {
-        workspaceId: "workspace",
-        pageToken: (await rpc("sync.fetchPull", { workspaceId: "workspace" })).pageToken,
-      });
-      expect(pulled.refusals ?? []).toEqual([]);
-      if (pulled.pendingCursor) {
-        const cursor = { workspaceId: "workspace", pendingCursor: pulled.pendingCursor };
-        expect((await rpc("sync.materializePendingCursor", cursor)).materialized).toBe(true);
-        expect((await rpc("sync.commitCursor", cursor)).committed).toBe(true);
-      }
-      if (!pulled.hasMore) break;
-      if (page === 7) throw new Error("Owner pull exceeded its eight-page bound.");
-    }
+    await pullAll(rpc);
     expect(
       (await rpc("versionedText.read", { versionId: mainVersionId, path: "docs/a.md" })).text,
     ).toBe(expected);
@@ -1151,17 +1194,17 @@ it("enrolls a self-hosted document, resumes native activation, and publishes own
     // The owner imports the relay-admitted marker, not the service's private
     // grant authority. Retained audit evidence adds no credit, and the owner
     // keeps the marker across restart.
-    const ownerHistoryAuthors = async () => {
+    const momentAuthors = async (call: typeof rpc, momentId: string) => {
       const moment = (
-        (await rpc("moments.list", { versionId: mainVersionId })).moments as {
+        (await call("moments.list", { versionId: mainVersionId })).moments as {
           momentId: string;
           authors?: unknown[] | null;
         }[]
-      ).find((moment) => moment.momentId === settledMomentId);
+      ).find((moment) => moment.momentId === momentId);
       expect(moment).toBeDefined();
       return moment!.authors;
     };
-    const ownerAuthors = await ownerHistoryAuthors();
+    const ownerAuthors = await momentAuthors(rpc, settledMomentId);
     results.ownerSettledAuthors = { settledMomentId, admitted: unattributed, owner: ownerAuthors };
     writeFileSync(
       join(root, "owner-settled-authors.json"),
@@ -1170,36 +1213,9 @@ it("enrolls a self-hosted document, resumes native activation, and publishes own
     expect(ownerAuthors).toEqual(unattributed);
     owner!.close();
     await owner!.waitForExit();
-    owner = await createEngineClient({
-      command: executable,
-      authToken: randomUUID(),
-      protocolVersion: 2,
-      capabilities: ["core", "blobs"],
-      connectTimeoutMs: 30000,
-      onStderr: (value) => appendFileSync(join(root, "owner-stderr.log"), value),
-      privateLiveApplication: profile.nativeClient,
-      env: {
-        ...process.env,
-        DOHC_ENGINE_LIVE_HOST_CONFIG: undefined,
-        DOHC_ENGINE_OWNER_HOST_CONFIG: ownerConfigPath,
-      },
-    });
-    handle = (
-      (
-        await owner.sendRequest({
-          id: requestId++,
-          method: "workspace.open",
-          params: {
-            rootDir: ownerRoot,
-            workspaceId: "workspace",
-            captureMode: "none",
-            relay: { baseUrl: relayUrl, bearerToken: bearer, allowInsecureLoopbackForTests: true },
-          },
-          deadlineMs: 30000,
-        })
-      ).result as { workspace: string }
-    ).workspace;
-    expect(await ownerHistoryAuthors()).toEqual(ownerAuthors);
+    owner = await startProofEngine(executable, root, "owner", ownerConfigPath);
+    handle = await openProofWorkspace(owner, requestId++, ownerRoot, relayUrl, bearer);
+    expect(await momentAuthors(rpc, settledMomentId)).toEqual(ownerAuthors);
     provider.close();
     provider.doc.destroy();
     providers.length = 0;
@@ -1317,41 +1333,19 @@ it("enrolls a self-hosted document, resumes native activation, and publishes own
       bounds: profile.namedLive.host,
       validate,
     });
-    const { automationAck, automationMarkdown } = await (async () => {
-      const automationDoc = new Y.Doc();
-      try {
-        const sync = await automationHost.openSync(
-          Y.encodeStateVector(automationDoc),
-          AbortSignal.timeout(30_000),
-        );
-        try {
-          Y.applyUpdate(automationDoc, sync.missingStateUpdate);
-        } finally {
-          sync.close();
-        }
-        const beforeAutomation = Y.encodeStateVector(automationDoc);
-        automationDoc.getMap("frontmatter").set("automationProof", "trusted");
-        const updateBytes = Y.encodeStateAsUpdate(automationDoc, beforeAutomation);
-        const submitted = await automationHost.submit(
-          {
-            deliveryId: "self-host-proof-automation",
-            updateDigest: hash(updateBytes),
-            updateBytes,
-            trustedAutomation: {
-              automationId: automation.automationId,
-              attribution: { actorKind: "automation", onBehalfOf: ownerUser.id, depth: 1 },
-            },
+    const { ack: automationAck, markdown: automationMarkdown } = await withFrameDocument(
+      automationHost,
+      async (host, doc) => {
+        const ack = await submitFrontmatter(host, doc, "automationProof", "trusted", {
+          deliveryId: "self-host-proof-automation",
+          trustedAutomation: {
+            automationId: automation.automationId,
+            attribution: { actorKind: "automation", onBehalfOf: ownerUser.id, depth: 1 },
           },
-          AbortSignal.timeout(30_000),
-        );
-        if (submitted.result !== "success")
-          throw new Error(`Trusted automation edit was not admitted: ${JSON.stringify(submitted)}`);
-        return { automationAck: submitted.ack, automationMarkdown: yDocToMarkdown(automationDoc) };
-      } finally {
-        automationHost.close();
-        automationDoc.destroy();
-      }
-    })();
+        });
+        return { ack, markdown: yDocToMarkdown(doc) };
+      },
+    );
     expect(admittedSnapshot(automationAck.deliveryId)).toEqual([automationAdmitted]);
     expect(automationAck.journalCursor).toBeGreaterThan(agentAck.journalCursor);
     await active!.settle(document);
@@ -1422,42 +1416,16 @@ it("enrolls a self-hosted document, resumes native activation, and publishes own
       validate,
       fresh: async () => undefined,
     });
-    const { personalAck, personalMarkdown } = await (async () => {
-      const personalDoc = new Y.Doc();
-      try {
-        const sync = await personalHost.openSync(
-          Y.encodeStateVector(personalDoc),
-          AbortSignal.timeout(30_000),
-        );
-        try {
-          Y.applyUpdate(personalDoc, sync.missingStateUpdate);
-        } finally {
-          sync.close();
-        }
-        const beforePersonal = Y.encodeStateVector(personalDoc);
-        personalDoc.getMap("frontmatter").set("personalProof", "admitted");
-        const updateBytes = Y.encodeStateAsUpdate(personalDoc, beforePersonal);
-        const submitted = await personalHost.submit(
-          {
-            deliveryId: "self-host-proof-personal",
-            updateDigest: hash(updateBytes),
-            updateBytes,
-            authorContext: {
-              kind: "account",
-              accountId: namedUser.id,
-              agent: declaredAgent,
-            },
-          },
-          AbortSignal.timeout(30_000),
-        );
-        if (submitted.result !== "success")
-          throw new Error(`Personal agent edit was not admitted: ${JSON.stringify(submitted)}`);
-        return { personalAck: submitted.ack, personalMarkdown: yDocToMarkdown(personalDoc) };
-      } finally {
-        personalHost.close();
-        personalDoc.destroy();
-      }
-    })();
+    const { ack: personalAck, markdown: personalMarkdown } = await withFrameDocument(
+      personalHost,
+      async (host, doc) => {
+        const ack = await submitFrontmatter(host, doc, "personalProof", "admitted", {
+          deliveryId: "self-host-proof-personal",
+          authorContext: { kind: "account", accountId: namedUser.id, agent: declaredAgent },
+        });
+        return { ack, markdown: yDocToMarkdown(doc) };
+      },
+    );
     expect(admittedSnapshot(personalAck.deliveryId)).toEqual([personal]);
     expect(personalAck.journalCursor).toBeGreaterThan(automationAck.journalCursor);
     await active!.settle(document);
@@ -1479,32 +1447,6 @@ it("enrolls a self-hosted document, resumes native activation, and publishes own
       expect(actual).toHaveLength(expected.length);
       expect(actual).toEqual(expect.arrayContaining([...expected]));
     };
-    const momentAuthors = async (call: typeof rpc, momentId: string) => {
-      const moment = (
-        (await call("moments.list", { versionId: mainVersionId })).moments as {
-          momentId: string;
-          authors?: unknown[] | null;
-        }[]
-      ).find((moment) => moment.momentId === momentId);
-      expect(moment).toBeDefined();
-      return moment!.authors;
-    };
-    const pullAll = async (call: typeof rpc) => {
-      for (let page = 0; page < 8; page++) {
-        const pulled = await call("sync.applyPull", {
-          workspaceId: "workspace",
-          pageToken: (await call("sync.fetchPull", { workspaceId: "workspace" })).pageToken,
-        });
-        expect(pulled.refusals ?? []).toEqual([]);
-        if (pulled.pendingCursor) {
-          const cursor = { workspaceId: "workspace", pendingCursor: pulled.pendingCursor };
-          expect((await call("sync.materializePendingCursor", cursor)).materialized).toBe(true);
-          expect((await call("sync.commitCursor", cursor)).committed).toBe(true);
-        }
-        if (!pulled.hasMore) return;
-      }
-      throw new Error("Pull exceeded its eight-page bound.");
-    };
     // The enrolled owner first receives the admitted intervals through its
     // authenticated native delivery, as after the baseline's idle edit.
     expect(await runOwnerPass()).toBe("empty");
@@ -1522,35 +1464,8 @@ it("enrolls a self-hosted document, resumes native activation, and publishes own
     // A fresh ordinary peer imports the same credit without any live feed.
     const peerRoot = join(root, "peer");
     mkdirSync(peerRoot);
-    peer = await createEngineClient({
-      command: executable,
-      authToken: randomUUID(),
-      protocolVersion: 2,
-      capabilities: ["core", "blobs"],
-      connectTimeoutMs: 30000,
-      onStderr: (value) => appendFileSync(join(root, "peer-stderr.log"), value),
-      privateLiveApplication: profile.nativeClient,
-      env: {
-        ...process.env,
-        DOHC_ENGINE_LIVE_HOST_CONFIG: undefined,
-        DOHC_ENGINE_OWNER_HOST_CONFIG: undefined,
-      },
-    });
-    const peerHandle = (
-      (
-        await peer.sendRequest({
-          id: requestId++,
-          method: "workspace.open",
-          params: {
-            rootDir: peerRoot,
-            workspaceId: "workspace",
-            captureMode: "none",
-            relay: { baseUrl: relayUrl, bearerToken: bearer, allowInsecureLoopbackForTests: true },
-          },
-          deadlineMs: 30000,
-        })
-      ).result as { workspace: string }
-    ).workspace;
+    peer = await startProofEngine(executable, root, "peer");
+    const peerHandle = await openProofWorkspace(peer, requestId++, peerRoot, relayUrl, bearer);
     const peerRpc = async (method: string, params: Record<string, any>) => {
       try {
         return (
@@ -1691,46 +1606,18 @@ it("enrolls a self-hosted document, resumes native activation, and publishes own
       ),
     );
   } finally {
-    for (const provider of providers) {
-      provider.close();
-      provider.doc.destroy();
-    }
-    sockets.forEach((socket) => socket.terminate());
-    const errors: unknown[] = [];
-    try {
-      await supervisor?.close();
-    } catch (error) {
-      errors.push(error);
-    }
-    if (owner) {
-      owner.close();
-      try {
-        await owner.waitForExit();
-      } catch (error) {
-        errors.push(error);
-      }
-    }
-    if (peer) {
-      peer.close();
-      try {
-        await peer.waitForExit();
-      } catch (error) {
-        errors.push(error);
-      }
-    }
-    for (const close of closes.reverse())
-      try {
-        await close();
-      } catch (error) {
-        errors.push(error);
-      }
-    await Promise.allSettled(upgrades);
-    deployment?.storage.close();
-    ownerDoc.destroy();
-    await pool.end();
-    if (schemaCreated) await admin.query(`DROP SCHEMA "${schema}" CASCADE`);
-    await admin.end();
-    if (errors.length) throw new AggregateError(errors, "Service activation proof cleanup failed.");
+    await closeProof("Service activation proof cleanup failed.", [
+      ...providers.flatMap((provider) => [() => provider.close(), () => provider.doc.destroy()]),
+      ...sockets.map((socket) => () => socket.terminate()),
+      () => supervisor?.close(),
+      () => closeProofClient(owner),
+      () => closeProofClient(peer),
+      ...closes.reverse(),
+      () => Promise.allSettled(upgrades),
+      () => deployment?.storage.close(),
+      () => ownerDoc.destroy(),
+      () => database.close(),
+    ]);
   }
 }, 120000);
 
@@ -1747,6 +1634,7 @@ async function openSelfHostProof(name: string, useBrowser = false) {
   mkdirSync(hostRoot);
   mkdirSync(join(ownerRoot, "docs"), { recursive: true });
   Object.assign(harness, {
+    relayPort: 0,
     holdAdoption: false,
     committed: undefined,
     failed: undefined,
@@ -1763,46 +1651,21 @@ async function openSelfHostProof(name: string, useBrowser = false) {
     calls: [],
     tracePath: join(root, "service-rpc-trace.json"),
   });
-  const schema = `service_activation_${randomUUID().replaceAll("-", "")}`;
-  const admin = new Client({ connectionString, connectionTimeoutMillis: 30_000 });
-  const pool = new Pool({
-    connectionString,
-    options: `-c search_path=${schema}`,
-    connectionTimeoutMillis: 30_000,
-  });
+  const database = nativeProofDatabase(connectionString, "service_activation", 30_000);
   const closes: (() => Promise<void>)[] = [];
   let publicHttps: ReturnType<typeof createHttpsServer> | undefined;
   let browserOrigin = audience;
-  let schemaCreated = false,
-    deployment: ReturnType<typeof openRelayDeployment> | undefined;
+  let deployment: ReturnType<typeof openRelayDeployment> | undefined;
   let supervisor: Awaited<ReturnType<typeof startSelfHostedLiveHost>> | undefined,
-    owner: Awaited<ReturnType<typeof createEngineClient>> | undefined;
+    owner: ProofClient | undefined;
   async function close() {
-    const errors: unknown[] = [];
-    try {
-      await supervisor?.close();
-    } catch (error) {
-      errors.push(error);
-    }
-    if (owner) {
-      owner.close();
-      try {
-        await owner.waitForExit();
-      } catch (error) {
-        errors.push(error);
-      }
-    }
-    for (const done of closes.reverse())
-      try {
-        await done();
-      } catch (error) {
-        errors.push(error);
-      }
-    deployment?.storage.close();
-    await pool.end();
-    if (schemaCreated) await admin.query(`DROP SCHEMA "${schema}" CASCADE`);
-    await admin.end();
-    if (errors.length) throw new AggregateError(errors, "Self-host proof cleanup failed.");
+    await closeProof("Self-host proof cleanup failed.", [
+      () => supervisor?.close(),
+      () => closeProofClient(owner),
+      ...closes.reverse(),
+      () => deployment?.storage.close(),
+      () => database.close(),
+    ]);
   }
   try {
     if (useBrowser) {
@@ -1815,25 +1678,12 @@ async function openSelfHostProof(name: string, useBrowser = false) {
         key: readFileSync(tls.key),
         cert: readFileSync(tls.certificate),
       });
-      https.listen(0, "127.0.0.1");
-      await once(https, "listening");
+      const httpsPort = await listenLoopback(https);
       publicHttps = https;
-      browserOrigin = `https://127.0.0.1:${(https.address() as { port: number }).port}`;
+      browserOrigin = `https://127.0.0.1:${httpsPort}`;
       closes.push(() => new Promise<void>((done) => https.close(() => done())));
     }
-    await admin.connect();
-    await admin.query(`CREATE SCHEMA "${schema}"`);
-    schemaCreated = true;
-    for (const migration of ["0001_better_auth.sql", "0007_session_client_kind.sql"])
-      await pool.query(
-        readFileSync(
-          new URL(
-            `../../../packages/workspace-postgres/src/db/migrations/${migration}`,
-            import.meta.url,
-          ),
-          "utf8",
-        ),
-      );
+    const pool = await database.open();
     const auth = createWorkspaceAuth({
       pool,
       baseURL: "https://auth.example.test",
@@ -1850,12 +1700,7 @@ async function openSelfHostProof(name: string, useBrowser = false) {
     ).user;
     const bearer = (await auth.api.signInEmail({ body: { email: ownerUser.email, password } }))
       .token;
-    const configPath = join(root, "deployment.json");
-    initializeRelayDeployment({
-      configPath,
-      relayPath: join(root, "relay/relay.sqlite"),
-      continuityDirectory: join(root, "continuity"),
-    });
+    const configPath = initializeProofRelay(root);
     const validation = createLiveValidationExecutor();
     closes.push(() => validation.close());
     const validate = validation.validator(profile.validation),
@@ -1868,27 +1713,10 @@ async function openSelfHostProof(name: string, useBrowser = false) {
     let relayApp!: ReturnType<typeof createSyncRelayHandler>,
       activations!: ReturnType<typeof storage.createServiceActivationStore>;
     const openRelay = () => {
-      deployment = openRelayDeployment(configPath, {
-        liveTickets: {
-          retainedTicketsPerPrincipalGrant: 4,
-          expiredTicketCleanupBatchSize: 2,
-          now: Date.now,
-        },
-      });
+      deployment = openProofRelay(configPath);
       ({ storage, history } = deployment);
       frameChanges = createNamedFrameChanges(profile.namedLive.maxListeners);
-      serviceReplication = createServiceHostReplication({
-        activity: { followLog() {} },
-        storage,
-        prefix: "dohc-service-v1.",
-        hostedFeed: true,
-        authorize: (input) =>
-          authorizeServiceHostReplication(storage, {
-            key: Buffer.from(ticketKey),
-            namespace: history.namespace,
-            ...input,
-          }),
-      });
+      serviceReplication = proofReplication(deployment);
       relayApp = createSyncRelayHandler({
         storage,
         shareWebOrigin: browserOrigin,
@@ -1920,68 +1748,18 @@ async function openSelfHostProof(name: string, useBrowser = false) {
       oversized: () => new Response(null, { status: 404 }),
       failure: () => new Response(null, { status: 500 }),
     });
-    relayHttp.listen(0, "127.0.0.1");
-    await once(relayHttp, "listening");
+    harness.relayPort = await listenLoopback(relayHttp);
     closes.push(() => closeServer(relayHttp, 0));
-    const relayUrl = `http://127.0.0.1:${(relayHttp.address() as { port: number }).port}`;
-    harness.relayUrl = relayUrl;
-    owner = await createEngineClient({
-      command: executable,
-      authToken: randomUUID(),
-      protocolVersion: 2,
-      capabilities: ["core", "blobs"],
-      connectTimeoutMs: 30000,
-      onStderr: (value) => appendFileSync(join(root, "owner-stderr.log"), value),
-      privateLiveApplication: profile.nativeClient,
-      env: {
-        ...process.env,
-        DOHC_ENGINE_LIVE_HOST_CONFIG: undefined,
-        DOHC_ENGINE_OWNER_HOST_CONFIG: undefined,
-      },
-    });
+    const relayUrl = harness.relayUrl;
+    owner = await startProofEngine(executable, root, "owner");
     let requestId = 1;
-    const handle = (
-      (
-        await owner.sendRequest({
-          id: requestId++,
-          method: "workspace.open",
-          params: {
-            rootDir: ownerRoot,
-            workspaceId: "workspace",
-            captureMode: "none",
-            relay: { baseUrl: relayUrl, bearerToken: bearer, allowInsecureLoopbackForTests: true },
-          },
-          deadlineMs: 30000,
-        })
-      ).result as { workspace: string }
-    ).workspace;
-    const rpc = async (method: string, params: Record<string, any>, idempotencyKey?: string) => {
-      try {
-        return (
-          await owner!.sendRequest({
-            id: requestId++,
-            workspace: handle,
-            method,
-            params,
-            deadlineMs: 30000,
-            ...(idempotencyKey === undefined ? {} : { idempotencyKey }),
-          })
-        ).result as Record<string, any>;
-      } catch (cause) {
-        throw new Error(`Self-host proof owner RPC failed: ${method}`, { cause });
-      }
-    };
-    const push = async () => {
-      for (let page = 0; page < 8; page++) {
-        const result = await rpc("sync.push", { workspaceId: "workspace" });
-        expect(result.status).toBe("complete");
-        expect(result.refusals).toEqual([]);
-        expect(result.sharingDeclined).toEqual([]);
-        expect(result.ownerAdmissionPending).toEqual([]);
-        if (!result.hasMore) return;
-      }
-      throw new Error("Owner push exceeded its eight-page bound.");
-    };
+    const handle = await openProofWorkspace(owner, requestId++, ownerRoot, relayUrl, bearer);
+    const { rpc, push } = proofOwnerRequests(
+      () => owner!,
+      () => handle,
+      () => requestId++,
+      "Self-host proof owner",
+    );
     await rpc("sync.claim", { workspaceId: "workspace" });
     await rpc("sync.probe", { workspaceId: "workspace" });
     const mainVersionId = (await rpc("versions.ensureMain", {})).id as string;
@@ -2102,28 +1880,7 @@ async function openSelfHostProof(name: string, useBrowser = false) {
     };
     const first = await ownerDocument("docs/a.md", "Hello\n"),
       objectId = first.objectId;
-    storage.createShare({
-      share: {
-        shareId: "share",
-        workspaceId: "workspace",
-        granterUserId: ownerUser.id,
-        selectorJson: JSON.stringify({ paths: ["docs"], versionId: null }),
-        createdAtMs: Date.now(),
-      },
-      grant: {
-        grantId: "grant",
-        shareId: "share",
-        principalKind: "user",
-        principalUserId: namedUser.id,
-        principalEmail: null,
-        access: "edit",
-        generation: 1,
-        status: "active",
-        createdAtMs: Date.now(),
-        revokedAtMs: null,
-        parentGrantId: null,
-      },
-    });
+    shareProofFolder(storage, ownerUser.id, namedUser.id);
     const identity = storage.getWorkspaceBootstrap("workspace").identity;
     if (!identity) throw new Error("Ordinary source owner did not establish a relay identity.");
     const store = join(
@@ -2190,21 +1947,20 @@ async function openSelfHostProof(name: string, useBrowser = false) {
       if (!host) throw new Error("No service daemon is running.");
       return host;
     };
+    const captureNative: ReturnType<typeof live>["captureNative"] = (...args) =>
+      live().captureNative(...args);
+    // A relay restart replaces storage. Each mint and redemption pair uses the same instance.
+    const hostTickets = (origin: string) =>
+      createLiveTickets({
+        storage,
+        audience: origin,
+        key: ticketKey,
+        hostReports: createLiveHostReports({ storage, captureNative }),
+      });
     const browserShare = async () => {
       if (!publicHttps) throw new Error("Browser proof was not enabled.");
-      const authHttp = serveFetchHandler({
-        handler: (request) => auth.handler(request),
-        maxBodyBytes: () => 8192,
-        oversized: () => new Response(null, { status: 404 }),
-        failure: () => new Response(null, { status: 500 }),
-      });
-      authHttp.listen(0, "127.0.0.1");
-      await once(authHttp, "listening");
-      closes.push(() => closeServer(authHttp, 0));
-      const authUrl = `http://127.0.0.1:${(authHttp.address() as { port: number }).port}`,
-        publicHosts = new Set([new URL(browserOrigin).host]),
-        captureNative: ReturnType<typeof live>["captureNative"] = (...args) =>
-          live().captureNative(...args);
+      const authUrl = await startProofAuth(auth, closes);
+      const publicHosts = new Set([new URL(browserOrigin).host]);
       const routes = createNamedLiveRoutes({
         kind: "named",
         storage,
@@ -2232,12 +1988,7 @@ async function openSelfHostProof(name: string, useBrowser = false) {
           return liveNoteStanding(row.note.state, () => readiness.state(row));
         },
         sessions: { resolve: relayApp.resolveNamedBrowserSession },
-        tickets: createLiveTickets({
-          storage,
-          audience: browserOrigin,
-          key: ticketKey,
-          hostReports: createLiveHostReports({ storage, captureNative }),
-        }),
+        tickets: hostTickets(browserOrigin),
       });
       browserRoutes = routes;
       closes.push(async () => routes.close());
@@ -2256,22 +2007,12 @@ async function openSelfHostProof(name: string, useBrowser = false) {
         namedRecipientBrowserLimits: profile.editor,
         viewerAssetsDir: fileURLToPath(new URL("../viewer/dist", import.meta.url)),
       });
-      const gateway = createLiveGateway({
+      const gateway = namedTestGateway(app, {
         publicOrigin: browserOrigin,
-        publicHosts,
+        relayUrl,
+        exchangeKey,
+        handshakeTimeoutMs: 30_000,
         limits: profile.gateway,
-        resolveSession: async (request, discriminator, signal) => {
-          const authenticated = namedLiveGatewayRequest(request, browserOrigin, signal);
-          return authenticated
-            ? app.resolveNamedBrowserSession(authenticated, discriminator)
-            : null;
-        },
-        openHostRoute: createNamedLiveRelayRoute({
-          relayUrl,
-          publicOrigin: browserOrigin,
-          exchangeKey,
-          handshakeTimeoutMs: 30_000,
-        }),
       });
       closes.push(async () => gateway.close());
       const http = serveFetchHandler({
@@ -2315,14 +2056,7 @@ async function openSelfHostProof(name: string, useBrowser = false) {
       });
     };
     const ticketFor = async (viewer: NamedLiveBrowserContext, object = objectId) => {
-      const captureNative = (...args: Parameters<ReturnType<typeof live>["captureNative"]>) =>
-        live().captureNative(...args);
-      const tickets = createLiveTickets({
-        storage,
-        audience,
-        key: ticketKey,
-        hostReports: createLiveHostReports({ storage, captureNative }),
-      });
+      const tickets = hostTickets(audience);
       const minted = await tickets.mint({ objectId: object }, viewer);
       return minted ? ((await tickets.redeem(minted.token, viewer)) ?? undefined) : undefined;
     };
@@ -2356,19 +2090,7 @@ async function openSelfHostProof(name: string, useBrowser = false) {
         by === "collaborator"
           ? await collaboratorFrameHost(document)
           : await ownerFrameHost(document);
-      const doc = new Y.Doc();
-      try {
-        const sync = await host.openSync(Y.encodeStateVector(doc), AbortSignal.timeout(30_000));
-        try {
-          Y.applyUpdate(doc, sync.missingStateUpdate);
-        } finally {
-          sync.close();
-        }
-        return await use(host, doc);
-      } finally {
-        host.close();
-        doc.destroy();
-      }
+      return withFrameDocument(host, use);
     };
     const route = async (
       method: "GET" | "POST" | "DELETE",
@@ -2422,26 +2144,22 @@ async function openSelfHostProof(name: string, useBrowser = false) {
         await closing?.waitForExit();
       },
       ownerFrameHost,
-      validate,
+      rooms: () =>
+        createLiveRooms({
+          storage,
+          openSaver: ownerFrameHost,
+          maxUpdateBytes: profile.namedLive.host.maxSubmissionBytes,
+          maxNoteBytes: profile.namedLive.host.maxAdmissionBytes,
+          maxAppliedBytes: profile.namedLive.host.maxAppliedUpdateBytes,
+          policy: profile.validation,
+          validate,
+        }),
       ownerEdit: first.edit,
       frameHost,
       collaboratorFrameHost,
       ticketFor,
       ownerRename: async (fromPath: string, toPath: string) => {
-        for (let page = 0; page < 8; page++) {
-          const pulled = await rpc("sync.applyPull", {
-            workspaceId: "workspace",
-            pageToken: (await rpc("sync.fetchPull", { workspaceId: "workspace" })).pageToken,
-          });
-          expect(pulled.refusals ?? []).toEqual([]);
-          if (pulled.pendingCursor) {
-            const cursor = { workspaceId: "workspace", pendingCursor: pulled.pendingCursor };
-            expect((await rpc("sync.materializePendingCursor", cursor)).materialized).toBe(true);
-            expect((await rpc("sync.commitCursor", cursor)).committed).toBe(true);
-          }
-          if (!pulled.hasMore) break;
-          if (page === 7) throw new Error("Owner pull exceeded its eight-page bound.");
-        }
+        await pullAll(rpc);
         const hold = await rpc("capture.hold", {});
         mkdirSync(dirname(join(ownerRoot, toPath)), { recursive: true });
         renameSync(join(ownerRoot, fromPath), join(ownerRoot, toPath));
@@ -2463,28 +2181,7 @@ async function openSelfHostProof(name: string, useBrowser = false) {
       stopSupervisor,
       /** Shares another folder with the named collaborator for Edit, so the host enrolls the notes already in it. */
       shareFolder: (folder: string) =>
-        storage.createShare({
-          share: {
-            shareId: `share-${folder}`,
-            workspaceId: "workspace",
-            granterUserId: ownerUser.id,
-            selectorJson: JSON.stringify({ paths: [folder], versionId: null }),
-            createdAtMs: Date.now(),
-          },
-          grant: {
-            grantId: `grant-${folder}`,
-            shareId: `share-${folder}`,
-            principalKind: "user",
-            principalUserId: namedUser.id,
-            principalEmail: null,
-            access: "edit",
-            generation: 1,
-            status: "active",
-            createdAtMs: Date.now(),
-            revokedAtMs: null,
-            parentGrantId: null,
-          },
-        }),
+        shareProofFolder(storage, ownerUser.id, namedUser.id, folder),
       /** The relay storage the running relay opened. */
       get storage() {
         return storage;
@@ -2503,16 +2200,7 @@ async function openSelfHostProof(name: string, useBrowser = false) {
           new Request(relayUrl, { headers: { authorization: `Bearer ${token}` } }),
         );
         expect(caller.clientKind).toBe("phone");
-        const tickets = createLiveTickets({
-          storage,
-          audience,
-          key: ticketKey,
-          hostReports: createLiveHostReports({
-            storage,
-            captureNative: (...args: Parameters<ReturnType<typeof live>["captureNative"]>) =>
-              live().captureNative(...args),
-          }),
-        });
+        const tickets = hostTickets(audience);
         const pages = createPhonePages({
           storage,
           history,
@@ -2553,31 +2241,9 @@ async function openSelfHostProof(name: string, useBrowser = false) {
               bounds: profile.namedLive.host,
               validate,
             });
-            const doc = new Y.Doc();
-            try {
-              const sync = await host.openSync(
-                Y.encodeStateVector(doc),
-                AbortSignal.timeout(30_000),
-              );
-              try {
-                Y.applyUpdate(doc, sync.missingStateUpdate);
-              } finally {
-                sync.close();
-              }
-              const before = Y.encodeStateVector(doc);
-              doc.getMap("frontmatter").set(key, value);
-              const updateBytes = Y.encodeStateAsUpdate(doc, before);
-              const submitted = await host.submit(
-                { deliveryId: randomUUID(), updateDigest: hash(updateBytes), updateBytes },
-                AbortSignal.timeout(30_000),
-              );
-              if (submitted.result !== "success")
-                throw new Error(`The phone's edit was not accepted: ${JSON.stringify(submitted)}`);
-              return submitted.ack;
-            } finally {
-              host.close();
-              doc.destroy();
-            }
+            return withFrameDocument(host, (opened, doc) =>
+              submitFrontmatter(opened, doc, key, value),
+            );
           },
         };
       },
@@ -2711,23 +2377,7 @@ async function openSelfHostProof(name: string, useBrowser = false) {
         value: string,
         document = first.document,
         by: "owner" | "collaborator" = "owner",
-      ) =>
-        frameHost(
-          document,
-          async (host, doc) => {
-            const before = Y.encodeStateVector(doc);
-            doc.getMap("frontmatter").set(key, value);
-            const updateBytes = Y.encodeStateAsUpdate(doc, before);
-            const submitted = await host.submit(
-              { deliveryId: randomUUID(), updateDigest: hash(updateBytes), updateBytes },
-              AbortSignal.timeout(30_000),
-            );
-            if (submitted.result !== "success")
-              throw new Error(`Live edit was not accepted: ${JSON.stringify(submitted)}`);
-            return submitted.ack;
-          },
-          by,
-        ),
+      ) => frameHost(document, (host, doc) => submitFrontmatter(host, doc, key, value), by),
       /** Opens the owner's live view of docs/a.md, runs `between`, then submits a live edit. Resolves to why it was refused, or "accepted". */
       liveEditAfter: (between: () => unknown) =>
         frameHost(first.document, async (host, doc) => {
@@ -2851,6 +2501,31 @@ async function openSelfHostProof(name: string, useBrowser = false) {
 }
 type SelfHostProof = Awaited<ReturnType<typeof openSelfHostProof>>["proof"];
 
+async function refusedNote(proof: SelfHostProof, path: string) {
+  const from = harness.calls.length;
+  const note = await proof.ownerDocument(path, "Typed\n", {
+    firstVersion: (doc) => {
+      doc.getMap("meta").set("unknownSetting", true);
+    },
+  });
+  const refusals = () =>
+    harness.calls
+      .slice(from)
+      .filter((call) => call.method === "captureOwnerActivation" && call.status === "failed")
+      .map((call) => call.code);
+  await vi.waitFor(() => expect(refusals()).toContain("INVALID_PARAMS"), { timeout: 30000 });
+  async function pullEdits() {
+    for (const edit of ["second", "third", "fourth", "fifth"]) {
+      await note.edit((doc) => doc.getMap("frontmatter").set(edit, "pulled"));
+      await vi.waitFor(
+        () => expect(readFileSync(join(proof.store, path), "utf8")).toContain(`${edit}: pulled`),
+        { timeout: 30000 },
+      );
+    }
+  }
+  return { note, refusals, pullEdits };
+}
+
 async function withoutSeedNames(request: Request): Promise<Request> {
   const body = (await request.json()) as { ops?: { payload?: Record<string, unknown> }[] };
   for (const op of body.ops ?? []) {
@@ -2948,15 +2623,7 @@ it.each(["names it", "names none"] as const)(
           expect([typeof base.seedMomentId, typeof base.seedBlobSha256]).toEqual(
             naming === "names it" ? ["string", "string"] : ["undefined", "undefined"],
           );
-          const rooms = createLiveRooms({
-            storage: proof.storage,
-            openSaver: proof.ownerFrameHost,
-            maxUpdateBytes: profile.namedLive.host.maxSubmissionBytes,
-            maxNoteBytes: profile.namedLive.host.maxAdmissionBytes,
-            maxAppliedBytes: profile.namedLive.host.maxAppliedUpdateBytes,
-            policy: profile.validation,
-            validate: proof.validate,
-          });
+          const rooms = proof.rooms();
           const doc = new Y.Doc();
           const signal = AbortSignal.timeout(30_000);
           try {
@@ -3069,10 +2736,7 @@ it(
       expect(proof.journal()).toEqual([...journal, journaled(accepted)]);
       const captures = harness.captures.length;
       expect((await proof.route("POST", { path: "docs/a.md" })).status).toBe(202);
-      await vi.waitFor(
-        async () => expect(await proof.documents()).toEqual([proof.ready("docs/a.md")]),
-        { timeout: 30000 },
-      );
+      await waitForOnlyReady(proof, "docs/a.md");
       // It resumed as the successor of its retired activation, from one capture, in
       // the store it parked in, with its Y.Doc as it was.
       const successor = proof.activation()!;
@@ -3104,6 +2768,53 @@ it(
   120000,
 );
 
+function expectParkedBlob(proof: SelfHostProof, markdown: string) {
+  expect(
+    proof.serviceRead((engine) =>
+      engine
+        .prepare(
+          "SELECT blob_sha256 FROM hosted_parked_snapshots WHERE workspace_id='workspace' AND object_id=?",
+        )
+        .all(proof.objectId),
+    ),
+  ).toEqual([{ blob_sha256: hash(Buffer.from(markdown)) }]);
+}
+
+async function expectLivePost(
+  proof: SelfHostProof,
+  request: { path: string; open?: true },
+  objectId: string,
+  status: 200 | 202,
+) {
+  expect(await proof.route("POST", request)).toMatchObject({
+    status,
+    body: {
+      ok: true,
+      path: request.path,
+      objectId,
+      status: status === 200 ? "ready" : "preparing",
+      changed: status === 202,
+    },
+  });
+}
+
+const waitForSettlement = (proof: SelfHostProof, cursor: number, objectId = proof.objectId) =>
+  vi.waitFor(
+    () => expect(proof.settlement(objectId)).toEqual({ applied: cursor, settled: cursor }),
+    { timeout: 30000 },
+  );
+
+// The settlement commits before the engine writes the file.
+const waitForMarkdown = (proof: SelfHostProof, path: string, markdown: string) =>
+  vi.waitFor(() => expect(readFileSync(join(proof.store, path), "utf8")).toBe(markdown), {
+    timeout: 10000,
+  });
+
+const waitForOnlyReady = (proof: SelfHostProof, path: string) =>
+  vi.waitFor(async () => expect(await proof.documents()).toEqual([proof.ready(path)]), {
+    timeout: 30000,
+  });
+
 // The edit at `cursor` settled into the file of a document that then parked:
 // the session host applied and settled it, the relay recorded it as the owner
 // tip, the relay's journal holds that same edit there, and the parked head is
@@ -3115,15 +2826,7 @@ function expectParkedWith(proof: SelfHostProof, cursor: number, markdown: string
   const delivery = proof.deliveryAt(cursor);
   expect(delivery.accepted).toBeDefined();
   expect(delivery.accepted).toBe(delivery.applied);
-  expect(
-    proof.serviceRead((engine) =>
-      engine
-        .prepare(
-          "SELECT blob_sha256 FROM hosted_parked_snapshots WHERE workspace_id='workspace' AND object_id=?",
-        )
-        .all(proof.objectId),
-    ),
-  ).toEqual([{ blob_sha256: hash(Buffer.from(markdown)) }]);
+  expectParkedBlob(proof, markdown);
 }
 
 // The engine applies a live edit, and its reply carrying the ACK has not
@@ -3286,15 +2989,7 @@ it(
       const activations = proof.activations().length,
         captures = proof.started("captureOwnerActivation"),
         registrations = proof.started("liveApplication.register");
-      const rooms = createLiveRooms({
-        storage: proof.storage,
-        openSaver: proof.ownerFrameHost,
-        maxUpdateBytes: profile.namedLive.host.maxSubmissionBytes,
-        maxNoteBytes: profile.namedLive.host.maxAdmissionBytes,
-        maxAppliedBytes: profile.namedLive.host.maxAppliedUpdateBytes,
-        policy: profile.validation,
-        validate: proof.validate,
-      });
+      const rooms = proof.rooms();
       const roomDoc = new Y.Doc();
       const signal = AbortSignal.timeout(90_000);
       const submitTo =
@@ -3438,14 +3133,7 @@ it(
       // The host accepts and settles a live edit of docs/b.md. Its pushes fail before they reach the engine, so the write waits in its store.
       harness.unreachable.add("sync.push");
       const accepted = await proof.liveEdit("beforeReconnect", "accepted", second.document);
-      await vi.waitFor(
-        () =>
-          expect(proof.settlement(second.objectId)).toEqual({
-            applied: accepted.journalCursor,
-            settled: accepted.journalCursor,
-          }),
-        { timeout: 30000 },
-      );
+      await waitForSettlement(proof, accepted.journalCursor, second.objectId);
       const waiting = proof.unpushed();
       expect(
         waiting.map((row) => [row.op_kind, JSON.parse(row.payload_json).objectId ?? null]),
@@ -3653,11 +3341,7 @@ it(
       ]);
       const secondMarkdown =
         "---\nafterRestart: live\nbeforeActivation: ordinary-owner\nduringRetirement: live\n---\n\nSecond\n";
-      // The settlement commits before the engine writes the file.
-      await vi.waitFor(
-        () => expect(readFileSync(join(proof.store, "docs/b.md"), "utf8")).toBe(secondMarkdown),
-        { timeout: 10000 },
-      );
+      await waitForMarkdown(proof, "docs/b.md", secondMarkdown);
       expect(proof.activations()).toEqual([retiring]);
 
       // Pushes reach the engine again. Its replica parks the document and the engine releases it, and that reply is lost.
@@ -3722,15 +3406,7 @@ it(
       expect(proof.journal()).toEqual([...journal, journaled(accepted)]);
       const stopped = "---\nbeforeActivation: ordinary-owner\nbeforeStop: live\n---\n\nHello\n";
       expect(readdirSync(join(proof.store, "docs"))).toEqual(["b.md"]);
-      expect(
-        proof.serviceRead((engine) =>
-          engine
-            .prepare(
-              "SELECT blob_sha256 FROM hosted_parked_snapshots WHERE workspace_id='workspace' AND object_id=?",
-            )
-            .all(proof.objectId),
-        ),
-      ).toEqual([{ blob_sha256: hash(Buffer.from(stopped)) }]);
+      expectParkedBlob(proof, stopped);
       expect(await proof.documents()).toEqual([proof.ready("docs/b.md")]);
 
       // Its owner edits it on their device while it is stopped, so its state differs from the relay's journal. Resume activates a successor.
@@ -3739,14 +3415,7 @@ it(
       );
       const captures = harness.captures.length;
       expect((await proof.route("POST", { path: "docs/a.md" })).status).toBe(202);
-      await vi.waitFor(
-        async () =>
-          expect(await proof.documents()).toEqual([
-            proof.ready("docs/a.md"),
-            proof.ready("docs/b.md"),
-          ]),
-        { timeout: 30000 },
-      );
+      await bothReady(proof);
       const successor = proof.activation()!,
         S = successor.activationId,
         resumed = await proof.hostState();
@@ -3798,11 +3467,7 @@ it(
       });
       expect(proof.settlement()).toEqual({ applied: seed, settled: seed });
       expect(proof.hosted()).toEqual({ state: "ready", reason: null });
-      // The settlement commits before the engine writes the file.
-      await vi.waitFor(
-        () => expect(readFileSync(join(proof.store, "docs/a.md"), "utf8")).toBe(markdown),
-        { timeout: 10000 },
-      );
+      await waitForMarkdown(proof, "docs/a.md", markdown);
       expect(readdirSync(proof.hostRoot).sort()).toEqual(
         [".recovery", basename(proof.store)].sort(),
       );
@@ -3832,10 +3497,7 @@ it(
       const edited =
         "---\nbeforeActivation: ordinary-owner\nbeforeStop: live\ncollaborator: named\nwhileStopped: ordinary-owner\n---\n\nHello\n";
       expect((await proof.hostState()).markdown).toBe(edited);
-      await vi.waitFor(
-        () => expect(readFileSync(join(proof.store, "docs/a.md"), "utf8")).toBe(edited),
-        { timeout: 10000 },
-      );
+      await waitForMarkdown(proof, "docs/a.md", edited);
       expect(proof.activations()).toEqual([retired, current]);
       const listed = await proof.documents();
       expect(listed).toEqual([proof.ready("docs/a.md"), proof.ready("docs/b.md")]);
@@ -3950,21 +3612,14 @@ it(
       const attempts = () => proof.started("captureOwnerActivation"),
         before = attempts();
       expect((await proof.route("POST", { path: "docs/a.md" })).status).toBe(202);
-      await vi.waitFor(
-        async () => expect(await proof.documents()).toEqual([proof.ready("docs/a.md")]),
-        { timeout: 30000 },
-      );
+      await waitForOnlyReady(proof, "docs/a.md");
       // One capture, in the store it parked in, starts a successor holding the edit.
       expect(attempts()).toBe(before + 1);
       expect(proof.activation()!.source.predecessorActivationId).toBe(saved.activationId);
       const markdown =
         "---\nbeforeActivation: ordinary-owner\nwhileStopped: ordinary-owner\n---\n\nHello\n";
       expect((await proof.hostState()).markdown).toBe(markdown);
-      // The settlement commits before the engine writes the file.
-      await vi.waitFor(
-        () => expect(readFileSync(join(proof.store, "docs/a.md"), "utf8")).toBe(markdown),
-        { timeout: 10000 },
-      );
+      await waitForMarkdown(proof, "docs/a.md", markdown);
       expect(proof.hosted()).toEqual({ state: "ready", reason: null });
       expect(readdirSync(proof.hostRoot).sort()).toEqual(
         [".recovery", basename(proof.store)].sort(),
@@ -3991,16 +3646,7 @@ it(
       const second = await proof.ownerDocument("docs/b.md", "Second\n");
       await bothReady(proof);
       // The owner opens docs/b.md, so their demand keeps it hosted once the share goes. Only the share keeps docs/a.md.
-      expect(await proof.route("POST", { path: "docs/b.md", open: true })).toMatchObject({
-        status: 200,
-        body: {
-          ok: true,
-          path: "docs/b.md",
-          objectId: second.objectId,
-          status: "ready",
-          changed: false,
-        },
-      });
+      await expectLivePost(proof, { path: "docs/b.md", open: true }, second.objectId, 200);
       expect(proof.storage.readServiceHostEnrollment("workspace", "docs/b.md")).toMatchObject({
         enabled: true,
         retired: false,
@@ -4040,41 +3686,21 @@ it(
       expect(await proof.documents()).toEqual([proof.ready("docs/b.md")]);
       expect(proof.hosted()?.state).toBe("parked");
       // The desktop's owner open enrolls it again, as the owner's demand.
-      expect(await proof.route("POST", { path: "docs/a.md", open: true })).toMatchObject({
-        status: 202,
-        body: {
-          ok: true,
-          path: "docs/a.md",
-          objectId: proof.objectId,
-          status: "preparing",
-          changed: true,
-        },
-      });
+      await expectLivePost(proof, { path: "docs/a.md", open: true }, proof.objectId, 202);
       expect(proof.storage.readServiceHostEnrollment("workspace", "docs/a.md")).toMatchObject({
         enabled: true,
         retired: false,
         ownerStop: null,
         ownerDemand: true,
       });
-      await vi.waitFor(
-        async () =>
-          expect(await proof.documents()).toEqual([
-            proof.ready("docs/a.md"),
-            proof.ready("docs/b.md"),
-          ]),
-        { timeout: 30000 },
-      );
+      await bothReady(proof);
       // One capture starts a successor holding the edit.
       expect(attempts()).toBe(before + 1);
       expect(proof.activation()!.source.predecessorActivationId).toBe(saved.activationId);
       const markdown =
         "---\nbeforeActivation: ordinary-owner\nwhileRetired: ordinary-owner\n---\n\nHello\n";
       expect((await proof.hostState()).markdown).toBe(markdown);
-      // The settlement commits before the engine writes the file.
-      await vi.waitFor(
-        () => expect(readFileSync(join(proof.store, "docs/a.md"), "utf8")).toBe(markdown),
-        { timeout: 10000 },
-      );
+      await waitForMarkdown(proof, "docs/a.md", markdown);
       expect(proof.hosted()).toEqual({ state: "ready", reason: null });
       return { attemptsBeforeOpen: before, reports: proof.reports };
     }),
@@ -4086,16 +3712,7 @@ it(
   () =>
     withSelfHostProof("self-host-reclaim", async (proof) => {
       const saved = proof.activation()!;
-      expect(await proof.route("POST", { path: "docs/a.md", open: true })).toMatchObject({
-        status: 200,
-        body: {
-          ok: true,
-          path: "docs/a.md",
-          objectId: proof.objectId,
-          status: "ready",
-          changed: false,
-        },
-      });
+      await expectLivePost(proof, { path: "docs/a.md", open: true }, proof.objectId, 200);
       expect(proof.storage.revokeShare("share", Date.now())).toBe(true);
       // Within retention the sweep keeps it.
       expect(proof.storage.reclaimIdleLiveDocuments(Date.now())).toEqual([]);
@@ -4133,37 +3750,21 @@ it(
       const attempts = () => proof.started("captureOwnerActivation"),
         before = attempts();
       // The desktop's owner open enrolls it again, as the owner's demand.
-      expect(await proof.route("POST", { path: "docs/a.md", open: true })).toMatchObject({
-        status: 202,
-        body: {
-          ok: true,
-          path: "docs/a.md",
-          objectId: proof.objectId,
-          status: "preparing",
-          changed: true,
-        },
-      });
+      await expectLivePost(proof, { path: "docs/a.md", open: true }, proof.objectId, 202);
       expect(proof.storage.readServiceHostEnrollment("workspace", "docs/a.md")).toMatchObject({
         enabled: true,
         retired: false,
         ownerStop: null,
         ownerDemand: true,
       });
-      await vi.waitFor(
-        async () => expect(await proof.documents()).toEqual([proof.ready("docs/a.md")]),
-        { timeout: 30000 },
-      );
+      await waitForOnlyReady(proof, "docs/a.md");
       // One capture, in the store it parked in, starts a successor holding the edit.
       expect(attempts()).toBe(before + 1);
       expect(proof.activation()!.source.predecessorActivationId).toBe(saved.activationId);
       const markdown =
         "---\nbeforeActivation: ordinary-owner\nwhileReclaimed: ordinary-owner\n---\n\nHello\n";
       expect((await proof.hostState()).markdown).toBe(markdown);
-      // The settlement commits before the engine writes the file.
-      await vi.waitFor(
-        () => expect(readFileSync(join(proof.store, "docs/a.md"), "utf8")).toBe(markdown),
-        { timeout: 10000 },
-      );
+      await waitForMarkdown(proof, "docs/a.md", markdown);
       expect(proof.hosted()).toEqual({ state: "ready", reason: null });
       return { attemptsBeforeOpen: before, reports: proof.reports };
     }),
@@ -4175,16 +3776,7 @@ it(
   () =>
     withSelfHostProof("self-host-reclaim-reopen", async (proof) => {
       const saved = proof.activation()!;
-      expect(await proof.route("POST", { path: "docs/a.md", open: true })).toMatchObject({
-        status: 200,
-        body: {
-          ok: true,
-          path: "docs/a.md",
-          objectId: proof.objectId,
-          status: "ready",
-          changed: false,
-        },
-      });
+      await expectLivePost(proof, { path: "docs/a.md", open: true }, proof.objectId, 200);
       expect(proof.storage.revokeShare("share", Date.now())).toBe(true);
       harness.unreachable.add("liveApplication.releaseActivation");
       const releases = () => proof.started("liveApplication.releaseActivation"),
@@ -4226,16 +3818,7 @@ it(
         before = attempts(),
         held = releases();
       // The desktop's owner open enrolls it again before the drain, as the owner's demand. Its retirement stays open.
-      expect(await proof.route("POST", { path: "docs/a.md", open: true })).toMatchObject({
-        status: 202,
-        body: {
-          ok: true,
-          path: "docs/a.md",
-          objectId: proof.objectId,
-          status: "preparing",
-          changed: true,
-        },
-      });
+      await expectLivePost(proof, { path: "docs/a.md", open: true }, proof.objectId, 202);
       expect(proof.storage.readServiceHostEnrollment("workspace", "docs/a.md")).toMatchObject({
         enabled: true,
         retired: false,
@@ -4247,10 +3830,7 @@ it(
       expect(proof.hosted()?.state).toBe("parked");
       // Releases reach the engine again. The activation retires, and the successor follows it.
       harness.unreachable.delete("liveApplication.releaseActivation");
-      await vi.waitFor(
-        async () => expect(await proof.documents()).toEqual([proof.ready("docs/a.md")]),
-        { timeout: 30000 },
-      );
+      await waitForOnlyReady(proof, "docs/a.md");
       expect(harness.releases.at(-1)).toMatchObject({ status: "released" });
       // One capture, in the store it parked in, starts a successor holding the edit.
       expect(attempts()).toBe(before + 1);
@@ -4274,11 +3854,7 @@ it(
       const markdown =
         "---\nbeforeActivation: ordinary-owner\nwhileReclaimed: ordinary-owner\n---\n\nHello\n";
       expect((await proof.hostState()).markdown).toBe(markdown);
-      // The settlement commits before the engine writes the file.
-      await vi.waitFor(
-        () => expect(readFileSync(join(proof.store, "docs/a.md"), "utf8")).toBe(markdown),
-        { timeout: 10000 },
-      );
+      await waitForMarkdown(proof, "docs/a.md", markdown);
       expect(proof.hosted()).toEqual({ state: "ready", reason: null });
       return {
         attemptsBeforeOpen: before,
@@ -4301,13 +3877,12 @@ it(
           delivery_id: string;
           update_digest: string;
         }[];
-      expect(proof.journal()).toEqual([
-        journaled({
-          journalCursor: seed!.journal_cursor,
-          deliveryId: seed!.delivery_id,
-          updateDigest: seed!.update_digest,
-        }),
-      ]);
+      const first = journaled({
+        journalCursor: seed!.journal_cursor,
+        deliveryId: seed!.delivery_id,
+        updateDigest: seed!.update_digest,
+      });
+      expect(proof.journal()).toEqual([first]);
       const completed = {
         activation_id: P,
         predecessor_activation_id: null,
@@ -4472,11 +4047,6 @@ it(
         seeded = proof.deliveryAt(next);
       expect(seeded.accepted).toMatch(/^owner-delivery-[0-9a-f]{64}$/);
       expect(seeded.applied).toBe(seeded.accepted);
-      const first = journaled({
-        journalCursor: seed!.journal_cursor,
-        deliveryId: seed!.delivery_id,
-        updateDigest: seed!.update_digest,
-      });
       const seedRow = journaled({
         journalCursor: next,
         deliveryId: seeded.accepted!,
@@ -4491,40 +4061,22 @@ it(
       expect(proof.hosted()).toEqual({ state: "ready", reason: null });
       expect(queued()).toEqual([]);
       expect(refused()).toEqual([]);
-      // The settlement commits before the engine writes the file.
-      await vi.waitFor(
-        () => expect(readFileSync(join(proof.store, "docs/a.md"), "utf8")).toBe(markdown),
-        { timeout: 10000 },
-      );
+      await waitForMarkdown(proof, "docs/a.md", markdown);
 
       // A later live edit settles through the successor.
       const later = await proof.liveEdit("afterResume", "live");
-      await vi.waitFor(
-        () =>
-          expect(proof.settlement()).toEqual({
-            applied: later.journalCursor,
-            settled: later.journalCursor,
-          }),
-        { timeout: 30000 },
-      );
+      await waitForSettlement(proof, later.journalCursor);
       const settled =
         "---\nafterResume: live\nbeforeActivation: ordinary-owner\nwhilePaused: ordinary-owner\n---\n\nHello\n";
       expect((await proof.hostState()).markdown).toBe(settled);
-      // The settlement commits before the engine writes the file.
-      await vi.waitFor(
-        () => expect(readFileSync(join(proof.store, "docs/a.md"), "utf8")).toBe(settled),
-        { timeout: 10000 },
-      );
+      await waitForMarkdown(proof, "docs/a.md", settled);
       expect(proof.journal()).toEqual([first, seedRow, journaled(later)]);
 
       // The service host restarts, and the successor comes back holding the same content.
       const captures = attempts();
       await proof.stopSupervisor();
       await proof.startSupervisor();
-      await vi.waitFor(
-        async () => expect(await proof.documents()).toEqual([proof.ready("docs/a.md")]),
-        { timeout: 30000 },
-      );
+      await waitForOnlyReady(proof, "docs/a.md");
       expect((await proof.hostState()).markdown).toBe(settled);
       expect(readFileSync(join(proof.store, "docs/a.md"), "utf8")).toBe(settled);
       expect(proof.hosted()).toEqual({ state: "ready", reason: null });
@@ -5041,14 +4593,7 @@ it(
       expectProjectionWritesEnded(proof, path);
       // Live editing works: the host accepts an edit of the note and settles it into the file.
       const accepted = await proof.liveEdit("live", "edit", note.document);
-      await vi.waitFor(
-        () =>
-          expect(proof.settlement(note.objectId)).toEqual({
-            applied: accepted.journalCursor,
-            settled: accepted.journalCursor,
-          }),
-        { timeout: 30000 },
-      );
+      await waitForSettlement(proof, accepted.journalCursor, note.objectId);
       // The engine records the settle before it writes the file, so wait for the file too.
       await vi.waitFor(
         () => expect(readFileSync(join(proof.store, path), "utf8")).toContain("live: edit"),
@@ -5068,25 +4613,8 @@ it(
   "writes no conflict file for a hosted note's queued writes when the engine restarts",
   () =>
     withSelfHostProof("self-host-queued-restart", async (proof) => {
-      const from = harness.calls.length,
-        path = "docs/queued.md";
-      const note = await proof.ownerDocument(path, "Typed\n", {
-        firstVersion: (doc) => {
-          doc.getMap("meta").set("unknownSetting", true);
-        },
-      });
-      await vi.waitFor(
-        () =>
-          expect(
-            harness.calls
-              .slice(from)
-              .filter(
-                (call) => call.method === "captureOwnerActivation" && call.status === "failed",
-              )
-              .map((call) => call.code),
-          ).toContain("INVALID_PARAMS"),
-        { timeout: 30000 },
-      );
+      const path = "docs/queued.md";
+      const { pullEdits } = await refusedNote(proof, path);
       // The note's first version in the host's copy, before any later edit is pulled: the one write queued so
       // far is a write of these bytes.
       let first: { job: string; bytes: Uint8Array } = { job: "", bytes: new Uint8Array() };
@@ -5106,13 +4634,7 @@ it(
         },
         { timeout: 30000 },
       );
-      for (const edit of ["second", "third", "fourth", "fifth"]) {
-        await note.edit((doc) => doc.getMap("frontmatter").set(edit, "pulled"));
-        await vi.waitFor(
-          () => expect(readFileSync(join(proof.store, path), "utf8")).toContain(`${edit}: pulled`),
-          { timeout: 30000 },
-        );
-      }
+      await pullEdits();
       const pulled = readFileSync(join(proof.store, path), "utf8");
       // With the engine stopped, put the note's five writes in the state a store from before the fix holds them.
       // The write of its first version already conflicted in an earlier replay: its job is `conflict` with the
@@ -5177,19 +4699,8 @@ for (const ending of ["its owner stops live editing", "its last link ends"] as c
     `lets a note go whose capture the engine refuses, once ${ending}`,
     () =>
       withSelfHostProof("self-host-refused-capture", async (proof) => {
-        const from = harness.calls.length,
-          path = "docs/refused.md";
-        const note = await proof.ownerDocument(path, "Typed\n", {
-          firstVersion: (doc) => {
-            doc.getMap("meta").set("unknownSetting", true);
-          },
-        });
-        const refusals = () =>
-          harness.calls
-            .slice(from)
-            .filter((call) => call.method === "captureOwnerActivation" && call.status === "failed")
-            .map((call) => call.code);
-        await vi.waitFor(() => expect(refusals()).toContain("INVALID_PARAMS"), { timeout: 30000 });
+        const path = "docs/refused.md";
+        const { note, refusals, pullEdits } = await refusedNote(proof, path);
         // While the note is enrolled, its owner sees that live editing has not started.
         expect(await proof.documents()).toContainEqual(
           expect.objectContaining({ path, status: "preparing" }),
@@ -5197,14 +4708,7 @@ for (const ending of ["its owner stops live editing", "its last link ends"] as c
         // The host pulls four later edits of the owner's, one at a time. Each pull queues a write of the note's file
         // in its replica and writes the file itself. The pull ends the write it queued, so none waits when
         // live editing ends.
-        for (const edit of ["second", "third", "fourth", "fifth"]) {
-          await note.edit((doc) => doc.getMap("frontmatter").set(edit, "pulled"));
-          await vi.waitFor(
-            () =>
-              expect(readFileSync(join(proof.store, path), "utf8")).toContain(`${edit}: pulled`),
-            { timeout: 30000 },
-          );
-        }
+        await pullEdits();
         // A pull writes the file before it ends the queued writes, so wait for them to end.
         await vi.waitFor(() => expectProjectionWritesEnded(proof, path, 5), { timeout: 30000 });
         if (ending === "its owner stops live editing")
@@ -5328,6 +4832,14 @@ it(
       };
       expect(await openLive()).toEqual({ status: 200, body: { objectId } });
 
+      const numberedWrites = (engine: DatabaseSync) =>
+        (
+          engine
+            .prepare(
+              "SELECT (SELECT last_outbound_seq+1 FROM hosted_replicas WHERE workspace_id='workspace')+(SELECT COALESCE(SUM(last_outbound_seq+1),0) FROM hosted_document_lines WHERE workspace_id='workspace') AS numbered",
+            )
+            .get() as { numbered: number }
+        ).numbered;
       const [origin, numbered] = proof.serviceRead(
         (engine) =>
           [
@@ -5336,13 +4848,7 @@ it(
                 .prepare("SELECT origin_id FROM sync_identity WHERE workspace_id='workspace'")
                 .get() as { origin_id: string }
             ).origin_id,
-            (
-              engine
-                .prepare(
-                  "SELECT (SELECT last_outbound_seq+1 FROM hosted_replicas WHERE workspace_id='workspace')+(SELECT COALESCE(SUM(last_outbound_seq+1),0) FROM hosted_document_lines WHERE workspace_id='workspace') AS numbered",
-                )
-                .get() as { numbered: number }
-            ).numbered,
+            numberedWrites(engine),
           ] as const,
       );
       const relayRows = () =>
@@ -5378,18 +4884,7 @@ it(
       // The operator puts the older copy back, and the relay starts again.
       rmSync(proof.store, { recursive: true, force: true });
       cpSync(saved, proof.store, { recursive: true });
-      expect(
-        proof.serviceRead(
-          (engine) =>
-            (
-              engine
-                .prepare(
-                  "SELECT (SELECT last_outbound_seq+1 FROM hosted_replicas WHERE workspace_id='workspace')+(SELECT COALESCE(SUM(last_outbound_seq+1),0) FROM hosted_document_lines WHERE workspace_id='workspace') AS numbered",
-                )
-                .get() as { numbered: number }
-            ).numbered,
-        ),
-      ).toBe(numbered);
+      expect(proof.serviceRead(numberedWrites)).toBe(numbered);
       const marker = `${proof.store}.diverged`,
         from = harness.calls.length,
         seen: string[] = [];
@@ -5505,19 +5000,9 @@ it(
   "resumes a stopped, renamed live note directly at its new path for owner and collaborator edits",
   () =>
     withSelfHostProof("self-host-resume-moved-note", async (proof) => {
-      await vi.waitFor(
-        async () => expect(await proof.documents()).toEqual([proof.ready("docs/a.md")]),
-        { timeout: 30000 },
-      );
+      await waitForOnlyReady(proof, "docs/a.md");
       const beforeStop = await proof.liveEdit("beforeStop", "live");
-      await vi.waitFor(
-        () =>
-          expect(proof.settlement()).toEqual({
-            applied: beforeStop.journalCursor,
-            settled: beforeStop.journalCursor,
-          }),
-        { timeout: 30000 },
-      );
+      await waitForSettlement(proof, beforeStop.journalCursor);
 
       await stopLiveEditing(proof);
 
@@ -5536,20 +5021,8 @@ it(
         { timeout: 30000 },
       );
 
-      expect(await proof.route("POST", { path: "docs/b.md" })).toMatchObject({
-        status: 202,
-        body: {
-          ok: true,
-          path: "docs/b.md",
-          objectId: proof.objectId,
-          status: "preparing",
-          changed: true,
-        },
-      });
-      await vi.waitFor(
-        async () => expect(await proof.documents()).toEqual([proof.ready("docs/b.md")]),
-        { timeout: 30000 },
-      );
+      await expectLivePost(proof, { path: "docs/b.md" }, proof.objectId, 202);
+      await waitForOnlyReady(proof, "docs/b.md");
       const movedActivation = proof.activation("docs/b.md")!;
       expect(movedActivation.binding.currentPath).toBe("docs/b.md");
       expect(movedActivation.binding.selectorPaths).toEqual(["docs/b.md"]);
@@ -5561,14 +5034,7 @@ it(
         undefined,
         "collaborator",
       );
-      await vi.waitFor(
-        () =>
-          expect(proof.settlement()).toEqual({
-            applied: collabAfter.journalCursor,
-            settled: collabAfter.journalCursor,
-          }),
-        { timeout: 30000 },
-      );
+      await waitForSettlement(proof, collabAfter.journalCursor);
       await vi.waitFor(
         () => {
           const text = readFileSync(join(proof.store, "docs/b.md"), "utf8");
@@ -5582,10 +5048,7 @@ it(
 
       await proof.stopSupervisor();
       await proof.startSupervisor();
-      await vi.waitFor(
-        async () => expect(await proof.documents()).toEqual([proof.ready("docs/b.md")]),
-        { timeout: 30000 },
-      );
+      await waitForOnlyReady(proof, "docs/b.md");
       return {
         beforeStop: beforeStop.journalCursor,
         ownerAfter: ownerAfter.journalCursor,
@@ -5607,16 +5070,7 @@ it(
       );
       await proof.ownerRename("notes/second.md", "notes/third.md");
 
-      expect(await proof.route("POST", { path: "notes/third.md", open: true })).toMatchObject({
-        status: 202,
-        body: {
-          ok: true,
-          path: "notes/third.md",
-          objectId: note.objectId,
-          status: "preparing",
-          changed: true,
-        },
-      });
+      await expectLivePost(proof, { path: "notes/third.md", open: true }, note.objectId, 202);
       await vi.waitFor(
         async () => expect(await proof.documents()).toContainEqual(proof.ready("notes/third.md")),
         { timeout: 30000 },
@@ -5700,16 +5154,7 @@ it(
         { timeout: 30000 },
       );
 
-      expect(await proof.route("POST", { path: "notes/second.md" })).toMatchObject({
-        status: 202,
-        body: {
-          ok: true,
-          path: "notes/second.md",
-          objectId: note.objectId,
-          status: "preparing",
-          changed: true,
-        },
-      });
+      await expectLivePost(proof, { path: "notes/second.md" }, note.objectId, 202);
       await vi.waitFor(
         async () => expect(await proof.documents()).toContainEqual(proof.ready("notes/second.md")),
         { timeout: 30000 },
