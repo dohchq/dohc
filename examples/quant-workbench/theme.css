@@ -21,11 +21,7 @@ body {
   margin: 0;
 }
 
-.num {
-  font-variant-numeric: tabular-nums;
-}
-
-.signalbook button {
+:where(.signalbook) button {
   font: inherit;
 }
 
@@ -388,11 +384,6 @@ body {
   backdrop-filter: blur(8px);
 }
 
-.toolbar-group {
-  display: inline-flex;
-  gap: 4px;
-}
-
 .sb-segments button[data-auto] {
   box-shadow: 0 0 0 1px var(--sb-warn);
 }
@@ -454,7 +445,6 @@ body {
   background: var(--sb-canvas);
   font: inherit;
   font-size: 12px;
-  font-variant-numeric: tabular-nums;
   color-scheme: light dark;
 }
 
@@ -716,7 +706,6 @@ body {
 .lag-readout {
   fill: var(--sb-muted);
   font-size: 11px;
-  font-variant-numeric: tabular-nums;
 }
 
 .scatter {
@@ -780,7 +769,6 @@ body {
   display: flex;
   align-items: center;
   gap: 6px;
-  font-variant-numeric: tabular-nums;
 }
 
 .scatter-tip i {
@@ -862,7 +850,6 @@ body {
 
 .outlier-row time {
   color: var(--sb-muted);
-  font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
 

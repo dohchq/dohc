@@ -97,7 +97,6 @@
 
 .report-finding strong {
   color: var(--sb-ink);
-  font-variant-numeric: tabular-nums;
 }
 
 .report-figure {
@@ -112,11 +111,6 @@
   justify-content: flex-end;
   gap: 8px;
   padding: 10px 0;
-}
-
-.report-toggles {
-  display: inline-flex;
-  gap: 4px;
 }
 
 .report-note {
@@ -134,7 +128,6 @@
   width: 100%;
   border-collapse: collapse;
   font-size: 13px;
-  font-variant-numeric: tabular-nums;
 }
 
 .figures th,

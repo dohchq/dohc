@@ -19,13 +19,10 @@ export type ImportProgress = {
   received: number;
   inserted: number;
   commits: number;
-  maxInputBytes: number;
   elapsedMs: number;
 };
 
-export const APP_CHUNK_BYTES = 48 * 1024;
-export const BULK_CHUNK_BYTES = 960 * 1024;
-const MAX_CHUNK_ROWS = 8192;
+const APP_CHUNK_BYTES = 48 * 1024;
 
 function readCsv(text: string) {
   try {
@@ -115,7 +112,6 @@ export async function importObservations(
   bytes: ArrayBuffer,
   commit: (chunk: Batch) => Promise<Commit>,
   onProgress: (progress: ImportProgress) => void = () => {},
-  chunkBytes = APP_CHUNK_BYTES,
 ) {
   const started = performance.now();
   const { rows, metadata } = parseObservations(decode(bytes));
@@ -129,14 +125,12 @@ export async function importObservations(
   let received = 0;
   let inserted = 0;
   let commits = 0;
-  let maxInputBytes = 0;
   const progress = () => ({
     filename,
     total,
     received,
     inserted,
     commits,
-    maxInputBytes,
     elapsedMs: performance.now() - started,
   });
   onProgress(progress());
@@ -144,12 +138,12 @@ export async function importObservations(
     const batch: Batch = { sha256, filename, total, offset: received, rows: [], metadata: [] };
     const included = new Set<string>();
     let payloadBytes = byteCount(batch);
-    for (let index = received; index < total && batch.rows.length < MAX_CHUNK_ROWS; index++) {
+    for (let index = received; index < total; index++) {
       const row = rows[index];
       const slug = row[0];
       const info = included.has(slug) ? undefined : metadata.get(slug);
       const size = byteCount(row) + 1 + (info ? byteCount(info) + 1 : 0);
-      if (payloadBytes + size > chunkBytes) break;
+      if (payloadBytes + size > APP_CHUNK_BYTES) break;
       batch.rows.push(row);
       if (info) {
         included.add(slug);
@@ -169,7 +163,6 @@ export async function importObservations(
     received = result.received;
     inserted += result.inserted;
     commits++;
-    maxInputBytes = Math.max(maxInputBytes, byteCount(batch));
     onProgress(progress());
   }
   return progress();

@@ -35,7 +35,6 @@
   --kit-on-accent: var(--sb-canvas);
   --kit-focus: color-mix(in srgb, var(--sb-left) 55%, transparent);
   --kit-hover: var(--sb-hover);
-  --kit-selected: var(--sb-selected);
   --kit-success: var(--sb-up);
   --kit-warning: var(--sb-warn);
   --kit-danger: var(--sb-down);
@@ -98,7 +97,7 @@ body {
   outline: none;
 }
 
-.sb-trend-svg:focus-visible {
+svg.sb-trend-svg:focus-visible {
   outline: 2px solid var(--sb-left);
   outline-offset: -2px;
   border-radius: 4px;
@@ -107,7 +106,6 @@ body {
 .sb-trend text {
   font-family: var(--sb-sans);
   font-size: 11px;
-  font-variant-numeric: tabular-nums;
 }
 
 .sb-tick {
@@ -251,7 +249,6 @@ body {
   overflow: hidden;
   text-overflow: ellipsis;
   font-weight: 600;
-  font-variant-numeric: tabular-nums;
 }
 
 .sb-hud-row {
@@ -402,10 +399,9 @@ body {
   box-shadow: 0 0 0 1px var(--sb-line-strong);
 }
 
-.sb-segments button:focus-visible,
-.sb-toggle:focus-visible {
-  outline: 2px solid var(--sb-left);
-  outline-offset: 1px;
+.sb-overlays {
+  display: inline-flex;
+  gap: 4px;
 }
 
 .sb-toggle {
