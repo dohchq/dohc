@@ -143,7 +143,7 @@ for (const [signal, status] of [
   test(`queued preparation ${signal} removes its lock without touching occupied slots`, () => {
     const root = mkdtempSync(join(tmpdir(), "dohc-prepare-queue-"));
     try {
-      createPrepareFixture(root, new URL("./build.mjs", import.meta.url));
+      createPrepareFixture(root);
       copyFileSync(
         new URL("../../tools/rust-engine-program/build-slot.mjs", import.meta.url),
         join(root, "tools/rust-engine-program/build-slot.mjs"),
@@ -218,7 +218,7 @@ for (const [signal, status] of [
 test("standalone preparation installs frozen dependencies before building, sealing, or reuse", () => {
   const root = mkdtempSync(join(tmpdir(), "dohc-prepare-install-"));
   try {
-    const invoke = createPrepareFixture(root, new URL("./build.mjs", import.meta.url));
+    const invoke = createPrepareFixture(root);
     mkdirSync(join(root, "apps/desktop/resources/cli-bin"), { recursive: true });
     for (const name of ["dohc", "dohc-mcp"])
       writeFileSync(join(root, "apps/desktop/resources/cli-bin", name), "#!/bin/sh\nexit 0\n", {
