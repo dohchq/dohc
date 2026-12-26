@@ -3,6 +3,30 @@ use super::*;
 use dohc_engine_storage::{EngineStore, RetainedDisplacement, hex_sha256};
 use dohc_engine_testkit::ScratchDir;
 use std::os::unix::fs::MetadataExt;
+#[test]
+fn failed_unlink_keeps_its_error_and_observes_the_retry_delay() {
+    let mut backoff = std::collections::HashMap::new();
+    let failed = || {
+        Err(RuntimeError::Materialize(
+            dohc_engine_files::MaterializeError::Io {
+                path: "retained".into(),
+                kind: std::io::ErrorKind::PermissionDenied,
+                raw_os_error: None,
+                privacy_denied: false,
+            },
+        ))
+    };
+    for (now, retry_at) in [(100, 30_100), (30_100, 90_100)] {
+        assert!(matches!(
+            finish_release(&mut backoff, 1, now, failed()),
+            Err(RuntimeError::Materialize(_))
+        ));
+        assert_eq!(backoff.get(&1).map(|entry| entry.1), Some(retry_at));
+    }
+    finish_release(&mut backoff, 1, 90_100, Ok(Released::Done)).unwrap();
+    assert!(backoff.is_empty());
+}
+
 fn actor(scratch: &ScratchDir) -> WorkspaceActor {
     let db = scratch.path().join("engine.db");
     drop(EngineStore::open(&db, 0).unwrap());

@@ -10,7 +10,7 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 const ACTIVE_INTERVAL: Duration = Duration::from_secs(1);
 const MAX_BACKOFF: Duration = Duration::from_secs(30);
-/// After each refused unlink an unchanged source waits twice as long before
+/// After each refused or failed unlink an unchanged source waits twice as long before
 /// it is read and tried again, from 30 seconds up to 15 minutes.
 const FIRST_RETRY: Duration = Duration::from_secs(30);
 const MAX_RETRY: Duration = Duration::from_secs(15 * 60);
@@ -23,17 +23,7 @@ struct State {
     stopped: bool,
     generation: u64,
     #[cfg(test)]
-    passes: Vec<(i64, bool, Duration)>,
-    #[cfg(test)]
-    import_gate: Option<(std::sync::mpsc::SyncSender<()>, Arc<std::sync::Barrier>)>,
-    #[cfg(test)]
     unlink_gate: Option<(std::sync::mpsc::SyncSender<()>, Arc<std::sync::Barrier>)>,
-    #[cfg(test)]
-    unrecorded: usize,
-    #[cfg(test)]
-    unrecorded_peak: usize,
-    #[cfg(test)]
-    joining: bool,
 }
 #[derive(Clone, Default)]
 pub(super) struct Root(Arc<(Mutex<State>, Condvar)>);
@@ -48,50 +38,12 @@ impl Root {
         self.0.0.lock().unwrap_or_else(|e| e.into_inner()).stopped
     }
     #[cfg(test)]
-    fn before_import(&self) {
-        let gate = self.0.0.lock().unwrap().import_gate.take();
-        if let Some((ready, commit)) = gate {
-            ready.send(()).unwrap();
-            commit.wait();
-        }
-    }
-    #[cfg(test)]
-    fn hold_unrecorded(&self, bytes: usize) -> Unrecorded {
-        let mut state = self.0.0.lock().unwrap();
-        state.unrecorded += bytes;
-        state.unrecorded_peak = state.unrecorded_peak.max(state.unrecorded);
-        Unrecorded(self.clone(), bytes)
-    }
-    #[cfg(test)]
     fn before_unlink(&self) {
         let gate = self.0.0.lock().unwrap().unlink_gate.take();
         if let Some((ready, commit)) = gate {
             ready.send(()).unwrap();
             commit.wait();
         }
-    }
-    #[cfg(test)]
-    fn record_pass(&self, cursor: i64, failed: bool, delay: Duration) {
-        self.0
-            .0
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .passes
-            .push((cursor, failed, delay));
-        self.0.1.notify_all();
-    }
-}
-#[cfg(test)]
-struct Unrecorded(Root, usize);
-#[cfg(test)]
-impl Drop for Unrecorded {
-    fn drop(&mut self) {
-        self.0
-            .0
-            .0
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .unrecorded -= self.1;
     }
 }
 pub(super) struct Worker {
@@ -151,8 +103,6 @@ impl Worker {
                         Err(error) => {
                             eprintln!("retained displacement listing: {error}");
                             delay = (delay.max(ACTIVE_INTERVAL) * 2).min(MAX_BACKOFF);
-                            #[cfg(test)]
-                            control.record_pass(cursor, true, delay);
                             continue;
                         }
                     };
@@ -189,8 +139,6 @@ impl Worker {
                             }
                             let result = match inspection {
                                 Ok(Inspection::Changed { current, bytes }) => {
-                                    #[cfg(test)]
-                                    control.before_import();
                                     handle.run_blocking(move |s, _| {
                                         Ok(s.record_retained_read(&row, &current, &bytes, now)?)
                                     })
@@ -199,22 +147,8 @@ impl Worker {
                                     Ok(s.keep_oversized_retained(&row, now)?)
                                 }),
                                 Ok(Inspection::Release(source)) => {
-                                    release(&handle, &path, row, Some(source)).map(|outcome| {
-                                        match outcome {
-                                            Released::Done => {
-                                                backoff.remove(&id);
-                                            }
-                                            Released::Held => {}
-                                            Released::Refused => {
-                                                let wait =
-                                                    next_retry(backoff.get(&id).map(|&(w, _)| w));
-                                                let at = now.saturating_add(
-                                                    wait.as_millis().min(i64::MAX as u128) as i64,
-                                                );
-                                                backoff.insert(id, (wait, at));
-                                            }
-                                        }
-                                    })
+                                    let result = release(&handle, &path, row, Some(source));
+                                    finish_release(&mut backoff, id, now, result)
                                 }
                                 Ok(Inspection::Missing) => {
                                     release(&handle, &path, row, None).map(|_| ())
@@ -232,8 +166,6 @@ impl Worker {
                             }
                         }
                     }
-                    #[cfg(test)]
-                    control.record_pass(cursor, false, delay);
                 }
             })
             .map_err(RuntimeError::ThreadSpawn)?;
@@ -253,11 +185,6 @@ impl Worker {
     }
     pub(super) fn join(&mut self) {
         if let Some(j) = self.join.take() {
-            #[cfg(test)]
-            {
-                self.root.0.0.lock().unwrap().joining = true;
-                self.root.0.1.notify_all();
-            }
             let _ = j.join();
         }
     }
@@ -270,6 +197,26 @@ enum Released {
     /// cannot tell.
     Refused,
 }
+fn finish_release(
+    backoff: &mut std::collections::HashMap<i64, (Duration, i64)>,
+    id: i64,
+    now: i64,
+    result: Result<Released, RuntimeError>,
+) -> Result<(), RuntimeError> {
+    match &result {
+        Ok(Released::Done) => {
+            backoff.remove(&id);
+        }
+        Ok(Released::Refused) | Err(RuntimeError::Materialize(_)) => {
+            let wait = next_retry(backoff.get(&id).map(|&(w, _)| w));
+            let at = now.saturating_add(wait.as_millis().min(i64::MAX as u128) as i64);
+            backoff.insert(id, (wait, at));
+        }
+        Ok(Released::Held) | Err(_) => {}
+    }
+    result.map(|_| ())
+}
+
 /// Release `row` and unlink its source.
 fn release(
     handle: &ActorHandle,
@@ -475,8 +422,6 @@ impl ActorHandle {
                 match check {
                     Ok(DeleteCheck::Skip) => outcome.skipped += 1,
                     Ok(DeleteCheck::Changed { current, bytes }) => {
-                        #[cfg(test)]
-                        let _unrecorded = self.retained_root.hold_unrecorded(bytes.len());
                         let recorded = self
                             .run(move |store, _| {
                                 Ok(store.record_retained_read(&row, &current, &bytes, now_ms())?)
