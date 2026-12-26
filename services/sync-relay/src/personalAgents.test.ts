@@ -17,7 +17,8 @@ import { DiscussionActivityHub } from "./discussionActivity";
 import { errorResponse, notFound } from "./errors";
 import { pkceS256Challenge } from "./linkSecurity";
 
-import { type PersonalRunningEntry } from "./personalAgents";
+import type { PersonalRunningEntry } from "./personalAgents";
+import { startPersonalAgentListener } from "./personalLiveDocumentRoutes.test-helper";
 import {
   personalAgentOrigin,
   personalCollectionOrigin,
@@ -175,24 +176,6 @@ function handler(
   return h;
 }
 
-function probe(): PersonalRunningEntry {
-  return {
-    agentId: "probe",
-    ownerUserId: "probe",
-    connectionId: "probe",
-    fenceEpoch: 0,
-    workspaceIds: [],
-    kind: "wait",
-    terminate: () => {},
-  };
-}
-
-/** The fence listener comes up and catches up, so running work can start. */
-async function listening(f: Pick<Fixture, "fence" | "h">): Promise<void> {
-  f.fence.listener!.onUp();
-  await vi.waitFor(() => f.h.personalAgents.register(probe())());
-}
-
 async function fixture(): Promise<Fixture> {
   const storage = await testStorage();
   const parts = {
@@ -205,7 +188,7 @@ async function fixture(): Promise<Fixture> {
   await claimWorkspace(h, OWNER, WS_B);
   await claimWorkspace(h, OTHER, OTHER_WS);
   const f = { storage, dbPath: storagePath(storage), h, ...parts };
-  await listening(f);
+  await startPersonalAgentListener(f.fence.listener!, h.personalAgents);
   return f;
 }
 

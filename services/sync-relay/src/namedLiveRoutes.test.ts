@@ -407,13 +407,13 @@ describe("an owner's phone", () => {
     (await f.tickets.mint({ objectId: f.binding.objectId }, { ...phoneScope, ...changed }))!;
 
   it.each([
-    ["a ticket for another sign-in", { sessionId: "other-session" }, phoneHeaders],
-    ["an expired ticket", {}, phoneHeaders],
-  ] as const)("refuses %s", async (name, changed, headers) => {
+    ["a ticket for another sign-in", { sessionId: "other-session" }],
+    ["an expired ticket", {}],
+  ] as const)("refuses %s", async (name, changed) => {
     const f = await phoneFixture();
     const { token } = await mintPhone(f, changed);
     if (name === "an expired ticket") f.setTime(31_000);
-    expect(await f.connect(token, "", headers).status).toBe(404);
+    expect(await f.connect(token, "", phoneHeaders).status).toBe(404);
     expect(f.native.client.openLiveAppliedSync).not.toHaveBeenCalled();
   });
 
