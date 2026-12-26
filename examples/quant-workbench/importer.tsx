@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { useApp, type useDatasetQuery } from "dohc/app";
 import { Upload } from "dohc/icons";
 import { Button, Callout, formatNumber } from "dohc/ui";
-import { CsvError, importObservations, type ImportProgress } from "./ingest";
+import { CsvError, importObservations, type Commit, type ImportProgress } from "./ingest";
 import { count } from "./report/format";
 import type { Overview } from "./types";
 
@@ -61,13 +61,7 @@ export function Importer({
         importObservations(
           file.name,
           await file.arrayBuffer(),
-          async (chunk) =>
-            (
-              await client.invoke<{ received: number; complete: boolean; inserted: number }>(
-                "importChunk",
-                chunk,
-              )
-            ).result,
+          async (chunk) => (await client.invoke<Commit>("importChunk", chunk)).result,
           setProgress,
         ),
       );
