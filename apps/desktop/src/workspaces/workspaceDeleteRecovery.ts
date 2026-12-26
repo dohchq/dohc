@@ -791,7 +791,7 @@ export async function undoDeleteRecovery(
             : sourceMissing
               ? pendingCopy &&
                 (await checkedTarget(root, path, record.base)
-                  .then(info)
+                  .then(recoveryEntry)
                   .then((entry) => entry?.isFile())
                   .catch(() => false))
                 ? `${path} may be incomplete. Its trash copy is gone.`
