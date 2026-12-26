@@ -201,7 +201,6 @@ const MAX_STATE_BYTES = 20 * 1024 * 1024;
 export const MAX_OLD_SUFFIX_ENTRIES = 4_094;
 const MAX_TOTAL_CUT_BYTES = 62_914_559;
 const MAX_DEPTH = 128;
-const nativeJsonParse = JSON.parse;
 const utf8Encoder = new TextEncoder();
 
 const typedArrayPrototype = Object.getPrototypeOf(Uint8Array.prototype) as object;
@@ -227,31 +226,8 @@ const arrayBufferResizableGetter = Object.getOwnPropertyDescriptor(
   "resizable",
 )?.get;
 
-interface MutableUsage {
-  rawInputBytes: number;
-  decoderPasses: number;
-  structVisits: number;
-  valueNodeVisits: number;
-  decodedPayloadByteVisits: number;
-  structClientGroupVisits: number;
-  deleteClientGroupVisits: number;
-  deleteIntervalVisits: number;
-  indexOperations: number;
-  hashedBytes: number;
-  stateVectorByteVisits: number;
-  measuredStateByteVisits: number;
-}
-
-type CappedUsage = Pick<
-  MutableUsage,
-  | "structVisits"
-  | "valueNodeVisits"
-  | "decodedPayloadByteVisits"
-  | "structClientGroupVisits"
-  | "deleteClientGroupVisits"
-  | "deleteIntervalVisits"
-  | "indexOperations"
->;
+type MutableUsage = { -readonly [K in keyof OrderedLiveUpdateCutUsage]: number };
+type CappedUsage = Pick<MutableUsage, (typeof CAPPED_USAGE_FIELDS)[number]>;
 
 type DecoderUsage = Omit<CappedUsage, "indexOperations">;
 
@@ -282,8 +258,7 @@ function usageSum(
   stage: OrderedLiveUpdateCutFailureStage,
 ): OrderedLiveUpdateCutUsage {
   const sum = { ...ZERO_USAGE } as MutableUsage;
-  for (const field of USAGE_FIELDS)
-    sum[field] = checkedPlainAdd(left[field], right[field], "capacity-refused", stage);
+  for (const field of USAGE_FIELDS) sum[field] = checkedPlainAdd(left[field], right[field], stage);
   return Object.freeze(sum);
 }
 
@@ -359,25 +334,15 @@ function safeNonnegative(value: number): boolean {
 function checkedPlainAdd(
   current: number,
   delta: number,
-  reason: OrderedLiveUpdateCutRefusalReason,
   stage: OrderedLiveUpdateCutFailureStage,
 ): number {
-  if (!safeNonnegative(current) || !safeNonnegative(delta)) fail(reason, stage);
-  if (delta > Number.MAX_SAFE_INTEGER - current) fail(reason, stage);
+  if (
+    !safeNonnegative(current) ||
+    !safeNonnegative(delta) ||
+    delta > Number.MAX_SAFE_INTEGER - current
+  )
+    fail("capacity-refused", stage);
   return current + delta;
-}
-
-function checkedPlainMultiply(
-  count: number,
-  width: number,
-  reason: OrderedLiveUpdateCutRefusalReason,
-  stage: OrderedLiveUpdateCutFailureStage,
-): number {
-  if (!safeNonnegative(count) || !safeNonnegative(width)) fail(reason, stage);
-  if (count !== 0 && width > Math.floor(Number.MAX_SAFE_INTEGER / count)) {
-    fail(reason, stage);
-  }
-  return count * width;
 }
 
 function checkedProjectedAdd(
@@ -396,20 +361,7 @@ function checkedProjectedAdd(
 }
 
 class ValidationBudget {
-  private readonly counters: MutableUsage = {
-    rawInputBytes: 0,
-    decoderPasses: 0,
-    structVisits: 0,
-    valueNodeVisits: 0,
-    decodedPayloadByteVisits: 0,
-    structClientGroupVisits: 0,
-    deleteClientGroupVisits: 0,
-    deleteIntervalVisits: 0,
-    indexOperations: 0,
-    hashedBytes: 0,
-    stateVectorByteVisits: 0,
-    measuredStateByteVisits: 0,
-  };
+  private readonly counters: MutableUsage = { ...ZERO_USAGE };
 
   constructor(
     readonly policy: OrderedLiveUpdateCutPolicy,
@@ -421,21 +373,11 @@ class ValidationBudget {
   }
 
   chargeRawInputBytes(length: number, stage: OrderedLiveUpdateCutFailureStage): void {
-    this.counters.rawInputBytes = checkedPlainAdd(
-      this.counters.rawInputBytes,
-      length,
-      "capacity-refused",
-      stage,
-    );
+    this.counters.rawInputBytes = checkedPlainAdd(this.counters.rawInputBytes, length, stage);
   }
 
   startDecoderPass(stage: OrderedLiveUpdateCutFailureStage): void {
-    this.counters.decoderPasses = checkedPlainAdd(
-      this.counters.decoderPasses,
-      1,
-      "capacity-refused",
-      stage,
-    );
+    this.counters.decoderPasses = checkedPlainAdd(this.counters.decoderPasses, 1, stage);
   }
 
   visitStruct(stage: OrderedLiveUpdateCutFailureStage): void {
@@ -467,19 +409,13 @@ class ValidationBudget {
   }
 
   chargeHashedBytes(length: number, stage: OrderedLiveUpdateCutFailureStage): void {
-    this.counters.hashedBytes = checkedPlainAdd(
-      this.counters.hashedBytes,
-      length,
-      "capacity-refused",
-      stage,
-    );
+    this.counters.hashedBytes = checkedPlainAdd(this.counters.hashedBytes, length, stage);
   }
 
   chargeStateVectorBytes(length: number, stage: OrderedLiveUpdateCutFailureStage): void {
     this.counters.stateVectorByteVisits = checkedPlainAdd(
       this.counters.stateVectorByteVisits,
       length,
-      "capacity-refused",
       stage,
     );
   }
@@ -488,29 +424,16 @@ class ValidationBudget {
     this.counters.measuredStateByteVisits = checkedPlainAdd(
       this.counters.measuredStateByteVisits,
       length,
-      "capacity-refused",
       stage,
     );
   }
 
-  refuseCapacity(): never {
-    return fail("capacity-refused", { kind: "final" });
-  }
-
   cappedSnapshot(): CappedUsage {
-    return {
-      structVisits: this.counters.structVisits,
-      valueNodeVisits: this.counters.valueNodeVisits,
-      decodedPayloadByteVisits: this.counters.decodedPayloadByteVisits,
-      structClientGroupVisits: this.counters.structClientGroupVisits,
-      deleteClientGroupVisits: this.counters.deleteClientGroupVisits,
-      deleteIntervalVisits: this.counters.deleteIntervalVisits,
-      indexOperations: this.counters.indexOperations,
-    };
+    return { ...this.decoderSnapshot(), indexOperations: this.counters.indexOperations };
   }
 
   decoderSnapshot(): DecoderUsage {
-    const capped = this.cappedSnapshot();
+    const capped = this.counters;
     return {
       structVisits: capped.structVisits,
       valueNodeVisits: capped.valueNodeVisits,
@@ -529,12 +452,7 @@ class ValidationBudget {
   add(usage: OrderedLiveUpdateCutUsage, stage: OrderedLiveUpdateCutFailureStage): void {
     for (const field of CAPPED_USAGE_FIELDS) this.chargeCapped(field, usage[field], stage);
     for (const field of UNCAPPED_USAGE_FIELDS)
-      this.counters[field] = checkedPlainAdd(
-        this.counters[field],
-        usage[field],
-        "capacity-refused",
-        stage,
-      );
+      this.counters[field] = checkedPlainAdd(this.counters[field], usage[field], stage);
   }
 
   private chargeCapped(
@@ -999,8 +917,8 @@ function scalarTreeDigest(
   budget: ValidationBudget,
   stage: OrderedLiveUpdateCutFailureStage,
 ): Uint8Array {
-  let length = checkedPlainAdd(2, varUintBytes(payload.byteLength), "capacity-refused", stage);
-  length = checkedPlainAdd(length, payload.byteLength, "capacity-refused", stage);
+  let length = checkedPlainAdd(2, varUintBytes(payload.byteLength), stage);
+  length = checkedPlainAdd(length, payload.byteLength, stage);
   const input = allocateHashInput(length, budget, stage);
   input[0] = TREE_HASH_DOMAIN;
   input[1] = tag;
@@ -1060,8 +978,8 @@ function stringTreeDigest(
   stage: OrderedLiveUpdateCutFailureStage,
 ): Uint8Array {
   const payloadLength = measurement.byteLength;
-  let length = checkedPlainAdd(2, varUintBytes(payloadLength), "capacity-refused", stage);
-  length = checkedPlainAdd(length, payloadLength, "capacity-refused", stage);
+  let length = checkedPlainAdd(2, varUintBytes(payloadLength), stage);
+  length = checkedPlainAdd(length, payloadLength, stage);
   const input = allocateHashInput(length, budget, stage);
   input[0] = TREE_HASH_DOMAIN;
   input[1] = tag;
@@ -1076,14 +994,9 @@ function arrayTreeDigest(
   budget: ValidationBudget,
   stage: OrderedLiveUpdateCutFailureStage,
 ): Uint8Array {
-  const digestBytes = checkedPlainMultiply(
-    children.length,
-    TREE_HASH_BYTES,
-    "capacity-refused",
-    stage,
-  );
-  let length = checkedPlainAdd(2, varUintBytes(children.length), "capacity-refused", stage);
-  length = checkedPlainAdd(length, digestBytes, "capacity-refused", stage);
+  const digestBytes = children.length * TREE_HASH_BYTES;
+  let length = checkedPlainAdd(2, varUintBytes(children.length), stage);
+  length = checkedPlainAdd(length, digestBytes, stage);
   const input = allocateHashInput(length, budget, stage);
   input[0] = TREE_HASH_DOMAIN;
   input[1] = tag;
@@ -1107,11 +1020,11 @@ function mapTreeDigest(
   budget: ValidationBudget,
   stage: OrderedLiveUpdateCutFailureStage,
 ): Uint8Array {
-  let length = checkedPlainAdd(2, varUintBytes(entries.length), "capacity-refused", stage);
+  let length = checkedPlainAdd(2, varUintBytes(entries.length), stage);
   for (const entry of entries) {
-    length = checkedPlainAdd(length, varUintBytes(entry.key.byteLength), "capacity-refused", stage);
-    length = checkedPlainAdd(length, entry.key.byteLength, "capacity-refused", stage);
-    length = checkedPlainAdd(length, TREE_HASH_BYTES, "capacity-refused", stage);
+    length = checkedPlainAdd(length, varUintBytes(entry.key.byteLength), stage);
+    length = checkedPlainAdd(length, entry.key.byteLength, stage);
+    length = checkedPlainAdd(length, TREE_HASH_BYTES, stage);
   }
   const input = allocateHashInput(length, budget, stage);
   input[0] = TREE_HASH_DOMAIN;
@@ -1515,7 +1428,7 @@ class StrictUpdateDecoderV1 extends Y.UpdateDecoderV1 {
     };
     let value: unknown;
     try {
-      value = parseBoundedV1Json(view, scannerBudget, nativeJsonParse);
+      value = parseBoundedV1Json(view, scannerBudget);
     } catch (error) {
       this.budget.unexpected(error);
       if (error instanceof CutFailure) throw error;
@@ -1576,28 +1489,7 @@ function cappedDelta(
   stage: OrderedLiveUpdateCutFailureStage,
 ): CappedUsage {
   return {
-    structVisits: checkedDelta(after.structVisits, before.structVisits, stage),
-    valueNodeVisits: checkedDelta(after.valueNodeVisits, before.valueNodeVisits, stage),
-    decodedPayloadByteVisits: checkedDelta(
-      after.decodedPayloadByteVisits,
-      before.decodedPayloadByteVisits,
-      stage,
-    ),
-    structClientGroupVisits: checkedDelta(
-      after.structClientGroupVisits,
-      before.structClientGroupVisits,
-      stage,
-    ),
-    deleteClientGroupVisits: checkedDelta(
-      after.deleteClientGroupVisits,
-      before.deleteClientGroupVisits,
-      stage,
-    ),
-    deleteIntervalVisits: checkedDelta(
-      after.deleteIntervalVisits,
-      before.deleteIntervalVisits,
-      stage,
-    ),
+    ...decoderDelta(after, before, stage),
     indexOperations: checkedDelta(after.indexOperations, before.indexOperations, stage),
   };
 }
@@ -1654,7 +1546,6 @@ function addDecoderUsage(
     (result as Record<keyof DecoderUsage, number>)[field] = checkedPlainAdd(
       left[field],
       right[field],
-      "capacity-refused",
       stage,
     );
   }
@@ -1681,11 +1572,7 @@ function decoderUsageEqual(left: DecoderUsage, right: DecoderUsage): boolean {
   return DECODER_USAGE_FIELDS.every((field) => left[field] === right[field]);
 }
 
-interface NumericRange {
-  readonly clientId: number;
-  readonly startClock: number;
-  readonly endClock: number;
-}
+type NumericRange = LiveUpdateStructRange;
 
 type ParentIdentity =
   | { readonly kind: "root"; readonly name: string }
@@ -1809,15 +1696,6 @@ function typeToken(type: Y.AbstractType<unknown>, stage: OrderedLiveUpdateCutFai
   return fail("invalid-schema", stage);
 }
 
-function tokenForBytes(
-  kind: string,
-  bytes: Uint8Array,
-  budget: ValidationBudget,
-  stage: OrderedLiveUpdateCutFailureStage,
-): string {
-  return `${kind}:${hashHex(bytes, budget, stage)}`;
-}
-
 function normalizedItemContent(
   item: Y.Item,
   sink: DecoderEvidenceSink,
@@ -1849,7 +1727,7 @@ function normalizedItemContent(
   if (content instanceof Y.ContentBinary) {
     return {
       kind: "tokens",
-      tokens: [tokenForBytes("binary", content.content, budget, stage)],
+      tokens: [`binary:${hashHex(content.content, budget, stage)}`],
     };
   }
   if (content instanceof Y.ContentEmbed) {
@@ -2096,6 +1974,30 @@ function normalizeDecodedInput(
   };
 }
 
+function decodeStrictUpdate(
+  bytes: Uint8Array,
+  budget: ValidationBudget,
+  stage: OrderedLiveUpdateCutFailureStage,
+  fingerprints: boolean,
+) {
+  const sink: DecoderEvidenceSink = {
+    anyFingerprints: [],
+    jsonFingerprints: [],
+    fingerprintOnlyUsage: zeroDecoderUsage(),
+  };
+  const Decoder = strictDecoderConstructor(budget, stage, fingerprints, sink);
+  try {
+    const decoded = Y.decodeUpdateV2(bytes, Decoder);
+    if (sink.decoder === undefined || decoding.hasContent(sink.decoder))
+      fail("invalid-update", stage);
+    return { decoded, sink };
+  } catch (error) {
+    budget.unexpected(error);
+    if (error instanceof CutFailure) throw error;
+    return fail("invalid-update", stage);
+  }
+}
+
 function decodeOwnedInput(
   entry: InputBytes,
   budget: ValidationBudget,
@@ -2104,23 +2006,7 @@ function decodeOwnedInput(
   const updateDigest = hashHex(entry.bytes, budget, entry.stage);
   budget.startDecoderPass(entry.stage);
   const before = budget.decoderSnapshot();
-  const sink: DecoderEvidenceSink = {
-    anyFingerprints: [],
-    jsonFingerprints: [],
-    fingerprintOnlyUsage: zeroDecoderUsage(),
-  };
-  const Decoder = strictDecoderConstructor(budget, entry.stage, true, sink);
-  let decoded: ReturnType<typeof Y.decodeUpdateV2>;
-  try {
-    decoded = Y.decodeUpdateV2(entry.bytes, Decoder);
-    if (sink.decoder === undefined || decoding.hasContent(sink.decoder)) {
-      fail("invalid-update", entry.stage);
-    }
-  } catch (error) {
-    budget.unexpected(error);
-    if (error instanceof CutFailure) throw error;
-    return fail("invalid-update", entry.stage);
-  }
+  const { decoded, sink } = decodeStrictUpdate(entry.bytes, budget, entry.stage, true);
   const evidenceDecoderUsage = decoderDelta(budget.decoderSnapshot(), before, entry.stage);
   const forecast = subtractDecoderUsage(
     evidenceDecoderUsage,
@@ -2133,8 +2019,8 @@ function decodeOwnedInput(
   };
 }
 
-function mapRanges(ranges: readonly NumericRange[]): Map<number, NumericRange[]> {
-  const result = new Map<number, NumericRange[]>();
+function mapRanges<T extends NumericRange>(ranges: readonly T[]): Map<number, T[]> {
+  const result = new Map<number, T[]>();
   for (const range of ranges) {
     const client = result.get(range.clientId) ?? [];
     client.push(range);
@@ -2150,14 +2036,7 @@ function rangeCovered(
   budget: ValidationBudget,
   stage: OrderedLiveUpdateCutFailureStage,
 ): boolean {
-  let low = 0;
-  let high = ranges.length;
-  while (low < high) {
-    const middle = (low + high) >>> 1;
-    budget.visitIndexOperation(stage);
-    if ((ranges[middle] as NumericRange).endClock <= startClock) low = middle + 1;
-    else high = middle;
-  }
+  const low = firstEndingAfter(ranges, 0, startClock, budget, stage);
   let cursor = startClock;
   for (let index = low; index < ranges.length; index += 1) {
     const range = ranges[index] as NumericRange;
@@ -2276,7 +2155,7 @@ function addClosureEdge(
   budget.visitIndexOperation(stage);
   provider.outgoing.push(dependentIndex);
   budget.visitIndexOperation(stage);
-  dependent.indegree = checkedPlainAdd(dependent.indegree, 1, "capacity-refused", stage);
+  dependent.indegree = checkedPlainAdd(dependent.indegree, 1, stage);
 }
 
 function findProvider(
@@ -2436,7 +2315,7 @@ function proveDependencyClosure(
     const providerIndex = queue[head++] as number;
     budget.visitIndexOperation(stage);
     const provider = nodes[providerIndex] as ClosureNode;
-    completed = checkedPlainAdd(completed, 1, "capacity-refused", stage);
+    completed = checkedPlainAdd(completed, 1, stage);
     budget.visitIndexOperation(stage);
     for (let edgeIndex = 0; ; edgeIndex += 1) {
       budget.visitIndexOperation(stage);
@@ -2842,12 +2721,7 @@ class ReplayFrontier {
       }
     }
 
-    const candidateLive = new Map<number, LiveSpan[]>();
-    for (const span of input.liveSpans) {
-      const client = candidateLive.get(span.clientId) ?? [];
-      client.push(span);
-      candidateLive.set(span.clientId, client);
-    }
+    const candidateLive = mapRanges(input.liveSpans);
     for (const [clientId, candidates] of candidateLive) {
       const established = this.spans.get(clientId) ?? [];
       const deletes = this.deletes.get(clientId) ?? [];
@@ -3138,17 +3012,8 @@ function deletedByMerge(
   if (structs === undefined) return false;
   let from = 0;
   for (const range of ranges) {
-    let low = from;
-    let high = structs.length;
-    while (low < high) {
-      const middle = (low + high) >>> 1;
-      budget.visitIndexOperation(stage);
-      const struct = structs[middle] as Y.Item | Y.GC;
-      if (struct.id.clock + struct.length <= range.startClock) low = middle + 1;
-      else high = middle;
-    }
-    from = low;
-    for (let index = low; index < structs.length; index += 1) {
+    from = firstStructEndingAfter(structs, range.startClock, budget, stage, from);
+    for (let index = from; index < structs.length; index += 1) {
       budget.visitIndexOperation(stage);
       const struct = structs[index] as Y.Item | Y.GC;
       if (struct.id.clock >= range.endClock) break;
@@ -3177,8 +3042,9 @@ function firstStructEndingAfter(
   clock: number,
   budget: ValidationBudget,
   stage: OrderedLiveUpdateCutFailureStage,
+  from = 0,
 ): number {
-  let low = 0;
+  let low = from;
   let high = structs.length;
   while (low < high) {
     const middle = (low + high) >>> 1;
@@ -3328,7 +3194,7 @@ class CountingUpdateEncoderV1 extends Y.UpdateEncoderV1 {
   }
 
   private add(length: number): void {
-    this.methodBytes = checkedPlainAdd(this.methodBytes, length, "capacity-refused", this.stage);
+    this.methodBytes = checkedPlainAdd(this.methodBytes, length, this.stage);
   }
 
   writeLeftID(id: Y.ID): void {
@@ -3393,12 +3259,7 @@ class CountingUpdateEncoderV1 extends Y.UpdateEncoderV1 {
   }
 
   toUint8Array(): never {
-    const length = checkedPlainAdd(
-      this.methodBytes,
-      encoding.length(this.restEncoder),
-      "capacity-refused",
-      this.stage,
-    );
+    const length = checkedPlainAdd(this.methodBytes, encoding.length(this.restEncoder), this.stage);
     this.budget.chargeMeasuredStateBytes(length, this.stage);
     if (length > MAX_STATE_BYTES) fail("capacity-refused", this.stage);
     throw new MeasurementComplete(length);
@@ -3690,38 +3551,8 @@ function decodeCompleteState(
   topology?: ProjectionTopologyCapture,
 ): ReplayFrontier {
   budget.startDecoderPass(stage);
-  const sink: DecoderEvidenceSink = {
-    anyFingerprints: [],
-    jsonFingerprints: [],
-    fingerprintOnlyUsage: zeroDecoderUsage(),
-  };
-  const Decoder = strictDecoderConstructor(budget, stage, true, sink);
-  let decoded: ReturnType<typeof Y.decodeUpdateV2>;
-  try {
-    decoded = Y.decodeUpdateV2(bytes, Decoder);
-    if (sink.decoder === undefined || decoding.hasContent(sink.decoder)) {
-      fail("invalid-update", stage);
-    }
-  } catch (error) {
-    budget.unexpected(error);
-    if (error instanceof CutFailure) throw error;
-    return fail("invalid-update", stage);
-  }
-  const normalized = normalizeDecodedInput(
-    decoded,
-    sink,
-    {
-      structVisits: 0,
-      valueNodeVisits: 0,
-      decodedPayloadByteVisits: 0,
-      structClientGroupVisits: 0,
-      deleteClientGroupVisits: 0,
-      deleteIntervalVisits: 0,
-    },
-    budget,
-    stage,
-    true,
-  );
+  const { decoded, sink } = decodeStrictUpdate(bytes, budget, stage, true);
+  const normalized = normalizeDecodedInput(decoded, sink, zeroDecoderUsage(), budget, stage, true);
   const frontier = new ReplayFrontier();
   frontier.apply(normalized, budget, stage);
   if (topology !== undefined)
@@ -3824,16 +3655,6 @@ function decoderAsCapped(forecast: DecoderUsage): CappedUsage {
 
 function cappedUsageEqual(left: CappedUsage, right: CappedUsage): boolean {
   return CAPPED_USAGE_FIELDS.every((field) => left[field] === right[field]);
-}
-
-function frozenInputEvidence(
-  updateDigest: string,
-  ranges: readonly LiveUpdateStructRange[],
-): ValidatedCutInputEvidence {
-  return Object.freeze({
-    updateDigest,
-    ranges,
-  });
 }
 
 function refusalResult(
@@ -3988,12 +3809,6 @@ export class JournalReplays {
   get resumedCuts(): number {
     return this.#resumedCuts;
   }
-
-  /** A replay is kept for at most this many bytes of inputs and structs of its document. */
-  constructor(
-    readonly maxBytes = MAX_KEPT_REPLAY_BYTES,
-    readonly maxStructs = MAX_KEPT_REPLAY_STRUCTS,
-  ) {}
 
   /** Whether a replay is kept, for a test. */
   get holds(): boolean {
@@ -4158,14 +3973,7 @@ export function readLiveUpdateAsTheCutDoes(
     const budget = new ValidationBudget(snapshotPolicy(policy));
     const stage = frozenStage({ kind: "input", role: "candidate" });
     const view = localOwnedView(bytes, stage, budget);
-    const sink: DecoderEvidenceSink = {
-      anyFingerprints: [],
-      jsonFingerprints: [],
-      fingerprintOnlyUsage: zeroDecoderUsage(),
-    };
-    const decoded = Y.decodeUpdateV2(view, strictDecoderConstructor(budget, stage, false, sink));
-    if (sink.decoder === undefined || decoding.hasContent(sink.decoder))
-      return refused("invalid-update");
+    const { decoded } = decodeStrictUpdate(view, budget, stage, false);
     const structs = decoded.structs as (Y.Item | Y.GC | Y.Skip)[];
     // The decoder gives each client's structs once, in clock order, so each list here is sorted.
     const insidePairs = new Map<number, number[]>();
@@ -4244,9 +4052,8 @@ function validateCut(
     // The inputs below this were read by that cut, and are not read again.
     const from = kept?.bytes.length ?? 0;
     const keeping =
-      replays === undefined ? undefined : replayBytes(snapshot, from, replays.maxBytes, kept);
-    const preEvidenceUsage = budget.cappedSnapshot();
-    let projectedUsage = { ...preEvidenceUsage };
+      replays === undefined ? undefined : replayBytes(snapshot, from, MAX_KEPT_REPLAY_BYTES, kept);
+    let projectedUsage = budget.cappedSnapshot();
     const frontier = kept?.frontier ?? new ReplayFrontier();
     const inputEvidence: ValidatedCutInputEvidence[] = kept?.evidence ?? [];
     // What reading each input from `from` on takes as a row before the candidate, and each
@@ -4258,7 +4065,6 @@ function validateCut(
           firstSeenDeletes: readonly LiveUpdateStructRange[];
         }
       | undefined;
-    const evidenceDeltas: CappedUsage[] = [];
     const applyForecasts: DecoderUsage[] = [];
     const prefixInputs: NormalizedInput[] = [];
     const keyedValueEvidence: KeyedValueEvidence[] = kept?.keyed ?? [];
@@ -4312,32 +4118,17 @@ function validateCut(
         entry.stage,
       );
       inputEvidence.push({ updateDigest: decoded.updateDigest, ranges: decoded.normalized.ranges });
-      evidenceDeltas.push(evidenceDelta);
       applyForecasts.push(decoded.normalized.decoderForecast);
     }
 
     const lastStage = (snapshot.entries[snapshot.entries.length - 1] as InputBytes).stage;
-    let fromParts = { ...preEvidenceUsage };
     let fromActual = budget.cappedSnapshot();
     if (kept !== undefined) {
-      const forecast = decoderAsCapped(kept.forecast);
-      fromParts = addProjectedContribution(fromParts, kept.usage, ownedPolicy, keptStage);
-      fromParts = addProjectedContribution(fromParts, forecast, ownedPolicy, keptStage);
-      fromActual = addProjectedContribution(fromActual, forecast, ownedPolicy, keptStage);
-    }
-    for (let index = from; index < snapshot.entries.length; index += 1) {
-      const stage = (snapshot.entries[index] as InputBytes).stage;
-      fromParts = addProjectedContribution(
-        fromParts,
-        evidenceDeltas[index - from] as CappedUsage,
+      fromActual = addProjectedContribution(
+        fromActual,
+        decoderAsCapped(kept.forecast),
         ownedPolicy,
-        stage,
-      );
-      fromParts = addProjectedContribution(
-        fromParts,
-        decoderAsCapped(applyForecasts[index - from] as DecoderUsage),
-        ownedPolicy,
-        stage,
+        keptStage,
       );
     }
     for (let index = from; index < snapshot.entries.length; index += 1) {
@@ -4348,11 +4139,7 @@ function validateCut(
         (snapshot.entries[index] as InputBytes).stage,
       );
     }
-    if (
-      !cappedUsageEqual(projectedUsage, fromParts) ||
-      !cappedUsageEqual(projectedUsage, fromActual)
-    )
-      fail("invalid-update", lastStage);
+    if (!cappedUsageEqual(projectedUsage, fromActual)) fail("invalid-update", lastStage);
 
     const document = kept?.document ?? new Y.Doc({ gc: false });
     if (kept === undefined) {
@@ -4441,7 +4228,7 @@ function validateCut(
     if (keeping !== undefined) {
       let structs = 0;
       for (const list of document.store.clients.values()) structs += list.length;
-      if (structs <= replays!.maxStructs)
+      if (structs <= MAX_KEPT_REPLAY_STRUCTS)
         offered = {
           replay: {
             policy: ownedPolicy,
@@ -4487,7 +4274,10 @@ function validateCut(
         document,
         usage: acceptedUsage,
         finishAfterProjection,
-        checkpoint: frozenInputEvidence(checkpoint.updateDigest, checkpoint.ranges),
+        checkpoint: Object.freeze({
+          updateDigest: checkpoint.updateDigest,
+          ranges: checkpoint.ranges,
+        }),
       });
     } else {
       const candidate = inputEvidence[inputEvidence.length - 1] as ValidatedCutInputEvidence;
@@ -4497,21 +4287,15 @@ function validateCut(
         usage: acceptedUsage,
         finishAfterProjection,
         checkpointDigest: (inputEvidence[0] as ValidatedCutInputEvidence).updateDigest,
-        checkpointRanges: frozenInputEvidence(
-          (inputEvidence[0] as ValidatedCutInputEvidence).updateDigest,
-          (inputEvidence[0] as ValidatedCutInputEvidence).ranges,
-        ).ranges,
+        checkpointRanges: inputEvidence[0]!.ranges,
         suffixDigests: Object.freeze(
           inputEvidence.slice(1, 1 + snapshot.suffixCount).map((entry) => entry.updateDigest),
         ),
         candidate: Object.freeze({
-          ...frozenInputEvidence(candidate.updateDigest, candidate.ranges),
-          firstSeen: frozenInputEvidence(candidate.updateDigest, candidateCoverage!.firstSeen)
-            .ranges,
-          firstSeenDeletes: frozenInputEvidence(
-            candidate.updateDigest,
-            candidateCoverage!.firstSeenDeletes,
-          ).ranges,
+          updateDigest: candidate.updateDigest,
+          ranges: candidate.ranges,
+          firstSeen: candidateCoverage!.firstSeen,
+          firstSeenDeletes: candidateCoverage!.firstSeenDeletes,
         }),
       });
     }
