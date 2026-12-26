@@ -781,8 +781,12 @@ describe("chatDispatchService", () => {
     expect(prompt).toContain("Your final text is not shown anywhere");
     expect(prompt).toContain("Finish the request before replying.");
     expect(prompt).toContain(
+      "Post a progress update only when work takes minutes and the person would otherwise see nothing.",
+    );
+    expect(prompt).toContain(
       "Do not end by asking what to do next or listing optional follow-ups; ask only when blocked on a choice only the person can make.",
     );
+    expect(prompt).not.toContain("post progress the way a teammate would");
     expect(firstSpawn.options).toMatchObject({
       cwd: fixture.root,
     });
@@ -1803,7 +1807,7 @@ describe("chatDispatchService", () => {
     await activate(fixture);
     const claim = (await fixture.dispatch.openRuns(WORKSPACE_ID))[0];
     if (!claim) {
-      throw new Error("Expected a live run and injectable completion failures.");
+      throw new Error("Expected a live run.");
     }
     await linkAgentReply(fixture, first.threadId, claim.run.runId);
     vi.useFakeTimers();
