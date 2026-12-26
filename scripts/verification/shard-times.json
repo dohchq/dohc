@@ -443,7 +443,6 @@
   "apps/desktop/src/renderer/workbench/EngineHistory.timeline.test.tsx": 2.784,
   "apps/desktop/src/renderer/workbench/EngineMomentDiffPage.sharedRestore.test.tsx": 2.142,
   "apps/desktop/src/renderer/workbench/engineTextLimits.test.ts": 0.05,
-  "apps/desktop/src/renderer/workbench/go-to-index.test.ts": 0.05,
   "apps/desktop/src/renderer/workbench/MentionComposer.files.test.tsx": 0.881,
   "apps/desktop/src/renderer/workbench/MentionComposer.test.tsx": 1.097,
   "apps/desktop/src/renderer/workbench/messageDelete.test.tsx": 1.62,

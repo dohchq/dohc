@@ -15,7 +15,7 @@ import {
 } from "lucide-react";
 import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { fileDisplayName } from "@dohc/workspace-contracts/kinds";
-import type { SearchResultsEventEntry } from "../../../../desktop/src/ipc/bridgeContract";
+import type { SearchResultsEventEntry, WorkspaceListingVisibility } from "../../../../desktop/src/ipc/bridgeContract";
 import type { DemoFile } from "../../demoFile";
 import { rendererMarks } from "../../../../desktop/src/performance/rendererMarks";
 import {
@@ -34,7 +34,6 @@ import { EMPTY_ART } from "../../../../desktop/src/renderer/workbench/EmptyArt";
 import {
   prepareQuickOpenPaths,
   rankPreparedQuickOpenPaths,
-  type GoToListing,
 } from "../../../../desktop/src/renderer/workbench/quick-open-rank";
 import {
   GROUP_WINDOW_STEP,
@@ -254,7 +253,7 @@ function ToggleButton(props: {
 
 export interface SearchNames {
   files: readonly DemoFile[];
-  visibility: GoToListing["visibility"];
+  visibility: WorkspaceListingVisibility;
   onOpen: (path: string) => void;
 }
 

@@ -11,7 +11,6 @@ import { RetryRow } from "../ui/controls";
 import { EngineHistoryView } from "../workbench/EngineHistory";
 import { EngineMomentDiffPage, type ActiveUndoHandler } from "../workbench/EngineMomentDiffPage";
 import { HistoryHiddenState } from "../workbench/HistoryPolicyStates";
-import { momentDiffTabPath } from "../workbench/workbenchState";
 import { createActivityCoalescer } from "../workspaceActivityCoalescer";
 import { topModalPanel } from "../modalFocus";
 
@@ -230,7 +229,7 @@ export function CanvasHomeHistoryModal(props: {
           <EngineMomentDiffPage
             key={selected.momentId}
             workspaceId={workspaceId}
-            tabPath={momentDiffTabPath(selected.momentId)}
+            momentId={selected.momentId}
             onBeforeRestore={beginLineageOperation}
             onOpenFile={props.onOpenFile && openFileFromDiff}
             onOpenRulesFile={props.onOpenFile && openFileFromDiff}

@@ -3,7 +3,6 @@ import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { EngineMomentDetailRecord } from "../../ipc/bridgeContract";
 import { EngineMomentDiffPage } from "./EngineMomentDiffPage";
-import { momentDiffTabPath } from "./workbenchState";
 
 const noop = () => {};
 
@@ -44,7 +43,7 @@ describe("history diff page", () => {
     const view = render(
       <EngineMomentDiffPage
         workspaceId="ws-1"
-        tabPath={momentDiffTabPath("m-1")}
+        momentId={"m-1"}
         onBeforeRestore={async () => () => {
           order.push("release");
         }}

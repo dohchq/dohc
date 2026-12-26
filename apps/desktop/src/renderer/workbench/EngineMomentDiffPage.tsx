@@ -45,7 +45,6 @@ import {
   type MomentSteps,
 } from "./EngineHistory";
 import { formatChatTime } from "../time";
-import { parseTab } from "./workbenchState";
 import { PendingState } from "../ui/PendingState";
 import { EmptyState, IconButton, PrimaryButton, SecondaryButton } from "../ui/controls";
 
@@ -134,7 +133,7 @@ type MomentCredit = {
 // moment — history is never rewritten.
 export function EngineMomentDiffPage({
   workspaceId,
-  tabPath,
+  momentId,
   readOnly = false,
   onBeforeRestore,
   onOpenFile,
@@ -157,7 +156,7 @@ export function EngineMomentDiffPage({
   isPathReadOnly,
 }: {
   workspaceId: string;
-  tabPath: string;
+  momentId: string;
   // A shared view shows the change its share imported and offers no restore.
   readOnly?: boolean;
   // Settles drafts and queued collection writes, and pauses new cell edits
@@ -202,10 +201,6 @@ export function EngineMomentDiffPage({
   onUndoRestoreBatch?: ((correlationId: string) => void) | undefined;
   isPathReadOnly?: ((path: string) => boolean) | undefined;
 }) {
-  const momentId = useMemo(() => {
-    const tab = parseTab(tabPath);
-    return tab.kind === "momentDiff" ? tab.momentId : null;
-  }, [tabPath]);
   const [state, setState] = useState<
     | { status: "loading" }
     | { status: "ready"; moment: EngineMomentDetailRecord | null; credit: MomentCredit }
@@ -322,7 +317,7 @@ export function EngineMomentDiffPage({
     setRestoreState({ status: "idle" });
     setMoreOpen(false);
     setUndoMomentId(null);
-  }, [tabPath]);
+  }, [momentId]);
   // A step reads the next change in this page's place, which drops focus
   // while it loads. Focus goes back to the step's arrow, so the next step
   // needs no click. At either end that arrow stays focusable, so the page
