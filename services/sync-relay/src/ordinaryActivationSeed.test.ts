@@ -1,12 +1,15 @@
 import { createHash } from "node:crypto";
 import { afterEach, expect, it } from "vitest";
-import type { NativeOwnerActivation } from "@dohc/workspace-engine-client/daemon";
 import { createLiveNoteRoutes } from "./liveNoteRoutes.js";
-import { createLiveValidationExecutor } from "./liveValidation.js";
 import type { StorageContext } from "./storage/context.js";
 import { liveJournalSeedClientIds } from "./storage/liveUpdateJournal.js";
 import { seedClientIds } from "./storage/ordinaryActivationBasis.js";
-import { ACTIVATION, typedRelayNote, type TypedRelayNote } from "./testing/typedNotes.js";
+import {
+  activationValidator,
+  prepareTypedNote,
+  typedRelayNote,
+  type TypedRelayNote,
+} from "./testing/typedNotes.js";
 
 const cleanup: (() => Promise<void>)[] = [];
 afterEach(async () => {
@@ -21,93 +24,62 @@ const NOTE = {
   objectId: "object",
   lineageClaimId: "",
 };
-function engineSeedClient(format: 1 | 2) {
-  return seedClientIds(NOTE, SEED.seedMomentId, SEED.seedBlobSha256)[format - 1]!;
-}
+const engineSeedClient = seedClientIds(NOTE, SEED.seedMomentId, SEED.seedBlobSha256)[1]!;
 const BASE_TEXT = {
   projectedMarkdownSha256: createHash("sha256").update("Notes\n").digest("hex"),
   projectedMarkdownByteLength: 6,
 };
-function fileSeedClient(format: 1 | 2, momentId = "created") {
-  return seedClientIds(NOTE, momentId, BASE_TEXT.projectedMarkdownSha256)[format - 1]!;
-}
+const fileSeedClient = seedClientIds(NOTE, "created", BASE_TEXT.projectedMarkdownSha256)[1]!;
 
-const typed = (baseClientId: number, seed: Record<string, unknown>) =>
-  typedRelayNote(20, (close) => cleanup.push(close), baseClientId, seed);
+const typed = (baseClientId: number) =>
+  typedRelayNote(20, (close) => cleanup.push(close), baseClientId, {});
 
-async function activated(
-  baseClientId: number,
-  seed: Record<string, unknown>,
-  capture: (note: TypedRelayNote) => NativeOwnerActivation = (note) => note.capture,
-  note?: TypedRelayNote,
-) {
-  note ??= await typed(baseClientId, seed);
-  const validation = createLiveValidationExecutor();
-  cleanup.push(() => validation.close());
-  const outcome = await note.deployment.storage
-    .createServiceActivationStore(note.deployment.history)
-    .prepare({
-      capture: capture(note),
-      host: note.host,
-      registeredAtMs: 3,
-      guard() {},
-      validate: validation.ordinaryActivation(ACTIVATION.validation),
-      bounds: {
-        maxCaptureBytes: ACTIVATION.maxCaptureBytes,
-        maxBytesPerDrain: ACTIVATION.maxBytesPerDrain,
-      },
-    });
+async function activated(baseClientId: number) {
+  const note = await typed(baseClientId);
+  const validate = activationValidator((close) => cleanup.push(close));
+  const outcome = await prepareTypedNote(note, validate);
   expect(outcome).toEqual({ document: note.document, replayed: false, completed: false });
   return note;
 }
 const seedIds = (note: TypedRelayNote) =>
   liveJournalSeedClientIds(note.deployment.storage as unknown as StorageContext, note.document);
 
-it.each([2] as const)(
-  "gives a format %i note made live before the relay kept seeds its seed when the relay next starts, charged as registration charges it",
-  async (format) => {
-    const seed = fileSeedClient(format);
-    const note = await activated(seed, {});
-    const charged = () => ({
-      basis: Number(
-        note.raw
-          .prepare("SELECT accounted_bytes FROM sync_relay_live_document_ordinary_bases")
-          .get()!.accounted_bytes,
-      ),
-      usage: Number(
-        note.raw
-          .prepare(
-            "SELECT usage_bytes FROM sync_relay_workspace_usage WHERE workspace_id='workspace'",
-          )
-          .get()!.usage_bytes,
-      ),
-    });
-    const registered = charged();
-    const row = Buffer.byteLength(
-      JSON.stringify(["workspace", "main", "object", note.document.lineageClaimId, seed]),
-    );
-    note.raw.exec(`BEGIN;
+it("gives a format 2 note made live before the relay kept seeds its seed when the relay next starts, charged as registration charges it", async () => {
+  const seed = fileSeedClient;
+  const note = await activated(seed);
+  const charged = () => ({
+    basis: Number(
+      note.raw.prepare("SELECT accounted_bytes FROM sync_relay_live_document_ordinary_bases").get()!
+        .accounted_bytes,
+    ),
+    usage: Number(
+      note.raw
+        .prepare(
+          "SELECT usage_bytes FROM sync_relay_workspace_usage WHERE workspace_id='workspace'",
+        )
+        .get()!.usage_bytes,
+    ),
+  });
+  const registered = charged();
+  const row = Buffer.byteLength(
+    JSON.stringify(["workspace", "main", "object", note.document.lineageClaimId, seed]),
+  );
+  note.raw.exec(`BEGIN;
       DELETE FROM sync_relay_live_document_ordinary_seeds;
       UPDATE sync_relay_live_document_ordinary_bases SET accounted_bytes=accounted_bytes-${row};
       UPDATE sync_relay_workspace_usage SET usage_bytes=usage_bytes-${row} WHERE workspace_id='workspace';
       DELETE FROM sync_relay_migrations WHERE migration_id='ordinary-live-seed-backfill-v1';
       COMMIT;`);
-    expect(seedIds(note)).toEqual([]);
-    note.reopen();
-    expect(seedIds(note)).toEqual([seed]);
-    expect(charged()).toEqual(registered);
-    note.reopen();
-    expect(charged()).toEqual(registered);
-  },
-);
+  expect(seedIds(note)).toEqual([]);
+  note.reopen();
+  expect(seedIds(note)).toEqual([seed]);
+  expect(charged()).toEqual(registered);
+  note.reopen();
+  expect(charged()).toEqual(registered);
+});
 
-async function claimSeeds(
-  note: TypedRelayNote,
-  claims: Record<string, unknown>[] = [
-    { ...SEED, objectId: "object", lineageClaimId: note.document.lineageClaimId },
-  ],
-  userId = "owner",
-) {
+async function claimSeeds(note: TypedRelayNote, userId = "owner") {
+  const claims = [{ ...SEED, objectId: "object", lineageClaimId: note.document.lineageClaimId }];
   const response = await createLiveNoteRoutes(note.deployment.storage)(
     new Request("https://relay.invalid/", { method: "POST", body: JSON.stringify({ claims }) }),
     { route: "live-notes", workspaceId: "workspace", action: "seeds" },
@@ -118,44 +90,36 @@ async function claimSeeds(
 const claimRows = (note: TypedRelayNote) =>
   note.raw.prepare("SELECT * FROM sync_relay_live_document_ordinary_seed_claims").all();
 
-it.each([2] as const)(
-  "keeps the format %i seed its owner claims for a live note whose base names none and whose seed version never reached the relay",
-  async (format) => {
-    const seed = engineSeedClient(format);
-    const note = await activated(seed, {});
-    expect(seedIds(note)).toEqual([]);
-    const usage = () =>
-      note.raw
-        .prepare(
-          "SELECT usage_bytes FROM sync_relay_workspace_usage WHERE workspace_id='workspace'",
-        )
-        .get()!.usage_bytes;
-    const before = Number(usage());
-    expect(await claimSeeds(note)).toEqual(["kept"]);
-    expect(seedIds(note)).toEqual([seed]);
-    expect(Number(usage())).toBe(
-      before +
-        Buffer.byteLength(
-          JSON.stringify(["workspace", "main", "object", note.document.lineageClaimId, seed]),
-        ),
-    );
-    expect(await claimSeeds(note)).toEqual(["kept"]);
-    note.reopen();
-    expect(seedIds(note)).toEqual([seed]);
-    expect(claimRows(note)).toEqual([]);
-  },
-);
+it("keeps the format 2 seed its owner claims for a live note whose base names none and whose seed version never reached the relay", async () => {
+  const seed = engineSeedClient;
+  const note = await activated(seed);
+  expect(seedIds(note)).toEqual([]);
+  const usage = () =>
+    note.raw
+      .prepare("SELECT usage_bytes FROM sync_relay_workspace_usage WHERE workspace_id='workspace'")
+      .get()!.usage_bytes;
+  const before = Number(usage());
+  expect(await claimSeeds(note)).toEqual(["kept"]);
+  expect(seedIds(note)).toEqual([seed]);
+  expect(Number(usage())).toBe(
+    before +
+      Buffer.byteLength(
+        JSON.stringify(["workspace", "main", "object", note.document.lineageClaimId, seed]),
+      ),
+  );
+  expect(await claimSeeds(note)).toEqual(["kept"]);
+  note.reopen();
+  expect(seedIds(note)).toEqual([seed]);
+  expect(claimRows(note)).toEqual([]);
+});
 
-it.each([2] as const)(
-  "refuses a format %i seed claim from anyone but the workspace owner",
-  async (format) => {
-    const live = await activated(engineSeedClient(format), {});
-    await expect(claimSeeds(live, undefined, "member")).rejects.toMatchObject({ statusCode: 404 });
-    expect(seedIds(live)).toEqual([]);
-    const waiting = await typed(engineSeedClient(format), {});
-    await expect(claimSeeds(waiting, undefined, "member")).rejects.toMatchObject({
-      statusCode: 404,
-    });
-    expect(claimRows(waiting)).toEqual([]);
-  },
-);
+it("refuses a format 2 seed claim from anyone but the workspace owner", async () => {
+  const live = await activated(engineSeedClient);
+  await expect(claimSeeds(live, "member")).rejects.toMatchObject({ statusCode: 404 });
+  expect(seedIds(live)).toEqual([]);
+  const waiting = await typed(engineSeedClient);
+  await expect(claimSeeds(waiting, "member")).rejects.toMatchObject({
+    statusCode: 404,
+  });
+  expect(claimRows(waiting)).toEqual([]);
+});

@@ -13,7 +13,7 @@ type Side = {
 };
 type Effect = { kind: "delete" | "write"; momentId: string; payloadSha256: string };
 
-export type NoteResolvePayload = {
+type NoteResolvePayload = {
   formatVersion: 1;
   workspaceId: string;
   conflictId: string;
@@ -81,7 +81,7 @@ function side(
 }
 
 /** The effect moments a resolve's effects stand for, as the relay checks them. */
-export function resolveShadows(payload: NoteResolvePayload): Record<string, unknown>[] {
+function resolveShadows(payload: NoteResolvePayload): Record<string, unknown>[] {
   const { current, result } = payload.transition;
   const context = payload.effectContext;
   return payload.effects.map((effect, index) => {
@@ -184,58 +184,3 @@ export function noteResolve(
   }));
   return payload;
 }
-
-/** Resolve shapes the hosted feed must keep withholding, each still a valid resolve. */
-export const WITHHELD_RESOLVES: Array<[string, (payload: NoteResolvePayload) => void]> = [
-  [
-    "a second path",
-    (payload) => {
-      payload.paths.push("docs/b.md");
-      payload.transition.incoming.pathRef = 1;
-    },
-  ],
-  [
-    "an incoming side from another object",
-    (payload) => {
-      payload.transition.incoming.objectId = "object-private";
-    },
-  ],
-  [
-    "another version",
-    (payload) => {
-      payload.targetVersionId = "fork";
-    },
-  ],
-  [
-    "a merge from a named version into main",
-    (payload) => {
-      payload.sourceVersionId = "fork";
-    },
-  ],
-  [
-    "a move, with a delete and a write",
-    (payload) => {
-      const { incoming, result } = payload.transition;
-      payload.paths.push("docs/moved.md");
-      payload.chosenFrom = "incoming";
-      payload.resolution = "applied-incoming";
-      incoming.pathRef = 1;
-      payload.transition.result = {
-        ...incoming,
-        latestMomentId: result.latestMomentId,
-        updatedAtMs: result.updatedAtMs,
-      };
-      payload.lineageTransition.successor.resultSha256 = incoming.blobSha256;
-      payload.effects = [
-        { kind: "delete", momentId: "moment-moved-away", payloadSha256: "" },
-        { kind: "write", momentId: result.latestMomentId, payloadSha256: "" },
-      ];
-    },
-  ],
-  [
-    "a plain-text successor",
-    (payload) => {
-      payload.lineageTransition.successor.contentKind = "plaintext";
-    },
-  ],
-];

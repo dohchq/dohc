@@ -1,7 +1,6 @@
 import { createHash } from "node:crypto";
 import { afterEach, expect, it } from "vitest";
 import * as Y from "yjs";
-import { createLiveValidationExecutor } from "./liveValidation.js";
 import type { StorageContext } from "./storage/context.js";
 import type { LiveDocumentKey } from "@dohc/live-session-contract/live-update-admission";
 import { createLiveMarkdownRegistrationValidator } from "../../../packages/ydoc-projection/src/liveDocumentValidation.js";
@@ -14,7 +13,13 @@ import {
   registered,
 } from "../../../packages/ydoc-projection/src/liveCommittedDeliveryTestSupport.js";
 import { noteResolve, RESOLVE_BLOBS } from "./singleNoteResolve.test-helper.js";
-import { ACTIVATION, typedRelayNote as seedTypedRelayNote } from "./testing/typedNotes.js";
+import {
+  ACTIVATION,
+  activationValidator,
+  prepareTypedNote,
+  liveDocumentRows,
+  typedRelayNote as seedTypedRelayNote,
+} from "./testing/typedNotes.js";
 // Loads after typedNotes: the storage modules import each other in a circle.
 import { readServiceActivationRetirement } from "./storage/serviceActivationRetirement.js";
 
@@ -29,36 +34,6 @@ const typedRelayNote = () =>
   });
 type Note = Awaited<ReturnType<typeof typedRelayNote>>;
 const sha256 = (bytes: Uint8Array | string) => createHash("sha256").update(bytes).digest("hex");
-
-function validation() {
-  const pool = createLiveValidationExecutor();
-  cleanup.push(() => pool.close());
-  return pool.ordinaryActivation(ACTIVATION.validation);
-}
-
-async function activate(
-  note: Note,
-  validate: ReturnType<typeof validation>,
-  capture = note.capture,
-) {
-  return note.deployment.storage
-    .createServiceActivationStore(note.deployment.history)
-    .prepare({
-      capture,
-      host: note.host,
-      registeredAtMs: 3,
-      guard() {},
-      validate,
-      bounds: {
-        maxCaptureBytes: ACTIVATION.maxCaptureBytes,
-        maxBytesPerDrain: ACTIVATION.maxBytesPerDrain,
-      },
-    })
-    .then(
-      (value) => value,
-      (error: unknown) => error,
-    );
-}
 
 function markdownOf(state: Uint8Array) {
   const doc = new Y.Doc();
@@ -194,13 +169,6 @@ function captureOf(
   };
 }
 
-const liveDocumentRows = (note: Note) =>
-  note.raw
-    .prepare(
-      "SELECT lineage_claim_id,lineage_state,admission_state,replaces_lineage_claim_id FROM sync_relay_live_documents ORDER BY lineage_state DESC",
-    )
-    .all();
-
 async function sharedNote() {
   const note = await typedRelayNote();
   note.raw
@@ -224,18 +192,9 @@ async function sharedNote() {
 }
 
 function hostRetires(note: Note) {
-  completeRetirement(note, note.document);
-  note.deployment.storage.releaseServiceHostEnrollment({
-    workspaceId: "workspace",
-    objectId: note.document.objectId,
-    nowMs: 31,
-  });
-}
-
-function completeRetirement(note: Note, document: LiveDocumentKey) {
   const open = readServiceActivationRetirement(
     note.deployment.storage as unknown as StorageContext,
-    document,
+    note.document,
   )!;
   expect(
     note.deployment.storage
@@ -256,6 +215,11 @@ function completeRetirement(note: Note, document: LiveDocumentKey) {
         guard() {},
       }),
   ).toEqual({ status: "retired", replayed: false });
+  note.deployment.storage.releaseServiceHostEnrollment({
+    workspaceId: "workspace",
+    objectId: note.document.objectId,
+    nowMs: 31,
+  });
 }
 
 it("accepting a replacement closes an open session's claim, so the next save on it is refused as stale", () => {
@@ -296,8 +260,8 @@ it("accepting a replacement closes an open session's claim, so the next save on 
 
 it("a claim the resolve did not name can't register against the retired row", async () => {
   const note = await sharedNote();
-  const validate = validation();
-  expect(await activate(note, validate)).toMatchObject({ replayed: false });
+  const validate = activationValidator((close) => cleanup.push(close));
+  expect(await prepareTypedNote(note, validate)).toMatchObject({ replayed: false });
   resolveTypedNote(note, successor(note.document, note.path, "Merged on the owner's desktop\n", 3));
   hostRetires(note);
   const before = liveDocumentRows(note);
@@ -319,11 +283,11 @@ it("a claim the resolve did not name can't register against the retired row", as
     note.raw.prepare("SELECT origin_seq FROM sync_relay_log WHERE relay_seq=?").get(baseRelaySeq)!
       .origin_seq,
   );
-  const outcome = await activate(
+  const outcome = prepareTypedNote(
     note,
     validate,
     captureOf(note, other, { baseOriginId: "typist", baseOriginSeq, baseRelaySeq }),
   );
-  expect(String((outcome as Error).message)).toMatch(/lineage-conflict/u);
+  await expect(outcome).rejects.toThrow(/lineage-conflict/u);
   expect(liveDocumentRows(note)).toEqual(before);
 });
