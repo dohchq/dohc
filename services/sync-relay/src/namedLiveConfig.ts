@@ -1,3 +1,4 @@
+import { isConfigInteger } from "./liveHostConfigChecks.js";
 import {
   createLiveFrameSession,
   type LiveFrameSessionPolicy,
@@ -18,13 +19,7 @@ function record(value: unknown, fields: string[]): Record<string, unknown> {
   return { ...value };
 }
 function positive(value: unknown): number {
-  if (
-    typeof value !== "number" ||
-    !Number.isSafeInteger(value) ||
-    value < 1 ||
-    value > 2_147_483_647
-  )
-    throw new TypeError("Invalid named live budget.");
+  if (!isConfigInteger(value)) throw new TypeError("Invalid named live budget.");
   return value;
 }
 

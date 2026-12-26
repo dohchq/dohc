@@ -1,3 +1,4 @@
+import { isConfigInteger } from "./liveHostConfigChecks.js";
 import type { LiveObjectBinding } from "@dohc/live-session-contract/live-object-binding";
 import type { OwnerOutboxAdmission } from "./ownerOutboxDelivery";
 import { OwnerKnownRefusals } from "@dohc/workspace-engine-client/owner-ydoc-drainer";
@@ -56,13 +57,7 @@ import type { ServiceKeptEditsIdentity } from "./storage/serviceKeptEdits";
 import type { RetirableServiceActivation } from "./storage/serviceActivationRetirement";
 
 const positive = (value: unknown) => {
-  if (
-    typeof value !== "number" ||
-    !Number.isSafeInteger(value) ||
-    value < 1 ||
-    value > 2_147_483_647
-  )
-    throw new Error("Invalid service activation budget.");
+  if (!isConfigInteger(value)) throw new Error("Invalid service activation budget.");
   return value;
 };
 export function parseServiceActivationTarget(value: unknown) {

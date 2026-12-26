@@ -33,7 +33,8 @@ import {
 import { AsyncLocalStorage } from "node:async_hooks";
 import { randomBytes, randomUUID } from "node:crypto";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
-import { readFileSync, realpathSync, statSync } from "node:fs";
+import { readFileSync } from "node:fs";
+import { liveHostConfigChecks } from "./liveHostConfigChecks.js";
 import { isAbsolute, join, resolve, relative, sep } from "node:path";
 import { tmpdir } from "node:os";
 import { isDeepStrictEqual } from "node:util";
@@ -141,40 +142,7 @@ interface ServiceLiveHostConfig {
   readonly recovery?: { readonly root: string; readonly preparationDeadlineMs: number };
 }
 
-function record(value: unknown, keys: string[], optional: string[] = []): Record<string, unknown> {
-  if (
-    !value ||
-    typeof value !== "object" ||
-    Array.isArray(value) ||
-    keys.some((key) => !Object.hasOwn(value, key)) ||
-    Object.keys(value).some((key) => !keys.includes(key) && !optional.includes(key))
-  )
-    throw new TypeError("Invalid service host configuration.");
-  return value as Record<string, unknown>;
-}
-function integer(value: unknown, minimum = 1, maximum = Number.MAX_SAFE_INTEGER): number {
-  if (
-    typeof value !== "number" ||
-    !Number.isSafeInteger(value) ||
-    value < minimum ||
-    value > maximum
-  )
-    throw new TypeError("Invalid service host limit.");
-  return value;
-}
-function path(value: unknown, directory: boolean): string {
-  if (typeof value !== "string" || !isAbsolute(value) || resolve(value) !== value)
-    throw new TypeError("Service host paths must be absolute and canonical.");
-  const canonical = realpathSync(value);
-  if (
-    (process.platform === "win32"
-      ? canonical.toLowerCase() !== value.toLowerCase()
-      : canonical !== value) ||
-    (directory ? !statSync(value).isDirectory() : !statSync(value).isFile())
-  )
-    throw new TypeError("Invalid service host path.");
-  return value;
-}
+const { record, integer, path } = liveHostConfigChecks("service host");
 
 export type ServiceWorkspace = ReturnType<typeof parseServiceWorkspace>;
 /**

@@ -1,10 +1,10 @@
+import { isConfigInteger } from "./liveHostConfigChecks.js";
 import { openSync, readSync, closeSync } from "node:fs";
 import { isAbsolute } from "node:path";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import { parseLiveUpdateIdentifier } from "@dohc/live-session-contract/live-update-admission";
 import { OwnerKnownRefusals } from "@dohc/workspace-engine-client/owner-ydoc-drainer";
-// The relay builder bundles this declared dependency without publishing its private validator.
 import { liveValidation } from "./liveValidation.js";
 import type { OrderedLiveUpdateCutPolicy } from "../../../packages/ydoc-projection/src/orderedLiveUpdateCut.js";
 import type { OwnerOutboxAdmission } from "./ownerOutboxDelivery.js";
@@ -23,13 +23,7 @@ const policyFields = [
   "maxIndexOperations",
 ];
 const positive = (value: unknown) => {
-  if (
-    typeof value !== "number" ||
-    !Number.isSafeInteger(value) ||
-    value < 1 ||
-    value > 2_147_483_647
-  )
-    throw new Error("Invalid private owner admission budget.");
+  if (!isConfigInteger(value)) throw new Error("Invalid private owner admission budget.");
   return value;
 };
 export function readOwnerAdmissionConfig(
