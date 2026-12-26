@@ -99,7 +99,7 @@ const reach = (verdict: "stopped" | "held", seq: number): ReachHandover => ({
 let clock = at(8);
 afterEach(async () => {
   for (const close of cleanup.splice(0).reverse()) await close();
-  closeTestStorages();
+  await closeTestStorages();
 });
 const cleanup: Array<() => Promise<void>> = [];
 

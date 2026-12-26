@@ -60,7 +60,11 @@ afterEach(async () => {
     }
   }
   spawn.mockReset();
-  closeTestStorages();
+  try {
+    await closeTestStorages();
+  } catch (error) {
+    failure ??= { error };
+  }
   if (failure) throw failure.error;
 });
 

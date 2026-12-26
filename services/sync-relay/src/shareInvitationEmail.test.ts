@@ -24,9 +24,7 @@ import {
   type HandlerOverrides,
 } from "./testing";
 
-afterEach(() => {
-  closeTestStorages();
-});
+afterEach(closeTestStorages);
 
 const RELAY_ORIGIN = "https://relay.example.test";
 const WINDOW_MS = SHARE_INVITATION_EMAIL_WINDOW_HOURS * 60 * 60 * 1000;

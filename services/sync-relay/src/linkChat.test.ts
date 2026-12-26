@@ -49,7 +49,7 @@ const released: HandlerOverrides = {
 
 afterEach(() => {
   vi.restoreAllMocks();
-  closeTestStorages();
+  return closeTestStorages();
 });
 
 function deferred() {
