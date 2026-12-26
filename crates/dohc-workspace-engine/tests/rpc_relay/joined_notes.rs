@@ -62,6 +62,17 @@ async fn changed_apart(
     (relay, [a, b], own)
 }
 
+// Dropping the service starts shutdown on another thread. Wait for both
+// owners to release their databases before removing the scratch folders.
+async fn close_both([mut a, mut b]: [Computer; 2]) {
+    let (first, second) = tokio::join!(
+        a.call("workspace.close", json!({})),
+        b.call("workspace.close", json!({})),
+    );
+    assert_eq!(first["closed"], true, "{first}");
+    assert_eq!(second["closed"], true, "{second}");
+}
+
 const ALL_WAYS: [[Way; 2]; 4] = [[File, File], [Page, File], [File, Page], [Page, Page]];
 
 /// Who is asked after A and B changed `base` to `mine` and `other` apart, in
@@ -108,6 +119,7 @@ async fn expect_way(
         assert_eq!(asked.len(), usize::from(asks), "{case}, computer {at}");
         assert!(computer.has_in_history(&own[at]).await, "{case}");
     }
+    close_both(computers).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -243,6 +255,7 @@ async fn a_file_cleared_then_rewritten_beside_an_append_asks_on_both_computers()
             "{history:?}"
         );
     }
+    close_both([a, b]).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
