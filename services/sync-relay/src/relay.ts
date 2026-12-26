@@ -343,18 +343,14 @@ export async function startRelay(options: RelayOptions): Promise<Relay> {
     ...(resolveAccountSession ? { resolveAccountSession } : {}),
     ...(resolvePhoneCapableAccountSession ? { resolvePhoneCapableAccountSession } : {}),
     ...(accounts.sessions ? { accountSessions: accounts.sessions } : {}),
-    ownerLiveSockets: () =>
-      ownerLive || desktopLive
-        ? {
-            stopSession: (userId, sessionId) => {
-              ownerLive?.stopSession(userId, sessionId);
-              desktopLive?.stopSession(userId, sessionId);
-            },
-            stopPhoneWorkspace: (userId, workspaceId) => {
-              ownerLive?.stopPhoneWorkspace(userId, workspaceId);
-            },
-          }
-        : undefined,
+    ownerLiveSockets: () => ({
+      stopSession: (userId, sessionId) => {
+        ownerLive?.stopSession(userId, sessionId);
+        desktopLive?.stopSession(userId, sessionId);
+      },
+      stopPhoneWorkspace: (userId, workspaceId) =>
+        ownerLive?.stopPhoneWorkspace(userId, workspaceId),
+    }),
     liveSockets: () =>
       ownerLive || namedLive || linkLive || personalLive || desktopLive
         ? {
@@ -474,31 +470,29 @@ export async function startRelay(options: RelayOptions): Promise<Relay> {
       ? createAccountPlanRoute({ storage, key: accounts.accountPlanKey! })
       : undefined;
   const fetchHandler = async (request: Request): Promise<Response> => {
-    const entry = relayEntryPattern(
-      request.headers.get("authorization"),
-      new URL(request.url).pathname,
-    );
+    const path = new URL(request.url).pathname;
+    const entry = relayEntryPattern(request.headers.get("authorization"), path);
     if (entry) SYNC_RELAY_REQUEST_LOG.mark(request, entry);
     // These answer before relayHandler, whatever the bearer, so each marks its own route.
-    if (internalKey.length >= 32 && new URL(request.url).pathname === ACCOUNT_DELETION_PATH) {
+    if (internalKey.length >= 32 && path === ACCOUNT_DELETION_PATH) {
       SYNC_RELAY_REQUEST_LOG.mark(request, "/internal/account-deletion");
       return deletions.handle(request);
     }
     // The user ID stays out of the request log.
-    if (new URL(request.url).pathname.startsWith(ACCOUNT_PLAN_PATH)) {
+    if (path.startsWith(ACCOUNT_PLAN_PATH)) {
       SYNC_RELAY_REQUEST_LOG.mark(request, "/internal/account-plans");
       return accountPlans ? accountPlans(request) : NOT_FOUND();
     }
-    if (signUpInvites && new URL(request.url).pathname === SIGN_UP_INVITE_PATH) {
+    if (signUpInvites && path === SIGN_UP_INVITE_PATH) {
       SYNC_RELAY_REQUEST_LOG.mark(request, "/internal/sign-up-invite");
       return signUpInvites(request);
     }
-    const feedPattern = publicationFeedPattern(new URL(request.url).pathname);
+    const feedPattern = publicationFeedPattern(path);
     if (feedPattern) {
       SYNC_RELAY_REQUEST_LOG.mark(request, feedPattern);
       return publicationFeed?.(request) ?? NOT_FOUND();
     }
-    if (new URL(request.url).pathname === "/ready") {
+    if (path === "/ready") {
       SYNC_RELAY_REQUEST_LOG.mark(request, "/ready");
       const selfHost = hosts.selfHosted;
       const ready = !storage.unavailable.aborted && !selfHost?.unavailable;
@@ -519,7 +513,7 @@ export async function startRelay(options: RelayOptions): Promise<Relay> {
         { status: ready ? 200 : 503, headers: { "cache-control": "no-store" } },
       );
     }
-    if (new URL(request.url).pathname === "/health") {
+    if (path === "/health") {
       SYNC_RELAY_REQUEST_LOG.mark(request, "/health");
       // The presence hub footprint is exposed only when asked, so integration
       // tests can assert parked waiters are released on disconnect;
@@ -538,7 +532,6 @@ export async function startRelay(options: RelayOptions): Promise<Relay> {
       relayApiVersionsFor(request, engineApiMin),
     );
     const result = refusal ? errorResponse(refusal) : await relayHandler(request);
-    const path = new URL(request.url).pathname;
     return normalizeLinkRefusal(result, path, isLinkLivePath(path));
   };
 
@@ -762,11 +755,8 @@ export async function startRelay(options: RelayOptions): Promise<Relay> {
     // A paused note is refused to editors as a held one is: only its owner can start it again.
     const editorsBlocked = (document: { workspaceId: string; objectId: string }) =>
       liveRoomPaused(storage as StorageContext, document) ? "held" : sessionHostBlocked?.(document);
-    const sharedNamedLive = {
-      rooms,
-      kind: "named" as const,
+    const transport = {
       storage,
-      lookupUserDisplayName,
       hosts: liveHostNames,
       publicOrigin: shareWebOrigin!,
       exchangeKey: relayExchangeKey!,
@@ -775,38 +765,27 @@ export async function startRelay(options: RelayOptions): Promise<Relay> {
       bounds: namedLiveConfig.host,
       validate: namedLiveConfig.validate,
       captureNative,
-      membership,
       admission,
     };
+    const sharedNamedLive = { ...transport, rooms, tickets, membership };
     namedLive = createNamedLiveRoutes({
       ...sharedNamedLive,
+      kind: "named",
+      lookupUserDisplayName,
       sessions: { resolve: relayApplication.resolveNamedBrowserSession },
-      tickets,
       sessionHostBlocked: editorsBlocked,
       liveNote,
     });
     if (options.live.link && publicEditRelease) {
       linkLive = createNamedLiveRoutes({
+        ...sharedNamedLive,
         kind: "link",
-        storage,
-        hosts: liveHostNames,
-        publicOrigin: shareWebOrigin!,
-        exchangeKey: relayExchangeKey!,
-        limits: namedLiveConfig.transport,
-        frames: namedLiveConfig.frames,
-        bounds: namedLiveConfig.host,
-        validate: namedLiveConfig.validate,
         sessions: createLinkLiveResolver({
           storage,
           linkKey: linkKey!,
           publicEditRelease,
           linkAuthority: relayApplication.linkAuthority,
         }),
-        tickets,
-        captureNative,
-        membership,
-        rooms,
-        admission,
         sessionHostBlocked: editorsBlocked,
         liveNote,
       });
@@ -825,29 +804,25 @@ export async function startRelay(options: RelayOptions): Promise<Relay> {
         frames: namedLiveConfig.frames.receive,
       });
     }
-    // A personal agent edits only through the self-hosted live host, and only while it is the configured host.
+    const usesSelfHost = () => {
+      const control = storage.getLiveHostControl();
+      return (
+        !!selfHost &&
+        !!deployment &&
+        control?.configuredMode === "service" &&
+        control.configuredHostId === selfHostedLiveHostId(deployment.history.namespace)
+      );
+    };
+    // A personal agent edits only through the configured self-hosted live host.
     if (selfHost && deployment) {
-      const hostId = selfHostedLiveHostId(deployment.history.namespace);
       personalLive = createPersonalLiveRoutes({
-        storage,
-        hosts: liveHostNames,
-        publicOrigin: shareWebOrigin!,
-        exchangeKey: relayExchangeKey!,
-        limits: namedLiveConfig.transport,
-        frames: namedLiveConfig.frames,
-        bounds: namedLiveConfig.host,
-        validate: namedLiveConfig.validate,
+        ...transport,
         tickets,
-        captureNative,
-        admission,
         sessionHostBlocked: editorsBlocked,
         linkAuthority: relayApplication.linkAuthority,
         personalAgents: relayApplication.personalAgents,
         limiter: relayApplication.personalLimiter,
-        supported: () => {
-          const control = storage.getLiveHostControl();
-          return control?.configuredMode === "service" && control.configuredHostId === hostId;
-        },
+        supported: usesSelfHost,
       });
     }
     if (desktopEditorLimits) {
@@ -862,15 +837,7 @@ export async function startRelay(options: RelayOptions): Promise<Relay> {
         changes: frameChanges!,
         readinessLimits: selfHostLiveProfile().desktopReadiness,
         // As for an agent's open: only a relay running the self-hosted live host hosts a member's.
-        hostsMemberDocuments: () => {
-          const control = storage.getLiveHostControl();
-          return (
-            !!selfHost &&
-            !!deployment &&
-            control?.configuredMode === "service" &&
-            control.configuredHostId === selfHostedLiveHostId(deployment.history.namespace)
-          );
-        },
+        hostsMemberDocuments: usesSelfHost,
         diverged: (row: ServiceHostEnrollment) => !!readiness && readiness.diverged(row),
         hostBlocked: (document: { workspaceId: string; objectId: string }) =>
           storage.getLiveHostControl()?.configuredMode === "service"
@@ -880,58 +847,33 @@ export async function startRelay(options: RelayOptions): Promise<Relay> {
       };
       desktopAdmission = createNamedDesktopLive(openOptions);
       desktopLive = createNamedLiveRoutes({
-        rooms,
+        ...sharedNamedLive,
         kind: "named",
         desktopBearer: true,
         ...(resolveAccountSession && accounts.sessions
           ? { resolveAccountSession, accountSessions: accounts.sessions }
           : {}),
-        storage,
         lookupUserDisplayName,
-        hosts: liveHostNames,
-        publicOrigin: shareWebOrigin!,
-        exchangeKey: relayExchangeKey!,
-        limits: namedLiveConfig.transport,
-        frames: namedLiveConfig.frames,
-        bounds: namedLiveConfig.host,
-        validate: namedLiveConfig.validate,
         sessions: desktopAdmission,
-        tickets,
-        captureNative,
-        membership,
-        admission,
       });
     }
     if (resolvePhoneCapableAccountSession)
       ownerLive = createOwnerLiveRoutes({
+        ...transport,
         rooms,
-        storage,
         // The Bearer sign-in, a phone's included. A phone also needs a ticket, which only an uncached sign-in read admits.
         resolveAccountSession: resolvePhoneCapableAccountSession,
         ...(accounts.sessions ? { accountSessions: accounts.sessions, tickets } : {}),
         lookupUserDisplayName,
-        hosts: liveHostNames,
-        publicOrigin: shareWebOrigin!,
-        exchangeKey: relayExchangeKey!,
-        limits: namedLiveConfig.transport,
-        frames: namedLiveConfig.frames,
-        bounds: namedLiveConfig.host,
-        validate: namedLiveConfig.validate,
-        captureNative,
-        admission,
       });
     // A phone opens its pages only through the self-hosted live host, with a ticket only its sign-in redeems, and edits
     // within the editor limits the desktop's admission sends.
     if (selfHost && deployment && accounts.sessions && desktopEditorLimits) {
-      const hostId = selfHostedLiveHostId(deployment.history.namespace);
       phonePages = createPhonePages({
         storage,
         history: deployment.history,
         host: selfHost,
-        supported: () => {
-          const control = storage.getLiveHostControl();
-          return control?.configuredMode === "service" && control.configuredHostId === hostId;
-        },
+        supported: usesSelfHost,
         tickets,
         sessions: accounts.sessions,
         nowMs: () => Date.now(),
