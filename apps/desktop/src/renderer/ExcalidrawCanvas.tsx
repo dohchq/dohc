@@ -303,12 +303,16 @@ export default function ExcalidrawCanvas(props: ExcalidrawCanvasProps) {
     // If editing has just stopped, this was drawn before. The document sends nothing more, but the copy set aside gets it.
     if (pending) pending.images.apply(pending);
   }, []);
-  // Switching canvases keeps the previous editor mounted, including any held stroke.
+  // Switching hides the editor. Settling removes it directly. Either way another
+  // view can keep the document open, so save before leaving the visible editor.
   const visible = useContext(CanvasVisible);
   useLayoutEffect(() => {
-    if (visible || !sceneBinding || !props.file) return;
-    writePendingScene();
-    void saveWaitingEngineDocs(props.file.workspaceId, [props.file.path]);
+    const file = props.file;
+    if (!visible || !sceneBinding || !file) return;
+    return () => {
+      writePendingScene();
+      void saveWaitingEngineDocs(file.workspaceId, [file.path]);
+    };
   }, [visible, sceneBinding, props.file, writePendingScene]);
   const holdWrites = useCallback(() => {
     heldWriteTimer.current = setTimeout(() => {

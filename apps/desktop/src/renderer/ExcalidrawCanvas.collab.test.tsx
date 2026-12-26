@@ -443,12 +443,27 @@ it("goes on with the same stroke when someone else's edit arrives just after a w
   expect(drawn()).toBe(3);
 });
 
-it("writes the rest of a stroke when the sketch closes", async () => {
-  const { draw, drawn, view } = await drawingCanvas();
+it("saves the full stroke when settling a canvas while another view keeps the sketch open", async () => {
+  const { doc, draw, drawn, view } = await drawingCanvas();
   draw(1);
   draw(2);
+  const other = render(
+    <CanvasVisible.Provider value={false}>
+      <ExcalidrawCanvas document={SKETCH} readOnly={false} sceneDoc={doc} file={FILE} />
+    </CanvasVisible.Provider>,
+  );
+  expect(drawn()).toBe(1);
+  saveWaiting.mockClear();
+  let savedVersion: unknown;
+  saveWaiting.mockImplementationOnce(async () => {
+    savedVersion = drawn();
+  });
   view.unmount();
   expect(drawn()).toBe(2);
+  expect(saveWaiting).toHaveBeenCalledExactlyOnceWith(FILE.workspaceId, [FILE.path]);
+  expect(savedVersion).toBe(2);
+  other.unmount();
+  expect(saveWaiting).toHaveBeenCalledOnce();
 });
 
 it("writes the rest of a stroke to its own sketch when another replaces it", async () => {

@@ -7,6 +7,7 @@ import type { ElementSnapshot } from "@dohc/excalidraw-scene";
 import { planDrawingEdit } from "@dohc/excalidraw-scene/agent";
 import { hasPendingEditorDrafts, settlePendingEditorDrafts } from "../pendingEditorDrafts";
 import { CanvasInk } from "./CanvasInkLayer";
+import { CanvasVisible } from "../ui/CanvasTopLayer";
 import { inkPath } from "../../canvasFolder";
 import { liveInk } from "./canvasInk";
 import { ArrowEnds } from "./drawingScene";
@@ -221,7 +222,12 @@ it("makes the drawing's file from the first mark", async () => {
 });
 
 it("shows an agent's suggestion apart from the drawing until someone keeps it", async () => {
-  render(<Stage placements={[stock, orders]} />);
+  const canvas = (visible: boolean) => (
+    <CanvasVisible.Provider value={visible}>
+      <Stage placements={[stock, orders]} />
+    </CanvasVisible.Provider>
+  );
+  const view = render(canvas(true));
   await waitFor(() => expect(shown()).toHaveLength(2));
   const plan = planDrawingEdit(
     engine.doc as Y.Doc,
@@ -241,6 +247,9 @@ it("shows an agent's suggestion apart from the drawing until someone keeps it", 
   await waitFor(() => expect(shown("suggestions")).toEqual([]));
   await waitFor(() => expect(shown().join(" ")).toContain(id));
   expect(ctx.notice).toHaveBeenCalledWith("Kept the suggested marks.", expect.any(Function));
+  saveWaiting.mockClear();
+  view.rerender(canvas(false));
+  expect(saveWaiting).toHaveBeenCalledExactlyOnceWith("workspace", [inkPath(folder)]);
 });
 
 // Two marks far apart with a widget in the gap between them. A box around all

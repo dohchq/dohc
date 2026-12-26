@@ -1,6 +1,7 @@
 import { Check, MessageCircle, X } from "lucide-react";
 import {
   useCallback,
+  useContext,
   useEffect,
   useEffectEvent,
   useLayoutEffect,
@@ -26,6 +27,7 @@ import { preloadableLazy } from "../preloadableLazy";
 import { isPathTaken, isUnanswered } from "../../ipc/errorWords";
 import { bridge } from "../bridge";
 import { saveWaitingEngineDocs } from "../collab/engineDocLease";
+import { CanvasVisible } from "../ui/CanvasTopLayer";
 import { useEngineDoc } from "../collab/useEngineDoc";
 import {
   notifyPendingEditorDraftSettled,
@@ -415,9 +417,11 @@ export function CanvasInk(props: Props) {
   }, [active]);
   // Draw can close before the new file opens. The editor delivers the remaining
   // marks in its layout effect as soon as the session arrives.
+  // Leaving the canvas also saves suggestions reviewed without opening Draw.
+  const visible = useContext(CanvasVisible);
   useEffect(() => {
-    if (opened && !active && session) void saveWaitingEngineDocs(workspaceId, [path]);
-  }, [opened, active, session, workspaceId, path]);
+    if (!active && session && (opened || !visible)) void saveWaitingEngineDocs(workspaceId, [path]);
+  }, [opened, active, visible, session, workspaceId, path]);
 
   const batch = marks.find((m) => m.proposal)?.proposal;
   const proposals = batch ? marks.filter((m) => m.proposal === batch) : [];
