@@ -26,6 +26,7 @@ import {
 } from "../../tools/rust-engine-program/build-slot.mjs";
 import {
   closingNote,
+  historyFiles,
   laneSetting,
   lastNightlyPass,
   listRequests,
@@ -78,12 +79,19 @@ const bestEffort = (read) => {
 const noteOf = (status) => (status.moved ? movedNote(status.moved, "\n") : null);
 const plain = (text) => text.replace(/\x1b\[[0-9;?]*[A-Za-z]/gu, "");
 
-/** Finished events from the history in the last `days`, read again only when the file changes. */
+/** Cache each file independently so new events do not force a reread of the rotated history. */
 function historyReader(root) {
+  const readers = historyFiles(root).map(historyFileReader);
+  return (days, now = Date.now()) => {
+    const since = now - days * dayMs;
+    return readers.flatMap((read) => read().filter((event) => Date.parse(event.at) >= since));
+  };
+}
+
+function historyFileReader(path) {
   let seen = null;
   let events = [];
-  return (days, now = Date.now()) => {
-    const path = queuePaths(root).history;
+  return () => {
     let stamp;
     try {
       const stat = statSync(path);
@@ -92,7 +100,6 @@ function historyReader(root) {
       return [];
     }
     if (stamp !== seen) {
-      seen = stamp;
       events = readFileSync(path, "utf8")
         .split("\n")
         .flatMap((line) => {
@@ -103,9 +110,9 @@ function historyReader(root) {
             return [];
           }
         });
+      seen = stamp;
     }
-    const since = now - days * dayMs;
-    return events.filter((event) => Date.parse(event.at) >= since);
+    return events;
   };
 }
 

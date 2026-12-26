@@ -182,11 +182,12 @@ export function listRequests(root, finished = new Map()) {
 
 /** The identity two submissions share when one can stand in for the other. */
 export const lineKey = (request) =>
-  `${(request.branch ?? request.checkout).toLowerCase()}\n${request.scope}`;
+  `${(request.branch ?? request.checkout).toLowerCase()}\n${request.scope}${request.nightly ? "\nnightly" : ""}`;
 const sameWork = (a, b) =>
   a.head === b.head &&
   a.scope === b.scope &&
   Boolean(a.full) === Boolean(b.full) &&
+  Boolean(a.nightly) === Boolean(b.nightly) &&
   a.gates?.rust === b.gates?.rust &&
   a.gates?.js === b.gates?.js;
 
@@ -197,7 +198,9 @@ const sameWork = (a, b) =>
  * a running one finishes, because someone may already rely on it.
  */
 export function placeSubmission(requests, submission) {
-  const live = requests.filter((entry) => !terminalStates.has(entry.status.state));
+  const live = requests.filter(
+    (entry) => !terminalStates.has(entry.status.state) && !entry.status.stopping,
+  );
   const attach =
     live.find(
       (entry) =>
@@ -210,10 +213,7 @@ export function placeSubmission(requests, submission) {
   const replaced = live.filter(
     (entry) => entry.status.state === "queued" && lineKey(entry.request) === lineKey(submission),
   );
-  return {
-    supersede: replaced.map((entry) => entry.id),
-    sequence: replaced[0]?.request.sequence ?? null,
-  };
+  return { supersede: replaced.map((entry) => entry.id) };
 }
 
 /** A request's place in line: the order a move gave it, else its sequence. A move changes no id or sequence. */
@@ -518,9 +518,7 @@ export async function submitNightly(
 ) {
   fetch();
   const head = git(["rev-parse", "--verify", "origin/main^{commit}"], repo);
-  const last = listRequests(root).findLast(
-    (entry) => entry.request.nightly && entry.status.state === "passed",
-  );
+  const last = lastNightlyPass(listRequests(root));
   const base = last?.request.head ?? git(["rev-parse", "--verify", `${head}~1^{commit}`], repo);
   await submit(root, {
     head,
@@ -549,10 +547,6 @@ export async function submit(root, submission) {
     submittedAt: new Date().toISOString(),
   });
   return key;
-}
-
-export function requestForKey(root, key) {
-  return readJson(join(queuePaths(root).keys, key))?.id ?? null;
 }
 
 /** Ask the service to stop a request. Repeating it is harmless; a finished request keeps its verdict. */
@@ -759,10 +753,28 @@ export const serviceRuns = (record) => ({
   runs: [record?.running ?? []].flat(),
 });
 
-/** Median awake minutes of recent passing attempts, for estimates only. */
+// Rotation can leave only the previous file until the next event arrives.
+export function historyFiles(root) {
+  const { history } = queuePaths(root);
+  return [`${history}.1`, history];
+}
+
+function historyText(root) {
+  return historyFiles(root)
+    .map((path) => {
+      try {
+        return readFileSync(path, "utf8");
+      } catch {
+        return "";
+      }
+    })
+    .join("\n");
+}
+
+/** Median awake time of recent passing attempts, for estimates only. */
 export function typicalRunMs(root) {
   try {
-    const text = readFileSync(queuePaths(root).history, "utf8");
+    const text = historyText(root);
     const runs = text
       .slice(-256 * 1024)
       .trim()
@@ -797,9 +809,7 @@ export function sharedFailures(root, failed, { branch, now = Date.now() } = {}) 
     const key = (row) => `${row.step}\n${row.test}`;
     const wanted = new Map(failed.map((row) => [key(row), row]));
     const attempts = new Map();
-    const history = wanted.size
-      ? readFileSync(queuePaths(root).history, "utf8").trim().split("\n").reverse()
-      : [];
+    const history = wanted.size ? historyText(root).trim().split("\n").reverse() : [];
     // The history is in time order, newest last, so the reading stops at the first event older than a day.
     for (const line of history) {
       const event = (() => {
@@ -857,10 +867,12 @@ export async function verifyThroughQueue({
 }) {
   ensureService(root);
   const key = await submit(root, submission);
-  let id;
-  for (let waited = 0; !(id = requestForKey(root, key)); waited += pollMs) {
-    const answer = readJson(join(queuePaths(root).keys, key));
+  const path = join(queuePaths(root).keys, key);
+  let answer;
+  for (let waited = 0; ; waited += pollMs) {
+    answer = readJson(path);
     if (answer?.rejected) throw new Error(answer.rejected);
+    if (answer?.id) break;
     if (waited && waited % 60_000 < pollMs)
       log(
         serviceState(root).alive
@@ -870,9 +882,7 @@ export async function verifyThroughQueue({
     await checkpoint();
     await sleep(pollMs);
   }
-  const answer = readJson(join(queuePaths(root).keys, key));
-  if (answer?.rejected) throw new Error(answer.rejected);
-  id = answer.id;
+  const { id } = answer;
   log(
     `request ${id}. Follow it with pnpm verify:queue status, stop it with pnpm verify:queue cancel ${id}.`,
   );
