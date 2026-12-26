@@ -243,7 +243,9 @@ export function CanvasRuntimeHost(props: {
   const [folderWentMissing, setFolderWentMissing] = useState(false);
   const [syncSheetTab, setSyncSheetTab] = useState<CanvasSyncTab>("sync");
   const [sharingFocus, setSharingFocus] = useState<SharingFocus | null>(null);
-  const [historyModal, setHistoryModal] = useState<SelectedHistoryMoment | "timeline" | null>(null);
+  const [historyModal, setHistoryModal] = useState<
+    SelectedHistoryMoment | { momentId?: undefined; path: string } | "timeline" | null
+  >(null);
   const [homeFileModal, setHomeFileModal] = useState<string | null>(null);
   // A Notice's automation, for the ⚡ panel of the Collection file it opened.
   const [automationFocus, setAutomationFocus] = useState<CanvasAutomationFocus | null>(null);
@@ -1717,6 +1719,47 @@ export function CanvasRuntimeHost(props: {
     aboutNotices,
   ]);
 
+  // The file whose History a conflict's question opened. That History is drawn
+  // above the question, so it offers nothing that would open below it.
+  const askedPath =
+    historyModal && historyModal !== "timeline" && historyModal.momentId === undefined
+      ? historyModal.path
+      : null;
+  const historyDialog =
+    !workspaceStopped && historyModal ? (
+      <LazyCanvasHomeHistoryModal
+        workspaceId={workspaceId}
+        filePath={askedPath}
+        initialMoment={historyModal === "timeline" || !historyModal.momentId ? null : historyModal}
+        {...(askedPath === null
+          ? {
+              onShowCanvas: hasActiveCanvas
+                ? () => {
+                    setHistoryModal(null);
+                    deskRef.current?.openCanvasHistory();
+                  }
+                : undefined,
+              onOpenFile: openHomeFile,
+              onStopAndRestore: stopAndRestore.open,
+              onUndoAgentRun: historyCanUndo ? undoAgentRunFromHistory : undefined,
+              onUndoRestoreBatch: historyCanUndo ? undoRestoreBatch : undefined,
+            }
+          : {})}
+        paused={isHistoryPaused(syncStatus)}
+        beginLineageOperation={beginLineageOperation}
+        onRestored={(momentId) => {
+          notices.onHistoryRestored(momentId);
+          onWorkspaceStateChanged();
+        }}
+        onError={(fallback, error, retry, identity, path) => {
+          if (path && notices.onRestoreRefused(path, error)) return;
+          notices.reportError(fallback, error, retry ?? null, undefined, identity);
+        }}
+        onSettled={notices.clearIdentity}
+        onClose={() => setHistoryModal(null)}
+      />
+    ) : null;
+
   return renderNotices(
     <FileViewHostProvider value={fileViewHost}>
       <div inert={workspaceStopped || undefined} className="relative isolate z-0 h-full w-full">
@@ -1814,36 +1857,7 @@ export function CanvasRuntimeHost(props: {
         />
       ) : null}
 
-      {!workspaceStopped && historyModal ? (
-        <LazyCanvasHomeHistoryModal
-          workspaceId={workspaceId}
-          onShowCanvas={
-            hasActiveCanvas
-              ? () => {
-                  setHistoryModal(null);
-                  deskRef.current?.openCanvasHistory();
-                }
-              : undefined
-          }
-          initialMoment={historyModal === "timeline" ? null : historyModal}
-          paused={isHistoryPaused(syncStatus)}
-          beginLineageOperation={beginLineageOperation}
-          onRestored={(momentId) => {
-            notices.onHistoryRestored(momentId);
-            onWorkspaceStateChanged();
-          }}
-          onOpenFile={openHomeFile}
-          onStopAndRestore={stopAndRestore.open}
-          onUndoAgentRun={historyCanUndo ? undoAgentRunFromHistory : undefined}
-          onUndoRestoreBatch={historyCanUndo ? undoRestoreBatch : undefined}
-          onError={(fallback, error, retry, identity, path) => {
-            if (path && notices.onRestoreRefused(path, error)) return;
-            notices.reportError(fallback, error, retry ?? null, undefined, identity);
-          }}
-          onSettled={notices.clearIdentity}
-          onClose={() => setHistoryModal(null)}
-        />
-      ) : null}
+      {askedPath === null ? historyDialog : null}
 
       {!workspaceStopped && agentRunUndo ? (
         <LazyAgentRunUndoDialog
@@ -1921,12 +1935,16 @@ export function CanvasRuntimeHost(props: {
       {dialog.conflictReview ? (
         <LazyConflictReviewDialog
           workspaceId={workspaceId}
+          covered={askedPath !== null}
           onError={(message, cause) => notices.reportError(message, cause)}
           beginLineageOperation={beginLineageOperation}
           onWorkspaceStateChanged={onWorkspaceStateChanged}
+          onOpenHistory={(path) => setHistoryModal({ path })}
           onClose={() => closeDialog("conflictReview")}
         />
       ) : null}
+
+      {askedPath === null ? null : historyDialog}
 
       {dialog.proposalReview ? (
         <LazyProposalReviewDialog

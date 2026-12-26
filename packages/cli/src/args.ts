@@ -3632,7 +3632,10 @@ export const CLI_COMMANDS: Readonly<Record<string, CliCommandSpec>> = withDeclar
             text: "Continue after this conflict ID from the previous page.",
           },
         ],
-        notes: ["With --json, print each conflict's sides, and the review id of a sync conflict."],
+        notes: [
+          "With --json, print each conflict's sides, and the review id of a sync conflict.",
+          "When two computers changed one note, dohc asks only about words both changed in different ways. Your own text from before is in the note's history.",
+        ],
         parse: (input) => {
           noExtraArgs(input.operands, "version conflicts");
           const afterConflictId = lastValue(input, "--after");

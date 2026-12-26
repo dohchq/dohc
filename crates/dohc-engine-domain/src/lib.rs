@@ -29,6 +29,7 @@ pub mod chats;
 pub mod collections;
 pub mod conflicts;
 pub mod error;
+mod joined_words;
 pub mod live_changes;
 pub mod merge;
 pub mod names;
@@ -156,6 +157,7 @@ pub use conflicts::{
     update_text_conflict_row, write_binary_file_in_tx,
 };
 pub use error::{DiskNotTakenIn, DomainError, HOSTED_REPLICA_WRITE_REFUSED};
+pub use joined_words::holds_both_changes;
 pub use merge::{
     BinaryMergeWrite, CompareTextFileVersions, ComparisonSide, ComparisonStatus, MAX_MERGE_LINES,
     MarkdownMergeResult, MergeTextFileFromVersion, MergeTextFileResult, MergeUnchangedReason,

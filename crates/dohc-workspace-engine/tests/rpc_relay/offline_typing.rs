@@ -13,18 +13,27 @@ const SAVED: &str =
     "Alpha saved.\n\nBeta two.\n\nGamma changed.\n\nDelta four.\n\nEpsilon saved.\n";
 
 /// One computer with its own engine, on the relay both share.
-struct Computer {
-    scratch: ScratchDir,
+pub(super) struct Computer {
+    pub(super) scratch: ScratchDir,
     service: Arc<EngineService>,
-    transport: InProcessTransport<EngineService>,
-    workspace: WorkspaceHandle,
+    pub(super) transport: InProcessTransport<EngineService>,
+    pub(super) workspace: WorkspaceHandle,
     id: u64,
+    pub(super) path: &'static str,
+    _reader: ScratchDir,
 }
 
 impl Computer {
-    async fn new(relay: &FakeRelay) -> Self {
+    pub(super) async fn new(relay: &FakeRelay) -> Self {
         let scratch = ScratchDir::new().unwrap();
+        // The app's engine has a reader, which lets it write a file's Markdown
+        // in its own style.
+        let reader = ScratchDir::new().unwrap();
         let service = Arc::new(EngineService::new());
+        service.configure_reader(super::artifact_recovery::witness_reader(
+            &reader,
+            "witness-safe",
+        ));
         let transport = InProcessTransport::new(Arc::clone(&service));
         let workspace = open_workspace(&transport, &scratch, relay, 1, WORKSPACE).await;
         let mut id = 1;
@@ -36,6 +45,8 @@ impl Computer {
             transport,
             workspace,
             id,
+            path: PATH,
+            _reader: reader,
         };
         // A workspace that has never sent anything keeps no live copy of a
         // note its page closed.
@@ -43,7 +54,7 @@ impl Computer {
         computer
     }
 
-    async fn call(&mut self, method: &str, params: Value) -> Value {
+    pub(super) async fn call(&mut self, method: &str, params: Value) -> Value {
         call(
             &self.transport,
             &self.workspace,
@@ -54,30 +65,42 @@ impl Computer {
         .await
     }
 
-    async fn push(&mut self, relay: &FakeRelay) {
+    pub(super) async fn push(&mut self, relay: &FakeRelay) {
         self.call("sync.push", json!({"workspaceId":WORKSPACE}))
             .await;
         publish_pushed_ops(relay, WORKSPACE, &self.scratch);
     }
 
-    async fn pull(&mut self) {
+    pub(super) async fn pull(&mut self) {
         pull_materialize_and_commit(&self.transport, &self.workspace, &mut self.id, WORKSPACE)
             .await;
     }
 
-    fn file(&self) -> String {
-        std::fs::read_to_string(self.scratch.path().join(PATH)).unwrap()
+    pub(super) fn file(&self) -> String {
+        std::fs::read_to_string(self.scratch.path().join(self.path)).unwrap()
     }
 
     /// Edits the note in a live editor and closes it, as its page does.
-    async fn edit_live(&mut self, edit: impl FnOnce(&[u8]) -> Vec<u8>) {
-        let opened = self
+    pub(super) async fn edit_live(&mut self, edit: impl FnOnce(&[u8]) -> Vec<u8>) {
+        let session = self.type_live(edit).await;
+        self.call("ydoc.settle", json!({"sessionId":session})).await;
+        self.call("ydoc.close", json!({"sessionId":session})).await;
+    }
+
+    /// Edits the file in a live editor, which stays open.
+    pub(super) async fn type_live(&mut self, edit: impl FnOnce(&[u8]) -> Vec<u8>) -> Value {
+        let kind = if self.path.ends_with(".md") {
+            "richdoc"
+        } else {
+            "plaintext"
+        };
+        let mut opened = self
             .call(
                 "ydoc.open",
-                json!({"versionId":"main","path":PATH,"contentKind":"richdoc"}),
+                json!({"versionId":"main","path":self.path,"contentKind":kind}),
             )
             .await;
-        let session = &opened["sessionId"];
+        let session = opened["sessionId"].take();
         self.id += 1;
         let state = service_call_with_busy_retry(
             self.service.as_ref(),
@@ -101,11 +124,10 @@ impl Computer {
             }),
         )
         .await;
-        self.call("ydoc.settle", json!({"sessionId":session})).await;
-        self.call("ydoc.close", json!({"sessionId":session})).await;
+        session
     }
 
-    async fn history(&mut self) -> Vec<Value> {
+    pub(super) async fn history(&mut self) -> Vec<Value> {
         self.call("moments.list", json!({"versionId":"main","limit":100}))
             .await["moments"]
             .as_array()
@@ -115,7 +137,7 @@ impl Computer {
 
     /// Restores the note to how it was before its last edit to `text`, as
     /// History does.
-    async fn restore_before(&mut self, text: &str) {
+    pub(super) async fn restore_before(&mut self, text: &str) {
         let moments = self.history().await;
         let moment = moments
             .iter()
@@ -125,7 +147,7 @@ impl Computer {
         self.call(
             "versionedText.write",
             json!({
-                "versionId":"main","path":PATH,"text":before,"origin":"restore","publish":true,
+                "versionId":"main","path":self.path,"text":before,"origin":"restore","publish":true,
                 "restoreBeforeMomentId":moment["momentId"],
                 "expectedSha256":hex_sha256(self.file().as_bytes()),
             }),
@@ -134,13 +156,23 @@ impl Computer {
         flush_capture(&self.transport, &self.workspace, &mut self.id).await;
     }
 
-    /// Saves the note's file from another program.
-    async fn save_file(&mut self, text: &str) {
-        std::fs::write(self.scratch.path().join(PATH), text).unwrap();
-        flush_capture(&self.transport, &self.workspace, &mut self.id).await;
+    /// Saves the note's file from another program, and waits until dohc has it.
+    pub(super) async fn save_file(&mut self, text: &str) {
+        std::fs::write(self.scratch.path().join(self.path), text).unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(20);
+        while !self.has_in_history(text).await {
+            assert!(std::time::Instant::now() < deadline, "the save is recorded");
+            self.call("capture.reconcile", json!({})).await;
+            flush_capture(&self.transport, &self.workspace, &mut self.id).await;
+        }
     }
 
-    async fn questions(&mut self) -> usize {
+    pub(super) async fn has_in_history(&mut self, text: &str) -> bool {
+        let history = self.history().await;
+        history.iter().any(|moment| moment["afterText"] == text)
+    }
+
+    pub(super) async fn questions(&mut self) -> usize {
         self.call("conflicts.list", json!({})).await["conflicts"]
             .as_array()
             .unwrap()
@@ -164,7 +196,7 @@ fn edited(state: &[u8], edit: impl FnOnce(&mut yrs::TransactionMut, &yrs::TextRe
 
 /// The note `markdown` as a live page holds it: with the empty line its editor
 /// keeps below the last one, which no file shows.
-fn page(state: &[u8], markdown: &str) -> Vec<u8> {
+pub(super) fn page(state: &[u8], markdown: &str) -> Vec<u8> {
     let mut note = Ydoc::wire();
     note.apply(state).unwrap();
     let new = note.note_schema_version() != 2;
@@ -264,7 +296,7 @@ async fn a_file_save_over_offline_typing_keeps_it_at_the_end_of_its_lines() {
         file,
         "Alpha saved. TYPED-FIRST\n\nBeta two. TYPED-BETWEEN\n\nGamma changed.\n\nDelta four.\n\nEpsilon saved. TYPED-LAST\n"
     );
-    assert_eq!(questions, [1, 0]);
+    assert_eq!(questions, [0, 0]);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

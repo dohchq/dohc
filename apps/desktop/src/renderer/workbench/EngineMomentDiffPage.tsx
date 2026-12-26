@@ -164,8 +164,8 @@ export function EngineMomentDiffPage({
   // until the returned release runs — held across the restore IPC so no cell
   // edit lands between the drain and the lineage change.
   onBeforeRestore: () => Promise<() => void>;
-  onOpenFile: (path: string) => void;
-  onOpenRulesFile: (file: WorkspacePolicyFile) => void;
+  onOpenFile?: ((path: string) => void) | undefined;
+  onOpenRulesFile?: ((file: WorkspacePolicyFile) => void) | undefined;
   // The tab's title names the change's path, or nothing once History's rules
   // hide the change.
   onPathResolved: (momentId: string, path: string | null) => void;
@@ -174,7 +174,7 @@ export function EngineMomentDiffPage({
   onClosePath?: (path: string) => void;
   // Opens the shell's Stop and restore for a person the owner shared with,
   // or for the Edit share link that wrote this change.
-  onStopAndRestore: (target: StopTarget) => void;
+  onStopAndRestore?: ((target: StopTarget) => void) | undefined;
   // A failed restore or undo goes to the shell's toast and Notices row. A
   // later success clears that row.
   onError: (
@@ -657,7 +657,7 @@ export function EngineMomentDiffPage({
   // shared file is not offered: a restore that stops a note's last Edit
   // access can leave it and other shared notes stuck.
   const moreItems: MenuItem[] = [
-    ...(!readOnly && stopTarget
+    ...(!readOnly && stopTarget && onStopAndRestore
       ? [
           {
             id: "stop-and-restore",
@@ -668,7 +668,7 @@ export function EngineMomentDiffPage({
           },
         ]
       : []),
-    ...(canOpenFile
+    ...(canOpenFile && onOpenFile
       ? [
           {
             id: "open-file",
@@ -721,7 +721,7 @@ export function EngineMomentDiffPage({
             aria-label={moment.path}
             className="m-0 min-w-0 text-[14px] font-normal leading-7 text-ink"
           >
-            {canOpenFile ? (
+            {canOpenFile && onOpenFile ? (
               <button
                 type="button"
                 data-testid="engine-diff-title-open-file"

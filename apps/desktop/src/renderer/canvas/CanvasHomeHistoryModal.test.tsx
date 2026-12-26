@@ -119,6 +119,23 @@ describe("CanvasHomeHistoryModal", () => {
     });
     await waitFor(() => expect(mocks.undoRun).toHaveBeenCalledTimes(2));
   });
+  it("reads again for another file, and offers nothing that would open below it", async () => {
+    const modal = (filePath: string) => (
+      <CanvasHomeHistoryModal
+        workspaceId="ws-1"
+        filePath={filePath}
+        beginLineageOperation={async () => () => undefined}
+        onRestored={vi.fn()}
+        onError={vi.fn()}
+        onSettled={vi.fn()}
+        onClose={vi.fn()}
+      />
+    );
+    const { rerender } = render(modal("a.md"));
+    await waitFor(() => expect(mocks.refresh).toHaveBeenCalledOnce());
+    rerender(modal("b.md"));
+    await waitFor(() => expect(mocks.refresh).toHaveBeenCalledTimes(2));
+  });
   it("leaves the undo shortcut to a dialog open over History", async () => {
     const modal = (above: boolean) => (
       <>

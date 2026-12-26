@@ -1043,7 +1043,7 @@ Returns `{ ok: true, version: { id, name }, archived } | { ok: false, reason }`.
 
 ### `dohc_list_version_conflicts`
 
-Read one page of open conflicts from merges and from sync, with each side's text. origin sync means two computers changed the file; waiting says another computer's newer version waits until that conflict is resolved. Files History does not track are left out. Continue with afterConflictId set to nextAfterConflictId until it is null. Owner workspace only.
+Read one page of open conflicts from merges and from sync, with each side's text. origin sync means two computers changed the file; waiting says another computer's newer version waits until that conflict is resolved. When two computers changed one note, dohc asks only about words both changed in different ways, and this computer's own text from before is in the note's history: call dohc_list_changes with its path. Files History does not track are left out. Continue with afterConflictId set to nextAfterConflictId until it is null. Owner workspace only.
 
 A shared view keeps no versions of its own, so it does not offer this tool.
 
@@ -3922,7 +3922,7 @@ dohc version conflicts [options]
 
 List open conflicts from merges and from sync.
 
-With --json, print each conflict's sides, and the review id of a sync conflict.
+With --json, print each conflict's sides, and the review id of a sync conflict. When two computers changed one note, dohc asks only about words both changed in different ways. Your own text from before is in the note's history.
 
 - `--after <conflict>`: Continue after this conflict ID from the previous page.
 

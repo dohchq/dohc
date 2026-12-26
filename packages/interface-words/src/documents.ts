@@ -51,6 +51,9 @@ export const documentWords = {
   /** Phone: under "dohc could not open this file." when the page's editor ended with edits the server hadn't confirmed. */
   editsMayBeLost: "Your latest edits may not have been saved. Choose Try again to check.",
   noLongerAvailable: "This file is no longer available at this path.",
+  /** In a question about two copies of a note, whose changes dohc joined. */
+  ownTextInHistory: "Your own text from before is in History.",
+  openHistory: "Open History",
   couldNotOpenForEditing,
   documentActions: "Document actions",
   copyAsMarkdown: "Copy as Markdown",

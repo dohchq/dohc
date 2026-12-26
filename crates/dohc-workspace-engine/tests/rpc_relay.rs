@@ -4,6 +4,8 @@ use crate::common;
 mod artifact_recovery;
 #[path = "rpc_relay/folder_case.rs"]
 mod folder_case;
+#[path = "rpc_relay/joined_notes.rs"]
+mod joined_notes;
 #[path = "rpc_relay/large_files.rs"]
 mod large_files;
 #[path = "rpc_relay/offline_typing.rs"]

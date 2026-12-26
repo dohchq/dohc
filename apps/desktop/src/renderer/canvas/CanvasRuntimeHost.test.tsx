@@ -28,6 +28,7 @@ import { hasPendingEditorDrafts, registerPendingEditorDraft } from "../pendingEd
 import { LazyCollectionPage } from "../shell/lazyViews";
 import { reportTextSave } from "../shell/useDocumentSaveNotices";
 import { openWorkLinkInDohc } from "../workLinkOpener";
+import { topModalPanel } from "../modalFocus";
 import { requestFileComment } from "../workbench/fileComments";
 import { WorkspaceSessionProvider } from "../workspace/workspaceSession";
 import { resetMarkdownChangeMarksCacheForTests } from "../editor/useMarkdownChangeMarks";
@@ -1759,6 +1760,58 @@ describe("CanvasRuntimeHost", () => {
     act(() => posted());
     expect(sendChatMessage).toHaveBeenCalledOnce();
     expect(setChatReaction).not.toHaveBeenCalled();
+  });
+
+  it("shows conflicts above every open window, and above them the History they open", async () => {
+    const listHistory = vi.fn(async () => ({ status: "updating" }));
+    setupBridge({
+      listHistory,
+      listWorkspaceVersionConflicts: vi.fn(async () => ({
+        conflicts: [
+          {
+            conflictId: "c-1",
+            path: "Notes/plan.md",
+            sourceVersionId: "main",
+            targetVersionId: "main",
+            origin: "sync",
+            contentKind: "text",
+            currentText: "Bring a small baglarge backpack.",
+            incomingText: "Bring a large backpack.",
+            baseText: "Bring a big suitcase.",
+            waitingVersion: null,
+            incomingPath: null,
+            review: { id: "r-1" },
+          },
+        ],
+        nextAfterConflictId: null,
+      })),
+    });
+    let runtime: CanvasRuntimeHandle | null = null;
+    renderHost(vi.fn(), { onRuntime: (next) => (runtime = next) });
+    await screen.findByTestId("canvas-body");
+    const windows = () => document.querySelectorAll("[data-dohc-modal]").length;
+    act(() => runtime!.openHomeFile("Notes/plan.md"));
+    await waitFor(() => expect(windows()).toBe(1));
+    act(() => runtime!.openNoticeTarget({ to: "sync-settings" }));
+    await waitFor(() => expect(windows()).toBe(2));
+    act(() => runtime!.openConflicts());
+    const question = await screen.findByTestId("conflict-review-dialog");
+    // The windows below stay open, with what they hold.
+    expect(windows()).toBe(3);
+    expect(topModalPanel()!.contains(question)).toBe(true);
+
+    fireEvent.click(await screen.findByTestId("version-conflict-open-history"));
+    const history = await screen.findByTestId("canvas-home-history-modal");
+    expect(topModalPanel()).toBe(history);
+    expect(listHistory).toHaveBeenCalledWith(
+      expect.objectContaining({ pathPrefix: "Notes/plan.md" }),
+    );
+    // One of the two dims the window.
+    const dims = () => question.closest("[data-dohc-modal]")!.classList.contains("bg-scrim");
+    expect(dims()).toBe(false);
+    fireEvent.click(within(history).getByLabelText("Close"));
+    expect(screen.queryByTestId("canvas-home-history-modal")).toBeNull();
+    expect(dims()).toBe(true);
   });
 
   it("opens a section a comment links to at that section", async () => {

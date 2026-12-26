@@ -1,3 +1,4 @@
+import { fileDisplayName } from "@dohc/workspace-contracts/kinds";
 import { ArrowLeft, X } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { EDIT_HISTORY_EVENTS } from "../../ipc/channels";
@@ -24,11 +25,14 @@ export function CanvasHomeHistoryModal(props: {
   workspaceId: string;
   onShowCanvas?: () => void;
   initialMoment?: SelectedHistoryMoment | null;
+  /** Lists only this file's changes. */
+  filePath?: string | null;
   paused?: boolean;
   beginLineageOperation: () => Promise<() => void>;
   onRestored: (momentId?: string) => void;
-  onOpenFile: (path: string) => void;
-  onStopAndRestore: (target: StopTarget) => void;
+  // Absent where the file or dialog would open below this one.
+  onOpenFile?: (path: string) => void;
+  onStopAndRestore?: (target: StopTarget) => void;
   // Opens Undo run for an agent run History shows, and Undo restore for an
   // undo of one. Absent while History can't undo.
   onUndoAgentRun?: (agentRunId: string, agentName: string | null) => void;
@@ -43,7 +47,7 @@ export function CanvasHomeHistoryModal(props: {
   onSettled: (identity: string) => void;
   onClose: () => void;
 }) {
-  const { workspaceId, initialMoment } = props;
+  const { workspaceId, initialMoment, filePath = null } = props;
   const [selected, setSelected] = useState<SelectedHistoryMoment | null>(initialMoment ?? null);
   const issueRef = useRef(0);
   const activeUndoRef = useRef<ActiveUndoHandler | null>(null);
@@ -56,7 +60,7 @@ export function CanvasHomeHistoryModal(props: {
   callbacksRef.current = props;
 
   const onHistoryAnswer = useCallback(() => setHistoryAnswer({}), []);
-  const history = useHistoryPage(issueRef, workspaceId, onHistoryAnswer, false, null);
+  const history = useHistoryPage(issueRef, workspaceId, onHistoryAnswer, false, filePath);
   const historyRefresh = history.refresh;
 
   const refresh = useCallback(() => {
@@ -72,7 +76,7 @@ export function CanvasHomeHistoryModal(props: {
 
   useEffect(() => {
     refresh();
-  }, [workspaceId, refresh]);
+  }, [workspaceId, filePath, refresh]);
 
   useEffect(() => {
     const coalescer = createActivityCoalescer(() => {
@@ -121,7 +125,7 @@ export function CanvasHomeHistoryModal(props: {
   const beginLineageOperation = useCallback(() => callbacksRef.current.beginLineageOperation(), []);
   const openFileFromDiff = useCallback((path: string) => {
     callbacksRef.current.onClose();
-    callbacksRef.current.onOpenFile(path);
+    callbacksRef.current.onOpenFile?.(path);
   }, []);
   const handlePathResolved = useCallback((momentId: string, path: string | null) => {
     if (!path) return;
@@ -141,7 +145,7 @@ export function CanvasHomeHistoryModal(props: {
     [refresh],
   );
   const handleStopAndRestore = useCallback((target: StopTarget) => {
-    callbacksRef.current.onStopAndRestore(target);
+    callbacksRef.current.onStopAndRestore?.(target);
   }, []);
   const handleError = useCallback(
     (
@@ -228,12 +232,12 @@ export function CanvasHomeHistoryModal(props: {
             workspaceId={workspaceId}
             tabPath={momentDiffTabPath(selected.momentId)}
             onBeforeRestore={beginLineageOperation}
-            onOpenFile={openFileFromDiff}
-            onOpenRulesFile={openFileFromDiff}
+            onOpenFile={props.onOpenFile && openFileFromDiff}
+            onOpenRulesFile={props.onOpenFile && openFileFromDiff}
             onPathResolved={handlePathResolved}
             registerActiveUndo={registerActiveUndo}
             onRestored={handleRestored}
-            onStopAndRestore={handleStopAndRestore}
+            onStopAndRestore={props.onStopAndRestore && handleStopAndRestore}
             onError={handleError}
             onSettled={handleSettled}
             historyAnswer={historyAnswer}
@@ -249,13 +253,18 @@ export function CanvasHomeHistoryModal(props: {
             <HistoryHiddenState
               result={history.policyError}
               testId="canvas-history-policy-unreadable"
-              onOpenFile={openFileFromDiff}
+              onOpenFile={props.onOpenFile && openFileFromDiff}
               onRetry={refresh}
             />
           </div>
         ) : history.page ? (
           <EngineHistoryView
             entries={history.page.entries}
+            scope={
+              filePath === null
+                ? null
+                : { pathPrefix: filePath, label: fileDisplayName(filePath), file: true }
+            }
             hasMore={history.page.nextCursor !== null}
             loadingMore={history.loadingMore}
             onLoadMore={() => {
