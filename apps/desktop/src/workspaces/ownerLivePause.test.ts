@@ -105,7 +105,7 @@ function fixture() {
       documents: options.listed === false ? [] : [{ binding, relayDatabaseNamespace: "ns" }],
       client: client as never,
       workspaceHandle: "handle",
-      keepRefusedEdits: async () => undefined,
+      pause: client.ownerYDocPause as never,
       relay,
       writes,
       render,

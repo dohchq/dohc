@@ -125,10 +125,9 @@ export async function settleOwnerLivePauses(input: {
   previous: readonly OwnerLivePause[];
   documents: readonly ListedOwnerDeliveryDocument[];
   /** Keep this generation's refused edits before the engine consumes its queue. */
-  keepRefusedEdits(binding: ListedOwnerDeliveryDocument["binding"]): Promise<string | undefined>;
+  pause: EngineClient["ownerYDocPause"];
   client: Pick<
     EngineClient,
-    | "ownerYDocPause"
     | "ownerYDocPausedCopy"
     | "ownerYDocPausedCopyWritten"
     | "ownerYDocStopList"
@@ -216,11 +215,9 @@ export async function settleOwnerLivePauses(input: {
         // what it shows, and then it shows the note.
         await input.leaveLiveEditing(
           listed.binding.currentPath,
-          async (unsent) => {
+          (unsent) => {
             if (unsent.length > 0) paused = Y.mergeUpdates([roomCopy, ...unsent]);
-            const keptSnapshot = await input.keepRefusedEdits(listed.binding);
-            input.signal.throwIfAborted();
-            return input.client.ownerYDocPause(
+            return input.pause(
               request(),
               {
                 binding: listed.binding,
@@ -228,7 +225,6 @@ export async function settleOwnerLivePauses(input: {
                 rowCursor: pause.savedCursor,
                 copyPath,
                 roomCopy: paused,
-                ...(keptSnapshot === undefined ? {} : { keptSnapshot }),
               },
               input.signal,
             );

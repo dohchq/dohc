@@ -107,9 +107,9 @@ it("keeps a damaged record without Try again, skips an unreadable one, and sets 
 it("reuses a paused recovery package only for the same edits and never retries it as a release", async () => {
   const file = join(await createTestScratch("dohc-paused-edits-"), "owner-live-releases.json");
   const kept = { ...release("plan"), retry: false };
-  await createUnwrittenReleases(() => file).put(kept, "original");
+  expect(await createUnwrittenReleases(() => file).put(kept, "original")).toBe(true);
   const reopened = createUnwrittenReleases(() => file);
-  await reopened.put(kept, "later read");
+  expect(await reopened.put(kept, "later read")).toBe(false);
   await expect(
     reopened.put({ ...kept, snapshot: "e".repeat(64) }, "different edits"),
   ).rejects.toThrow("Save a recovery copy");

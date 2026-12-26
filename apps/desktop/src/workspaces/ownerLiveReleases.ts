@@ -41,7 +41,8 @@ export interface UnwrittenReleases {
   /**
    * Writes the queue's recovery package, then the record. Refuses while the
    * document keeps a record of another release or other edits, so its package
-   * stays. A record of these same edits keeps the package it already has.
+   * stays. Returns true only when this call created the package. A record of
+   * these same edits keeps the package it already has.
    */
   put(
     release: UnwrittenRelease & {
@@ -50,7 +51,7 @@ export interface UnwrittenReleases {
       snapshot: string;
     },
     recovery: string,
-  ): Promise<void>;
+  ): Promise<boolean>;
   /** The recovery package saved before the release. */
   recovery(workspaceId: string, objectId: string): Promise<string | null>;
   /** The engine no longer holds this release: keep the record and its package, without Try again. */
@@ -264,8 +265,9 @@ export function createUnwrittenReleases(filePath: () => string): UnwrittenReleas
       await queue;
       return (await load()).filter((row) => row.workspaceId === workspaceId);
     },
-    put: (release, recovery) =>
-      change(
+    async put(release, recovery) {
+      let created = false;
+      await change(
         (current) => [
           ...current.filter((row) => !isRecord(row, release.workspaceId, release.objectId)),
           release,
@@ -282,8 +284,11 @@ export function createUnwrittenReleases(filePath: () => string): UnwrittenReleas
           )
             return;
           await atomicWriteFile(recoveryPath(release.workspaceId, release.objectId), recovery);
+          created = true;
         },
-      ),
+      );
+      return created;
+    },
     async recovery(workspaceId, objectId) {
       await queue;
       return readFile(recoveryPath(workspaceId, objectId), "utf8").catch(

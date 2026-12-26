@@ -482,7 +482,7 @@ export function createOwnerLiveDelivery(dependencies: OwnerLiveDeliveryDependenc
     const { liveRecoveryPackage } = await import("./ownerLiveRecoveryCopy");
     const queue = await outbox.readQueue(kept);
     const snapshot = recoverySnapshot(queue);
-    await dependencies.ownerLiveReleases.put(
+    const created = await dependencies.ownerLiveReleases.put(
       { ...release, snapshot },
       JSON.stringify(
         liveRecoveryPackage(queue, {
@@ -492,7 +492,47 @@ export function createOwnerLiveDelivery(dependencies: OwnerLiveDeliveryDependenc
         }),
       ),
     );
-    return { binding, headDeliveryId: kept.headDeliveryId, snapshot };
+    return { binding, headDeliveryId: kept.headDeliveryId, snapshot, created };
+  }
+  function pauseOwnerNote(
+    workspaceId: string,
+    outbox: OwnerOutbox,
+  ): OwnerOutbox["client"]["ownerYDocPause"] {
+    return async (request, input, signal) => {
+      const kept = await keepRefusedEdits(workspaceId, outbox, input.binding, "pause");
+      if (!kept) return outbox.client.ownerYDocPause(request, input, signal);
+      const aborted = signal?.aborted;
+      try {
+        signal?.throwIfAborted();
+        return await outbox.client.ownerYDocPause(
+          request,
+          { ...input, keptSnapshot: kept.snapshot },
+          signal,
+        );
+      } catch (error) {
+        // On a lost reply the queue may already be gone. Undo only our own
+        // preparation when we know the engine did not take the edits.
+        if (
+          kept.created &&
+          (aborted ||
+            (error instanceof EngineRequestError &&
+              [
+                "owner-outbox-accepted-state-incomplete",
+                "owner-stop-conflict",
+                "owner-stop-restore-pending",
+              ].includes(error.message)))
+        ) {
+          await dependencies.ownerLiveReleases
+            .remove(workspaceId, input.binding.objectId, kept)
+            .catch((cleanup: unknown) =>
+              console.error("[desktop] paused edits cleanup failed:", cleanup),
+            );
+        }
+        throw error;
+      } finally {
+        await readQuarantinesAfterPass(workspaceId, outbox);
+      }
+    };
   }
   /**
    * Releases a Stop's queue into the document. For refused edits, a recovery
@@ -1028,9 +1068,7 @@ export function createOwnerLiveDelivery(dependencies: OwnerLiveDeliveryDependenc
                           pauses,
                           previous: ownerLivePauses.get(workspaceId) ?? [],
                           tried: ownerLivePausesTried,
-                          keepRefusedEdits: async (binding) =>
-                            (await keepRefusedEdits(workspaceId, outbox, binding, "pause"))
-                              ?.snapshot,
+                          pause: pauseOwnerNote(workspaceId, outbox),
                           documents: listed,
                           client: outbox.client,
                           workspaceHandle: outbox.handle,

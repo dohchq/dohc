@@ -63,8 +63,10 @@ function memoryReleases(unwritten: UnwrittenRelease[], recoveries: Map<string, s
   return {
     list: async (id) => unwritten.filter((row) => row.workspaceId === id),
     put: async (release, recovery) => {
-      recoveries.set(release.objectId, recovery);
+      const created = !recoveries.has(release.objectId);
+      if (created) recoveries.set(release.objectId, recovery);
       keep([...unwritten.filter((row) => row.objectId !== release.objectId), release]);
+      return created;
     },
     recovery: async (_id, objectId) => recoveries.get(objectId) ?? null,
     endRetry: async (id, objectId) => {
@@ -988,7 +990,7 @@ describe("what a pass asks the server", () => {
     }
   });
 
-  it("keeps refused edits before pausing and reuses the saved snapshot on retry", async () => {
+  it("keeps refused edits across interrupted pauses and offers the saved copy after a lost reply", async () => {
     const { queue } = recoveryQueue(keptBinding, "accepted", "kept on this computer");
     const snapshot = recoverySnapshot(queue);
     const bytes = queue.checkpoint;
@@ -1008,9 +1010,13 @@ describe("what a pass asks the server", () => {
       materialized: true,
     };
     let applied = false;
-    f.engine.readQuarantines.mockImplementation(async () =>
+    f.engine.readQuarantines.mockImplementation(async (_client, _handle, options) =>
       applied
-        ? []
+        ? (options?.unwritten ?? []).map((record): OwnerLiveQuarantineRecord => ({
+            ...record,
+            outboxId: null,
+            recovery: "cannot-write",
+          }))
         : [
             {
               objectId: pause.objectId,
@@ -1036,9 +1042,15 @@ describe("what a pass asks the server", () => {
     client.ownerYDocPause.mockImplementation(async (_request, input) => {
       if (!f.recoveries.has(pause.objectId) || input.keptSnapshot !== snapshot)
         throw new Error("missing saved edits");
-      if (client.ownerYDocPause.mock.calls.length === 1) throw new Error("pause interrupted");
+      if (client.ownerYDocPause.mock.calls.length === 1)
+        throw new EngineRequestError(0, {
+          code: "INVALID_PARAMS",
+          message: "owner-outbox-accepted-state-incomplete",
+          retry: "no",
+        });
+      if (client.ownerYDocPause.mock.calls.length === 2) throw new Error("pause interrupted");
       applied = true;
-      return paused;
+      throw new Error("lost reply");
     });
     client.ownerYDocPausedCopy.mockImplementation(async () =>
       applied ? { stop: paused, bytes: Buffer.from("copy") } : null,
@@ -1049,13 +1061,30 @@ describe("what a pass asks the server", () => {
     });
     try {
       await f.start();
-      await vi.waitFor(() => expect(client.ownerYDocPause).toHaveBeenCalled());
+      await vi.waitFor(() =>
+        expect(report).toHaveBeenCalledWith(
+          expect.stringContaining("paused note"),
+          expect.any(EngineRequestError),
+        ),
+      );
       expect(client.ownerYDocPause.mock.calls[0]![1].keptSnapshot).toBe(snapshot);
+      expect(f.unwritten).toEqual([]);
+      f.ownerLive.retryOwnerDelivery("owner");
+      await vi.waitFor(() => expect(client.ownerYDocPause).toHaveBeenCalledTimes(2));
       expect(f.unwritten).toMatchObject([{ snapshot, retry: false }]);
       expect(livePauseCopyWritten).not.toHaveBeenCalled();
       f.ownerLive.retryOwnerDelivery("owner");
+      await vi.waitFor(
+        () =>
+          expect(f.ownerLive.ownerLiveQuarantines("owner")).toMatchObject([
+            { incident: expect.stringMatching(/^release:/), recovery: "cannot-write" },
+          ]),
+        { timeout: 5000 },
+      );
+      expect(livePauseCopyWritten).not.toHaveBeenCalled();
+      f.ownerLive.retryOwnerDelivery("owner");
       await vi.waitFor(() => expect(livePauseCopyWritten).toHaveBeenCalled(), { timeout: 5000 });
-      expect(client.ownerYDocPause.mock.calls[1]![1].keptSnapshot).toBe(snapshot);
+      expect(client.ownerYDocPause).toHaveBeenCalledTimes(3);
       const doc = new Y.Doc();
       try {
         for (const part of liveRecoveryUpdates(
