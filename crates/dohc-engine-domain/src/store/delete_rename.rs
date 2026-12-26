@@ -735,60 +735,10 @@ pub(crate) fn delete_result_from_moment(
             reason: "deduped capture retire points at a missing object",
         },
     )?;
-    let producer_id =
-        moment
-            .before_latest_moment_id
-            .as_deref()
-            .ok_or(DomainError::StateCorrupt {
-                reason: "deduped capture retire has no preimage producer",
-            })?;
-    let producer =
-        get_moment(conn, workspace_id, producer_id)?.ok_or(DomainError::StateCorrupt {
-            reason: "deduped capture retire preimage producer is missing",
-        })?;
-    let (text, blob_sha256) = match moment.before_content_kind.as_str() {
-        "text" => {
-            let sha = moment
-                .before_blob_sha256
-                .clone()
-                .ok_or(DomainError::StateCorrupt {
-                    reason: "deduped capture retire has no text preimage",
-                })?;
-            let text = blob_text(conn, &sha)?.ok_or(DomainError::StateCorrupt {
-                reason: "deduped capture retire preimage blob is missing",
-            })?;
-            (text, sha)
-        }
-        "binary" => (
-            String::new(),
-            moment
-                .before_binary_sha256
-                .clone()
-                .ok_or(DomainError::StateCorrupt {
-                    reason: "deduped capture retire has no binary preimage",
-                })?,
-        ),
-        _ => {
-            return Err(DomainError::StateCorrupt {
-                reason: "deduped capture retire has an unknown preimage kind",
-            });
-        }
-    };
+    let before = snapshot_from_moment_before(conn, workspace_id, &moment, &moment.path)?;
     Ok(DeleteResult {
         object,
-        before: TextSnapshot {
-            workspace_id: workspace_id.to_owned(),
-            version_id: moment.version_id.clone(),
-            object_id: moment.object_id.clone(),
-            path: moment.path.clone(),
-            text,
-            blob_sha256,
-            updated_at_ms: producer.recorded_at_ms,
-            latest_moment_id: producer.moment_id,
-            metadata_origin: producer.metadata_origin,
-            metadata_summary: producer.metadata_summary,
-            metadata_correlation_id: producer.metadata_correlation_id,
-        },
+        before,
         moment,
         deduped,
     })

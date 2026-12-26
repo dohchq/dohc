@@ -1,6 +1,6 @@
 use dohc_engine_domain::{
     DeleteTextFile, DomainError, NoFaults, RenameTextFile, VersionedTextStore, WriteText,
-    write_history_text_in_tx,
+    replayed_undo_operation_in, undo_request_fingerprint, write_history_text_in_tx,
 };
 use dohc_engine_storage::EngineStore;
 use dohc_engine_testkit::{ScratchDir, engine_db_path};
@@ -20,6 +20,45 @@ fn write(object: &str, moment: &str, text: &str) -> WriteText {
         now_ms: 1,
         request_id: None,
     }
+}
+
+#[test]
+fn undo_replay_checks_the_payload_before_the_request_kind() {
+    let dir = ScratchDir::new().unwrap();
+    let mut store = EngineStore::open(&engine_db_path(&dir).unwrap(), 1).unwrap();
+    store
+        .write_with(&NoFaults, |tx| {
+            let op = "dohc-operation:move";
+            let replay = |id| replayed_undo_operation_in(tx, "ws", op, id, None);
+            assert_eq!(replay("undo")?, None);
+            tx.execute(
+                "INSERT INTO engine_requests(request_id,payload_hash,result_seq,committed_at,kind)
+                 VALUES('other','unrelated',0,1,NULL), ('undo',?1,0,2,'history-undo-pending')",
+                [undo_request_fingerprint(tx, "ws", op, None)?],
+            )
+            .unwrap();
+            assert!(matches!(
+                replay("other"),
+                Err(DomainError::IdempotencyKeyReuseMismatch)
+            ));
+            assert_eq!(replay("undo")?, None);
+
+            tx.execute(
+                "INSERT INTO history_undo_plans
+                    (request_id,workspace_id,version_id,operation_id,plan_json)
+                 VALUES('undo','ws','original',?1,'{}')",
+                [op],
+            )
+            .unwrap();
+            tx.execute(
+                "UPDATE engine_requests SET kind='history-undo-complete' WHERE request_id='undo'",
+                [],
+            )
+            .unwrap();
+            assert_eq!(replay("undo")?, Some(("original".into(), vec![])));
+            Ok::<_, DomainError>(())
+        })
+        .unwrap();
 }
 
 #[test]

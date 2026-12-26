@@ -61,8 +61,8 @@ fn expected_object_refuses_replaced_path_and_deletes_renamed_object() {
                 moment_id: "rename-response".into(),
                 request_id: None,
                 metadata_origin: "user".into(),
-                metadata_summary: None,
-                metadata_correlation_id: None,
+                metadata_summary: Some("Moved response".into()),
+                metadata_correlation_id: Some("move-response".into()),
                 author_json: None,
                 now_ms: 2,
             },
@@ -113,6 +113,7 @@ fn expected_object_refuses_replaced_path_and_deletes_renamed_object() {
         .unwrap();
     assert!(replay.deduped);
     assert_eq!(replay.moment.moment_id, deleted.moment.moment_id);
+    assert_eq!(replay.before, deleted.before);
     assert_eq!(
         files
             .read_text("ws", "main", "renamed.md")
