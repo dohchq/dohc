@@ -21,6 +21,9 @@ export {
 
 const Text = Schema.String.check(Schema.isMinLength(1));
 const Count = Schema.Number.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(0));
+const FileRefusals = Schema.mutable(
+  Schema.Array(mutableStruct({ versionId: Text, objectId: Text, sha256: Text, code: Text })),
+);
 const SharingDeclined = mutableStruct({
   objectId: Text,
   versionId: Text,
@@ -71,17 +74,15 @@ const OrdinarySyncResultSchemas = {
     }),
   ]),
   "sync.sendLargeFiles": Schema.Union([
-    /** This server doesn't take files over 10 MB, and was sent none of one. */
-    mutableStruct({ accepted: Schema.Literal(false) }),
+    /** No multipart uploads. A smaller replacement can still hit quota. */
+    mutableStruct({ accepted: Schema.Literal(false), refused: Schema.optionalKey(FileRefusals) }),
     mutableStruct({
       accepted: Schema.Literal(true),
       /** The next push has new changes to send. */
       hasChanges: Schema.Boolean,
       /** The next call goes on. */
       hasMore: Schema.Boolean,
-      refused: Schema.mutable(
-        Schema.Array(mutableStruct({ versionId: Text, objectId: Text, sha256: Text, code: Text })),
-      ),
+      refused: FileRefusals,
     }),
   ]),
   "sync.fetchPull": Schema.Union([

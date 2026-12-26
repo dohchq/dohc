@@ -3,11 +3,16 @@ import { z } from "zod";
 import type { LargeFileSync, LargeFileSyncResult } from "../ipc/bridgeContract";
 import type { LargeFilesSent } from "./engineRelayClient";
 import { relayRequest } from "./relayRequest";
+import { MAX_CANVAS_FILE_BYTES } from "./workspaceEngineCaptureLimits";
 
 type FileId = { versionId: string; objectId: string };
-type FileCopy = { sha256: string; byteLength: number };
-type LocalFile = FileId & FileCopy & { path: string; startingCopy?: FileCopy };
+type FileCopy = { versionId: string; sha256: string; byteLength: number };
+type LocalFile = FileId & FileCopy & { path: string; requiredCopy?: FileCopy };
 type MissingFile = FileId & { reference: string };
+
+function uploadVersion(file: LocalFile | MissingFile): string {
+  return ("path" in file && file.requiredCopy?.versionId) || file.versionId;
+}
 
 const count = z.number().int().nonnegative();
 const ServerFiles = z.object({
@@ -66,9 +71,10 @@ export async function readLargeFileSync(input: {
 }): Promise<LargeFileSyncResult> {
   const { unsent, missing } = input.files;
   const byVersion = new Map<string, Set<string>>();
-  for (const { versionId, objectId } of [...missing, ...unsent]) {
+  for (const file of [...missing, ...unsent]) {
+    const versionId = uploadVersion(file);
     const ids = byVersion.get(versionId) ?? new Set<string>();
-    ids.add(objectId);
+    ids.add(file.objectId);
     byVersion.set(versionId, ids);
   }
   const answers = new Map<string, Map<string, Answer>>();
@@ -87,21 +93,37 @@ export async function readLargeFileSync(input: {
     }
   }
   function status(file: LocalFile | MissingFile): LargeFileSync {
-    const { objectId, versionId } = file;
+    const { objectId } = file;
+    const versionId = uploadVersion(file);
     const answer = input.isCurrent?.() === false ? null : answers.get(versionId)?.get(objectId);
     const here = "path" in file;
-    if (answer === "unsupported") return { state: "unsupported" };
+    const copy = here ? (file.requiredCopy ?? file) : undefined;
+    const needsParts = !copy || copy.byteLength > MAX_CANVAS_FILE_BYTES;
+    const dependency =
+      here && file.requiredCopy
+        ? {
+            requiredCopy:
+              versionId === file.versionId
+                ? ("starting-copy" as const)
+                : ("other-version" as const),
+          }
+        : {};
+    if (answer === "unsupported")
+      return needsParts ? { state: "unsupported", ...dependency } : { state: "unknown" };
     if (!answer) return { state: "unknown" };
     if (!here && answer.sent.includes(objectId)) return { state: "sent" };
-    if (!answer.accepted) return { state: "unsupported" };
-    const copy = here ? (file.startingCopy ?? file) : undefined;
-    const starting = here && file.startingCopy ? { startingCopy: true } : {};
-    if (copy && input.lastSent?.accepted) {
-      const refusal = input.lastSent.refused.find(
+    if (!answer.accepted && needsParts) return { state: "unsupported", ...dependency };
+    if (copy) {
+      const refusal = input.lastSent?.refused?.find(
         (r) => r.versionId === versionId && r.objectId === objectId && r.sha256 === copy.sha256,
       );
       if (refusal?.code === "QUOTA_EXCEEDED")
-        return { state: "no-room", byteLength: copy.byteLength, usage: answer.usage, ...starting };
+        return {
+          state: "no-room",
+          byteLength: copy.byteLength,
+          usage: answer.usage,
+          ...dependency,
+        };
       if (refusal) return { state: "refused" };
     }
     const upload = answer.uploads.find(
@@ -113,7 +135,7 @@ export async function readLargeFileSync(input: {
     if (upload && upload.storedBytes <= upload.byteLength)
       return {
         state: "moving",
-        ...starting,
+        ...dependency,
         percent: Math.floor((100 * upload.storedBytes) / upload.byteLength),
       };
     return here || answer.pending.includes(objectId) ? { state: "waiting" } : { state: "unknown" };

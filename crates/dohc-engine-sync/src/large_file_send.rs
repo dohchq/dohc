@@ -990,9 +990,37 @@ pub struct UnsentLargeFile {
     pub version_id: String,
     pub sha256: String,
     pub byte_length: u64,
-    /// Digest and size of the copy the draft began with, only while the
-    /// sender needs that upload before it can send the current file.
-    pub starting_copy: Option<(String, u64)>,
+    /// The upload that must go first, even if the other version has
+    /// since deleted the file it began with.
+    pub required_copy: Option<RequiredFileCopy>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RequiredFileCopy {
+    pub version_id: String,
+    pub sha256: String,
+    pub byte_length: u64,
+}
+
+/// Follow the same order as the sender. A small replacement can have to
+/// wait until *some* version first publishes this object as a large file.
+fn first_upload_elsewhere(
+    conn: &Connection,
+    file: &LargeFile,
+) -> Result<Option<(String, String)>, SyncError> {
+    for version_id in version_ids(conn, &file.workspace_id)? {
+        if version_id == file.version_id {
+            continue;
+        }
+        let other = LargeFile {
+            version_id,
+            ..file.clone()
+        };
+        if let Next::Upload(sha256) = next(conn, &other, None)? {
+            return Ok(Some((other.version_id, sha256)));
+        }
+    }
+    Ok(None)
 }
 
 /// Count locally journaled changes until the relay accepts them.
@@ -1029,33 +1057,33 @@ pub fn unsent_large_files(
             continue;
         }
         let byte_length = stored_length(conn, &sha256)?.unwrap_or_default().max(0) as u64;
-        let starting_copy = match next(conn, &file, None)? {
+        let required = match next(conn, &file, None)? {
             Next::Nothing | Next::Ordinary if !queued => continue,
             Next::Nothing
                 if waits_for_an_answer(conn, workspace_id, version_id, &file.object_id)? =>
             {
                 continue;
             }
-            Next::Upload(first) if first != sha256 => {
-                let length = stored_length(conn, &first)?.unwrap_or_default().max(0) as u64;
-                Some((first, length))
-            }
+            Next::Later => first_upload_elsewhere(conn, &file)?,
+            Next::Upload(first) if first != sha256 => Some((file.version_id.clone(), first)),
             _ => None,
         };
-        if !goes_in_parts(byte_length)
-            && !starting_copy
-                .as_ref()
-                .is_some_and(|(_, size)| goes_in_parts(*size))
-        {
-            continue;
-        }
+        let required_copy = if let Some((version_id, sha256)) = required {
+            Some(RequiredFileCopy {
+                version_id,
+                byte_length: stored_length(conn, &sha256)?.unwrap_or_default().max(0) as u64,
+                sha256,
+            })
+        } else {
+            None
+        };
         unsent.push(UnsentLargeFile {
             path,
             object_id: file.object_id,
             version_id: file.version_id,
             sha256,
             byte_length,
-            starting_copy,
+            required_copy,
         });
     }
     unsent.sort_unstable_by(|a, b| a.path.cmp(&b.path));

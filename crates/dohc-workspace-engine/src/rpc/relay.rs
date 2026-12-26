@@ -899,7 +899,7 @@ fn relay_outcome_json(outcome: RelayOperationOutcome) -> Result<Value, WireError
         // file stays here, and the others still went.
         RelayOperationOutcome::LargeFilesSent(None) => json!({ "accepted": false }),
         RelayOperationOutcome::LargeFilesSent(Some(sent)) => json!({
-            "accepted": true,
+            "accepted": !sent.parts_unsupported,
             "hasChanges": sent.has_changes,
             "hasMore": sent.has_more,
             "refused": sent.refused.iter().map(|refusal| json!({

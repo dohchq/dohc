@@ -7968,7 +7968,8 @@ export const CurrentWorkTarget = z.discriminatedUnion("kind", [
     .strict(),
 ]);
 export type CurrentWorkTarget = z.infer<typeof CurrentWorkTarget>;
-/** Where a file over 10 MB is on its way between computers. */
+const RequiredCopy = z.enum(["starting-copy", "other-version"]).optional();
+/** Where a file that needs a large transfer is on its way between computers. */
 export const LargeFileSync = z.discriminatedUnion("state", [
   z.object({ state: z.literal("local") }).strict(),
   z.object({ state: z.literal("paused") }).strict(),
@@ -7979,17 +7980,17 @@ export const LargeFileSync = z.discriminatedUnion("state", [
     .object({
       state: z.literal("moving"),
       percent: z.number().int().min(0).max(100),
-      startingCopy: z.boolean().optional(),
+      requiredCopy: RequiredCopy,
     })
     .strict(),
   // The server has it, and this computer doesn't yet.
   z.object({ state: z.literal("sent") }).strict(),
-  z.object({ state: z.literal("unsupported") }).strict(),
+  z.object({ state: z.literal("unsupported"), requiredCopy: RequiredCopy }).strict(),
   z
     .object({
       state: z.literal("no-room"),
       byteLength: USAGE_COUNT,
-      startingCopy: z.boolean().optional(),
+      requiredCopy: RequiredCopy,
       usage: z.object({ usedBytes: USAGE_COUNT, limitBytes: USAGE_COUNT }).strict(),
     })
     .strict(),

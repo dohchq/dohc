@@ -1578,8 +1578,12 @@ const WorkspaceResultSchemas = {
           versionId: Schema.String,
           sha256: Schema.String,
           byteLength: Schema.Number,
-          startingCopy: Schema.optionalKey(
-            mutableStruct({ sha256: Schema.String, byteLength: Schema.Number }),
+          requiredCopy: Schema.optionalKey(
+            mutableStruct({
+              versionId: Schema.String,
+              sha256: Schema.String,
+              byteLength: Schema.Number,
+            }),
           ),
         }),
       ),

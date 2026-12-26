@@ -748,7 +748,9 @@ After the first large file syncs in a workspace, even as a draft’s starting co
 
 Uploads resume after an interruption. Unchanged parts are reused. [Storage limits](#workspace-storage-limit) include parts kept for History, and a new computer downloads all synced versions. Text files and shares keep the 10 MB limit. If an ordinary synced file grows past 10 MB, other computers keep its last synced version.
 
-To stop accepting new large files, set `DOHC_RELAY_LARGE_FILES=0` and run the same command. The server keeps serving files already synced. Turning this off or deleting a file doesn't restore compatibility with older desktops.
+Before turning this off, let every computer finish syncing. Set `DOHC_RELAY_LARGE_FILES=0` and run the same command. The server stops accepting new large files and keeps serving files already synced. Turning this off or deleting a file doesn't restore compatibility with older desktops.
+
+If a computer disconnects after uploading a file but before the server records the change, the server can reclaim the upload. That computer then needs to send the file again before later changes in that workspace can go through. It can still receive changes. Turn large files back on until it finishes syncing. The desktop retries automatically.
 
 ## Workspace storage limit
 

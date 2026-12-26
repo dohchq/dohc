@@ -11,16 +11,26 @@ export function largeFileNote(sync: LargeFileSync): string {
     case "unknown":
       return "Can’t check sync right now.";
     case "moving":
-      if (sync.startingCopy) return `Syncing the copy this draft started with… ${sync.percent}%`;
+      if (sync.requiredCopy === "starting-copy")
+        return `Syncing the copy this draft started with… ${sync.percent}%`;
+      if (sync.requiredCopy === "other-version")
+        return `Syncing a copy in another version… ${sync.percent}%`;
       return `Syncing… ${sync.percent}%`;
     case "unsupported":
+      if (sync.requiredCopy === "starting-copy")
+        return "This draft needs its starting copy. This server doesn’t take files over 10 MB.";
+      if (sync.requiredCopy === "other-version")
+        return "Waiting for a copy in another version. This server doesn’t take files over 10 MB.";
       return "Only on this computer. This server doesn’t take files over 10 MB.";
     case "no-room": {
       const { usage } = sync;
       const size = formatStorage(sync.byteLength);
-      const reason = sync.startingCopy
-        ? `Not enough storage for the ${size} copy this draft started with.`
-        : `Not enough storage to sync this ${size} file.`;
+      const reason =
+        sync.requiredCopy === "starting-copy"
+          ? `Not enough storage for the ${size} copy this draft started with.`
+          : sync.requiredCopy === "other-version"
+            ? `Not enough storage for a ${size} copy in another version.`
+            : `Not enough storage to sync this ${size} file.`;
       return `${reason} ${formatStorage(usage.usedBytes)} of ${formatStorage(usage.limitBytes)} used.`;
     }
     case "refused":

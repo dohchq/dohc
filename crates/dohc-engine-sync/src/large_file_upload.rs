@@ -110,6 +110,9 @@ pub(crate) struct LargeFilePass {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct LargeFilesSent {
+    /// The server declined multipart uploads but also refused a separate
+    /// file. Keep that refusal so its own card can say why.
+    pub parts_unsupported: bool,
     /// There are new changes to push.
     pub has_changes: bool,
     /// Files whose content the relay did not take.
@@ -355,9 +358,10 @@ impl<T: RelayTransport> RelaySyncClient<T> {
                 }
             }
         }
-        if content.parts_unsupported {
+        if content.parts_unsupported && pass.sent.refused.is_empty() {
             return Err(RelayError::LargeFilesUnsupported);
         }
+        pass.sent.parts_unsupported = content.parts_unsupported;
         Ok(pass.sent.clone())
     }
 

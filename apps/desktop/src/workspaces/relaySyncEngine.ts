@@ -25,10 +25,17 @@ import { startRelayWatch } from "./relayWatch";
 import { relayIsAway } from "./relayWorkspaceProbe";
 import type { RelayLogChange } from "./relayLogWait";
 
-// The files a received change waits for, once a person can free them.
+// Files a person or server operator can unblock.
 function blockedFilesWords(error: unknown): string | null {
-  for (let at = error; at instanceof Error; at = at.cause)
+  for (let at = error; at instanceof Error; at = at.cause) {
     if (at instanceof VersionFilesError) return syncBlockedWords(at.outcome);
+    if (
+      at instanceof DaemonRefusalError &&
+      at.wireCode === "RELAY_METHOD_NOT_ALLOWED" &&
+      at.message === "relay-large-files-unsupported"
+    )
+      return "Uploads from this computer are waiting for a file over 10 MB. Ask the server operator to allow large files again. dohc will keep trying.";
+  }
   return null;
 }
 
@@ -122,9 +129,9 @@ export interface CloudSyncEngineOptions {
 // that it is busy, which a later pass fixes by itself; "claim-refused" names a
 // refused setup; "workspace-unavailable" means the server answered that it
 // doesn't have the workspace for this account, whether it lost its storage or
-// access ended, and sync retries in case it comes back; "files-blocked" means
-// a received change can't be written because of files here that a person can
-// free, and its detail names them. Other failures are "unknown"; their detail
+// access ended, and sync retries in case it comes back. "files-blocked" names
+// a file a person can free or an upload that needs the server operator.
+// Other failures are "unknown". Their detail
 // is the only account of them. One failure runs from the first failed
 // pass (`sinceMs`) until a pass succeeds, and `attempts` counts its failed
 // passes, so a surface can tell a blip from an outage.
@@ -729,9 +736,8 @@ export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyn
       }
       if (watched) watchedDirty ||= result.hasMore;
     };
-    // Files over 10 MB go up a few seconds at a time, once everything else is
-    // sent. They never hold up or fail the pass. Whoever waits for this pass
-    // waits for the rest only.
+    // New large uploads can wait without blocking the pass. Once a change
+    // names a completed upload, a push must restore it if the server lost it.
     const sendLargeFiles = async () => {
       if (pushed || guard || uploadRefused || stopped) return;
       if (largeFilesTimer !== undefined && !retrying && !largeFilesPending) return;

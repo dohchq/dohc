@@ -84,8 +84,12 @@ impl EngineService {
                     "sha256": file.sha256,
                     "byteLength": file.byte_length,
                 });
-                if open.is_local_owner() && let Some((sha256, size)) = &file.starting_copy {
-                    row["startingCopy"] = json!({ "sha256": sha256, "byteLength": size });
+                if open.is_local_owner() && let Some(copy) = &file.required_copy {
+                    row["requiredCopy"] = json!({
+                        "versionId": copy.version_id,
+                        "sha256": copy.sha256,
+                        "byteLength": copy.byte_length,
+                    });
                 }
                 row
             }).collect::<Vec<_>>(),

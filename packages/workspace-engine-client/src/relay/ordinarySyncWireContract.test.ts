@@ -77,7 +77,7 @@ describe("ordinary native sync contract", () => {
   it("tells large files that were sent from a server that takes none", () => {
     const refused = [{ versionId: "main", objectId: "film", sha256: "a", code: "QUOTA_EXCEEDED" }];
     const sent = { accepted: true, hasChanges: true, hasMore: false, refused };
-    for (const value of [sent, { accepted: false }]) {
+    for (const value of [sent, { accepted: false }, { accepted: false, refused }]) {
       expect(decodeOrdinarySyncResult("sync.sendLargeFiles", { ...value, ignored: 1 })).toEqual(
         value,
       );

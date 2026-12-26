@@ -916,6 +916,35 @@ describe("relaySyncEngine", () => {
       await sync.stop();
     });
 
+    it("keeps receiving and retries a queued upload that needs large files back on", async () => {
+      const sync = engine({ capture: capture() });
+      await sync.start();
+      pullMock.mockClear();
+      pushMock.mockRejectedValueOnce(
+        new DaemonRefusalError(
+          {
+            code: "RELAY_METHOD_NOT_ALLOWED",
+            message: "relay-large-files-unsupported",
+            retry: "no",
+          },
+          null,
+        ),
+      );
+      await sync.retryNow({ countsAsAttempt: true });
+      expect(pullMock).toHaveBeenCalledTimes(1);
+      expect(sync.snapshot()).toMatchObject({
+        pendingChangeCount: 1,
+        syncFailure: {
+          cause: "files-blocked",
+          detail:
+            "Uploads from this computer are waiting for a file over 10 MB. Ask the server operator to allow large files again. dohc will keep trying.",
+        },
+      });
+      await vi.advanceTimersByTimeAsync(500);
+      expect(sync.snapshot()).toMatchObject({ pendingChangeCount: 0, syncFailure: null });
+      await sync.stop();
+    });
+
     it("receives when a large upload drops the connection", async () => {
       const sync = engine({ capture: capture() });
       await sync.start();
