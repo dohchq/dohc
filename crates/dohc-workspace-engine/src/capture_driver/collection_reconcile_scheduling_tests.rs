@@ -139,6 +139,81 @@ fn collection_apply_context<'a>(
     }
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn excluding_an_unread_record_refreshes_the_index_on_the_next_idle_pass() {
+    let scratch = ScratchDir::new().expect("scratch");
+    let root = scratch.path();
+    let record = root.join("tasks/alpha.md");
+    std::fs::create_dir(root.join("tasks")).unwrap();
+    std::fs::write(root.join("tasks/collection.yaml"), "name: Tasks\n").unwrap();
+    std::fs::write(
+        &record,
+        "---\nid: rec_bbbbbbbbbbbbbbbbbbbbbbbbbb\n---\n\nAlpha\n",
+    )
+    .unwrap();
+    let db = dohc_engine_testkit::engine_db_path(root).unwrap();
+    let supervisor = WorkspaceSupervisor::new();
+    let actor = supervisor.open(&db, 1).unwrap().actor;
+    let files = FilesActor::spawn_async(
+        root.to_path_buf(),
+        ScanBounds::builder().max_file_bytes(128).build(),
+    )
+    .await
+    .unwrap();
+    let files = FilesActorCloseGuard::new(files);
+    let handle = files.handle();
+    let status = Arc::new(DriverStatus::default());
+    let leases = LeaseRegistry::new();
+    let writes = SelfWriteSuppression::default();
+    let context = collection_apply_context(root, &actor, &leases, &status, &writes);
+    let cancel = CancellationToken::new();
+    let pass = async |scan: bool| {
+        let captured_root = bind_capture_root(root).unwrap();
+        let run = if scan {
+            handle.reconcile(cancel.clone()).await.unwrap()
+        } else {
+            ReconcileRun::Converged
+        };
+        apply_bound_run_with_handle(
+            context.clone(),
+            &handle,
+            RootBoundRun { captured_root, run },
+            &cancel,
+        )
+        .await
+    };
+    let indexed = || {
+        rusqlite::Connection::open(&db)
+            .unwrap()
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM collection_records \
+             WHERE workspace_id=?1 AND version_id='main' AND file_path='tasks/alpha.md')",
+                [WORKSPACE_ID],
+                |row| row.get::<_, bool>(0),
+            )
+            .unwrap()
+    };
+    assert!(pass(true).await.clean);
+    assert!(indexed());
+
+    let oversized = [b'x'; 256];
+    std::fs::write(&record, oversized).unwrap();
+    std::fs::write(
+        root.join(".dohc/files.toml"),
+        "[[rule]]\npath = \"tasks/alpha.md\"\ntracked = false\n",
+    )
+    .unwrap();
+    // The policy rebuild requests one reconciliation before the unread retire.
+    status.request_collection_reconcile();
+    let outcome = pass(true).await;
+    assert!(outcome.clean && outcome.retired_unread);
+    assert!(status.collection_reconcile_pending());
+    assert!(pass(false).await.clean);
+    assert!(!status.collection_reconcile_pending());
+    assert!(!indexed());
+    assert_eq!(std::fs::read(record).unwrap(), oversized);
+}
+
 /// A pass that stops before it compares its new records may already have
 /// saved some of them, and no later pass sees those files as new.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

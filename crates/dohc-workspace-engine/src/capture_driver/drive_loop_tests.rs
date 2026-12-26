@@ -12,6 +12,8 @@ enum Script {
     /// disruption (backend error / root-identity blip that re-attached).
     Disrupted,
     PolicyChanged,
+    PolicyHeld,
+    IdleWhileHeld,
 }
 
 struct FakeLayer {
@@ -24,7 +26,6 @@ struct FakeLayer {
 #[derive(Default)]
 struct Journal {
     starts: Vec<std::time::Duration>,
-    ticks: Vec<std::time::Duration>,
     /// `status.degraded` sampled during each tick — what a `watcher.status`
     /// RPC arriving at that moment would see.
     degraded_seen: Vec<bool>,
@@ -78,6 +79,9 @@ impl DriverEnv for FakeEnv {
             _ => Some(self.policy),
         }
     }
+    fn policy_holds_capture(&self) -> bool {
+        matches!(self.current(), Script::PolicyHeld | Script::IdleWhileHeld)
+    }
     fn layer_fingerprint(&self, layer: &FakeLayer) -> Option<u64> {
         layer.fingerprint
     }
@@ -98,11 +102,7 @@ impl DriverEnv for FakeEnv {
             self.step += 1;
             return Err(());
         }
-        // Adopt the current fingerprint, as RealEnv does (it reads the
-        // policy before building the seed). A fake that pinned the old
-        // value here rebuilt forever after a settled edit, which forced
-        // the exactly-once test down to `>= 2` — masking a real
-        // adopt-the-fingerprint regression.
+        // Adopt the current fingerprint before building the seed, as RealEnv does.
         Ok(FakeLayer {
             fingerprint: self.policy_fingerprint(),
             base_disruptions: self.emitted,
@@ -112,13 +112,16 @@ impl DriverEnv for FakeEnv {
     async fn tick(&mut self, _layer: &FakeLayer, _cancel: &CancellationToken) -> TickIo {
         {
             let mut journal = self.journal.lock().expect("journal");
-            journal.ticks.push(self.elapsed());
             journal.degraded_seen.push(self.status.degraded());
         }
         let script = self.current();
         self.step += 1;
         match script {
-            Script::HealthyButDirtyApply => {
+            Script::IdleWhileHeld => TickIo::Converged,
+            Script::PolicyHeld | Script::HealthyButDirtyApply => {
+                if script == Script::PolicyHeld {
+                    self.status.arm_policy_hold();
+                }
                 self.status.mark_degraded();
                 TickIo::Applied { clean: false }
             }
@@ -218,10 +221,7 @@ async fn a_failing_start_is_retried_on_the_escalating_backoff() {
 
 #[tokio::test(start_paused = true)]
 async fn a_recovered_watch_disruption_does_not_latch_degraded_forever() {
-    // `watch_degraded` is sticky for the life of the layer, so folding it
-    // into every tick's cleanliness would leave `degraded` true forever
-    // after one recovered blip — with a live watch and every reconcile
-    // succeeding, and no path to clear it.
+    // Only a change in the disruption count should degrade the tick.
     let (_, status) = drive_for(
         vec![Script::Disrupted, Script::Healthy],
         std::time::Duration::from_secs(5),
@@ -231,6 +231,28 @@ async fn a_recovered_watch_disruption_does_not_latch_degraded_forever() {
         !status.degraded(),
         "a recovered disruption must be reported once, not latched"
     );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_readable_policy_that_still_holds_capture_does_not_restart_the_layer() {
+    let (journal, status) =
+        drive_for(vec![Script::PolicyHeld], std::time::Duration::from_secs(5)).await;
+    assert_eq!(journal.starts.len(), 1);
+    assert!(status.degraded());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_hold_survives_idle_ticks_until_same_fingerprint_recovery() {
+    let held = vec![Script::PolicyHeld, Script::IdleWhileHeld];
+    let (outcome, _) = flush_after(held.clone(), std::time::Duration::from_secs(2)).await;
+    assert!(!outcome.settled);
+    assert!(outcome.degraded);
+
+    let mut script = held;
+    script.extend([Script::IdleWhileHeld, Script::Healthy]);
+    let (journal, status) = drive_for(script, std::time::Duration::from_secs(5)).await;
+    assert_eq!(journal.starts.len(), 2);
+    assert!(!status.degraded());
 }
 
 #[tokio::test(start_paused = true)]
