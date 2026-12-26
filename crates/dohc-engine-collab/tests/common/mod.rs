@@ -116,10 +116,6 @@ pub struct Fixture {
     pub kind: Option<String>,
     #[serde(default)]
     pub updates: Vec<String>,
-    #[serde(default, rename = "baseUpdateB64")]
-    pub base_update_b64: Option<String>,
-    #[serde(default, rename = "mergedUpdateB64")]
-    pub merged_update_b64: Option<String>,
     pub expected: serde_json::Value,
 }
 

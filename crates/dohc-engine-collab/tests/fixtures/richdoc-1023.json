@@ -11,8 +11,6 @@
   "AQO1v+uFBC6Htb/rhQQkAwlwYXJhZ3JhcGgHALW/64UELgYEALW/64UELwvwn5iA8J+OiWHMgQA=",
   "AQO1v+uFBDZGtb/rhQQEBGJvbGQEdHJ1ZcS1v+uFBDa1v+uFBAQBWMa1v+uFBDe1v+uFBAQEYm9sZARudWxsAA=="
  ],
- "mergedUpdateB64": "ARa1v+uFBAAoAQtmcm9udG1hdHRlcgVhbHBoYQF3CnZhbHVlLTEwMjMoAQtmcm9udG1hdHRlcgVjb3VudAF9OAcBBGJvZHkDCXBhcmFncmFwaAcAtb/rhQQCBgQAtb/rhQQDD2NhZsOp2YXYsdit2KjYp4e1v+uFBAIDCXBhcmFncmFwaAcAtb/rhQQNBgQAtb/rhQQOD2NhZsOp2YXYsdit2KjYp4e1v+uFBA0DCXBhcmFncmFwaAcAtb/rhQQYBgQAtb/rhQQZDGNhZsOpWsO8cmljaIe1v+uFBBgDCXBhcmFncmFwaAcAtb/rhQQkBgYAtb/rhQQlBGJvbGQEdHJ1ZYS1v+uFBCYL8J+YgPCfjolhzIGGtb/rhQQsBGJvbGQEbnVsbIe1v+uFBCQDCXBhcmFncmFwaAcAtb/rhQQuBgQAtb/rhQQvC/CfmIDwn46JYcyBRrW/64UEBARib2xkBHRydWXEtb/rhQQ2tb/rhQQEAVjGtb/rhQQ3tb/rhQQEBGJvbGQEbnVsbAA=",
- "stateVectorB64": "AbW/64UEOQ==",
  "expected": {
   "frontmatter": {
    "alpha": "value-1023",

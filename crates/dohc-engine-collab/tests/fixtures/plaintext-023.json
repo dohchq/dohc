@@ -7,8 +7,6 @@
   "AQGWmeKuCQiElpnirgkDB1rDvHJpY2gA",
   "AAGWmeKuCQEJAQ=="
  ],
- "mergedUpdateB64": "AQOWmeKuCQAEAQlwbGFpblRleHQECXRhYsSWmeKuCQCWmeKuCQEFY2Fmw6mElpnirgkDB1rDvHJpY2gBlpnirgkBCQE=",
- "stateVectorB64": "AZaZ4q4JDg==",
  "expected": {
   "text": "\tcafétabZrich"
  }

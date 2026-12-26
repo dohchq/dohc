@@ -10,8 +10,6 @@
   "AQPF7d3iAS2Hxe3d4gEfAwlwYXJhZ3JhcGgHAMXt3eIBLQYEAMXt3eIBLg9aw7xyaWNo8J+YgPCfjokA",
   "AQHF7d3iATnExe3d4gEExe3d4gEFAVgA"
  ],
- "mergedUpdateB64": "ARXF7d3iAQAoAQtmcm9udG1hdHRlcgVhbHBoYQF3CnZhbHVlLTEwMTEoAQtmcm9udG1hdHRlcgVjb3VudAF9owEHAQRib2R5AwlwYXJhZ3JhcGgHAMXt3eIBAgYGAMXt3eIBAwRib2xkBHRydWWExe3d4gEEDW5hw692ZVrDvHJpY2iGxe3d4gEPBGJvbGQEbnVsbIfF7d3iAQIDCXBhcmFncmFwaAcAxe3d4gERBgYAxe3d4gESBGJvbGQEdHJ1ZYTF7d3iARMLY2Fmw6loZWxsbyCGxe3d4gEdBGJvbGQEbnVsbIfF7d3iAREDCXBhcmFncmFwaAcAxe3d4gEfBgYAxe3d4gEgBml0YWxpYwR0cnVlhMXt3eIBIRTZhdix2K3YqNin2YXYsdit2KjYp4bF7d3iASsGaXRhbGljBG51bGyHxe3d4gEfAwlwYXJhZ3JhcGgHAMXt3eIBLQYEAMXt3eIBLg9aw7xyaWNo8J+YgPCfjonExe3d4gEExe3d4gEFAVgA",
- "stateVectorB64": "AcXt3eIBOg==",
  "expected": {
   "frontmatter": {
    "alpha": "value-1011",

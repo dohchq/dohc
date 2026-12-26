@@ -9,8 +9,6 @@
   "AQG3sb/OBQtEt7G/zgUACWxpbmUKY29udAG3sb/OBQEGAg==",
   "AAG3sb/OBQIGAg8B"
  ],
- "mergedUpdateB64": "AQS3sb/OBQAEAQlwbGFpblRleHQI8J+YgPCfjonEt7G/zgUBt7G/zgUCBWNhZsOphLexv84FAwnml6XmnKzoqp5Et7G/zgUACWxpbmUKY29udAG3sb/OBQIGAg8B",
- "stateVectorB64": "Abexv84FFA==",
  "expected": {
   "text": "linecont😀ca🎉日本語"
  }
