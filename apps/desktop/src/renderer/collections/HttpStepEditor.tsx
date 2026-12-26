@@ -16,7 +16,7 @@ import {
   formulaClass,
   selectClass,
 } from "./AutomationParts";
-import { literalText, numberValue } from "./automationDraft";
+import { literalText } from "./automationDraft";
 import { TypedValueInput } from "./TypedValueInput";
 import type { HttpStep, AutomationValue } from "./automationSentence";
 
@@ -35,8 +35,13 @@ export function jsonBodyOf(
     ({ key, value, number, numberItems }: DraftField, index): JsonField => {
       if (value.kind === "formula") return { key, value };
       const parse = (text: string, item?: number) => {
-        const parsed = numberValue("number", text);
-        if (typeof parsed === "number") return parsed;
+        // Number("1.") would turn an unfinished decimal into a saved integer.
+        try {
+          const parsed: unknown = JSON.parse(text);
+          if (typeof parsed === "number" && Number.isFinite(parsed)) return parsed;
+        } catch {
+          // Keep partial input as typed until it is a complete JSON number.
+        }
         invalidNumber(index, item);
         return text;
       };
