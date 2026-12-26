@@ -22,10 +22,7 @@ function fixture(configure?: (dependencies: Dependencies) => void) {
   const appReady = deferred();
   const engine = deferred<boolean>();
   const settings = deferred<{ zoom: number }>();
-  const settingsRequested = deferred();
-  const created = deferred<Window>();
   const loaded = deferred<boolean>();
-  const activated = deferred<string>();
   let zoom = 0;
   let current: Window | undefined;
   class App extends EventEmitter {
@@ -49,29 +46,18 @@ function fixture(configure?: (dependencies: Dependencies) => void) {
     runtime: { platform: "win32", argv: [process.execPath], execPath: process.execPath },
     handoff: { slot, pendingCodeChanged: vi.fn() },
     connectServer: {
-      hold: vi.fn((serverUrl: string) => {
-        log.push(`connect-hold:${serverUrl}`);
-      }),
-      deliver: vi.fn(async () => {
-        log.push("connect-deliver");
-      }),
+      hold: vi.fn(),
+      deliver: vi.fn(async () => undefined),
     },
     workLinks: {
-      open: vi.fn(async (link) => {
-        log.push(`work-link:${link.reference}`);
-      }),
+      open: vi.fn(async () => undefined),
     },
     windows: {
       create: vi.fn(() => {
-        log.push("window");
         current = { id: 1, zoom };
-        created.resolve(current);
         return current;
       }),
-      whenLoaded: vi.fn(() => {
-        log.push("load-listener");
-        return loaded.promise;
-      }),
+      whenLoaded: vi.fn(() => loaded.promise),
       openFailureTarget: (window) => ({
         whenReady: () => loaded.promise,
         isCurrent: () => current === window,
@@ -79,99 +65,47 @@ function fixture(configure?: (dependencies: Dependencies) => void) {
       current: () => current,
       hasAny: () => current !== undefined,
       showOrCreate: vi.fn(async () => current ?? { id: 2, zoom }),
-      activate: vi.fn((_window, workspace) => {
-        log.push(`activate:${workspace}`);
-        activated.resolve(workspace);
-      }),
+      activate: vi.fn(),
     },
     workspaces: {
-      openPath: vi.fn(async (path) => {
-        log.push(`open:${path}`);
-        return path;
-      }),
+      openPath: vi.fn(async (path) => path),
       recordOpenFailure: vi.fn(),
       reportOpenFailure: vi.fn(),
-      refreshNativeSurfaces: vi.fn(() => {
-        log.push("native");
-      }),
+      refreshNativeSurfaces: vi.fn(),
     },
     bootstrap: {
-      markReady: vi.fn(() => {
-        log.push("app-ready");
-      }),
-      startEngine: vi.fn(() => {
-        log.push("engine-start");
-        return engine.promise;
-      }),
-      loadSettings: vi.fn(() => {
-        log.push("settings-read");
-        settingsRequested.resolve();
-        return settings.promise;
-      }),
+      markReady: vi.fn(),
+      startEngine: vi.fn(() => engine.promise),
+      loadSettings: vi.fn(() => settings.promise),
       applySettings: vi.fn((value) => {
-        log.push("settings-apply");
         zoom = value.zoom;
       }),
-      registerHandlers: vi.fn(() => {
-        log.push("handlers");
-      }),
-      markFirstWindow: vi.fn(() => {
-        log.push("first-window");
-      }),
-      reportFailure: vi.fn(() => {
-        log.push("report-failure");
-      }),
+      registerHandlers: vi.fn(),
+      markFirstWindow: vi.fn(),
+      reportFailure: vi.fn(),
     },
     services: {
-      startCli: vi.fn(async () => {
-        log.push("cli-start");
-        return cli;
-      }),
+      startCli: vi.fn(async () => cli),
       reportCliFailure: vi.fn(),
       dispatch: {
-        start: vi.fn(() => {
-          log.push("dispatch-start");
-        }),
+        start: vi.fn(),
         stop: vi.fn(async () => {
           log.push("dispatch-stop");
         }),
       },
-      refreshTray: vi.fn(async () => {
-        log.push("tray");
-        return false;
-      }),
-      releaseIdleWorkspaces: vi.fn(async () => {
-        log.push("release idle");
-      }),
-      noticeRunningInBackground: vi.fn(async () => {
-        log.push("background notice");
-      }),
+      refreshTray: vi.fn(async () => false),
+      releaseIdleWorkspaces: vi.fn(async () => undefined),
+      noticeRunningInBackground: vi.fn(async () => undefined),
       reportTrayFailure: vi.fn(),
-      warmCredentials: vi.fn(async () => {
-        log.push("credentials");
-      }),
-      reconcileCloud: vi.fn(() => {
-        log.push("cloud");
-      }),
-      startUpdates: vi.fn(() => {
-        log.push("updates");
-      }),
-      updateAfterStartupFailure: vi.fn(async () => {
-        log.push("update-check");
-        return false;
-      }),
-      updateAfterWindowLoadFailure: vi.fn(async () => {
-        log.push("window-update-check");
-        return false;
-      }),
+      warmCredentials: vi.fn(async () => undefined),
+      reconcileCloud: vi.fn(),
+      startUpdates: vi.fn(),
+      updateAfterStartupFailure: vi.fn(async () => false),
+      updateAfterWindowLoadFailure: vi.fn(async () => false),
     },
     launch: {
-      finished: vi.fn(() => {
-        log.push("launch-finished");
-      }),
-      settled: vi.fn(() => {
-        log.push("launch-settled");
-      }),
+      finished: vi.fn(),
+      settled: vi.fn(),
     },
     beforeQuit: vi.fn(),
     shutdown: {
@@ -229,12 +163,7 @@ function fixture(configure?: (dependencies: Dependencies) => void) {
     appReady,
     engine,
     settings,
-    settingsRequested,
-    created,
-    loaded,
-    activated,
     slot,
-    cli,
   };
 }
 

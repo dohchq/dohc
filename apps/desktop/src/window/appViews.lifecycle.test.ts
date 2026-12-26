@@ -21,7 +21,7 @@ import {
   type IpcMainInvokeEvent,
   type WebContents,
 } from "electron";
-import { appViewOperations } from "../ipc/bridgeContract";
+import { appViewOperations, type AppViewRequest } from "../ipc/bridgeContract";
 import { CHANNELS } from "../ipc/channels";
 import { registerOperations } from "../ipc/operationTable";
 import { type AppLaunchActions } from "../workspaces/localAppLaunch";
@@ -67,7 +67,6 @@ function fixture(
     | "liveReloadAllowed"
     | "releaseVisitorPreview"
   > = {},
-  limit?: number,
 ) {
   const isolated = Object.assign(new EventEmitter(), {
     closeAllConnections: vi.fn(),
@@ -82,12 +81,14 @@ function fixture(
   });
   vi.mocked(session.fromPartition).mockReturnValue(isolated as unknown as Electron.Session);
   const owner = Object.assign(new EventEmitter(), {
+    getZoomFactor: () => 1,
     id: nextId++,
     isDestroyed: () => false,
     send: vi.fn(),
   });
   const window = Object.assign(new EventEmitter(), {
     webContents: owner,
+    getContentBounds: () => ({ x: 0, y: 0 }),
     isFocused: () => true,
     isDestroyed: () => false,
   });
@@ -176,11 +177,15 @@ function fixture(
       },
     },
   );
-  installWebviewGate(owner as unknown as WebContents, limit);
+  installWebviewGate(owner as unknown as WebContents);
   cleanups.push(() => manager.closeOwner(owner.id));
   const invoke = (payload: unknown, sender: unknown = owner) =>
     Promise.resolve(handler({ sender } as unknown as IpcMainInvokeEvent, payload));
-  const open = (viewId = "one", canvasPlacementId?: string) =>
+  const open = (
+    viewId = "one",
+    canvasPlacementId?: string,
+    options: Partial<Extract<AppViewRequest, { action: "open" }>> = {},
+  ) =>
     invoke({
       action: "open",
       workspaceId: "w",
@@ -188,6 +193,7 @@ function fixture(
       viewId,
       colorScheme: "dark",
       ...(canvasPlacementId === undefined ? {} : { canvasPlacementId }),
+      ...options,
     });
   return {
     manager,
@@ -202,6 +208,28 @@ function fixture(
     open,
   };
 }
+
+function attachGuest(f: ReturnType<typeof fixture>, url: string, mode?: "focused" | "navigation") {
+  f.owner.emit("will-attach-webview", { preventDefault: vi.fn() }, {}, { src: url });
+  const guest = Object.assign(new EventEmitter(), {
+    id: nextId++,
+    hostWebContents: f.owner,
+    session: f.isolated,
+    getType: () => "webview",
+    isDestroyed: () => false,
+    ...(mode === "focused" ? { isFocused: () => true } : {}),
+    close: vi.fn(),
+    setWindowOpenHandler: vi.fn(),
+    setWebRTCIPHandlingPolicy: vi.fn(),
+    ...(mode === "navigation"
+      ? { loadURL: vi.fn(async () => {}), navigationHistory: { clear: vi.fn() } }
+      : {}),
+    debugger: fakeDebugger(),
+  });
+  app.emit("web-contents-created", {}, guest);
+  return guest;
+}
+
 it("retires a temporary Open even while the page is being checked", async () => {
   const digest = "a".repeat(64);
   const launch = vi.fn(async () => {
@@ -216,16 +244,7 @@ it("retires a temporary Open even while the page is being checked", async () => 
       return { digest, launch };
     },
   });
-  const result = f.invoke({
-    action: "open",
-    workspaceId: "w",
-    viewId: "one",
-    canvasPlacementId: "card",
-    appRoot: "app",
-    versionId: "main",
-    colorScheme: "dark",
-    sessionDigest: digest,
-  });
+  const result = f.open("one", "card", { versionId: "main", sessionDigest: digest });
   await started.promise;
   await f.manager.closeTemporary("w");
   resume.resolve();
@@ -294,21 +313,7 @@ it("isolates two received widgets, denies outside links and never asks for local
   expect(f.activePublication).not.toHaveBeenCalled();
   expect(f.launch).not.toHaveBeenCalled();
   expect(f.isolated.setProxy).toHaveBeenCalledTimes(2);
-  f.owner.emit("will-attach-webview", { preventDefault: vi.fn() }, {}, { src: first.url });
-  const guest = Object.assign(new EventEmitter(), {
-    id: nextId++,
-    hostWebContents: f.owner,
-    session: f.isolated,
-    getType: () => "webview",
-    isDestroyed: () => false,
-    close: vi.fn(),
-    setWindowOpenHandler: vi.fn(),
-    setWebRTCIPHandlingPolicy: vi.fn(),
-    debugger: fakeDebugger(),
-  });
-  Object.assign(f.window, { getContentBounds: () => ({ x: 0, y: 0 }) });
-  Object.assign(f.owner, { getZoomFactor: () => 1 });
-  app.emit("web-contents-created", {}, guest);
+  const guest = attachGuest(f, first.url);
   expect(guest.setWebRTCIPHandlingPolicy).toHaveBeenCalledWith("disable_non_proxied_udp");
   const canvasNumber = { preventDefault: vi.fn() };
   guest.emit("before-input-event", canvasNumber, canvasNumberPress);
@@ -342,28 +347,12 @@ it("isolates two received widgets, denies outside links and never asks for local
 it("opens the version's approved app in that version's partition", async () => {
   const f = fixture();
   f.activePublication.mockResolvedValueOnce({ publicationId: "approved", versionId: "feature" });
-  const result = (await f.invoke({
-    action: "open",
-    workspaceId: "w",
-    appRoot: "app",
-    viewId: "one",
-    colorScheme: "dark",
-    versionId: "feature",
-    canvasPlacementId: "slot-0",
-  })) as { partition: string };
+  const result = (await f.open("one", "slot-0", { versionId: "feature" })) as { partition: string };
   expect(f.activePublication).toHaveBeenCalledWith(expect.anything(), "app", "feature");
   expect(result.partition).toBe(appViewPartition("w", "app", "feature"));
   expect(f.launches[0]!.actions.beginOpenCollection).toBeUndefined();
   f.activePublication.mockResolvedValueOnce({ publicationId: "approved", versionId: "feature" });
-  await f.invoke({
-    action: "open",
-    workspaceId: "w",
-    appRoot: "app",
-    viewId: "canvas",
-    canvasPlacementId: "slot",
-    versionId: "feature",
-    colorScheme: "dark",
-  });
+  await f.open("canvas", "slot", { versionId: "feature" });
   expect(f.launches[1]!.actions.beginOpenCollection).toBeUndefined();
   expect(f.launches[1]!.actions.beginOpenFile).toBeUndefined();
   const main = (await f.open("two")) as { partition: string };
@@ -428,33 +417,13 @@ it("allows a pressed canvas app to open verified targets but gives camera gestur
   });
   Object.assign(f.window, { getContentBounds: () => ({ x: 100, y: -20 }) });
   Object.assign(f.owner, { getZoomFactor: () => 2 });
-  const opened = (await f.invoke({
-    action: "open",
-    workspaceId: "w",
-    appRoot: "app",
-    viewId: "one",
-    canvasPlacementId: "photo",
-    colorScheme: "dark",
-  })) as { url: string };
+  const opened = (await f.open("one", "photo")) as { url: string };
   expect(opened).toMatchObject({ liveReload: true, visitors: true });
   const actions = f.launches[0]!.actions;
   expect(actions.workSummary).toBe(true);
   expect(typeof actions.beginOpenAccess).toBe("function");
   expect(typeof actions.beginAskAgent).toBe("function");
-  const guest = Object.assign(new EventEmitter(), {
-    id: nextId++,
-    hostWebContents: f.owner,
-    session: f.isolated,
-    getType: () => "webview",
-    isDestroyed: () => false,
-    isFocused: () => true,
-    close: vi.fn(),
-    setWindowOpenHandler: vi.fn(),
-    setWebRTCIPHandlingPolicy: vi.fn(),
-    debugger: fakeDebugger(),
-  });
-  f.owner.emit("will-attach-webview", { preventDefault: vi.fn() }, {}, { src: opened.url });
-  app.emit("web-contents-created", {}, guest);
+  const guest = attachGuest(f, opened.url, "focused");
   const event = { preventDefault: vi.fn() };
   guest.emit("before-mouse-event", event, { type: "mouseWheel" });
   guest.emit("before-input-event", event, {
@@ -601,15 +570,7 @@ it("offers the work summary and open access only to a Main app on a canvas", asy
   await f.open("side");
   await f.open("tab", "card-0");
   f.activePublication.mockResolvedValueOnce({ publicationId: "approved", versionId: "feature" });
-  await f.invoke({
-    action: "open",
-    workspaceId: "w",
-    appRoot: "app",
-    viewId: "feature",
-    canvasPlacementId: "card-3",
-    colorScheme: "dark",
-    versionId: "feature",
-  });
+  await f.open("feature", "card-3", { versionId: "feature" });
   expect(
     f.launches.map(({ actions }) => [actions.workSummary, typeof actions.beginOpenAccess]),
   ).toEqual([
@@ -627,31 +588,8 @@ it("forwards and live-updates the canvas Room agentId on canvas app asks", async
     versionId: "main",
     agent: true,
   });
-  Object.assign(f.window, { getContentBounds: () => ({ x: 0, y: 0 }) });
-  Object.assign(f.owner, { getZoomFactor: () => 1 });
-  const opened = (await f.invoke({
-    action: "open",
-    workspaceId: "w",
-    appRoot: "app",
-    viewId: "canvas-ask",
-    canvasPlacementId: "card-1",
-    agentId: "claude",
-    colorScheme: "dark",
-  })) as { url: string };
-  const guest = Object.assign(new EventEmitter(), {
-    id: nextId++,
-    hostWebContents: f.owner,
-    session: f.isolated,
-    getType: () => "webview",
-    isDestroyed: () => false,
-    isFocused: () => true,
-    close: vi.fn(),
-    setWindowOpenHandler: vi.fn(),
-    setWebRTCIPHandlingPolicy: vi.fn(),
-    debugger: fakeDebugger(),
-  });
-  f.owner.emit("will-attach-webview", { preventDefault: vi.fn() }, {}, { src: opened.url });
-  app.emit("web-contents-created", {}, guest);
+  const opened = (await f.open("canvas-ask", "card-1", { agentId: "claude" })) as { url: string };
+  const guest = attachGuest(f, opened.url, "focused");
   const actions = f.launches[0]!.actions;
 
   guest.emit(
@@ -713,15 +651,9 @@ it("runs a sign-in app as a link's visitor only on the owner's canvas where live
     signIn: true,
   });
   const open = async (viewId: string, visitor: "signedOut" | "a" | "b", placed = true) => {
-    const opened = (await f.invoke({
-      action: "open",
-      workspaceId: "w",
-      appRoot: "app",
-      viewId,
-      colorScheme: "dark",
-      ...(placed && { canvasPlacementId: viewId }),
-      visitor,
-    })) as { visitors: boolean };
+    const opened = (await f.open(viewId, placed ? viewId : undefined, { visitor })) as {
+      visitors: boolean;
+    };
     return { visitors: opened.visitors, actions: f.launches.at(-1)!.actions };
   };
   // A workspace where live reload is disallowed, or an app not on a canvas, refuses visitor preview instead of silently launching as owner.
@@ -750,14 +682,7 @@ it("runs a sign-in app as a link's visitor only on the owner's canvas where live
   // An app that doesn't let visitors sign in refuses visitor preview, and runs as owner only without visitor.
   f.activePublication.mockResolvedValue({ publicationId: "approved", versionId: "main" });
   await expect(open("owner", "a")).rejects.toThrow(/without other editors/);
-  const ownerOpened = (await f.invoke({
-    action: "open",
-    workspaceId: "w",
-    appRoot: "app",
-    viewId: "owner",
-    colorScheme: "dark",
-    canvasPlacementId: "owner",
-  })) as { visitors: boolean };
+  const ownerOpened = (await f.open("owner", "owner")) as { visitors: boolean };
   expect(ownerOpened.visitors).toBe(false);
   expect(f.launches.at(-1)!.actions.visitor).toBeUndefined();
   expect(f.launches.at(-1)!.actions.workSummary).toBe(true);
@@ -777,23 +702,8 @@ it("asks the agent on one click, Enter or Space in a focused app, never on an ar
     agent: true,
   });
   // A canvas Widget reports presses to its host in window coordinates.
-  Object.assign(f.window, { getContentBounds: () => ({ x: 0, y: 0 }) });
-  Object.assign(f.owner, { getZoomFactor: () => 1 });
   const opened = (await f.open("one", "one")) as { url: string };
-  const guest = Object.assign(new EventEmitter(), {
-    id: nextId++,
-    hostWebContents: f.owner,
-    session: f.isolated,
-    getType: () => "webview",
-    isDestroyed: () => false,
-    isFocused: () => true,
-    close: vi.fn(),
-    setWindowOpenHandler: vi.fn(),
-    setWebRTCIPHandlingPolicy: vi.fn(),
-    debugger: fakeDebugger(),
-  });
-  f.owner.emit("will-attach-webview", { preventDefault: vi.fn() }, {}, { src: opened.url });
-  app.emit("web-contents-created", {}, guest);
+  const guest = attachGuest(f, opened.url, "focused");
   const begin = f.launches[0]!.actions.beginAskAgent!;
   const key = (key: string) => guest.emit("before-input-event", {}, { type: "keyDown", key });
   expect(begin()).toBeUndefined();
@@ -863,23 +773,8 @@ it("opens only a file inside the app's own folder", async () => {
   );
   const f = fixture({ appFile });
   // A canvas Widget reports presses to its host in window coordinates.
-  Object.assign(f.window, { getContentBounds: () => ({ x: 0, y: 0 }) });
-  Object.assign(f.owner, { getZoomFactor: () => 1 });
   const opened = (await f.open("one", "one")) as { url: string };
-  const guest = Object.assign(new EventEmitter(), {
-    id: nextId++,
-    hostWebContents: f.owner,
-    session: f.isolated,
-    getType: () => "webview",
-    isDestroyed: () => false,
-    isFocused: () => true,
-    close: vi.fn(),
-    setWindowOpenHandler: vi.fn(),
-    setWebRTCIPHandlingPolicy: vi.fn(),
-    debugger: fakeDebugger(),
-  });
-  f.owner.emit("will-attach-webview", { preventDefault: vi.fn() }, {}, { src: opened.url });
-  app.emit("web-contents-created", {}, guest);
+  const guest = attachGuest(f, opened.url, "focused");
   const begin = f.launches[0]!.actions.beginOpenFile!;
   const click = () => guest.emit("before-mouse-event", {}, { type: "mouseDown" });
   expect(begin()).toBeUndefined();
@@ -976,20 +871,7 @@ it("opens no app when its session can't take the network guard, and tries again 
 it("denies permission checks and display capture, and guards main-frame requests before guest load", async () => {
   const f = fixture();
   const opened = (await f.open()) as { url: string; partition: string };
-  const prefs: Record<string, unknown> = {};
-  f.owner.emit("will-attach-webview", { preventDefault: vi.fn() }, prefs, { src: opened.url });
-  const guest = Object.assign(new EventEmitter(), {
-    id: nextId++,
-    hostWebContents: f.owner,
-    session: f.isolated,
-    getType: () => "webview",
-    isDestroyed: () => false,
-    close: vi.fn(),
-    setWindowOpenHandler: vi.fn(),
-    setWebRTCIPHandlingPolicy: vi.fn(),
-    debugger: fakeDebugger(),
-  });
-  app.emit("web-contents-created", {}, guest);
+  const guest = attachGuest(f, opened.url);
   // WebRTC's UDP would skip the network guard.
   expect(guest.setWebRTCIPHandlingPolicy).toHaveBeenCalledExactlyOnceWith(
     "disable_non_proxied_udp",
@@ -1101,21 +983,7 @@ it("keeps a page whose session ended until its tab reloads, and removes one whos
   const f = fixture();
   const attach = async (viewId: string) => {
     const opened = (await f.open(viewId)) as { url: string };
-    const prefs: Record<string, unknown> = {};
-    f.owner.emit("will-attach-webview", { preventDefault: vi.fn() }, prefs, { src: opened.url });
-    const guest = Object.assign(new EventEmitter(), {
-      id: nextId++,
-      hostWebContents: f.owner,
-      session: f.isolated,
-      getType: () => "webview",
-      isDestroyed: () => false,
-      close: vi.fn(),
-      setWindowOpenHandler: vi.fn(),
-      setWebRTCIPHandlingPolicy: vi.fn(),
-      debugger: fakeDebugger(),
-    });
-    app.emit("web-contents-created", {}, guest);
-    return guest;
+    return attachGuest(f, opened.url);
   };
   const kept = await attach("one");
   f.launches[0]!.end("ended");
@@ -1166,22 +1034,7 @@ it("live reload moves the owner's Main Widget to a new session for each clean bu
     };
     // The Widget shows the switch only where main allows live reload.
     expect(opened.liveReload).toBe(placed && allowed);
-    f.owner.emit("will-attach-webview", { preventDefault: vi.fn() }, {}, { src: opened.url });
-    const guest = Object.assign(new EventEmitter(), {
-      id: nextId++,
-      hostWebContents: f.owner,
-      session: f.isolated,
-      getType: () => "webview",
-      isDestroyed: () => false,
-      close: vi.fn(),
-      setWindowOpenHandler: vi.fn(),
-      setWebRTCIPHandlingPolicy: vi.fn(),
-      loadURL: vi.fn(async () => {}),
-      navigationHistory: { clear: vi.fn() },
-      debugger: fakeDebugger(),
-    });
-    app.emit("web-contents-created", {}, guest);
-    return guest;
+    return attachGuest(f, opened.url, "navigation");
   };
   const live = (viewId: string, on: boolean) =>
     f.invoke({ action: "liveReload", workspaceId: "w", viewId, on });
@@ -1351,32 +1204,9 @@ it("keeps the first baseline through unrelated changes and latches review on a s
     versionId: "main",
     autoUpdate: true,
   });
-  Object.assign(f.window, { getContentBounds: () => ({ x: 0, y: 0 }) });
-  Object.assign(f.owner, { getZoomFactor: () => 1 });
-  const opened = (await f.invoke({
-    action: "open",
-    workspaceId: "w",
-    viewId: "latched",
-    appRoot: "app",
-    canvasPlacementId: "slot",
-    colorScheme: "dark",
-  })) as { url: string };
+  const opened = (await f.open("latched", "slot")) as { url: string };
   expect(opened).toMatchObject({ autoUpdate: true });
-  f.owner.emit("will-attach-webview", { preventDefault: vi.fn() }, {}, { src: opened.url });
-  const guest = Object.assign(new EventEmitter(), {
-    id: nextId++,
-    hostWebContents: f.owner,
-    session: f.isolated,
-    getType: () => "webview",
-    isDestroyed: () => false,
-    close: vi.fn(),
-    setWindowOpenHandler: vi.fn(),
-    setWebRTCIPHandlingPolicy: vi.fn(),
-    loadURL: vi.fn(async () => {}),
-    navigationHistory: { clear: vi.fn() },
-    debugger: fakeDebugger(),
-  });
-  app.emit("web-contents-created", {}, guest);
+  const guest = attachGuest(f, opened.url, "navigation");
 
   // 1. Initial turn-on matches approved source and records baseline = 4 while live.revision stays undefined.
   await f.invoke({ action: "liveReload", workspaceId: "w", viewId: "latched", on: true });
@@ -1538,55 +1368,28 @@ it("keeps a Canvas widget's visitor preview session across visitor switches and 
     signIn: true,
   });
 
-  const asA = (await f.invoke({
-    action: "open",
-    workspaceId: "w",
-    appRoot: "app",
-    viewId: "cv-1",
-    canvasPlacementId: "card-1",
-    colorScheme: "light",
-    visitor: "a",
-  })) as { kind: "opened"; liveReload: boolean; visitors: boolean };
+  const asA = (await f.open("cv-1", "card-1", { colorScheme: "light", visitor: "a" })) as {
+    kind: "opened";
+    liveReload: boolean;
+    visitors: boolean;
+  };
   expect(asA).toMatchObject({ kind: "opened", liveReload: true, visitors: true });
   const firstSession = f.launches[0]!.actions.visitor?.sessionId;
   expect(firstSession).toBeTruthy();
   expect(f.launches[0]!.actions.visitor?.user?.appUserId).toBe("preview-a");
 
   // Switching Visitor A -> Visitor B on the same canvas widget reuses the preview session without releasing it.
-  await f.invoke({
-    action: "open",
-    workspaceId: "w",
-    appRoot: "app",
-    viewId: "cv-1",
-    canvasPlacementId: "card-1",
-    colorScheme: "light",
-    visitor: "b",
-  });
+  await f.open("cv-1", "card-1", { colorScheme: "light", visitor: "b" });
   expect(f.launches[1]!.actions.visitor?.sessionId).toBe(firstSession);
   expect(f.launches[1]!.actions.visitor?.user?.appUserId).toBe("preview-b");
   expect(released).toEqual([]);
 
   // Returning to Owner releases the visitor preview session.
-  await f.invoke({
-    action: "open",
-    workspaceId: "w",
-    appRoot: "app",
-    viewId: "cv-1",
-    canvasPlacementId: "card-1",
-    colorScheme: "light",
-  });
+  await f.open("cv-1", "card-1", { colorScheme: "light" });
   expect(released).toEqual([{ workspaceId: "w", sessionId: firstSession! }]);
 
   // Opening a fresh visitor preview and closing the widget releases that new session too.
-  await f.invoke({
-    action: "open",
-    workspaceId: "w",
-    appRoot: "app",
-    viewId: "cv-1",
-    canvasPlacementId: "card-1",
-    colorScheme: "light",
-    visitor: "signedOut",
-  });
+  await f.open("cv-1", "card-1", { colorScheme: "light", visitor: "signedOut" });
   const secondSession = f.launches.at(-1)!.actions.visitor?.sessionId;
   expect(secondSession).toBeTruthy();
   expect(secondSession).not.toBe(firstSession);
@@ -1599,27 +1402,15 @@ it("keeps a Canvas widget's visitor preview session across visitor switches and 
   // Once liveReloadAllowed turns false (e.g. an editor joined), requesting visitor preview refuses instead of silently opening as owner.
   allowed = false;
   const launchesBeforeRefusal = f.launches.length;
-  await expect(
-    f.invoke({
-      action: "open",
-      workspaceId: "w",
-      appRoot: "app",
-      viewId: "cv-1",
-      canvasPlacementId: "card-1",
-      colorScheme: "light",
-      visitor: "a",
-    }),
-  ).rejects.toThrow(/without other editors/);
+  await expect(f.open("cv-1", "card-1", { colorScheme: "light", visitor: "a" })).rejects.toThrow(
+    /without other editors/,
+  );
   expect(f.launches).toHaveLength(launchesBeforeRefusal);
 
   // Visitor preview uses its own network-isolated partition and blocks external subresource requests & internet egress.
   allowed = true;
-  const visitorOpened = (await f.invoke({
-    action: "open",
-    workspaceId: "w",
+  const visitorOpened = (await f.open("cv-net", "card-net", {
     appRoot: "app-net",
-    viewId: "cv-net",
-    canvasPlacementId: "card-net",
     colorScheme: "light",
     visitor: "a",
   })) as { kind: "opened"; url: string; partition: string };

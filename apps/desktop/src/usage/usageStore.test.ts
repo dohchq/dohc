@@ -1,9 +1,7 @@
-import * as fs from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   localUsageDay,
-  UsageSnapshot,
   type UsageBuildPair,
   type UsageSnapshot as Snapshot,
 } from "@dohc/workspace-contracts/usage";
@@ -13,8 +11,6 @@ import {
   USAGE_SNAPSHOT_NAME,
   type UsageFileSystem,
 } from "./usageStore";
-
-vi.mock("node:fs/promises", async (importOriginal) => ({ ...(await importOriginal<typeof fs>()) }));
 
 const pair = { capabilityId: "version.merge", door: "renderer" } as const;
 const mapping: UsageBuildPair[] = [{ ...pair, status: "covered" }];
@@ -100,14 +96,12 @@ function memoryStore(initial: unknown = seed(), buildMapping = mapping) {
       alive("syncDirectory", directory);
     }),
   } satisfies UsageFileSystem;
-  const stateDir = vi.fn(() => "isolated-state");
-  const onStop = vi.fn();
+  const stateDir = () => "isolated-state";
   const store = createUsageStore({
     stateDir,
     appVersion: "0.1.0",
     coverage: buildMapping,
     io,
-    onStop,
   });
   stores.push(store);
   const restart = (appVersion = "0.1.0", coverage = buildMapping) => {
@@ -134,12 +128,9 @@ function memoryStore(initial: unknown = seed(), buildMapping = mapping) {
     io,
     disk,
     path,
-    stateDir,
-    onStop,
     restart,
     crashOn,
     powerCut,
-    saved: () => UsageSnapshot.parse(JSON.parse(disk.get(path)!)),
   };
 }
 beforeEach(() => {

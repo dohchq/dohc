@@ -112,9 +112,6 @@ describe("exit rounds", () => {
     expect(r.closings(3)).toEqual(["proceed"]);
     expect(r.closings(1)).toEqual([]);
   });
-
-  // On Windows the updater relaunches dohc after it quits only while the
-  // latest round still approves the update.
 });
 
 describe("quit guard", () => {

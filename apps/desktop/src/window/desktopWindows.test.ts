@@ -1,6 +1,7 @@
 import { EventEmitter } from "node:events";
 import type { BrowserWindow, Menu, MenuItemConstructorOptions, WebContents } from "electron";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { emptyRendererRetirement } from "../testing/emptyRendererRetirement";
 import { createDesktopWindows } from "./desktopWindows";
 import { RendererWorkspaceSessionOwner } from "./rendererWorkspaceSessionOwner";
 import { CHANNELS } from "../ipc/channels";
@@ -16,8 +17,6 @@ class Contents extends EventEmitter {
   loading = false;
   setZoomLevel = vi.fn();
   send = vi.fn();
-  undo = vi.fn();
-  redo = vi.fn();
   isDestroyed() {
     return this.destroyed;
   }
@@ -80,54 +79,27 @@ class Window extends EventEmitter {
 }
 
 type Dependencies = Parameters<typeof createDesktopWindows>[0];
-const workspace = (
-  workspaceId: string,
-  rootPath = `C:\\work\\${workspaceId}`,
-): WorkspaceSummary => ({
+const workspace = (workspaceId: string): WorkspaceSummary => ({
   workspaceId,
-  rootPath,
+  rootPath: `C:\\work\\${workspaceId}`,
   kind: "personal",
   mode: "local-first",
 });
-const settings = (zoomLevel = 0): DesktopUserSettingsResult => ({
-  settings: {
-    ...structuredClone(DEFAULT_USER_SETTINGS),
-    appearance: {
-      ...DEFAULT_USER_SETTINGS.appearance,
-      zoomLevel,
-    },
-  },
-  source: "stored",
-});
-
-function fixture(
-  platform: NodeJS.Platform = "win32",
-  workspaceSummaries?: Dependencies["workspaceSummaries"],
-) {
-  const stored = settings();
-  let ready = true;
-  let canInstall = false;
-  let focused: Window | undefined;
-  let focusedContents: Contents | undefined;
-  const offers: Record<string, ReturnType<Dependencies["createOffersFor"]>> = {};
+function fixture() {
+  const stored: DesktopUserSettingsResult = {
+    settings: structuredClone(DEFAULT_USER_SETTINGS),
+    source: "stored",
+  };
   let rows = [workspace("a"), workspace("b")];
-  let retirement: () => Promise<void> = async () => undefined;
   const sessions = new RendererWorkspaceSessionOwner<WebContents>({
-    retirement: {
-      retireSender: () => ({
-        requiredForAdmission: retirement(),
-        detachedFromAdmission: Promise.resolve(),
-      }),
-      retireWorkspace: async () => undefined,
-    },
+    retirement: emptyRendererRetirement,
   });
-  let currentSessions = sessions;
   const all: Window[] = [];
   const createdOptions: Array<Parameters<Dependencies["createMainWindow"]>[0]> = [];
   const templates: MenuItemConstructorOptions[][] = [];
   const dependencies: Dependencies = {
     app: {
-      isReady: () => ready,
+      isReady: () => true,
       isPackaged: false,
       getVersion: () => "1.2.3",
       clearRecentDocuments: vi.fn(),
@@ -146,12 +118,12 @@ function fixture(
       showErrorBox: vi.fn(),
       showMessageBox: vi.fn(async () => ({ response: 0, checkboxChecked: false })),
     },
-    process: { platform, execPath: "C:\\dohc\\dohc.exe", argv: [] },
-    workspaceSummaries: workspaceSummaries ?? vi.fn(() => rows),
-    currentUpdateState: vi.fn(() => ({ canInstall })),
-    focusedWindow: () => focused?.native ?? null,
-    focusedWebContents: () => focusedContents?.native ?? null,
-    createOffersFor: (workspaceId) => offers[workspaceId] ?? { write: true },
+    process: { platform: "win32", execPath: "C:\\dohc\\dohc.exe", argv: [] },
+    workspaceSummaries: vi.fn(() => rows),
+    currentUpdateState: vi.fn(() => ({ canInstall: false })),
+    focusedWindow: () => null,
+    focusedWebContents: () => null,
+    createOffersFor: () => ({ write: true }),
     stepWindowZoom: vi.fn(async () => structuredClone(stored)),
     createMainWindow: vi.fn((options) => {
       createdOptions.push(options);
@@ -161,9 +133,7 @@ function fixture(
     }),
     preloadArguments: ["--dohc-dev-tools"],
     versionRounds: { join: vi.fn() },
-    get rendererWorkspaceSessions() {
-      return currentSessions;
-    },
+    rendererWorkspaceSessions: sessions,
   };
   const windows = createDesktopWindows(dependencies);
   return {
@@ -175,25 +145,6 @@ function fixture(
     createdOptions,
     setRows: (value: typeof rows) => {
       rows = value;
-    },
-    setReady: (value: boolean) => {
-      ready = value;
-    },
-    setCanInstall: (value: boolean) => {
-      canInstall = value;
-    },
-    setFocused: (value: Window | undefined) => {
-      focused = value;
-    },
-    setFocusedContents: (value: Contents | undefined) => {
-      focusedContents = value;
-    },
-    offers,
-    setRetirement: (value: typeof retirement) => {
-      retirement = value;
-    },
-    setSessions: (value: typeof sessions) => {
-      currentSessions = value;
     },
   };
 }
@@ -208,8 +159,6 @@ function item(f: ReturnType<typeof fixture>, menu: string, label: string) {
   if (!entry) throw new Error(`Missing ${menu}/${label}`);
   return entry;
 }
-
-afterEach(() => vi.restoreAllMocks());
 
 describe("desktop workspace windows", () => {
   it("focuses an existing workspace window and creates a tracked window only when none exists", async () => {
