@@ -448,7 +448,7 @@ function refused(problem: ServerProblem, status: number, body: unknown) {
   return new ServerError(problem, status, refusalCode(body), detail);
 }
 
-async function withScopedSignals<T>(
+export async function withScopedSignals<T>(
   signals: readonly (AbortSignal | undefined)[],
   run: (signal: AbortSignal) => Promise<T>,
 ): Promise<T> {

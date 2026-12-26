@@ -36,8 +36,7 @@ final class NoticesAnswerTests: XCTestCase {
   }
 
   private func waitGone(_ element: XCUIElement, timeout: TimeInterval = 15) -> Bool {
-    let gone = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: element)
-    return XCTWaiter().wait(for: [gone], timeout: timeout) == .completed
+    return element.waitForNonExistence(timeout: timeout)
   }
 
   @MainActor

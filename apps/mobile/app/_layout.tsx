@@ -218,10 +218,14 @@ export default function RootLayout() {
   }, [dark, theme]);
   // iOS fills a sheet with its own material and rounds it; Android's sheet paints nothing, so it takes the raised
   // surface and Material's 28 dp corners.
-  const sheetContent = {
-    backgroundColor: Platform.OS === "android" ? theme.raised : "transparent",
+  const sheet = {
+    presentation: "formSheet" as const,
+    sheetAllowedDetents: "fitToContents" as const,
+    sheetGrabberVisible: true,
+    sheetCornerRadius: Platform.OS === "android" ? 28 : undefined,
+    headerShown: false,
+    contentStyle: { backgroundColor: Platform.OS === "android" ? theme.raised : "transparent" },
   };
-  const sheetCorner = Platform.OS === "android" ? 28 : undefined;
   useEffect(() => {
     openTestRoute?.(router);
   }, [router]);
@@ -262,30 +266,12 @@ export default function RootLayout() {
           <Stack.Screen name="checks" options={{ title: "dohc checks" }} />
           <Stack.Screen name="chat/[id]" />
           {/* An agent's card: a sheet that fits its lines and closes by swiping down or tapping outside it. */}
-          <Stack.Screen
-            name="agent-card"
-            options={{
-              presentation: "formSheet",
-              sheetAllowedDetents: "fitToContents",
-              sheetGrabberVisible: true,
-              sheetCornerRadius: sheetCorner,
-              headerShown: false,
-              contentStyle: sheetContent,
-            }}
-          />
+          <Stack.Screen name="agent-card" options={sheet} />
           <Stack.Screen
             name="settings"
             options={{
               title: accountWords.settings,
-              headerShadowVisible: false,
-              ...(Platform.OS === "ios"
-                ? {
-                    headerLargeTitle: true,
-                    headerTransparent: true,
-                    headerLargeTitleShadowVisible: false,
-                    headerTintColor: theme.ink,
-                  }
-                : {}),
+              ...(Platform.OS === "ios" ? utility : { headerShadowVisible: false }),
             }}
           />
           <Stack.Screen
@@ -338,17 +324,7 @@ export default function RootLayout() {
               ...(Platform.OS === "android" ? { header: AndroidHeader } : {}),
             }}
           />
-          <Stack.Screen
-            name="workspaces"
-            options={{
-              presentation: "formSheet",
-              sheetAllowedDetents: "fitToContents",
-              sheetGrabberVisible: true,
-              sheetCornerRadius: sheetCorner,
-              headerShown: false,
-              contentStyle: sheetContent,
-            }}
-          />
+          <Stack.Screen name="workspaces" options={sheet} />
         </Stack>
         <PageEditors />
       </ThemeProvider>

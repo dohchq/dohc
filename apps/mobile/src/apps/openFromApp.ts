@@ -22,17 +22,22 @@ export function useAppRequests(app: RunningApp, leaving: AbortSignal, onShown: O
   const router = useRouter();
   const navigation = useNavigation();
   const { apps, collections, runner } = useAccountStores();
-  const busy = useRef(false);
+  const busy = useRef<"opening" | "ended" | null>(null);
   return useCallback(
     async (request: LoadRequest) => {
-      const current = () => runner.state()?.key === app.key;
+      const current = () => !leaving.aborted && runner.state()?.key === app.key;
       if (bootstrapSays("/shown", request, app.action))
         return current() ? onShown(navigation.isFocused()) : undefined;
-      const here = () => current() && navigation.isFocused();
+      const here = () => busy.current !== "ended" && current() && navigation.isFocused();
       const asked = collectionRequest(request, app.action);
       const ended = !asked && bootstrapSays("/ended", request, app.action);
-      if (busy.current || !apps || !(asked ? here() : ended && current())) return;
-      busy.current = true;
+      // The bootstrap reports expiry only once, even while a Collection read is pending.
+      if (
+        !apps ||
+        !(asked ? !busy.current && here() : ended && current() && busy.current !== "ended")
+      )
+        return;
+      busy.current = ended ? "ended" : "opening";
       try {
         if (ended) {
           await apps.check().catch(() => undefined);
@@ -74,7 +79,7 @@ export function useAppRequests(app: RunningApp, leaving: AbortSignal, onShown: O
       } catch {
         // Nothing opens; the app still runs, or its review says why it stopped.
       } finally {
-        busy.current = false;
+        if (busy.current === "opening") busy.current = null;
       }
     },
     [app, apps, collections, runner, router, navigation, leaving, onShown],

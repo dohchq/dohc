@@ -66,7 +66,7 @@ class ChatComposerModule : Module() {
       Events("onChangeText", "onContentHeight", "onPasteStarted", "onPastePictures")
       Prop("placeholder") { view: ChatComposerView, value: String -> view.field.hint = value }
       Prop("fieldLabel") { view: ChatComposerView, value: String -> view.label = value }
-      Prop("editable") { view: ChatComposerView, value: Boolean -> view.setEditable(value) }
+      Prop("editable") { view: ChatComposerView, value: Boolean -> view.field.isEnabled = value }
       Prop("textColor") { view: ChatComposerView, value: String -> parse(value)?.let { view.field.setTextColor(it) } }
       Prop("placeholderColor") { view: ChatComposerView, value: String ->
         parse(value)?.let { view.field.setHintTextColor(it) }
@@ -289,10 +289,6 @@ class ChatComposerView(context: Context, appContext: AppContext) : ExpoView(cont
     field.onPastePictures = { uris, failed -> onPastePictures(mapOf("uris" to uris, "failed" to failed)) }
     field.onPasteStarted = { onPasteStarted(mapOf<String, Any>()) }
     addView(field, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
-  }
-
-  fun setEditable(editable: Boolean) {
-    field.isEnabled = editable
   }
 
   fun destroy() {

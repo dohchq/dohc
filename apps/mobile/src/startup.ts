@@ -13,14 +13,14 @@ export function msSinceStartup(): number | null {
 
 export type LaunchStep = "keychain" | "databases" | "chosen" | "canvas";
 
-export function createLaunchTimings(since: () => number | null = msSinceStartup) {
-  const marks = new Map<LaunchStep, { readonly ms: number; readonly from?: string }>();
+function createLaunchTimings() {
+  const marks = new Map<LaunchStep, number>();
   return {
-    mark(step: LaunchStep, from?: string) {
-      const ms = since();
-      if (ms !== null && !marks.has(step)) marks.set(step, { ms: Math.round(ms), from });
+    mark(step: LaunchStep) {
+      const ms = msSinceStartup();
+      if (ms !== null && !marks.has(step)) marks.set(step, Math.round(ms));
     },
-    marks: (): ReadonlyMap<LaunchStep, { readonly ms: number; readonly from?: string }> => marks,
+    marks: (): ReadonlyMap<LaunchStep, number> => marks,
   };
 }
 
@@ -31,8 +31,8 @@ const reached = new Set<LaunchStep>();
 const waiting = new Map<LaunchStep, Set<() => void>>();
 
 /** Records that launch reached `step`: its time when timings are on, and it runs the work waiting for it. */
-export function markLaunch(step: LaunchStep, from?: string) {
-  launchTimings?.mark(step, from);
+export function markLaunch(step: LaunchStep) {
+  launchTimings?.mark(step);
   if (reached.has(step)) return;
   reached.add(step);
   const runs = waiting.get(step);
@@ -41,10 +41,10 @@ export function markLaunch(step: LaunchStep, from?: string) {
 }
 
 /**
- * Runs `run` once launch reaches `step`, or after `fallbackMs` if it doesn't, as when a link opens a screen other
+ * Runs `run` once launch reaches `step`, or after 800 ms if it doesn't, as when a link opens a screen other
  * than the canvas. Runs it at once when launch reached `step` already. Returns a cancel.
  */
-export function afterLaunch(step: LaunchStep, run: () => void, fallbackMs = 800): () => void {
+export function afterLaunch(step: LaunchStep, run: () => void): () => void {
   if (reached.has(step)) {
     run();
     return () => undefined;
@@ -59,7 +59,7 @@ export function afterLaunch(step: LaunchStep, run: () => void, fallbackMs = 800)
     cancel();
     run();
   };
-  timer = setTimeout(once, fallbackMs);
+  timer = setTimeout(once, 800);
   let runs = waiting.get(step);
   if (!runs) waiting.set(step, (runs = new Set()));
   runs.add(once);
