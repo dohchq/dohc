@@ -564,7 +564,7 @@ describe("chat writes", () => {
       access: "read-write",
       grant: { grantId: "room-grant", generation: 1 },
     };
-    function recipient(room: LinkedRoom | Error | null = ROOM) {
+    function recipient(room: LinkedRoom | null = ROOM) {
       const test = fixture();
       delete test.row.remote;
       test.row.shareView = {
