@@ -1,42 +1,22 @@
 import { DatabaseSync } from "node:sqlite";
 import { createHash } from "node:crypto";
-import {
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  readdirSync,
-  readFileSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { tmpdir } from "node:os";
-import { afterEach, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import {
   backupRelayDeployment,
   checkRelayBackup,
   restoreRelayDeployment,
 } from "./relayDeploymentRecovery";
-import { initializeRelayDeployment, openRelayDeployment } from "./relayDeployment";
+import { openRelayDeployment } from "./relayDeployment";
+import { deploymentFixture } from "./testing/deploymentFixture";
 import { relayDatasetBlobDirectory } from "./relaySnapshot";
 import { datasetBlobPath } from "@dohc/app-backend-runtime/dataset-blobs";
 
-const cleanups: (() => void)[] = [];
-afterEach(() => {
-  for (const cleanup of cleanups.splice(0).reverse()) cleanup();
-});
 function fixture() {
-  const root = mkdtempSync(join(tmpdir(), "dohc-relay-recovery-"));
-  cleanups.push(() => rmSync(root, { recursive: true, force: true }));
-  const input = {
-    configPath: join(root, "control", "deployment.json"),
-    relayPath: join(root, "relay", "relay.sqlite"),
-    continuityDirectory: join(root, "continuity"),
-  };
-  initializeRelayDeployment(input);
-  return { ...input, root };
+  return deploymentFixture("dohc-relay-recovery-");
 }
 function continuity(path: string) {
   const db = new DatabaseSync(join(path, "continuity.sqlite"), { readOnly: true });

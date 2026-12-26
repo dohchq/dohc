@@ -36,6 +36,19 @@ No deployment config, credentials or current continuity are required.
 Retain the original database as offline evidence. Do not serve or attach that database.
 Protected files, unsettled live edits, chat and history are not imported into the new workspace.`;
 
+function readFlags(args: string[], expected: string[]) {
+  if (args.length !== expected.length * 2) throw new Error();
+  const fields = new Map<string, string>();
+  for (let index = 0; index < args.length; index += 2) {
+    const key = args[index]!,
+      value = args[index + 1]!;
+    if (!expected.includes(key) || fields.has(key) || (key !== "--host-id" && !isAbsolute(value)))
+      throw new Error();
+    fields.set(key, value);
+  }
+  return fields;
+}
+
 async function main(args: string[]): Promise<void> {
   if (args.length === 1 && args[0] === "--help") {
     console.log(usage);
@@ -43,15 +56,7 @@ async function main(args: string[]): Promise<void> {
   }
   const [action, ...rest] = args;
   if (action === "salvage") {
-    if (rest.length !== 4) throw new Error();
-    const fields = new Map<string, string>();
-    for (let index = 0; index < rest.length; index += 2) {
-      const key = rest[index]!,
-        value = rest[index + 1]!;
-      if (!["--directory", "--output"].includes(key) || fields.has(key) || !isAbsolute(value))
-        throw new Error();
-      fields.set(key, value);
-    }
+    const fields = readFlags(rest, ["--directory", "--output"]);
     const result = await salvageRelayContent(fields.get("--directory")!, fields.get("--output")!);
     console.log(
       `Exported ${result.exported} files; skipped ${result.skipped}. Read recovery.json before using the output.`,
@@ -59,15 +64,7 @@ async function main(args: string[]): Promise<void> {
     return;
   }
   if (["backup", "check-backup", "restore"].includes(action ?? "")) {
-    if (rest.length !== 4) throw new Error();
-    const fields = new Map<string, string>();
-    for (let index = 0; index < rest.length; index += 2) {
-      const key = rest[index]!,
-        value = rest[index + 1]!;
-      if (!["--config", "--directory"].includes(key) || fields.has(key) || !isAbsolute(value))
-        throw new Error();
-      fields.set(key, value);
-    }
+    const fields = readFlags(rest, ["--config", "--directory"]);
     const config = fields.get("--config")!,
       directory = fields.get("--directory")!;
     if (action === "backup") {
@@ -87,16 +84,8 @@ async function main(args: string[]): Promise<void> {
     return;
   }
   if (action === "provision-service") {
-    if (rest.length !== 4) throw new Error();
-    const fields = new Map<string, string>();
-    for (let index = 0; index < rest.length; index += 2) {
-      const key = rest[index]!,
-        value = rest[index + 1]!;
-      if (!["--config", "--host-id"].includes(key) || fields.has(key)) throw new Error();
-      fields.set(key, value);
-    }
-    const config = fields.get("--config");
-    if (!config || !isAbsolute(config)) throw new Error();
+    const fields = readFlags(rest, ["--config", "--host-id"]);
+    const config = fields.get("--config")!;
     const hostId = parseHostControlIdentifier(fields.get("--host-id"), "host ID");
     const { storage, saved, close } = await startRelayDeployment(config);
     try {
@@ -119,16 +108,8 @@ async function main(args: string[]): Promise<void> {
     }
     return;
   }
-  if (action !== "initialize" || rest.length !== 6) throw new Error();
-  const fields = new Map<string, string>();
-  const expected = ["--config", "--database", "--continuity-directory"];
-  for (let index = 0; index < rest.length; index += 2) {
-    const key = rest[index]!,
-      value = rest[index + 1]!;
-    if (!expected.includes(key) || fields.has(key) || !isAbsolute(value)) throw new Error();
-    fields.set(key, value);
-  }
-  if (fields.size !== expected.length) throw new Error();
+  if (action !== "initialize") throw new Error();
+  const fields = readFlags(rest, ["--config", "--database", "--continuity-directory"]);
   const configPath = resolve(fields.get("--config")!);
   initializeRelayDeployment({
     configPath,

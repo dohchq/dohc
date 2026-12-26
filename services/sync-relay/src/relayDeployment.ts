@@ -51,8 +51,9 @@ const needsSettlement = () =>
 const validNonce = (value: unknown): value is string =>
   typeof value === "string" &&
   /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(value);
-const normalized = (path: string) => (process.platform === "win32" ? path.toLowerCase() : path);
-function contained(parent: string, path: string): boolean {
+export const normalized = (path: string) =>
+  process.platform === "win32" ? path.toLowerCase() : path;
+export function contained(parent: string, path: string): boolean {
   const rel = relative(normalized(parent), normalized(path));
   return rel === "" || (!isAbsolute(rel) && rel !== ".." && !rel.startsWith(`..${sep}`));
 }
@@ -60,7 +61,7 @@ function absolute(path: string): string {
   if (typeof path !== "string" || !isAbsolute(path) || resolve(path) !== path) throw unavailable();
   return path;
 }
-function canonicalDirectory(path: string): void {
+function requireCanonicalPath(path: string): void {
   if (normalized(realpathSync(path)) !== normalized(path)) throw unavailable();
 }
 function validateLayout(configPath: string, relayPath: string, continuityDirectory: string): void {
@@ -94,13 +95,13 @@ function validate(configPath: string, value: unknown): DeploymentConfig {
     throw unavailable();
   validateLayout(configPath, config.relayPath, config.continuityDirectory);
   const relayDirectory = dirname(config.relayPath);
-  canonicalDirectory(relayDirectory);
-  canonicalDirectory(config.continuityDirectory);
-  canonicalDirectory(dirname(configPath));
+  requireCanonicalPath(relayDirectory);
+  requireCanonicalPath(config.continuityDirectory);
+  requireCanonicalPath(dirname(configPath));
   return Object.freeze({ ...config });
 }
 function openExisting(path: string): DatabaseSync {
-  if (normalized(realpathSync(path)) !== normalized(path)) throw unavailable();
+  requireCanonicalPath(path);
   // A raw descriptor close releases this process's existing POSIX SQLite locks.
   // Let SQLite open without CREATE and manage its own descriptor lifetime.
   const uri = pathToFileURL(path);
@@ -167,9 +168,7 @@ export function initializeRelayDeployment(input: {
   relayPath: string;
   continuityDirectory: string;
 }): void {
-  const configPath = absolute(input.configPath),
-    relayPath = absolute(input.relayPath);
-  const continuityDirectory = absolute(input.continuityDirectory);
+  const { configPath, relayPath, continuityDirectory } = input;
   validateLayout(configPath, relayPath, continuityDirectory);
   if (existsSync(configPath) || existsSync(relayPath) || existsSync(continuityDirectory))
     throw unavailable();
@@ -305,11 +304,7 @@ export async function withRelayDeploymentMaintenance<T>(
     if (existsSync(deployment.config.relayPath)) {
       let db: DatabaseSync | undefined;
       try {
-        if (
-          normalized(realpathSync(deployment.config.relayPath)) !==
-          normalized(deployment.config.relayPath)
-        )
-          throw unavailable();
+        requireCanonicalPath(deployment.config.relayPath);
         const uri = pathToFileURL(deployment.config.relayPath);
         uri.searchParams.set("immutable", "1");
         db = new DatabaseSync(uri.href, { readOnly: true });
@@ -517,7 +512,7 @@ export async function startRelayDeployment(
 }
 
 function assertRealPath({ relayPath }: DeploymentConfig): void {
-  if (normalized(realpathSync(relayPath)) !== normalized(relayPath)) throw unavailable();
+  requireCanonicalPath(relayPath);
 }
 
 function openAcquired(

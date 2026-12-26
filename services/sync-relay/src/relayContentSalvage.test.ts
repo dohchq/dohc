@@ -1,9 +1,9 @@
 import { createHash } from "node:crypto";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import { tmpdir } from "node:os";
 import { afterEach, expect, it, vi } from "vitest";
-import { initializeRelayDeployment, openRelayDeployment } from "./relayDeployment";
+import { openRelayDeployment } from "./relayDeployment";
+import { deploymentFixture } from "./testing/deploymentFixture";
 import { backupRelayDeployment, checkRelayBackup } from "./relayDeploymentRecovery";
 import { salvageRelayContent } from "./relayContentSalvage";
 import { moment } from "./testing";
@@ -39,21 +39,11 @@ vi.mock("node:fs/promises", async (importOriginal) => {
     },
   };
 });
-const cleanups: (() => void)[] = [];
 afterEach(() => {
   io.events.length = 0;
-  for (const cleanup of cleanups.splice(0).reverse()) cleanup();
 });
 function fixture() {
-  const root = mkdtempSync(join(tmpdir(), "dohc-content-salvage-"));
-  cleanups.push(() => rmSync(root, { recursive: true, force: true }));
-  const input = {
-    configPath: join(root, "control", "deployment.json"),
-    relayPath: join(root, "relay", "relay.sqlite"),
-    continuityDirectory: join(root, "continuity"),
-  };
-  initializeRelayDeployment(input);
-  return { ...input, root };
+  return deploymentFixture("dohc-content-salvage-");
 }
 const sha256 = (value: Uint8Array | string) => createHash("sha256").update(value).digest("hex");
 
