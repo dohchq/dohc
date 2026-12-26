@@ -244,14 +244,10 @@ impl ActorHandle {
         faults: Arc<dyn FaultInjector>,
         token: CancellationToken,
     ) -> Result<VersionRecord, RuntimeError> {
-        self.run(move |store, _| {
-            if token.is_cancelled() {
-                Err(RuntimeError::Cancelled)
-            } else {
-                VersionedTextStore::new(store)
-                    .ensure_main_version(&workspace_id, "main", now_ms, faults.as_ref())
-                    .map_err(RuntimeError::from)
-            }
+        self.run_unless_cancelled(token, move |store, _| {
+            VersionedTextStore::new(store)
+                .ensure_main_version(&workspace_id, "main", now_ms, faults.as_ref())
+                .map_err(RuntimeError::from)
         })
         .await
     }
@@ -288,16 +284,12 @@ impl ActorHandle {
         faults: Arc<dyn FaultInjector>,
         token: CancellationToken,
     ) -> Result<VersionRecord, RuntimeError> {
-        self.run(move |store, _| {
-            if token.is_cancelled() {
-                Err(RuntimeError::Cancelled)
-            } else {
-                VersionedTextStore::new(store)
-                    .create_named_version_with(&input, faults.as_ref(), |tx, record| {
-                        journal_version_create_outbound_in_tx(tx, record, &input.from_version_id)
-                    })
-                    .map_err(RuntimeError::from)
-            }
+        self.run_unless_cancelled(token, move |store, _| {
+            VersionedTextStore::new(store)
+                .create_named_version_with(&input, faults.as_ref(), |tx, record| {
+                    journal_version_create_outbound_in_tx(tx, record, &input.from_version_id)
+                })
+                .map_err(RuntimeError::from)
         })
         .await
     }
@@ -307,14 +299,10 @@ impl ActorHandle {
         input: CreateNamedVersion,
         token: CancellationToken,
     ) -> Result<Option<VersionRecord>, RuntimeError> {
-        self.run(move |store, _| {
-            if token.is_cancelled() {
-                Err(RuntimeError::Cancelled)
-            } else {
-                VersionedTextStore::new(store)
-                    .preflight_create_named_version(&input)
-                    .map_err(RuntimeError::from)
-            }
+        self.run_unless_cancelled(token, move |store, _| {
+            VersionedTextStore::new(store)
+                .preflight_create_named_version(&input)
+                .map_err(RuntimeError::from)
         })
         .await
     }
@@ -738,12 +726,9 @@ fn run_relay_batch(
         root_dir,
         MaterializationReplayScope {
             holds: Some(holds),
-            workspace_id,
             self_writes: Some(self_writes),
-            progress: None,
-            file_outcomes_settled: false,
-            released_hold_paths: None,
             planned_against_active_heads: true,
+            ..MaterializationReplayScope::new(workspace_id)
         },
         now_ms,
         faults,
@@ -1678,12 +1663,9 @@ pub(super) fn reconcile_active_plaintext_projection_on_store(
         root_dir,
         MaterializationReplayScope {
             holds: Some(&holds),
-            workspace_id,
             self_writes: Some(self_writes),
-            progress: None,
-            file_outcomes_settled: false,
-            released_hold_paths: None,
             planned_against_active_heads: true,
+            ..MaterializationReplayScope::new(workspace_id)
         },
         now_ms,
         faults,
@@ -1843,12 +1825,9 @@ pub(super) fn switch_active_version_on_store(
         root_dir,
         MaterializationReplayScope {
             holds: Some(&holds),
-            workspace_id,
             self_writes: Some(self_writes),
-            progress: None,
-            file_outcomes_settled: false,
-            released_hold_paths: None,
             planned_against_active_heads: true,
+            ..MaterializationReplayScope::new(workspace_id)
         },
         now_ms,
         faults,
@@ -1886,12 +1865,8 @@ pub(super) fn switch_active_version_on_store(
             root_dir,
             MaterializationReplayScope {
                 holds: Some(&holds),
-                workspace_id,
                 self_writes: Some(self_writes),
-                progress: None,
-                file_outcomes_settled: false,
-                released_hold_paths: None,
-                planned_against_active_heads: false,
+                ..MaterializationReplayScope::new(workspace_id)
             },
             now_ms,
             faults,
@@ -2660,12 +2635,8 @@ fn end_page_projection_writes(
         root_dir,
         MaterializationReplayScope {
             holds: Some(holds),
-            workspace_id,
             self_writes: Some(self_writes),
-            progress: None,
-            file_outcomes_settled: false,
-            released_hold_paths: None,
-            planned_against_active_heads: false,
+            ..MaterializationReplayScope::new(workspace_id)
         },
         now_ms,
         &dohc_engine_storage::NoFaults,

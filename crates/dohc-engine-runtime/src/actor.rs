@@ -930,6 +930,23 @@ impl ActorHandle {
             .await
     }
 
+    /// Check cancellation on the writer thread after any queue delay.
+    async fn run_unless_cancelled<R: Send + 'static>(
+        &self,
+        token: crate::CancellationToken,
+        work: impl FnOnce(&mut EngineStore, &mut WriterDocCache) -> Result<R, RuntimeError>
+        + Send
+        + 'static,
+    ) -> Result<R, RuntimeError> {
+        self.run(move |store, cache| {
+            if token.is_cancelled() {
+                return Err(RuntimeError::Cancelled);
+            }
+            work(store, cache)
+        })
+        .await
+    }
+
     /// Run `work` between the actor's commands. The actor makes each of dohc's
     /// file writes within one command, so none is under way meanwhile. `work`
     /// must be short and must not wait for the actor.
@@ -1844,6 +1861,34 @@ pub(crate) mod test_support {
 mod saturation_tests {
     use super::*;
     use dohc_engine_testkit::{ScratchDir, engine_db_path};
+
+    #[tokio::test]
+    async fn cancellation_while_queued_releases_the_owner_reservation_before_reply() {
+        let scratch = ScratchDir::new().unwrap();
+        let db = engine_db_path(&scratch).unwrap();
+        let supervisor = crate::WorkspaceSupervisor::new();
+        let actor = supervisor.open(&db, 1).unwrap().actor;
+        let token = crate::CancellationToken::new();
+        let reservation = Arc::new(());
+        let held = Arc::downgrade(&reservation);
+        let (release, wait) = std::sync::mpsc::channel();
+
+        // Poll in order so the request queues behind a blocked writer before cancellation.
+        let (blocked, result, ()) = tokio::join!(
+            biased;
+            actor.between_writes(move || wait.recv().unwrap()),
+            actor.owner_ydoc_write_states("workspace".into(), vec![], token.clone(), reservation),
+            async {
+                assert!(held.upgrade().is_some());
+                token.cancel();
+                release.send(()).unwrap();
+            },
+        );
+        blocked.unwrap();
+        assert!(matches!(result, Err(RuntimeError::Cancelled)));
+        assert!(held.upgrade().is_none());
+        supervisor.close(&db).unwrap();
+    }
 
     /// A reply waits for the drain its command's barriers left owed. A failed
     /// drain fails that reply and stays owed, so the next reply drains even

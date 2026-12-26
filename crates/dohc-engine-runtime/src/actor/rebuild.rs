@@ -520,13 +520,8 @@ impl ActorHandle {
                 store,
                 &root_dir,
                 MaterializationReplayScope {
-                    holds: None,
-                    workspace_id: &workspace_id,
-                    self_writes: None,
-                    progress: None,
-                    file_outcomes_settled: false,
-                    released_hold_paths: None,
                     planned_against_active_heads: true,
+                    ..MaterializationReplayScope::new(&workspace_id)
                 },
                 now_ms,
                 &NoFaults,

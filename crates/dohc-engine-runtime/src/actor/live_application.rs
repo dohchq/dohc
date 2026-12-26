@@ -1521,10 +1521,7 @@ impl ActorHandle {
         session: Option<(dohc_engine_collab::DocKey, String)>,
         token: tokio_util::sync::CancellationToken,
     ) -> Result<(), RuntimeError> {
-        self.run(move |store, _cache| {
-            if token.is_cancelled() {
-                return Err(RuntimeError::Cancelled);
-            }
+        self.run_unless_cancelled(token, move |store, _cache| {
             dohc_engine_collab::live_update_application::release_imported_owner_activation(
                 store,
                 &namespace,

@@ -673,14 +673,10 @@ impl ActorHandle {
         path: String,
         token: CancellationToken,
     ) -> Result<Option<TextSnapshot>, RuntimeError> {
-        self.run(move |store, _| {
-            if token.is_cancelled() {
-                Err(RuntimeError::Cancelled)
-            } else {
-                VersionedTextStore::new(store)
-                    .read_text(&workspace_id, &version_id, &path)
-                    .map_err(RuntimeError::from)
-            }
+        self.run_unless_cancelled(token, move |store, _| {
+            VersionedTextStore::new(store)
+                .read_text(&workspace_id, &version_id, &path)
+                .map_err(RuntimeError::from)
         })
         .await
     }
@@ -728,10 +724,7 @@ impl ActorHandle {
         after_conflict_id: Option<String>,
         token: CancellationToken,
     ) -> Result<Vec<ListedTextConflict>, RuntimeError> {
-        self.run(move |store, _| {
-            if token.is_cancelled() {
-                return Err(RuntimeError::Cancelled);
-            }
+        self.run_unless_cancelled(token, move |store, _| {
             let mut conflicts = VersionedTextStore::new(store).list_text_conflicts_page(
                 &workspace_id,
                 status.as_deref(),
@@ -4306,15 +4299,7 @@ mod doc_cache_reset_tests {
                     super::super::materialization::replay_pending_materializations(
                         &mut store,
                         &root,
-                        super::super::materialization::MaterializationReplayScope {
-                            holds: None,
-                            workspace_id: "workspace",
-                            self_writes: None,
-                            progress: None,
-                            file_outcomes_settled: false,
-                            released_hold_paths: None,
-                            planned_against_active_heads: false,
-                        },
+                        super::super::materialization::MaterializationReplayScope::new("workspace"),
                         4,
                         &NoFaults,
                         None,

@@ -172,13 +172,8 @@ impl ActorHandle {
                 store,
                 &root_dir,
                 MaterializationReplayScope {
-                    holds: None,
-                    workspace_id: &workspace_id,
-                    self_writes: None,
                     progress: progress.as_deref(),
-                    file_outcomes_settled: false,
-                    released_hold_paths: None,
-                    planned_against_active_heads: false,
+                    ..MaterializationReplayScope::new(&workspace_id)
                 },
                 now_ms,
                 &NoFaults,
@@ -293,13 +288,8 @@ pub(super) fn replay_for_fence(
         store,
         root_dir,
         MaterializationReplayScope {
-            holds: None,
-            workspace_id,
             self_writes: Some(self_writes),
-            progress: None,
-            file_outcomes_settled: false,
-            released_hold_paths: None,
-            planned_against_active_heads: false,
+            ..MaterializationReplayScope::new(workspace_id)
         },
         now_ms,
         &NoFaults,
@@ -403,12 +393,9 @@ fn keep_secret_edit(
     let Some(moment_id) = job.job_id.strip_prefix("secret-mat_") else {
         return Ok(());
     };
-    match store.write_with(faults, |tx| {
+    super::committed(store.write_with(faults, |tx| {
         dohc_engine_storage::stamp_secret_capture_owned(tx, workspace_id, moment_id)
-    })? {
-        dohc_engine_storage::TxnOutcome::Committed(()) => Ok(()),
-        dohc_engine_storage::TxnOutcome::Crashed { .. } => Err(RuntimeError::OperationCrashed),
-    }
+    })?)
 }
 
 /// Whether a protected delete of another spelling of the same disk entry, in
@@ -627,6 +614,20 @@ pub(super) struct MaterializationReplayScope<'a> {
     /// The caller planned every selected job just now against the active
     /// heads, so its deletes already account for heads at other spellings.
     pub(super) planned_against_active_heads: bool,
+}
+
+impl<'a> MaterializationReplayScope<'a> {
+    pub(super) fn new(workspace_id: &'a str) -> Self {
+        Self {
+            workspace_id,
+            holds: None,
+            self_writes: None,
+            progress: None,
+            file_outcomes_settled: false,
+            released_hold_paths: None,
+            planned_against_active_heads: false,
+        }
+    }
 }
 
 const ROLLBACK_RESTORE_PREFIX: &str = "rollback-restore_\u{1f}";
@@ -1070,12 +1071,8 @@ pub(super) fn replay_publication_materializations(
             root,
             MaterializationReplayScope {
                 holds: Some(holds),
-                workspace_id: workspace,
                 self_writes: Some(recorder),
-                progress: None,
-                file_outcomes_settled: false,
-                released_hold_paths: None,
-                planned_against_active_heads: false,
+                ..MaterializationReplayScope::new(workspace)
             },
             now_ms,
             faults,
@@ -1658,12 +1655,7 @@ fn replay_materializations(
                                     now_ms,
                                 )
                             })?;
-                            if matches!(
-                                compensated,
-                                dohc_engine_storage::TxnOutcome::Crashed { .. }
-                            ) {
-                                return Err(RuntimeError::OperationCrashed);
-                            }
+                            super::committed(compensated)?;
                         }
                     }
                 }
@@ -1846,10 +1838,8 @@ pub(super) fn end_superseded_writes(
         )
         .map_err(StorageError::persist_public)
     })?;
-    match outcome {
-        dohc_engine_storage::TxnOutcome::Committed(_) => Ok(Some(ended)),
-        dohc_engine_storage::TxnOutcome::Crashed { .. } => Err(RuntimeError::OperationCrashed),
-    }
+    super::committed(outcome)?;
+    Ok(Some(ended))
 }
 
 /// The digest of the head at `path` in the version the root holds, if the
@@ -2116,15 +2106,10 @@ fn reconcile_selected_settlement_attempts(
             .optional()
             .map_err(StorageError::corrupt_public)
         })?;
-        if let Some(key) = key
-            && matches!(
-                store.write_with(faults, |tx| {
-                    dohc_engine_collab::author_coverage::reconcile_in(tx, &key, now_ms)
-                })?,
-                dohc_engine_storage::TxnOutcome::Crashed { .. }
-            )
-        {
-            return Err(RuntimeError::OperationCrashed);
+        if let Some(key) = key {
+            super::committed(store.write_with(faults, |tx| {
+                dohc_engine_collab::author_coverage::reconcile_in(tx, &key, now_ms)
+            })?)?;
         }
     }
     Ok(())
@@ -2140,19 +2125,10 @@ fn reconcile_settlement_attempts(
         conn.query_row("SELECT EXISTS(SELECT 1 FROM ydoc_docs WHERE workspace_id=?1 AND settle_prior_update_seq IS NOT NULL)",
             [workspace_id], |row| row.get(0)).map_err(StorageError::persist_public)
     })?;
-    if unresolved
-        && matches!(
-            store.write_with(faults, |tx| {
-                dohc_engine_collab::author_coverage::reconcile_workspace_in(
-                    tx,
-                    workspace_id,
-                    now_ms,
-                )
-            })?,
-            dohc_engine_storage::TxnOutcome::Crashed { .. }
-        )
-    {
-        return Err(RuntimeError::OperationCrashed);
+    if unresolved {
+        super::committed(store.write_with(faults, |tx| {
+            dohc_engine_collab::author_coverage::reconcile_workspace_in(tx, workspace_id, now_ms)
+        })?)?;
     }
     Ok(())
 }
@@ -2241,13 +2217,8 @@ mod replay_tests {
                 store,
                 root.path(),
                 MaterializationReplayScope {
-                    holds: None,
-                    workspace_id: "ws",
-                    self_writes: None,
-                    progress: None,
                     file_outcomes_settled: true,
-                    released_hold_paths: None,
-                    planned_against_active_heads: false,
+                    ..MaterializationReplayScope::new("ws")
                 },
                 2,
                 &NoFaults,

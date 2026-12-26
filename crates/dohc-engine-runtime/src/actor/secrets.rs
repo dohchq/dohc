@@ -247,26 +247,22 @@ impl ActorHandle {
         faults: Arc<dyn FaultInjector>,
         token: CancellationToken,
     ) -> Result<SecretWriteResult, RuntimeError> {
-        self.run(move |store, _| {
-            if token.is_cancelled() {
-                Err(RuntimeError::Cancelled)
-            } else {
-                let check = match &disk {
-                    SecretWriteDisk::Queue { root_dir } => {
-                        Some(secret_disk_check(root_dir, &input.workspace_id))
-                    }
-                    SecretWriteDisk::AlreadyOnDisk => None,
-                };
-                let disk_intent = match &check {
-                    Some(check) => SecretDiskIntent::Materialize { check },
-                    None => SecretDiskIntent::AlreadyOnDisk,
-                };
-                SecretFileStore::new(store, &key)
-                    .write_secret_file_with(&input, disk_intent, faults.as_ref(), |tx, result| {
-                        journal_secret_moment_outbound_in_tx(tx, result.moment.as_ref())
-                    })
-                    .map_err(RuntimeError::from)
-            }
+        self.run_unless_cancelled(token, move |store, _| {
+            let check = match &disk {
+                SecretWriteDisk::Queue { root_dir } => {
+                    Some(secret_disk_check(root_dir, &input.workspace_id))
+                }
+                SecretWriteDisk::AlreadyOnDisk => None,
+            };
+            let disk_intent = match &check {
+                Some(check) => SecretDiskIntent::Materialize { check },
+                None => SecretDiskIntent::AlreadyOnDisk,
+            };
+            SecretFileStore::new(store, &key)
+                .write_secret_file_with(&input, disk_intent, faults.as_ref(), |tx, result| {
+                    journal_secret_moment_outbound_in_tx(tx, result.moment.as_ref())
+                })
+                .map_err(RuntimeError::from)
         })
         .await
     }
@@ -278,19 +274,15 @@ impl ActorHandle {
         faults: Arc<dyn FaultInjector>,
         token: CancellationToken,
     ) -> Result<Option<SecretMomentRecord>, RuntimeError> {
-        self.run(move |store, _| {
-            if token.is_cancelled() {
-                Err(RuntimeError::Cancelled)
-            } else {
-                delete_secret_file_keyless_with(
-                    store,
-                    &input,
-                    &secret_disk_check(&root_dir, &input.workspace_id),
-                    faults.as_ref(),
-                    journal_secret_delete_outbound_in_tx,
-                )
-                .map_err(RuntimeError::from)
-            }
+        self.run_unless_cancelled(token, move |store, _| {
+            delete_secret_file_keyless_with(
+                store,
+                &input,
+                &secret_disk_check(&root_dir, &input.workspace_id),
+                faults.as_ref(),
+                journal_secret_delete_outbound_in_tx,
+            )
+            .map_err(RuntimeError::from)
         })
         .await
     }
@@ -304,28 +296,24 @@ impl ActorHandle {
         faults: Arc<dyn FaultInjector>,
         token: CancellationToken,
     ) -> Result<(), RuntimeError> {
-        self.run(move |store, _| {
-            if token.is_cancelled() {
-                Err(RuntimeError::Cancelled)
-            } else {
-                fork_version_keyless_with(
-                    store,
-                    &workspace_id,
-                    &from_version_id,
-                    &to_version_id,
-                    faults.as_ref(),
-                    |tx| {
-                        journal_secret_fork_outbound_in_tx(
-                            tx,
-                            &workspace_id,
-                            &from_version_id,
-                            &to_version_id,
-                            now_ms,
-                        )
-                    },
-                )
-                .map_err(RuntimeError::from)
-            }
+        self.run_unless_cancelled(token, move |store, _| {
+            fork_version_keyless_with(
+                store,
+                &workspace_id,
+                &from_version_id,
+                &to_version_id,
+                faults.as_ref(),
+                |tx| {
+                    journal_secret_fork_outbound_in_tx(
+                        tx,
+                        &workspace_id,
+                        &from_version_id,
+                        &to_version_id,
+                        now_ms,
+                    )
+                },
+            )
+            .map_err(RuntimeError::from)
         })
         .await
     }
@@ -407,30 +395,26 @@ impl ActorHandle {
         faults: Arc<dyn FaultInjector>,
         token: CancellationToken,
     ) -> Result<SecretWriteResult, RuntimeError> {
-        self.run(move |store, _| {
-            if token.is_cancelled() {
-                Err(RuntimeError::Cancelled)
-            } else {
-                apply_secret_file_from_version_with(
-                    store,
-                    &key,
-                    &dohc_engine_domain::ApplySecretFileFromVersion {
-                        workspace_id: workspace_id.clone(),
-                        path,
-                        from_version_id,
-                        to_version_id,
-                        moment_id,
-                        metadata_origin,
-                        metadata_summary,
-                        metadata_correlation_id,
-                        now_ms,
-                    },
-                    &secret_disk_check(&root_dir, &workspace_id),
-                    faults.as_ref(),
-                    |tx, result| journal_secret_moment_outbound_in_tx(tx, result.moment.as_ref()),
-                )
-                .map_err(RuntimeError::from)
-            }
+        self.run_unless_cancelled(token, move |store, _| {
+            apply_secret_file_from_version_with(
+                store,
+                &key,
+                &dohc_engine_domain::ApplySecretFileFromVersion {
+                    workspace_id: workspace_id.clone(),
+                    path,
+                    from_version_id,
+                    to_version_id,
+                    moment_id,
+                    metadata_origin,
+                    metadata_summary,
+                    metadata_correlation_id,
+                    now_ms,
+                },
+                &secret_disk_check(&root_dir, &workspace_id),
+                faults.as_ref(),
+                |tx, result| journal_secret_moment_outbound_in_tx(tx, result.moment.as_ref()),
+            )
+            .map_err(RuntimeError::from)
         })
         .await
     }
@@ -450,26 +434,22 @@ impl ActorHandle {
         faults: Arc<dyn FaultInjector>,
         token: CancellationToken,
     ) -> Result<SecretRestoreResult, RuntimeError> {
-        self.run(move |store, _| {
-            if token.is_cancelled() {
-                Err(RuntimeError::Cancelled)
-            } else {
-                restore_secret_file_verbatim_with_metadata_and_after(
-                    store,
-                    &workspace_id,
-                    &path,
-                    &before_moment_id,
-                    &moment_id,
-                    &metadata_origin,
-                    metadata_summary,
-                    metadata_correlation_id,
-                    now_ms,
-                    &secret_disk_check(&root_dir, &workspace_id),
-                    faults.as_ref(),
-                    |tx, result| journal_secret_moment_outbound_in_tx(tx, result.moment.as_ref()),
-                )
-                .map_err(RuntimeError::from)
-            }
+        self.run_unless_cancelled(token, move |store, _| {
+            restore_secret_file_verbatim_with_metadata_and_after(
+                store,
+                &workspace_id,
+                &path,
+                &before_moment_id,
+                &moment_id,
+                &metadata_origin,
+                metadata_summary,
+                metadata_correlation_id,
+                now_ms,
+                &secret_disk_check(&root_dir, &workspace_id),
+                faults.as_ref(),
+                |tx, result| journal_secret_moment_outbound_in_tx(tx, result.moment.as_ref()),
+            )
+            .map_err(RuntimeError::from)
         })
         .await
     }

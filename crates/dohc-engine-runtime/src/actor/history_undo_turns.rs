@@ -471,13 +471,8 @@ impl ActorHandle {
                             store,
                             &root,
                             MaterializationReplayScope {
-                                holds: None,
-                                workspace_id: &w,
                                 self_writes: Some(recorder.as_ref()),
-                                progress: None,
-                                file_outcomes_settled: false,
-                                released_hold_paths: None,
-                                planned_against_active_heads: false,
+                                ..MaterializationReplayScope::new(&w)
                             },
                             now,
                             &dohc_engine_storage::NoFaults,

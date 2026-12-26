@@ -17,10 +17,7 @@ impl ActorHandle {
         now_ms: i64,
         token: CancellationToken,
     ) -> Result<MadeWorkReference, RuntimeError> {
-        self.run(move |store, _| {
-            if token.is_cancelled() {
-                return Err(RuntimeError::Cancelled);
-            }
+        self.run_unless_cancelled(token, move |store, _| {
             make_work_reference(store, &workspace_id, &target, now_ms, &NoFaults)
                 .map_err(RuntimeError::from)
         })
@@ -34,10 +31,7 @@ impl ActorHandle {
         reference: String,
         token: CancellationToken,
     ) -> Result<WorkReferenceResolution, RuntimeError> {
-        self.run(move |store, _| {
-            if token.is_cancelled() {
-                return Err(RuntimeError::Cancelled);
-            }
+        self.run_unless_cancelled(token, move |store, _| {
             resolve_work_reference(store, &workspace_id, &reference).map_err(RuntimeError::from)
         })
         .await
