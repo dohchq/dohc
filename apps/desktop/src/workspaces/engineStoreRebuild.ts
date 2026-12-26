@@ -14,10 +14,11 @@ import {
 } from "node:fs/promises";
 import { join } from "node:path";
 import { type RebuildEngineStoreResult } from "../ipc/bridgeContract";
-import type { CreatedWorkspace } from "./createWorkspaceFolder";
+import { withErrorWords } from "../ipc/errorWords";
+import { errnoCode } from "@dohc/workspace-core/realPath";
+import { atomicWriteFile, syncAndClose } from "../atomicReplaceFile";
 
 const MOVE_IN_PROGRESS = "MOVE_IN_PROGRESS";
-const MOVE_IN_PROGRESS_TEMP = `${MOVE_IN_PROGRESS}.tmp`;
 const MOVE_COMPLETE = "MOVE_COMPLETE";
 // Move transient SHM first, durable WAL and journal next, and the database last.
 const ENGINE_STORE_FILES = [
@@ -39,15 +40,7 @@ const engineStoreMoveManifestSchema = z.object({
   ),
 });
 type EngineStoreMoveManifest = z.infer<typeof engineStoreMoveManifestSchema>;
-type EngineStoreMoveFileSystem = {
-  lstat: (path: string) => Promise<Stats>;
-  rename: typeof renameFile;
-  rmdir: typeof rmdir;
-  syncDirectory: (path: string) => Promise<void>;
-  unlink: typeof unlink;
-};
-type EngineStoreMoveDependencies = Partial<EngineStoreMoveFileSystem>;
-type EngineStoreRecoveryDependencies = EngineStoreMoveDependencies & {
+type EngineStoreRecoveryDependencies = {
   rebuildGate?: {
     begin: () => void;
     end: () => void;
@@ -72,33 +65,21 @@ export class EngineStoreRecoveryFailedError extends Error {
   }
 }
 
-function errorCode(error: unknown): string | null {
-  return typeof error === "object" &&
-    error !== null &&
-    "code" in error &&
-    typeof error.code === "string"
-    ? error.code
-    : null;
-}
-
 async function exists(path: string): Promise<boolean> {
   try {
     await access(path);
     return true;
   } catch (error) {
-    if (errorCode(error) === "ENOENT") return false;
+    if (errnoCode(error) === "ENOENT") return false;
     throw error;
   }
 }
 
-async function lstatIfExists(
-  path: string,
-  fileSystem: EngineStoreMoveFileSystem,
-): Promise<Stats | null> {
+async function lstatIfExists(path: string): Promise<Stats | null> {
   try {
-    return await fileSystem.lstat(path);
+    return await lstat(path);
   } catch (error) {
-    if (errorCode(error) === "ENOENT") return null;
+    if (errnoCode(error) === "ENOENT") return null;
     throw error;
   }
 }
@@ -117,12 +98,11 @@ function matchesManifestEntry(
 
 async function scanEngineStoreFiles(
   engineDir: string,
-  fileSystem: EngineStoreMoveFileSystem,
 ): Promise<Map<EngineStoreFileName, Stats | null>> {
   const files = new Map<EngineStoreFileName, Stats | null>();
   for (const name of ENGINE_STORE_FILES) {
     const path = join(engineDir, name);
-    const metadata = await lstatIfExists(path, fileSystem);
+    const metadata = await lstatIfExists(path);
     if (metadata !== null && !metadata.isFile()) {
       throw new EngineStoreManifestDriftError(path);
     }
@@ -143,11 +123,8 @@ function parseMoveManifest(contents: string): EngineStoreMoveManifest {
   return manifest;
 }
 
-async function captureMoveManifest(
-  engineDir: string,
-  fileSystem: EngineStoreMoveFileSystem,
-): Promise<EngineStoreMoveManifest> {
-  const scan = await scanEngineStoreFiles(engineDir, fileSystem);
+async function captureMoveManifest(engineDir: string): Promise<EngineStoreMoveManifest> {
+  const scan = await scanEngineStoreFiles(engineDir);
   return {
     files: ENGINE_STORE_FILES.flatMap((name) => {
       const metadata = scan.get(name);
@@ -169,55 +146,15 @@ async function syncDirectory(path: string): Promise<void> {
     // Windows cannot fsync a directory handle the way POSIX can.
     return;
   }
-  const directory = await open(path, "r");
-  try {
-    await directory.sync();
-  } finally {
-    await directory.close();
-  }
-}
-
-function moveFileSystem(deps: EngineStoreMoveDependencies): EngineStoreMoveFileSystem {
-  return {
-    lstat: deps.lstat ?? lstat,
-    rename: deps.rename ?? renameFile,
-    rmdir: deps.rmdir ?? rmdir,
-    syncDirectory: deps.syncDirectory ?? syncDirectory,
-    unlink: deps.unlink ?? unlink,
-  };
-}
-
-async function writeMoveManifest(
-  backupDir: string,
-  inProgressMarker: string,
-  manifest: EngineStoreMoveManifest,
-  fileSystem: EngineStoreMoveFileSystem,
-): Promise<void> {
-  const tempMarker = join(backupDir, MOVE_IN_PROGRESS_TEMP);
-  const tempFile = await open(tempMarker, "wx");
-  try {
-    try {
-      await tempFile.writeFile(JSON.stringify(manifest), "utf8");
-      await tempFile.sync();
-    } finally {
-      await tempFile.close();
-    }
-    await fileSystem.rename(tempMarker, inProgressMarker);
-  } catch (error) {
-    await fileSystem.unlink(tempMarker).catch(() => undefined);
-    throw error;
-  }
-
-  await fileSystem.syncDirectory(backupDir);
+  await syncAndClose(await open(path, "r"));
 }
 
 async function assertNoUnlistedStoreFiles(
   engineDir: string,
   manifest: EngineStoreMoveManifest,
-  fileSystem: EngineStoreMoveFileSystem,
 ): Promise<void> {
   const listedNames = new Set(manifest.files.map(({ name }) => name));
-  const scan = await scanEngineStoreFiles(engineDir, fileSystem);
+  const scan = await scanEngineStoreFiles(engineDir);
   for (const [name, metadata] of scan) {
     if (metadata !== null && !listedNames.has(name)) {
       throw new EngineStoreManifestDriftError(join(engineDir, name));
@@ -225,11 +162,8 @@ async function assertNoUnlistedStoreFiles(
   }
 }
 
-async function assertEngineDirHasNoStoreFiles(
-  engineDir: string,
-  fileSystem: EngineStoreMoveFileSystem,
-): Promise<void> {
-  const scan = await scanEngineStoreFiles(engineDir, fileSystem);
+async function assertEngineDirHasNoStoreFiles(engineDir: string): Promise<void> {
+  const scan = await scanEngineStoreFiles(engineDir);
   const remaining = ENGINE_STORE_FILES.find((name) => scan.get(name) !== null);
   if (remaining !== undefined) {
     throw new EngineStoreManifestDriftError(join(engineDir, remaining));
@@ -242,61 +176,56 @@ async function completeManifestMove(
   inProgressMarker: string,
   completeMarker: string,
   manifest: EngineStoreMoveManifest,
-  fileSystem: EngineStoreMoveFileSystem,
+  rename = renameFile,
   onMoved?: () => void,
 ): Promise<void> {
-  await assertNoUnlistedStoreFiles(engineDir, manifest, fileSystem);
+  await assertNoUnlistedStoreFiles(engineDir, manifest);
   for (const name of ENGINE_STORE_FILES) {
     const entry = manifest.files.find((candidate) => candidate.name === name);
     if (!entry) continue;
     const from = join(engineDir, entry.name);
     const to = join(backupDir, entry.name);
-    const backup = await lstatIfExists(to, fileSystem);
+    const backup = await lstatIfExists(to);
     if (backup !== null) {
       if (!matchesManifestEntry(backup, entry)) {
         throw new EngineStoreManifestDriftError(to);
       }
-      const duplicate = await lstatIfExists(from, fileSystem);
+      const duplicate = await lstatIfExists(from);
       if (duplicate === null) continue;
       if (!matchesManifestEntry(duplicate, entry)) {
         throw new EngineStoreManifestDriftError(from);
       }
-      await fileSystem.unlink(from);
+      await unlink(from);
       continue;
     }
 
-    const live = await lstatIfExists(from, fileSystem);
-    if (live === null || !matchesManifestEntry(live, entry)) {
+    const live = await lstatIfExists(from);
+    if (!matchesManifestEntry(live, entry)) {
       throw new EngineStoreManifestDriftError(from);
     }
 
     try {
-      await fileSystem.rename(from, to);
+      await rename(from, to);
       onMoved?.();
-      const moved = await lstatIfExists(to, fileSystem);
-      if (
-        moved === null ||
-        !moved.isFile() ||
-        moved.size !== live.size ||
-        moved.mtimeMs !== live.mtimeMs
-      ) {
+      const moved = await lstatIfExists(to);
+      if (!matchesManifestEntry(moved, entry)) {
         throw new EngineStoreManifestDriftError(to);
       }
     } catch (error) {
-      if (errorCode(error) === "ENOENT") {
+      if (errnoCode(error) === "ENOENT") {
         throw new EngineStoreManifestDriftError(from, error);
       }
       throw error;
     }
   }
-  await fileSystem.syncDirectory(backupDir);
-  await fileSystem.syncDirectory(engineDir);
-  await assertEngineDirHasNoStoreFiles(engineDir, fileSystem);
+  await syncDirectory(backupDir);
+  await syncDirectory(engineDir);
+  await assertEngineDirHasNoStoreFiles(engineDir);
   // The final rescan cannot exclude a process outside dohc's control. If such a
   // process creates a store file in the gap before this rename, no later open
   // will detect it because MOVE_COMPLETE is terminal.
-  await fileSystem.rename(inProgressMarker, completeMarker);
-  await fileSystem.syncDirectory(backupDir);
+  await rename(inProgressMarker, completeMarker);
+  await syncDirectory(backupDir);
 }
 
 export async function completePendingEngineStoreMove(
@@ -305,9 +234,8 @@ export async function completePendingEngineStoreMove(
 ): Promise<void> {
   // Looking for a move left unfinished is not a rebuild. A folder dohc can't
   // read fails here with its own error, not as a failed rebuild.
-  const fileSystem = moveFileSystem(deps);
   const backupDir = join(rootPath, ENGINE_STORE_BACKUP_DIR);
-  const backupEntry = await lstatIfExists(backupDir, fileSystem);
+  const backupEntry = await lstatIfExists(backupDir);
   if (backupEntry === null || !backupEntry.isDirectory()) return;
   const inProgressMarker = join(backupDir, MOVE_IN_PROGRESS);
   const completeMarker = join(backupDir, MOVE_COMPLETE);
@@ -321,7 +249,6 @@ export async function completePendingEngineStoreMove(
       inProgressMarker,
       completeMarker,
       manifest,
-      fileSystem,
     );
     deps.rebuildGate?.end();
   } catch (error) {
@@ -329,37 +256,25 @@ export async function completePendingEngineStoreMove(
   }
 }
 
-export async function withEngineStoreRecoveredUnderEngineStoreLock<T>(
-  workspace: Pick<CreatedWorkspace, "rootPath">,
-  body: () => Promise<T>,
-  completePendingMove: (rootPath: string) => Promise<void> = completePendingEngineStoreMove,
-): Promise<T> {
-  await completePendingMove(workspace.rootPath);
-  return body();
-}
-
 async function throwAfterReservationCleanup(
   engineDir: string,
   backupDir: string,
   inProgressMarker: string,
   triggeringError: unknown,
-  fileSystem: EngineStoreMoveFileSystem,
 ): Promise<never> {
   const cleanupErrors: unknown[] = [];
-  for (const path of [join(backupDir, MOVE_IN_PROGRESS_TEMP), inProgressMarker]) {
-    try {
-      await fileSystem.unlink(path);
-    } catch (error) {
-      if (errorCode(error) !== "ENOENT") cleanupErrors.push(error);
-    }
-  }
   try {
-    await fileSystem.rmdir(backupDir);
+    await unlink(inProgressMarker);
   } catch (error) {
-    if (errorCode(error) !== "ENOENT") cleanupErrors.push(error);
+    if (errnoCode(error) !== "ENOENT") cleanupErrors.push(error);
   }
   try {
-    await fileSystem.syncDirectory(engineDir);
+    await rmdir(backupDir);
+  } catch (error) {
+    if (errnoCode(error) !== "ENOENT") cleanupErrors.push(error);
+  }
+  try {
+    await syncDirectory(engineDir);
   } catch (error) {
     cleanupErrors.push(error);
   }
@@ -374,9 +289,8 @@ async function throwAfterReservationCleanup(
 
 export async function moveEngineStoreAside(
   rootPath: string,
-  deps: EngineStoreMoveDependencies = {},
+  { rename = renameFile }: { rename?: typeof renameFile } = {},
 ): Promise<MoveOutcome> {
-  const fileSystem = moveFileSystem(deps);
   const engineDir = join(rootPath, ".dohc", "engine");
   const backupDir = join(rootPath, ENGINE_STORE_BACKUP_DIR);
   const inProgressMarker = join(backupDir, MOVE_IN_PROGRESS);
@@ -387,8 +301,8 @@ export async function moveEngineStoreAside(
     await mkdir(backupDir);
     freshReservation = true;
   } catch (error) {
-    if (errorCode(error) !== "EEXIST") throw error;
-    const entry = await fileSystem.lstat(backupDir);
+    if (errnoCode(error) !== "EEXIST") throw error;
+    const entry = await lstat(backupDir);
     if (!entry.isDirectory()) return "backup-exists";
     // A completed or unmarked path is not ours to overwrite.
     if ((await exists(completeMarker)) || !(await exists(inProgressMarker))) {
@@ -398,17 +312,17 @@ export async function moveEngineStoreAside(
   let manifest: EngineStoreMoveManifest;
   if (freshReservation) {
     try {
-      manifest = await captureMoveManifest(engineDir, fileSystem);
+      manifest = await captureMoveManifest(engineDir);
       if (!manifest.files.some(({ name }) => name === "engine.db")) {
         const liveDatabase = join(engineDir, "engine.db");
         throw Object.assign(new Error(`ENOENT: no engine database at ${liveDatabase}`), {
           code: "ENOENT",
         });
       }
-      await writeMoveManifest(backupDir, inProgressMarker, manifest, fileSystem);
-      await fileSystem.syncDirectory(engineDir);
+      await atomicWriteFile(inProgressMarker, JSON.stringify(manifest), { rename });
+      await syncDirectory(engineDir);
     } catch (error) {
-      await throwAfterReservationCleanup(engineDir, backupDir, inProgressMarker, error, fileSystem);
+      await throwAfterReservationCleanup(engineDir, backupDir, inProgressMarker, error);
       throw error;
     }
   } else {
@@ -423,7 +337,7 @@ export async function moveEngineStoreAside(
       inProgressMarker,
       completeMarker,
       manifest,
-      fileSystem,
+      rename,
       () => {
         movedAny = true;
       },
@@ -431,7 +345,7 @@ export async function moveEngineStoreAside(
     return "moved";
   } catch (error) {
     if (freshReservation && !movedAny) {
-      await throwAfterReservationCleanup(engineDir, backupDir, inProgressMarker, error, fileSystem);
+      await throwAfterReservationCleanup(engineDir, backupDir, inProgressMarker, error);
     }
     throw error;
   }
@@ -512,19 +426,6 @@ async function rebuildEngineStore(
     }
   }
 
-  if (operationError !== undefined) {
-    const moveCompleted =
-      moveAttempted && (await exists(join(rootPath, ENGINE_STORE_BACKUP_DIR, MOVE_COMPLETE)));
-    if (!moveCompleted) throw operationError;
-    console.error(
-      "The engine store move reported an error, but reopening completed the move.",
-      operationError,
-    );
-    outcome = "moved";
-  }
-  if (outcome === undefined) {
-    throw new Error("The data store rebuild finished without an outcome.");
-  }
   if (reopenError !== undefined && !(reopenError instanceof EngineStoreRecoveryFailedError)) {
     console.error("The engine store could not reopen after the rebuild.", reopenError);
   }
@@ -534,6 +435,29 @@ async function rebuildEngineStore(
       : reopenError instanceof EngineStoreRecoveryFailedError
         ? reopenError.message
         : "dohc could not finish rebuilding this workspace's data store.";
+
+  if (operationError !== undefined) {
+    const moveCompleted =
+      moveAttempted && (await exists(join(rootPath, ENGINE_STORE_BACKUP_DIR, MOVE_COMPLETE)));
+    if (!moveCompleted) {
+      if (!moveAttempted || !reopenFailed) throw operationError;
+      // Electron carries only the message. Keep the recovery instructions
+      // alongside the readable reason for the move failure.
+      throw new AggregateError(
+        [operationError, reopenError],
+        withErrorWords(reopenFailed, operationError),
+        { cause: operationError },
+      );
+    }
+    console.error(
+      "The engine store move reported an error, but reopening completed the move.",
+      operationError,
+    );
+    outcome = "moved";
+  }
+  if (outcome === undefined) {
+    throw new Error("The data store rebuild finished without an outcome.");
+  }
   return {
     outcome,
     ...(reopenFailed ? { reopenFailed } : {}),

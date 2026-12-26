@@ -18,6 +18,7 @@ import {
   type UsageQuery,
   type UsageSnapshot,
 } from "@dohc/workspace-contracts/usage";
+import { syncAndClose } from "../atomicReplaceFile";
 import { INVALID_USAGE_RECORD } from "../ipc/bridgeContract";
 
 export const USAGE_WRITE_INTERVAL_MS = 30_000;
@@ -65,12 +66,7 @@ const nodeFiles: UsageFileSystem = {
   async syncDirectory(path) {
     // Windows cannot fsync a directory handle the way POSIX can.
     if (process.platform === "win32") return;
-    const directory = await fs.open(path, "r");
-    try {
-      await directory.sync();
-    } finally {
-      await directory.close();
-    }
+    await syncAndClose(await fs.open(path, "r"));
   },
 };
 const errorCode = (error: unknown) => (error as NodeJS.ErrnoException | null)?.code;

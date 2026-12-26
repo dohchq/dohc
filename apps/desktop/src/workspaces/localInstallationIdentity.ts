@@ -2,9 +2,7 @@ import { randomUUID } from "node:crypto";
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { atomicReplaceFileSync } from "../atomicReplaceFile";
 import { dirname } from "node:path";
-
-const errorCode = (error: unknown) =>
-  error instanceof Error && "code" in error ? error.code : undefined;
+import { errnoCode } from "@dohc/workspace-core/realPath";
 
 const validId = (value: unknown): value is string =>
   typeof value === "string" &&
@@ -28,7 +26,7 @@ export function readOrCreateLocalInstallationId(
   try {
     text = readFileSync(file, "utf8");
   } catch (error) {
-    if (errorCode(error) === "ENOENT") return saveNewId(file, onError);
+    if (errnoCode(error) === "ENOENT") return saveNewId(file, onError);
     onError(
       "dohc could not read this installation's id. It uses an unsaved one until it restarts.",
       error,
