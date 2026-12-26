@@ -2,7 +2,10 @@ import type { HistoryCursor, VersionRecord } from "../versioned/versionedWireCon
 import { createHash, randomUUID } from "node:crypto";
 import { classifyEngineFilePath } from "@dohc/security-contract/engine-path-floor";
 import { hasIgnoredSegment, validateUserWritePath } from "@dohc/workspace-core/paths";
-import { MAX_VERSIONED_BINARY_FILE_BYTES } from "@dohc/workspace-contracts/engine";
+import {
+  MAX_VERSIONED_BINARY_FILE_BYTES,
+  OPERATION_ID_PREFIX,
+} from "@dohc/workspace-contracts/engine";
 import type { ErrorCode, Event, JsonValue, Request, Response, WireError } from "../protocol";
 import type { EngineTransport } from "../ydoc/ydocLiveAdapter";
 import type { JsonObject } from "../ydoc/ydocWireContract";
@@ -49,7 +52,12 @@ const INTERNAL_REFUSALS = new Set<string>(["state-corrupt", "persist-failed"]);
 function refusalFrom(error: unknown): unknown {
   if (!(error instanceof Error)) return error;
   if ("wireError" in error) return error;
-  const code: ErrorCode = INTERNAL_REFUSALS.has(error.message) ? "INTERNAL" : "INVALID_PARAMS";
+  const code: ErrorCode =
+    error.message === "write-precondition-failed"
+      ? "CONFLICT"
+      : INTERNAL_REFUSALS.has(error.message)
+        ? "INTERNAL"
+        : "INVALID_PARAMS";
   const wireError: WireError = { code, message: error.message, retry: "no" };
   return Object.assign(error, { wireError });
 }
@@ -57,7 +65,6 @@ function refusalFrom(error: unknown): unknown {
 const INBAND_LIMIT_BYTES = 48 * 1024;
 
 const MAX_SECRET_FILE_BYTES = 1024 * 1024;
-const MAX_CAPTURE_BINARY_FILE_BYTES = MAX_VERSIONED_BINARY_FILE_BYTES;
 const COMPARE_PAGE_SIZE = 200;
 // Mirrors MAX_METADATA_FIELD_BYTES in crates/dohc-workspace-engine/src/lib.rs.
 const MAX_METADATA_FIELD_BYTES = 16 * 1024;
@@ -196,12 +203,7 @@ const VERSIONED_PARAM_SHAPES = {
   },
   [VERSIONED_METHOD.textDelete]: {
     requiredStrings: ["versionId", "path"],
-    optionalStrings: [
-      ...MUTATION_OPTIONAL_STRINGS,
-      "expectedObjectId",
-      "expectedSha256",
-      "captureHoldId",
-    ],
+    optionalStrings: [...MUTATION_OPTIONAL_STRINGS, "expectedObjectId", "captureHoldId"],
     optionalI64: ["nowMs", "expectedPathClearSinceOrder"],
     optionalJson: ["author"],
     // The engine checks the disk; a loopback has none, so it only validates.
@@ -358,7 +360,6 @@ interface LoopbackFile {
   updatedAtMs: number;
   latestMomentId: string;
   metadataOrigin: string;
-  momentLog: InternalMoment[];
 }
 
 interface InternalMoment {
@@ -781,7 +782,6 @@ function copyFile(file: LoopbackFile): LoopbackFile {
   return {
     ...file,
     bytes: file.bytes ? [...file.bytes] : undefined,
-    momentLog: [...file.momentLog],
   };
 }
 
@@ -789,27 +789,18 @@ function utf8Length(value: string): number {
   return Buffer.byteLength(value, "utf8");
 }
 
-// One reading of a metadata field, matching the daemon on all three points:
-// JSON `null` is absent (these deserialize as `Option<String>`), a non-string is
-// a refusal, and either field over MAX_METADATA_FIELD_BYTES is
-// `invalid-metadata`.
-//
-// THE ORDERING INVARIANT, stated once for every caller. `validate_metadata_fields`
-// runs on every write handler, immediately after the content checks and the
-// origin, and before the handler reads any state. So a request that is wrong in
-// two ways must fail on whichever the daemon reaches first, and the call sites
-// below keep that order rather than restating why.
-//
-// Two ordering details must stay explicit at the call sites:
-// `versionedBinary.writeBlob` validates before decoding while
-// `versionedBinary.write` decodes first, and handlers must validate before they
-// call `mutationVersion` because it can create `main`.
-function metadataField(params: JsonObject, key: string): string | undefined {
-  const raw = params[key];
-  if (raw === undefined || raw === null) return undefined;
-  if (typeof raw !== "string") throw new Error(`${key} is invalid.`);
-  if (utf8Length(raw) > MAX_METADATA_FIELD_BYTES) throw new Error("invalid-metadata");
-  return raw;
+// Check before replay or mutation, including creation of the main version.
+// The daemon checks the reserved prefix before either field's byte limit.
+function writeMetadata(params: JsonObject) {
+  const summary = serdeOptionalParamString(params, "summary") ?? null;
+  const correlationId = serdeOptionalParamString(params, "correlationId") ?? null;
+  if (correlationId?.startsWith(OPERATION_ID_PREFIX)) throw new Error("reserved-operation-id");
+  if (
+    (summary && utf8Length(summary) > MAX_METADATA_FIELD_BYTES) ||
+    (correlationId && utf8Length(correlationId) > MAX_METADATA_FIELD_BYTES)
+  )
+    throw new Error("invalid-metadata");
+  return { summary, correlationId };
 }
 
 function isSecretClassifiedPath(path: string): boolean {
@@ -896,7 +887,6 @@ function comparePaths(left: string, right: string): number {
 export class VersionedLoopbackEngine implements EngineTransport {
   private readonly engineUuid = randomUUID();
   readonly requests: Request[] = [];
-  readonly responses: Response[] = [];
 
   private readonly workspaces = new Map<string, WorkspaceState>();
   private nextObjectId = 1;
@@ -927,11 +917,9 @@ export class VersionedLoopbackEngine implements EngineTransport {
       updatedAtMs: this.clock++,
       latestMomentId: momentId,
       metadataOrigin: input.origin ?? "local-file",
-      momentLog: before ? [...before.momentLog] : [],
     };
     const moment = this.makeMoment(version, path, momentId, "write", file, before);
     const internal = { wire: moment, before: before && copyFile(before), after: copyFile(file) };
-    file.momentLog.push(internal);
     version.files.set(path, file);
     state.moments.set(momentId, internal);
   }
@@ -957,11 +945,9 @@ export class VersionedLoopbackEngine implements EngineTransport {
       updatedAtMs: this.clock++,
       latestMomentId: momentId,
       metadataOrigin: input.origin ?? "local-file",
-      momentLog: before ? [...before.momentLog] : [],
     };
     const moment = this.makeMoment(version, path, momentId, "write", file, before);
     const internal = { wire: moment, before: before && copyFile(before), after: copyFile(file) };
-    file.momentLog.push(internal);
     version.files.set(path, file);
     state.moments.set(momentId, internal);
     state.blobs.set(binarySha, [...input.bytes]);
@@ -976,7 +962,7 @@ export class VersionedLoopbackEngine implements EngineTransport {
         ? this.ensureMain(state, input.workspace)
         : this.version(state, versionId);
     const momentId = input.momentId ?? `secret-moment-${this.nextMomentId++}`;
-    this.assertFreshSecretMoment(state, momentId);
+    this.assertFreshMoment(state, momentId);
     const before = version.secrets.get(path);
     version.secrets.set(path, input.text);
     const wire = this.makeSecretMoment(
@@ -998,9 +984,7 @@ export class VersionedLoopbackEngine implements EngineTransport {
     } catch (error) {
       throw refusalFrom(error);
     }
-    const response: Response = { id: request.id, result };
-    this.responses.push(response);
-    return response;
+    return { id: request.id, result };
   }
 
   /**
@@ -1023,9 +1007,7 @@ export class VersionedLoopbackEngine implements EngineTransport {
     } catch (error) {
       throw refusalFrom(error);
     }
-    const response: Response = { id: request.id, result };
-    this.responses.push(response);
-    return response;
+    return { id: request.id, result };
   }
 
   private handleRequest(request: Request): JsonValue {
@@ -1207,7 +1189,7 @@ export class VersionedLoopbackEngine implements EngineTransport {
       throw new Error("content-exceeds-inband-cap");
     }
     const origin = requiredOrigin(params);
-    // Before every replay/dedup/unchanged return — see metadataField.
+    // Before every replay/dedup/unchanged return — see writeMetadata.
     const metadata = this.momentMetadataFields(params);
     const addressablePath = normalizedEnginePath(parsed.path, "addressable");
     if (parsed.momentId !== undefined) validateTextMomentId(parsed.momentId);
@@ -1260,12 +1242,12 @@ export class VersionedLoopbackEngine implements EngineTransport {
       historySource?.wire.objectId ??
       parsed.objectId ??
       (requestId !== undefined
-        ? this.generatedWriteId("object", requestId, parsed.path)
+        ? this.generatedRequestId("object", requestId, parsed.path)
         : (knownVersion?.files.get(path)?.objectId ?? `object-${this.nextObjectId++}`));
     const momentId =
       parsed.momentId ??
       (requestId !== undefined
-        ? this.generatedWriteId("moment", requestId, parsed.path)
+        ? this.generatedRequestId("moment", requestId, parsed.path)
         : undefined);
     let replayFingerprint: string | undefined;
     if (requestId !== undefined) {
@@ -1275,7 +1257,7 @@ export class VersionedLoopbackEngine implements EngineTransport {
         objectId,
         momentId!,
       );
-      const replay = this.replay(state, requestId, params, replayFingerprint);
+      const replay = this.replay(state, requestId, replayFingerprint);
       if (replay) return replay;
     }
     if (
@@ -1316,7 +1298,7 @@ export class VersionedLoopbackEngine implements EngineTransport {
         const recorded = copyFile(existingMoment.after!);
         return {
           object: this.fileObject(workspace, recorded.objectId, existingMoment.wire.recordedAtMs),
-          snapshot: this.textSnapshot(workspace, versionId, path, recorded),
+          snapshot: this.comparisonState(workspace, versionId, path, recorded),
           moment: this.capMoment(existingMoment.wire),
           deduped: true,
           materialized: params.publish === true,
@@ -1333,12 +1315,6 @@ export class VersionedLoopbackEngine implements EngineTransport {
     }
     const version = this.mutationVersion(state, workspace, versionId);
     const resolvedMomentId = momentId ?? `moment-${this.nextMomentId++}`;
-    replayFingerprint ??= this.textWriteFingerprint(
-      { ...params, path },
-      origin,
-      objectId,
-      resolvedMomentId,
-    );
     if (momentId === undefined) this.assertFreshMoment(state, resolvedMomentId);
     const before = version.files.get(path);
     if (
@@ -1361,7 +1337,6 @@ export class VersionedLoopbackEngine implements EngineTransport {
       updatedAtMs: now,
       latestMomentId: resolvedMomentId,
       metadataOrigin: origin,
-      momentLog: before ? [...before.momentLog] : [],
     };
     const moment = this.makeMoment(
       version,
@@ -1379,18 +1354,18 @@ export class VersionedLoopbackEngine implements EngineTransport {
       after: copyFile(file),
       writeAuthorFingerprint: authorFingerprint,
     };
-    file.momentLog.push(internal);
     version.files.set(path, file);
     state.moments.set(resolvedMomentId, internal);
     const result: JsonObject = {
       object: this.fileObject(workspace, effectiveObjectId, now),
-      snapshot: this.textSnapshot(workspace, version.id, path, file),
+      snapshot: this.comparisonState(workspace, version.id, path, file),
       moment: this.capMoment(moment),
       deduped: false,
       materialized: params.publish === true,
       materializeOutcome: params.publish === true ? "applied" : "skipped",
     };
-    this.recordReplay(state, requestId, params, result, replayFingerprint);
+    if (replayFingerprint !== undefined)
+      this.recordReplay(state, requestId, params, result, replayFingerprint);
     return result;
   }
 
@@ -1531,7 +1506,7 @@ export class VersionedLoopbackEngine implements EngineTransport {
     const requestedObjectId =
       parsed.objectId ??
       (requestId !== undefined
-        ? this.generatedWriteId("object", requestId, parsed.path)
+        ? this.generatedRequestId("object", requestId, parsed.path)
         : undefined);
     const objectId =
       revivedObjectId ??
@@ -1541,7 +1516,7 @@ export class VersionedLoopbackEngine implements EngineTransport {
     const momentId =
       parsed.momentId ??
       (requestId !== undefined
-        ? this.generatedWriteId("moment", requestId, parsed.path)
+        ? this.generatedRequestId("moment", requestId, parsed.path)
         : `moment-${this.nextMomentId++}`);
     const replayFingerprint = this.binaryWriteFingerprint(
       workspace,
@@ -1552,7 +1527,7 @@ export class VersionedLoopbackEngine implements EngineTransport {
       requestedObjectId ?? objectId,
       momentId,
     );
-    const replay = this.replay(state, requestId, params, replayFingerprint);
+    const replay = this.replay(state, requestId, replayFingerprint);
     if (replay) return replay;
     const before = version.files.get(path);
     if (params.createOnly === true && before) throw new Error("target-path-exists");
@@ -1616,11 +1591,9 @@ export class VersionedLoopbackEngine implements EngineTransport {
       updatedAtMs: now,
       latestMomentId: momentId,
       metadataOrigin: origin,
-      momentLog: before ? [...before.momentLog] : [],
     };
     const moment = this.makeMoment(version, path, momentId, "write", file, before, now, metadata);
     const internal = { wire: moment, before: before && copyFile(before), after: copyFile(file) };
-    file.momentLog.push(internal);
     version.files.set(path, file);
     state.moments.set(momentId, internal);
     state.blobs.set(binarySha, [...bytes]);
@@ -1666,7 +1639,7 @@ export class VersionedLoopbackEngine implements EngineTransport {
     this.momentMetadataFields(params);
     const bytes = encoded === undefined ? state.blobs.get(expectedSha) : [...decodeBase64(encoded)];
     if (bytes === undefined) throw new Error("file-not-found");
-    if (encoded !== undefined && bytes.length > MAX_CAPTURE_BINARY_FILE_BYTES) {
+    if (encoded !== undefined && bytes.length > MAX_VERSIONED_BINARY_FILE_BYTES) {
       throw new Error("content-exceeds-capture-cap");
     }
     if (sha256(bytes) !== expectedSha) throw new Error("invalid-input");
@@ -1703,7 +1676,7 @@ export class VersionedLoopbackEngine implements EngineTransport {
       origin,
       momentId,
     );
-    const replay = this.replay(state, requestId, params, fingerprint);
+    const replay = this.replay(state, requestId, fingerprint);
     if (replay) return replay;
     const before = this.file(version, fromPath);
     const occupied = version.files.get(toPath);
@@ -1735,7 +1708,6 @@ export class VersionedLoopbackEngine implements EngineTransport {
       after: copyFile(after),
       beforePath: fromPath,
     };
-    after.momentLog.push(internal);
     version.files.delete(fromPath);
     version.files.set(toPath, after);
     state.moments.set(momentId, internal);
@@ -1766,7 +1738,7 @@ export class VersionedLoopbackEngine implements EngineTransport {
         ? this.generatedRequestId("moment", requestId, parsed.path)
         : `moment-${this.nextMomentId++}`;
     const fingerprint = this.deleteFingerprint(workspace, { ...params, path }, origin, momentId);
-    const replay = this.replay(state, requestId, params, fingerprint);
+    const replay = this.replay(state, requestId, fingerprint);
     if (replay) return replay;
     const before = this.file(version, path);
     if (
@@ -1848,7 +1820,7 @@ export class VersionedLoopbackEngine implements EngineTransport {
       metadataOrigin: origin,
       authorJson,
     });
-    const replay = this.replay(state, requestId, params, fingerprint);
+    const replay = this.replay(state, requestId, fingerprint);
     if (replay) {
       return {
         ...replay,
@@ -2041,7 +2013,7 @@ export class VersionedLoopbackEngine implements EngineTransport {
       name,
       fromVersionId: from.id,
     });
-    const replay = this.replay(state, requestId, params, fingerprint, false);
+    const replay = this.replay(state, requestId, fingerprint, false);
     if (replay) return replay;
     if ([...state.versions.values()].some((version) => version.name === name)) {
       throw new Error("version-name-conflict");
@@ -2167,7 +2139,7 @@ export class VersionedLoopbackEngine implements EngineTransport {
     request: Request,
   ): JsonValue {
     const origin = requiredOrigin(params);
-    // Before every replay/dedup/unchanged return — see metadataField.
+    // Before every replay/dedup/unchanged return — see writeMetadata.
     const metadata = this.momentMetadataFields(params);
     const requestId = requestIdempotencyKey(request);
     const sourceVersionId = requiredString(params, "sourceVersionId", "merge");
@@ -2197,7 +2169,7 @@ export class VersionedLoopbackEngine implements EngineTransport {
       momentId,
       conflictId,
     );
-    const replay = this.replay(state, requestId, params, fingerprint);
+    const replay = this.replay(state, requestId, fingerprint);
     if (replay) {
       return {
         ...replay,
@@ -2352,7 +2324,6 @@ export class VersionedLoopbackEngine implements EngineTransport {
       before: before && copyFile(before),
       after: copyFile(copied),
     };
-    copied.momentLog.push(internal);
     target.files.set(path, copied);
     state.moments.set(momentId, internal);
     const result: JsonObject = {
@@ -2425,22 +2396,6 @@ export class VersionedLoopbackEngine implements EngineTransport {
     return { entries, nextCursor };
   }
 
-  // Parsed before any no-op check or mutation. `optionalString` throws on a
-  // non-string, and evaluating it inside the makeSecretMoment call meant the
-  // secret had already changed while the caller got a refusal and no moment —
-  // the daemon refuses a malformed request atomically, before touching state.
-  private secretMomentMetadata(params: JsonObject): {
-    summary: string | null;
-    correlationId: string | null;
-  } {
-    // Same validation as every other write path; secret moments just spell
-    // "absent" as null rather than by omitting the field.
-    return {
-      summary: metadataField(params, "summary") ?? null,
-      correlationId: metadataField(params, "correlationId") ?? null,
-    };
-  }
-
   private secretWrite(
     state: WorkspaceState,
     workspace: string,
@@ -2452,14 +2407,14 @@ export class VersionedLoopbackEngine implements EngineTransport {
       throw new Error("content-exceeds-inband-cap");
     }
     const origin = requiredOrigin(params);
-    const metadata = this.secretMomentMetadata(params);
+    const metadata = writeMetadata(params);
     const path = normalizedSecretPath(parsed.path);
     const version = state.versions.get(versionId);
     if (!version) throw new Error("invalid-version");
     validateSecretMomentId(momentId);
     const before = version.secrets.get(path);
     if (before === text) return { changed: false, moment: null };
-    this.assertFreshSecretMoment(state, momentId);
+    this.assertFreshMoment(state, momentId);
     version.secrets.set(path, text);
     const wire = this.makeSecretMoment(
       workspace,
@@ -2483,7 +2438,7 @@ export class VersionedLoopbackEngine implements EngineTransport {
     const limit = Math.min(500, Math.max(1, optionalNumber(params, "limit") ?? 200));
     const entries = [...version.secrets.entries()]
       .filter(([path]) => afterPath === undefined || path > afterPath)
-      .sort(([left], [right]) => left.localeCompare(right));
+      .sort(([left], [right]) => comparePaths(left, right));
     const page = entries.slice(0, limit);
     return {
       secrets: page.map(([path, text]) => {
@@ -2520,14 +2475,14 @@ export class VersionedLoopbackEngine implements EngineTransport {
   ): JsonValue {
     const { versionId, momentId } = parsed;
     const origin = requiredOrigin(params);
-    const metadata = this.secretMomentMetadata(params);
+    const metadata = writeMetadata(params);
     validateSecretMomentId(momentId);
     const path = normalizedSecretPath(parsed.path);
     const version = state.versions.get(versionId);
     if (!version) throw new Error("invalid-version");
     const before = version.secrets.get(path);
     if (before === undefined) return { moment: null };
-    this.assertFreshSecretMoment(state, momentId);
+    this.assertFreshMoment(state, momentId);
     version.secrets.delete(path);
     const wire = this.makeSecretMoment(
       workspace,
@@ -2598,7 +2553,7 @@ export class VersionedLoopbackEngine implements EngineTransport {
     const origin = requiredOrigin(params);
     // Above both version lookups, which is safe here because `state.versions.get`
     // only reads — the handlers use `mutationVersion`, which creates.
-    const { summary, correlationId } = this.secretMomentMetadata(params);
+    const { summary, correlationId } = writeMetadata(params);
     const source = state.versions.get(requiredString(params, "sourceVersionId", "secret apply"));
     const target = state.versions.get(requiredString(params, "targetVersionId", "secret apply"));
     if (!source || !target) throw new Error("invalid-version");
@@ -2619,7 +2574,7 @@ export class VersionedLoopbackEngine implements EngineTransport {
     if (before === after || after === base || diverged) {
       return { changed: false, moment: null, diverged };
     }
-    this.assertFreshSecretMoment(state, momentId);
+    this.assertFreshMoment(state, momentId);
     if (after === undefined) target.secrets.delete(path);
     else target.secrets.set(path, after);
     const operation = after === undefined ? "delete" : "write";
@@ -2649,7 +2604,7 @@ export class VersionedLoopbackEngine implements EngineTransport {
     // accept requests production rejects while a comment here claimed the ordering
     // was matched.
     const origin = requiredOrigin(params);
-    const metadata = this.secretMomentMetadata(params);
+    const metadata = writeMetadata(params);
     validateSecretMomentId(beforeMomentId);
     validateSecretMomentId(momentId);
     const path = normalizedSecretPath(rawPath);
@@ -2665,7 +2620,7 @@ export class VersionedLoopbackEngine implements EngineTransport {
         path,
       };
     }
-    this.assertFreshSecretMoment(state, momentId);
+    this.assertFreshMoment(state, momentId);
     if (sourceMoment.before === undefined) version.secrets.delete(path);
     else version.secrets.set(path, sourceMoment.before);
     const operation = sourceMoment.before === undefined ? "delete" : "write";
@@ -3036,15 +2991,10 @@ export class VersionedLoopbackEngine implements EngineTransport {
     }
   }
 
-  private assertFreshSecretMoment(state: WorkspaceState, momentId: string): void {
-    this.assertFreshMoment(state, momentId);
-  }
-
   private replay(
     state: WorkspaceState,
     requestId: string | undefined,
-    params: JsonObject,
-    fingerprint = JSON.stringify(params),
+    fingerprint: string,
     markDeduped = true,
   ): JsonObject | undefined {
     if (requestId === undefined) return undefined;
@@ -3061,7 +3011,7 @@ export class VersionedLoopbackEngine implements EngineTransport {
     requestId: string | undefined,
     params: JsonObject,
     result: JsonObject,
-    fingerprint = JSON.stringify(params),
+    fingerprint: string,
   ): void {
     if (requestId !== undefined) {
       state.replays.set(requestId, {
@@ -3287,15 +3237,8 @@ export class VersionedLoopbackEngine implements EngineTransport {
   }
 
   private writeAuthorFingerprint(params: JsonObject): string | null {
-    this.validatedAuthorValue(params);
-    if (params.author !== undefined && params.author !== null) {
-      return stableJsonStringify([params.author]);
-    }
-    return null;
-  }
-
-  private generatedWriteId(prefix: "object" | "moment", requestId: string, path: string): string {
-    return this.generatedRequestId(prefix, requestId, path);
+    const author = this.validatedAuthorValue(params);
+    return author ? stableJsonStringify([author]) : null;
   }
 
   private generatedRequestId(prefix: string, requestId: string, path: string): string {
@@ -3312,29 +3255,6 @@ export class VersionedLoopbackEngine implements EngineTransport {
 
   private fileObject(workspace: string, objectId: string, createdAtMs: number): JsonObject {
     return { id: objectId, workspaceId: workspace, createdAtMs };
-  }
-
-  private textSnapshot(
-    workspace: string,
-    versionId: string,
-    path: string,
-    file: LoopbackFile,
-  ): JsonObject {
-    const digest = sha256(file.text ?? "");
-    return {
-      workspaceId: workspace,
-      versionId,
-      objectId: file.objectId,
-      path,
-      text: file.text ?? "",
-      contentKind: "text",
-      sha256: digest,
-      byteLength: utf8Length(file.text ?? ""),
-      blobSha256: digest,
-      updatedAtMs: file.updatedAtMs,
-      latestMomentId: file.latestMomentId,
-      metadataOrigin: file.metadataOrigin,
-    };
   }
 
   private snapshotMetadata(
@@ -3366,104 +3286,58 @@ export class VersionedLoopbackEngine implements EngineTransport {
     file: LoopbackFile,
   ): JsonObject {
     const metadata = this.snapshotMetadata(workspace, versionId, path, file);
-    const digest =
-      file.contentKind === "binary" ? (file.binarySha ?? sha256([])) : sha256(file.text ?? "");
     return {
       ...metadata,
       text: file.contentKind === "binary" ? "" : (file.text ?? ""),
-      blobSha256: digest,
+      blobSha256: metadata.sha256,
     };
   }
 
-  /**
-   * The daemon stamps each moment with the write's `summary` and
-   * `correlationId` (store.rs `metadata_summary` / `metadata_correlation_id`)
-   * and returns them from moments.list and moments.get. A caller that supplies
-   * neither gets neither field, so an unlabelled write keeps the shape it had.
-   *
-   * Known remaining gap: the daemon carries the same pair on the FILE HEAD, and
-   * so on its snapshots. This loopback does not, because nothing reads it here
-   * yet — the history row is what moments.list serves.
-   */
-  // Mirrors the daemon's `validated_author` (lib.rs): a malformed author is
-  // refused with `invalid-metadata` before any mutation, and only the
-  // recognized fields are stored. `agentRunId` is omitted, never nulled.
+  // Only locally declared authors are valid on a write. History can also
+  // return fields attested by a relay, which a local caller may not supply.
   private validatedAuthorValue(params: JsonObject): WriteAuthor | undefined {
     const value = params.author;
-    if (value === undefined || value === null) return undefined;
+    if (value == null) return undefined;
     if (typeof value !== "object" || Array.isArray(value)) throw new Error("invalid-metadata");
+    const { kind, depth, onBehalfOf, agentRunId, agentName } = value;
+    const nonempty = (v: unknown) => typeof v === "string" && v.length > 0;
+    const validDepth = (min: number) =>
+      typeof depth === "number" && Number.isInteger(depth) && depth >= min && depth <= 64;
+    const keys = Object.keys(value);
+    const valid =
+      (kind === "human" && keys.length === 2 && nonempty(value.humanId)) ||
+      (kind === "automation" &&
+        nonempty(value.automationId) &&
+        validDepth(0) &&
+        (onBehalfOf === undefined
+          ? keys.length === 3
+          : keys.length === 4 && nonempty(onBehalfOf))) ||
+      (kind === "agent" &&
+        nonempty(value.agentId) &&
+        nonempty(onBehalfOf) &&
+        (agentRunId === undefined || nonempty(agentRunId)) &&
+        (agentName === undefined || (typeof agentName === "string" && agentName.trim() !== "")) &&
+        (depth === undefined || validDepth(1)) &&
+        keys.every((key) =>
+          ["kind", "agentId", "agentName", "onBehalfOf", "agentRunId", "depth"].includes(key),
+        ));
     if (
-      Object.values(value).some((field) => typeof field === "string" && /\p{Cc}/u.test(field)) ||
-      [
-        "agentId",
-        "automationId",
-        "humanId",
-        "onBehalfOf",
-        "agentRunId",
-        "principalId",
-        "grantId",
-      ].some((field) => typeof value[field] === "string" && utf8Length(value[field]) > 512) ||
-      utf8Length(JSON.stringify([value])) > 128 * 1024
-    ) {
+      !valid ||
+      Object.values(value).some(
+        (field) => typeof field === "string" && (/\p{Cc}/u.test(field) || utf8Length(field) > 512),
+      )
+    )
       throw new Error("invalid-metadata");
-    }
-    const { kind, agentId, onBehalfOf, agentRunId, depth } = value;
-    if (kind === "human") {
-      if (
-        typeof value.humanId !== "string" ||
-        value.humanId.length === 0 ||
-        Object.keys(value).length !== 2
-      ) {
-        throw new Error("invalid-metadata");
-      }
-      return { kind: "human", humanId: value.humanId };
-    }
-    if (
-      kind !== "agent" ||
-      typeof agentId !== "string" ||
-      agentId.length === 0 ||
-      typeof onBehalfOf !== "string" ||
-      onBehalfOf.length === 0 ||
-      (agentRunId !== undefined && (typeof agentRunId !== "string" || agentRunId.length === 0)) ||
-      (depth !== undefined &&
-        (typeof depth !== "number" || !Number.isInteger(depth) || depth < 1 || depth > 64))
-    ) {
-      throw new Error("invalid-metadata");
-    }
-    return {
-      kind: "agent",
-      agentId,
-      onBehalfOf,
-      ...(agentRunId === undefined ? {} : { agentRunId }),
-      ...(depth === undefined ? {} : { depth }),
-    };
+    return { ...value } as WriteAuthor;
   }
 
   private momentMetadataFields(params: JsonObject): JsonObject {
-    const summary = metadataField(params, "summary");
-    const correlationId = metadataField(params, "correlationId");
+    const { summary, correlationId } = writeMetadata(params);
+    const author = this.validatedAuthorValue(params);
     return {
-      ...(summary !== undefined ? { metadataSummary: summary } : {}),
-      ...(correlationId !== undefined ? { metadataCorrelationId: correlationId } : {}),
-      // The daemon stamps the write's author on the moment it records and
-      // returns it from moments.list/get (store.rs `author_json`); a write
-      // without one gets null. Dropping it here made every moment look
-      // actor-neutral, so a caller could not tell agent-authored history from
-      // the user's own.
-      //
-      // NORMALIZED, not copied. AgentAuthor is `JsonObject & {...}`, so a
-      // caller may pass extension fields; the daemon accepts them and
-      // `parsed_moment_author` returns only the recognized ones. Copying raw
-      // made the loopback stricter than the daemon — the response failed the
-      // client's own `strictObjectValue` on the extra key, so a write that
-      // works against the engine broke against the fake.
-      ...(() => {
-        // Validated, not merely normalized — see validatedAuthorValue. Throws
-        // `invalid-metadata` for a malformed author, exactly as the daemon
-        // refuses the request before mutating anything.
-        const author = this.validatedAuthorValue(params);
-        return author === undefined ? {} : { authors: [author] };
-      })(),
+      ...(summary !== null ? { metadataSummary: summary } : {}),
+      ...(correlationId !== null ? { metadataCorrelationId: correlationId } : {}),
+      ...(author ? { authors: [author] } : {}),
     };
   }
 

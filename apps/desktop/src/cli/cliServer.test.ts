@@ -1253,6 +1253,15 @@ describe("CLI socket server", () => {
         await homeListing({ grants: [share()] });
         const { thread, general } = await ownerAsks();
         await ask(thread.id, "@Sam the stall's float", "friend");
+        // A local human send marks the thread read. Leave an incoming reply unread.
+        await context.store.sendMessage({
+          workspaceId: WORKSPACE_ID,
+          threadId: thread.id,
+          body: "Supplier update",
+          authorActorKey: null,
+          author: { kind: "agent", displayName: "Nova" },
+          authorUserId: "friend",
+        });
         // dohc dispatched the run for a message in General.
         await dispatchStore.recordTrigger({
           workspaceId: WORKSPACE_ID,
@@ -2768,7 +2777,10 @@ describe("CLI socket server", () => {
   describe("while a Room's run works in the home", () => {
     const folder = "canvas-6e2a8b0c-4d3f-4a51-9c7e-9fa0b1c2d3e4";
     // The Room's channel records `folderPath`, unless a test gives null.
-    async function room(folderPath: string | null = folder) {
+    async function room(
+      folderPath: string | null = folder,
+      ownerKind: "human" | "agent" = "human",
+    ) {
       const workspaceId = WORKSPACE_ID;
       const channel = await context.store.createChannel({
         workspaceId,
@@ -2792,7 +2804,7 @@ describe("CLI socket server", () => {
         threadId: thread.id,
         body: "@agent restock the mugs",
         authorActorKey: null,
-        author: { kind: "human", displayName: "Sam" },
+        author: { kind: ownerKind, displayName: "Sam" },
         authorUserId: "verified-user-id",
       });
       await context.store.setReaction({
@@ -2845,7 +2857,8 @@ describe("CLI socket server", () => {
     });
 
     it("counts, reacts and exports a Room thread from the owner's messages alone", async () => {
-      const { thread } = await room();
+      // A reply from the owner’s agent is both visible and unread.
+      const { thread } = await room(folder, "agent");
       const inbox = await invoke("inbox", { cwd: workspaceRoot, actor: "human" });
       const listed = inbox.threads.find((row) => row.id === cliThreadId(thread.id));
       expect(listed).toMatchObject({ commentCount: 0, openDecisionCount: 0 });

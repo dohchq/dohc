@@ -166,9 +166,17 @@
       ]
     },
     {
-      "name": "a thread start replays its first answer",
+      "name": "a refused thread start leaves the id free and a successful retry replays",
       "prelude": "thread",
       "steps": [
+        {
+          "method": "chats.threads.start",
+          "params": {
+            "channelId": "channel-1", "threadId": "thread-2", "messageId": "message-2",
+            "authorKind": "link", "authorDisplayName": "Ada", "body": "Hi"
+          },
+          "expect": { "error": "only the relay writes a link message" }
+        },
         {
           "method": "chats.threads.start",
           "idempotencyKey": "thread-2:message-2",
@@ -258,6 +266,137 @@
           "expect": {
             "error": "idempotency-key-reuse-mismatch"
           }
+        }
+      ]
+    },
+    {
+      "name": "a person's messages advance the local read cursor and agent replies stay unread",
+      "prelude": "thread",
+      "steps": [
+        {
+          "method": "chats.messages.send",
+          "params": {
+            "threadId": "thread-1", "messageId": "reply",
+            "authorKind": "agent", "authorDisplayName": "Nova", "body": "Ready?"
+          }
+        },
+        {
+          "method": "chats.threads.listForChannel",
+          "params": { "channelId": "channel-1" },
+          "expect": { "result": { "threads": [{ "lastReadSequence": 1, "unreadCount": 1 }] } }
+        },
+        {
+          "method": "chats.messages.send",
+          "params": {
+            "threadId": "thread-1", "messageId": "answer",
+            "authorKind": "human", "authorDisplayName": "Ada", "body": "Yes"
+          }
+        },
+        {
+          "method": "chats.readState.get",
+          "params": { "threadId": "thread-1" },
+          "expect": { "result": { "lastReadSequence": 3, "revision": 2 } }
+        }
+      ]
+    },
+    {
+      "name": "a poll keeps its explanations and refuses a retry with changed choices",
+      "prelude": "thread",
+      "steps": [
+        {
+          "method": "chats.messages.send",
+          "idempotencyKey": "poll",
+          "params": {
+            "threadId": "thread-1", "messageId": "poll",
+            "authorKind": "human", "authorDisplayName": "Ada", "body": "Ship?",
+            "options": ["Yes", "No"], "optionDetails": [" Today ", " "]
+          }
+        },
+        {
+          "method": "chats.decisions.listForThread",
+          "params": { "threadId": "thread-1" },
+          "expect": { "result": { "decisions": [{ "optionDetails": ["Today", null] }] } }
+        },
+        {
+          "method": "chats.messages.send",
+          "idempotencyKey": "poll",
+          "params": {
+            "threadId": "thread-1", "messageId": "poll",
+            "authorKind": "human", "authorDisplayName": "Ada", "body": "Ship?",
+            "options": ["Yes", "Later"], "optionDetails": ["Today", null]
+          },
+          "expect": { "error": "idempotency-key-reuse-mismatch" }
+        }
+      ]
+    },
+    {
+      "name": "file threads and attachments preserve the exact object id after trimming",
+      "steps": [
+        {
+          "method": "chats.threads.create",
+          "idempotencyKey": "file",
+          "params": { "threadId": "file", "linkedFile": { "objectId": " e\u0301 " } },
+          "expect": { "result": { "linkedFile": { "objectId": "e\u0301" } } }
+        },
+        {
+          "method": "chats.threads.listForFile",
+          "params": { "objectId": "\u00e9" },
+          "expect": { "result": { "threads": [] } }
+        },
+        {
+          "method": "chats.messages.send",
+          "params": {
+            "threadId": "file", "messageId": "attached",
+            "authorKind": "human", "authorDisplayName": "Ada", "body": "Notes",
+            "attachments": [{ "objectId": " e\u0301 ", "pathHint": "notes.md" }]
+          },
+          "expect": { "result": { "attachments": [{ "objectId": "e\u0301" }] } }
+        }
+      ]
+    },
+    {
+      "name": "file mentions report uncovered shared rows and missing subjects",
+      "steps": [
+        {
+          "method": "chats.attachments.listFileMentions",
+          "params": { "scope": "local", "sharedChannelRowsUncovered": 1 },
+          "save": "page",
+          "expect": {
+            "result": {
+              "entries": [], "subject": null, "complete": false, "sharedChannelRowsUncovered": 1
+            }
+          }
+        },
+        {
+          "method": "chats.attachments.listFileMentions",
+          "params": {
+            "scope": "local", "sharedChannelRowsUncovered": 0, "subject": { "path": "notes.md" }
+          },
+          "expect": { "sameResultAs": "page.subject" }
+        }
+      ]
+    },
+    {
+      "name": "a refused failure exit code leaves the run open",
+      "prelude": "thread",
+      "steps": [
+        {
+          "method": "chats.dispatch.enqueue",
+          "params": { "triggerMessageId": "message-1", "agentId": "nova", "threadId": "thread-1" }
+        },
+        {
+          "method": "chats.dispatch.claimNextPending",
+          "params": { "agentId": "nova", "runId": "first-run" }
+        },
+        {
+          "method": "chats.dispatch.fail",
+          "params": { "runId": "first-run", "reason": "failed", "exitCode": 1.5 },
+          "expect": { "error": "invalid parameters" }
+        },
+        {
+          "method": "chats.dispatch.openRuns",
+          "params": {},
+          "expect": { "result": { "claims": [{ "run": { "runId": "first-run" } }] } }
         }
       ]
     },

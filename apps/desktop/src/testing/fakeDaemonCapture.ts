@@ -409,7 +409,7 @@ export function createFakeDaemonCapture(input: {
             ) {
               throw Object.assign(new Error("write-precondition-failed"), {
                 wireError: {
-                  code: "INVALID_PARAMS",
+                  code: "CONFLICT",
                   message: "write-precondition-failed",
                   retry: "no",
                 },
