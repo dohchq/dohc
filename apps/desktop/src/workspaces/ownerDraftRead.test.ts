@@ -78,42 +78,66 @@ describe("readOwnerDraftState", () => {
     );
   });
 
-  it("propagates a draft list failure even after a successful page", async () => {
-    const engine = client([[draft("first", "one.md")], [draft("plan", "plan.md")]]);
-    const failure = new EngineRequestError(2, {
-      code: "OVERLOADED",
-      message: "request queue busy",
+  it.each(["request queue busy", "owner delivery capacity"])(
+    "propagates a draft list failure after a successful page (%s)",
+    async (message) => {
+      const engine = client([[draft("first", "one.md")], [draft("plan", "plan.md")]]);
+      const failure = new EngineRequestError(2, {
+        code: "OVERLOADED",
+        message,
+        retry: "no",
+      });
+      engine.ownerYDocListDrafts
+        .mockResolvedValueOnce({
+          drafts: [draft("first", "one.md")],
+          next: cursor("first"),
+        })
+        .mockRejectedValueOnce(failure);
+      await expect(readOwnerDraftState(engine as never, "handle", "plan.md", main)).rejects.toBe(
+        failure,
+      );
+      expect(engine.ownerYDocOpenDraft).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    new TypeError("Private live application transport is not configured."),
+    new EngineRequestError(1, {
+      code: "FORBIDDEN",
+      message: "this engine hosts live editing, so it cannot also run owner calls",
       retry: "no",
-    });
-    engine.ownerYDocListDrafts
-      .mockResolvedValueOnce({
-        drafts: [draft("first", "one.md")],
-        next: cursor("first"),
-      })
-      .mockRejectedValueOnce(failure);
-    await expect(readOwnerDraftState(engine as never, "handle", "plan.md", main)).rejects.toBe(
-      failure,
-    );
+    }),
+    new EngineRequestError(1, {
+      code: "OVERLOADED",
+      message: "owner delivery capacity",
+      retry: "no",
+    }),
+  ])("reads the file without owner delivery ($message)", async (error) => {
+    const engine = client([]);
+    engine.ownerYDocListDrafts.mockRejectedValueOnce(error);
+    expect(await readOwnerDraftState(engine as never, "handle", "plan.md", main)).toBeNull();
     expect(engine.ownerYDocOpenDraft).not.toHaveBeenCalled();
   });
 
-  it("leaves the file as the text of a frozen draft, a fork, or a workspace without owner delivery", async () => {
+  it.each([
+    new TypeError("Invalid draft page."),
+    new EngineRequestError(1, { code: "FORBIDDEN", message: "workspace unavailable", retry: "no" }),
+    new EngineRequestError(1, { code: "OVERLOADED", message: "request queue busy", retry: "no" }),
+  ])("propagates a failed first page ($message)", async (error) => {
+    const engine = client([]);
+    engine.ownerYDocListDrafts.mockRejectedValueOnce(error);
+    await expect(readOwnerDraftState(engine as never, "handle", "plan.md", main)).rejects.toBe(
+      error,
+    );
+  });
+
+  it("leaves the file as the text of a frozen draft or a fork", async () => {
     const frozen = client([[draft("plan", "plan.md", 1, "quarantined")]]);
     expect(await readOwnerDraftState(frozen as never, "handle", "plan.md", main)).toBeNull();
     const forked = client([[draft("plan", "plan.md")]]);
     expect(
       await readOwnerDraftState(forked as never, "handle", "plan.md", async () => "fork"),
     ).toBeNull();
-    const offline = client([]);
-    offline.ownerYDocListDrafts.mockRejectedValueOnce(
-      new EngineRequestError(1, {
-        code: "OVERLOADED",
-        message: "owner delivery capacity",
-        retry: "no",
-      }),
-    );
-    expect(await readOwnerDraftState(offline as never, "handle", "plan.md", main)).toBeNull();
-    for (const engine of [frozen, forked, offline])
-      expect(engine.ownerYDocOpenDraft).not.toHaveBeenCalled();
+    for (const engine of [frozen, forked]) expect(engine.ownerYDocOpenDraft).not.toHaveBeenCalled();
   });
 });
