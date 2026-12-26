@@ -227,6 +227,9 @@ function imageAltText(token: MarkdownToken): string {
 }
 
 function imageAltPart(token: MarkdownToken): string {
+  // A mark's final backslash can carry the parser's literal-punctuation
+  // marker. An image description has no marks, only the escaped character.
+  if (token.type === "escape" && token.raw === "\\\\") return "\\";
   switch (token.type) {
     case "mathInline":
       return String(token.tex ?? "");

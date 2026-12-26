@@ -663,6 +663,16 @@ describe("Y.Doc markdown import/export", () => {
     expect(image?.attrs?.alt).toBe("Math x and hello {{atom:time now}}");
   });
 
+  it("keeps a literal backslash at the end of a highlight in an image description", () => {
+    const doc = markdownToYDoc("![==a\\\\==](a.png)", CURRENT_READING);
+    try {
+      const body = readBodySequence(getDohcProseMirrorSchema(), doc);
+      expect(body.firstChild?.firstChild?.attrs.alt).toBe("a\\");
+    } finally {
+      doc.destroy();
+    }
+  });
+
   it("uses the reshaped seed for new image descriptions without changing existing reshaped seeds", () => {
     const source = "![a $x$ b](a.png)\n";
     expect(keepsFileSpelling(source)).toBe(true);
