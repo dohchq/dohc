@@ -85,10 +85,10 @@ describe.runIf(process.platform !== "win32")("on a drive without hard links", ()
     const { root, path } = await keyFolder();
     drive.link = { code: "ENOTSUP", errno: -4049 };
     await installWorkspaceDataKey(root, Buffer.alloc(32, 7));
+    expect(drive.events.slice(-2)).toEqual(["flush secret.key", "flush engine"]);
     expect(await readFile(path, "utf8")).toBe(keyFile(7));
     expect(await readdir(dirname(path))).toEqual(["secret.key"]);
     expect((await stat(path)).mode & 0o777).toBe(0o600);
-    expect(drive.events.slice(-2)).toEqual(["flush secret.key", "flush engine"]);
   });
 
   it("keeps a different key that claims the name first", async () => {
