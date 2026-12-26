@@ -501,52 +501,61 @@ export function useShellError(workspaceId: string, retrySharedView?: () => void)
       const notice = { key, dismissed: false };
       shareCaptureNotices.set(identity, notice);
       filedShareCapture.current = `${identity}:${key}`;
-      push(
-        {
-          identity,
-          kind: "share-capture",
-          title: sortedPaths.length
-            ? ended
-              ? "Changes kept on this computer"
-              : "Changes to copy now"
-            : "Share check incomplete",
-          message: [
-            ...(unchecked
-              ? [
-                  checked > 0 || sortedPaths.length > 0
-                    ? "dohc checked only some of this share's files."
-                    : "dohc could not check this share's files.",
-                ]
-              : []),
-            ...(sortedPaths.length
-              ? [
-                  "dohc could not confirm these changes reached the share.",
-                  ...(ended
-                    ? ["They are kept on this computer."]
-                    : [
-                        "A later change from the owner can replace these files.",
-                        "Your saved changes stay in History.",
-                      ]),
-                ]
-              : []),
-            unchecked
-              ? sortedPaths.length
-                ? "Copy these files and any others you changed to another workspace now."
-                : "Copy any files you changed to another workspace now."
-              : ended
-                ? "Copy these files to another workspace."
-                : "Copy these files to another workspace now.",
-          ].join(" "),
-          details: sortedPaths.length
-            ? sortedPaths.map((path) => ["File", path, path.length] as const)
-            : undefined,
-          retry: null,
-          onDismiss: () => {
-            notice.dismissed = true;
-          },
+      const row: Omit<ShellError, "id" | "atMs" | "seen"> = {
+        identity,
+        kind: "share-capture",
+        title: sortedPaths.length
+          ? ended
+            ? "Changes kept on this computer"
+            : "Changes to copy now"
+          : "Share check incomplete",
+        message: [
+          ...(unchecked
+            ? [
+                checked > 0 || sortedPaths.length > 0
+                  ? "dohc checked only some of this share's files."
+                  : "dohc could not check this share's files.",
+              ]
+            : []),
+          ...(sortedPaths.length
+            ? [
+                "dohc could not confirm these changes reached the share.",
+                ...(ended
+                  ? ["They are kept on this computer."]
+                  : [
+                      "A later change from the owner can replace these files.",
+                      "Your saved changes stay in History.",
+                    ]),
+              ]
+            : []),
+          unchecked
+            ? sortedPaths.length
+              ? "Copy these files and any others you changed to another workspace now."
+              : "Copy any files you changed to another workspace now."
+            : ended
+              ? "Copy these files to another workspace."
+              : "Copy these files to another workspace now.",
+        ].join(" "),
+        details: sortedPaths.length
+          ? sortedPaths.map((path) => ["File", path, path.length] as const)
+          : undefined,
+        retry: null,
+        onDismiss: () => {
+          if (shareCaptureNotices.get(identity) !== notice) return;
+          // This mount already removed the row. Other mounts should suppress
+          // it only once the registry has accepted the dismissal.
+          void bridge()
+            .dismissShareCaptureNotice({ workspaceId, shareId, key })
+            .then(() => {
+              notice.dismissed = true;
+            })
+            .catch(() => {
+              if (shareCaptureNotices.get(identity) !== notice) return;
+              push({ ...row, lead: "dohc could not dismiss this Notice." });
+            });
         },
-        previous?.key === key ? true : false,
-      );
+      };
+      push(row, previous?.key === key);
     },
     [workspaceId, clearKind, push],
   );

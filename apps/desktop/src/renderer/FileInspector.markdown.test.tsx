@@ -5,6 +5,7 @@ import type { UseEngineDoc } from "./collab/useEngineDoc";
 import { FileInspector } from "./FileInspector";
 import { pathAllows } from "./shell/pathAllows";
 import { resetOrphanedDrafts } from "./orphanedDrafts";
+import { resetAutomationButtonsForTests } from "./collections/useAutomationButtons";
 import { WYSIWYG_MARKDOWN_THRESHOLD_BYTES } from "../workspaces/workspaceTextLimits";
 
 // Collect the real lazy modules before hook and renderer assertion timers start.
@@ -98,9 +99,58 @@ describe("links in a note shown in read mode", () => {
 
   afterEach(() => {
     cleanup();
+    resetAutomationButtonsForTests();
     vi.unstubAllGlobals();
     vi.clearAllMocks();
     resetOrphanedDrafts();
+  });
+
+  it("shows a record's buttons without a history dialog and hides them in read-only shares", async () => {
+    const listRecordButtons = vi.fn(async () => ({
+      record: {
+        id: "rec-12",
+        path: "a.md",
+        conflicted: false,
+        values: [
+          {
+            field: "title",
+            value: "Invoice 12",
+            validation: { status: "valid" },
+            resolvedRelations: [],
+          },
+        ],
+      },
+      collectionPath: "Invoices",
+      fields: ["Mark paid"],
+    }));
+    vi.stubGlobal("dohcDesktop", {
+      ...bridgeMock,
+      listRecordButtons,
+      listAutomationButtons: async () => ({
+        buttons: [
+          {
+            field: "Mark paid",
+            table: null,
+            state: { kind: "ready", automationId: "collection:Invoices#paid" },
+          },
+        ],
+      }),
+      onAutomationRunSettled: () => () => undefined,
+      onAutomationRunWaiting: () => () => undefined,
+      onCollectionAutomationsChanged: () => () => undefined,
+    });
+    const props = {
+      workspaceId: "ws-1",
+      path: "a.md",
+      onButtonError: vi.fn(),
+      onButtonNotice: vi.fn(),
+    };
+    const view = render(<FileInspector {...props} />);
+    const name = "Mark paid for Invoice 12";
+    expect(await screen.findByRole("button", { name })).toBeTruthy();
+    expect(screen.queryByTestId("record-history-open")).toBeNull();
+    view.rerender(<FileInspector {...props} allows={pathAllows({ shareView: true }, "a.md")} />);
+    await waitFor(() => expect(screen.queryByRole("button", { name })).toBeNull());
   });
 
   it("creates an unresolved link target before opening it, and avoids creation in read-only shares", async () => {

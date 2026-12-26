@@ -126,6 +126,7 @@ vi.mock("./workbench/NoticeCenter", () => ({
     workspaceErrors?: readonly {
       id: string;
       message: string;
+      lead?: string;
       target?: NoticeTarget;
       actionLabel?: string;
     }[];
@@ -134,6 +135,7 @@ vi.mock("./workbench/NoticeCenter", () => ({
     <ul data-testid="notices" data-open={props.openRequest}>
       {props.workspaceErrors?.map((error) => (
         <li key={error.id}>
+          {error.lead}
           {error.message}
           <button onClick={() => props.onDismissWorkspaceError?.(error.id)}>Dismiss row</button>
           {error.actionLabel ? (
@@ -639,6 +641,81 @@ it("surfaces skippedOutsideShare and morePending when sending share changes", as
   expect(skipped.textContent).toContain("2 files were not sent");
   expect(skipped.textContent).not.toContain("More changes are waiting.");
   expect(screen.getByTestId("notices").textContent).not.toContain("More changes are waiting.");
+});
+
+it("shows skipped updates from a background pull and dismisses just that generation", async () => {
+  const view = render(show(VIEW_SHARE));
+  await screen.findByRole("button", { name: "Notes.md" });
+  const skippedOps = {
+    generation: 2,
+    more: 0,
+    ops: [
+      {
+        originId: "sender",
+        originSeq: 1,
+        opKind: "write",
+        code: "share-boundary-violation",
+        detail: "Outside this share.",
+        atMs: 1,
+      },
+    ],
+  };
+  const warning = /dohc skipped 1 update outside this share/;
+  view.rerender(show(withShare({ skippedOps })));
+  expect(await screen.findByText(warning)).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
+  expect(called("dismissShareSkips")).toEqual([[{ workspaceId: ID, generation: 2 }]]);
+  view.rerender(show(withShare({ skippedOps: { ...skippedOps, acknowledgedGeneration: 2 } })));
+  expect(screen.queryByText(warning)).toBeNull();
+  view.rerender(
+    show(withShare({ skippedOps: { ...skippedOps, acknowledgedGeneration: 2, generation: 3 } })),
+  );
+  expect(await screen.findByText(warning)).toBeTruthy();
+});
+
+it("dismisses only the current set of unconfirmed share changes", async () => {
+  const view = render(show(withShare({ unsavedPaths: ["Notes.md"] })));
+  fireEvent.click(await screen.findByRole("button", { name: "Dismiss row" }));
+  expect(called("dismissShareCaptureNotice")).toEqual([
+    [
+      {
+        workspaceId: ID,
+        shareId: "share-1",
+        key: JSON.stringify({ paths: ["Notes.md"], unchecked: false, checked: 0, ended: false }),
+      },
+    ],
+  ]);
+  expect(screen.queryByRole("button", { name: "Dismiss row" })).toBeNull();
+  view.rerender(show(withShare({ unsavedPaths: ["Plan/Board.excalidraw"] })));
+  expect(await screen.findByRole("button", { name: "Dismiss row" })).toBeTruthy();
+});
+
+it("restores a failed dismissal until a newer set of changes arrives", async () => {
+  const dismiss = fake("dismissShareCaptureNotice").mockRejectedValueOnce(new Error("busy"));
+  const view = render(show(withShare({ unsavedPaths: ["Unsaved.md"] })));
+  fireEvent.click(await screen.findByRole("button", { name: "Dismiss row" }));
+  const failed = /could not dismiss this Notice/;
+  await waitFor(() => expect(screen.getByTestId("notices").textContent).toMatch(failed));
+  const pending = Promise.withResolvers<void>();
+  dismiss.mockReturnValueOnce(pending.promise);
+  fireEvent.click(screen.getByRole("button", { name: "Dismiss row" }));
+  expect(dismiss).toHaveBeenCalledTimes(2);
+  view.rerender(show(withShare({ unsavedPaths: ["New.md"] })));
+  await act(async () => pending.reject(new Error("busy")));
+  expect(screen.getByTestId("notices").textContent).not.toMatch(failed);
+  expect(screen.getAllByRole("button", { name: "Dismiss row" })).toHaveLength(1);
+});
+
+it("keeps an unconfirmed warning on return if its previous dismissal fails", async () => {
+  const pending = Promise.withResolvers<void>();
+  fake("dismissShareCaptureNotice").mockReturnValueOnce(pending.promise);
+  const workspace = withShare({ unsavedPaths: ["Pending.md"] });
+  const original = render(show(workspace));
+  fireEvent.click(await screen.findByRole("button", { name: "Dismiss row" }));
+  original.unmount();
+  render(show(workspace));
+  await act(async () => pending.reject(new Error("busy")));
+  expect(await screen.findByRole("button", { name: "Dismiss row" })).toBeTruthy();
 });
 
 it("restores a dismissed file failure from the shared banner", async () => {

@@ -99,8 +99,8 @@ import {
 import { isWorkspaceUpdatingError, withErrorWords } from "../ipc/errorWords";
 import { openLink } from "./linkActivation";
 import { useCollectionFieldMarks, useTableFieldMarks } from "./collections/collectionFieldMarks";
+import { AUTOMATIONS_FILE } from "./collections/AutomationParts";
 import {
-  AUTOMATIONS_FILE,
   automationCount,
   automationsFileMade,
   AutomationsPanel,

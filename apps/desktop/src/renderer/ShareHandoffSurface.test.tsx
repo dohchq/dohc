@@ -114,6 +114,23 @@ afterEach(() => {
 });
 
 describe("ShareHandoffSurface", () => {
+  it("shows the lookup failure and lets the recipient retry", async () => {
+    bridgeMock.getRelayReceivedShare
+      .mockRejectedValueOnce(new Error("Sign in to open this share."))
+      .mockResolvedValueOnce({ found: true, share: receivedShare("share-exact", "code") });
+    render(
+      <ShareHandoffSurface
+        status={{ status: "done", statusId: "lookup", shareId: "share-exact" }}
+        onWorkspaceReady={vi.fn()}
+        onBack={vi.fn()}
+        onOpened={vi.fn()}
+      />,
+    );
+    expect((await screen.findByRole("alert")).textContent).toContain("Sign in to open this share.");
+    await userEvent.setup().click(screen.getByRole("button", { name: "Try again" }));
+    expect(await screen.findByTestId("open-share-choose-folder")).toBeTruthy();
+  });
+
   it("requires acceptance with exact identity copy in the first-run placement", async () => {
     const user = userEvent.setup();
     const onBack = vi.fn();

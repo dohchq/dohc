@@ -173,7 +173,7 @@ export function stepParts(step: AutomationStep): SentencePart[] {
   }
 }
 
-type HttpStep = Extract<AutomationStep, { kind: "http" }>;
+export type HttpStep = Extract<AutomationStep, { kind: "http" }>;
 
 /** Where an http step sends: the website's host, or the secret that holds its URL. */
 export function httpStepTarget(step: HttpStep): string {
@@ -188,10 +188,8 @@ function httpVerb(step: HttpStep, third: boolean): string {
   return step.as === null ? `${send} a webhook to` : `${send} a POST request to`;
 }
 
-function wordList(words: readonly string[]): string {
-  if (words.length <= 2) return words.join(" and ");
-  return `${words.slice(0, -1).join(", ")}, and ${words.at(-1)}`;
-}
+const conjunction = new Intl.ListFormat("en", { type: "conjunction" });
+const wordList = (words: readonly string[]) => conjunction.format(words);
 
 function everyStep(steps: readonly AutomationStep[]): AutomationStep[] {
   return steps.flatMap((step) =>

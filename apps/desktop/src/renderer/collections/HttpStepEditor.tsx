@@ -1,37 +1,25 @@
-import { Info, Plus, Trash2 } from "lucide-react";
+import { Info, Trash2 } from "lucide-react";
 import {
   normalizeSecretAllowedHost,
   type WorkspaceSecretSummary,
   type WorkspaceSecretUsage,
 } from "@dohc/workspace-contracts/workspace-secrets";
 import type { SecretDraft } from "../settings/WorkspaceSecretsSettings";
-import { IconButton, SecondaryButton } from "../ui/controls";
-import { StatusLine } from "./AutomationParts";
-import type { AutomationStep, AutomationValue } from "./automationSentence";
-
-export type HttpStep = Extract<AutomationStep, { kind: "http" }>;
-
-type Shown = { id: string; text: string } | null;
+import { IconButton } from "../ui/controls";
+import {
+  StatusLine,
+  AddButton,
+  Problem,
+  invalid,
+  type Shown,
+  inputClass,
+  formulaClass,
+  selectClass,
+} from "./AutomationParts";
+import { literalText } from "./automationDraft";
+import type { HttpStep, AutomationValue } from "./automationSentence";
 
 const MAX_HEADERS = 16;
-
-const inputClass =
-  "w-full rounded-md border border-line bg-bg px-2 py-1 text-[13px] text-ink placeholder:text-subtle focus:border-ink";
-const selectClass =
-  "w-full rounded-md border border-line bg-bg px-1.5 py-1 text-[13px] text-ink focus:border-ink";
-const formulaClass = `${inputClass} font-mono text-[12px]`;
-
-const invalid = (shown: Shown) =>
-  shown === null ? {} : { "aria-invalid": true, "aria-describedby": shown.id };
-
-function Problem({ shown }: { shown: Shown }) {
-  if (shown === null) return null;
-  return (
-    <p id={shown.id} data-problem className="m-0 mt-1 text-[12px] leading-snug text-danger">
-      {shown.text}
-    </p>
-  );
-}
 
 function hostOf(url: string): string[] {
   try {
@@ -42,19 +30,6 @@ function hostOf(url: string): string[] {
   }
 }
 
-function NewSecretButton(props: { label: string; onClick: () => void }) {
-  return (
-    <SecondaryButton
-      size="compact"
-      className="flex items-center gap-1 self-start"
-      onClick={props.onClick}
-    >
-      <Plus size={12} aria-hidden />
-      {props.label}
-    </SecondaryButton>
-  );
-}
-
 function SimpleValueRow(props: {
   label: string;
   value: AutomationValue;
@@ -62,13 +37,7 @@ function SimpleValueRow(props: {
 }) {
   const isFormula = props.value.kind === "formula";
   const textValue =
-    props.value.kind === "formula"
-      ? props.value.expression
-      : props.value.value === null
-        ? ""
-        : Array.isArray(props.value.value)
-          ? props.value.value.join(", ")
-          : String(props.value.value);
+    props.value.kind === "formula" ? props.value.expression : literalText(props.value);
 
   return (
     <div className="flex flex-col gap-1">
@@ -136,6 +105,13 @@ export function HttpStepEditor(props: {
   const methodProblem = problem(`step-${stepKey}/method`);
   const asProblem = problem(`step-${stepKey}/as`);
   const bodyKind = step.body === null ? "none" : step.body.kind;
+  const fields = step.body?.kind === "json" ? step.body.fields : null;
+  const setFields = (next: NonNullable<typeof fields>) =>
+    onChange({ ...step, body: { kind: "json", fields: next } });
+  const setHeader = (index: number, header: HttpStep["headers"][number]) =>
+    onChange({ ...step, headers: step.headers.with(index, header) });
+  const setSecretHeader = (index: number, header: HttpStep["secretHeaders"][number]) =>
+    onChange({ ...step, secretHeaders: step.secretHeaders.with(index, header) });
 
   return (
     <div className="flex flex-col gap-2">
@@ -221,15 +197,17 @@ export function HttpStepEditor(props: {
         </div>
         <Problem shown={urlProblem} />
         {step.url.kind === "secret" && onAddSecret ? (
-          <NewSecretButton
-            label="New webhook link"
+          <AddButton
+            className="self-start"
             onClick={() => {
               const named = step.url.kind === "secret" ? step.url.secret : "";
               addSecret(named, "http-url", (secret) =>
                 onChange({ ...step, url: { kind: "secret", secret } }),
               );
             }}
-          />
+          >
+            New webhook link
+          </AddButton>
         ) : step.url.kind === "secret" && urlSecrets.length === 0 && !props.secretsUnavailable ? (
           <p className="m-0 text-[12px] text-muted">
             Add a webhook link in Workspace Settings first.
@@ -253,27 +231,13 @@ export function HttpStepEditor(props: {
                 value={header.name}
                 spellCheck={false}
                 placeholder="X-Event"
-                onChange={(event) =>
-                  onChange({
-                    ...step,
-                    headers: step.headers.map((entry, at) =>
-                      at === index ? { ...entry, name: event.target.value } : entry,
-                    ),
-                  })
-                }
+                onChange={(event) => setHeader(index, { ...header, name: event.target.value })}
                 className={inputClass}
               />
               <SimpleValueRow
                 label={`Step ${number}, header ${index + 1} value`}
                 value={header.value}
-                onChange={(value) =>
-                  onChange({
-                    ...step,
-                    headers: step.headers.map((entry, at) =>
-                      at === index ? { ...entry, value } : entry,
-                    ),
-                  })
-                }
+                onChange={(value) => setHeader(index, { ...header, value })}
               />
             </div>
             <IconButton
@@ -290,9 +254,8 @@ export function HttpStepEditor(props: {
             </IconButton>
           </div>
         ))}
-        <SecondaryButton
-          size="compact"
-          className="flex items-center gap-1 self-start"
+        <AddButton
+          className="self-start"
           disabled={totalHeaders >= MAX_HEADERS}
           onClick={() =>
             onChange({
@@ -301,9 +264,8 @@ export function HttpStepEditor(props: {
             })
           }
         >
-          <Plus size={12} aria-hidden />
           Add header
-        </SecondaryButton>
+        </AddButton>
         <Problem shown={headersProblem} />
       </div>
 
@@ -318,12 +280,7 @@ export function HttpStepEditor(props: {
                 spellCheck={false}
                 placeholder="Authorization"
                 onChange={(event) =>
-                  onChange({
-                    ...step,
-                    secretHeaders: step.secretHeaders.map((entry, at) =>
-                      at === index ? { ...entry, name: event.target.value } : entry,
-                    ),
-                  })
+                  setSecretHeader(index, { ...header, name: event.target.value })
                 }
                 className={inputClass}
               />
@@ -331,12 +288,7 @@ export function HttpStepEditor(props: {
                 aria-label={`Step ${number}, secret header ${index + 1} secret`}
                 value={header.secret}
                 onChange={(event) =>
-                  onChange({
-                    ...step,
-                    secretHeaders: step.secretHeaders.map((entry, at) =>
-                      at === index ? { ...entry, secret: event.target.value } : entry,
-                    ),
-                  })
+                  setSecretHeader(index, { ...header, secret: event.target.value })
                 }
                 className={selectClass}
               >
@@ -359,34 +311,21 @@ export function HttpStepEditor(props: {
                 spellCheck={false}
                 placeholder="Optional prefix, e.g. Bearer "
                 onChange={(event) =>
-                  onChange({
-                    ...step,
-                    secretHeaders: step.secretHeaders.map((entry, at) =>
-                      at === index
-                        ? {
-                            ...entry,
-                            prefix: event.target.value === "" ? null : event.target.value,
-                          }
-                        : entry,
-                    ),
-                  })
+                  setSecretHeader(index, { ...header, prefix: event.target.value || null })
                 }
                 className={inputClass}
               />
               {onAddSecret ? (
-                <NewSecretButton
-                  label="New API key"
+                <AddButton
+                  className="self-start"
                   onClick={() =>
                     addSecret(header.secret, "http-header", (secret) =>
-                      onChange({
-                        ...step,
-                        secretHeaders: step.secretHeaders.map((entry, at) =>
-                          at === index ? { ...entry, secret } : entry,
-                        ),
-                      }),
+                      setSecretHeader(index, { ...header, secret }),
                     )
                   }
-                />
+                >
+                  New API key
+                </AddButton>
               ) : null}
             </div>
             <IconButton
@@ -403,9 +342,8 @@ export function HttpStepEditor(props: {
             </IconButton>
           </div>
         ))}
-        <SecondaryButton
-          size="compact"
-          className="flex items-center gap-1 self-start"
+        <AddButton
+          className="self-start"
           disabled={totalHeaders >= MAX_HEADERS}
           onClick={() =>
             onChange({
@@ -417,9 +355,8 @@ export function HttpStepEditor(props: {
             })
           }
         >
-          <Plus size={12} aria-hidden />
           Add API key header
-        </SecondaryButton>
+        </AddButton>
         <Problem shown={secretHeadersProblem} />
       </div>
 
@@ -454,9 +391,9 @@ export function HttpStepEditor(props: {
             <option value="text">Text template</option>
           </select>
 
-          {step.body?.kind === "json" ? (
+          {fields ? (
             <div className="flex flex-col gap-1.5 pt-1">
-              {step.body.fields.map((entry, index) => (
+              {fields.map((entry, index) => (
                 <div key={`bf-${index}`} className="flex items-start gap-1">
                   <div className="flex min-w-0 flex-1 flex-col gap-1">
                     <input
@@ -465,82 +402,33 @@ export function HttpStepEditor(props: {
                       spellCheck={false}
                       placeholder="Field name"
                       onChange={(event) =>
-                        onChange({
-                          ...step,
-                          body: {
-                            kind: "json",
-                            fields:
-                              step.body?.kind === "json"
-                                ? step.body.fields.map((row, at) =>
-                                    at === index ? { ...row, key: event.target.value } : row,
-                                  )
-                                : [],
-                          },
-                        })
+                        setFields(fields.with(index, { ...entry, key: event.target.value }))
                       }
                       className={inputClass}
                     />
                     <SimpleValueRow
                       label={`Step ${number}, body field ${index + 1} value`}
                       value={entry.value}
-                      onChange={(value) =>
-                        onChange({
-                          ...step,
-                          body: {
-                            kind: "json",
-                            fields:
-                              step.body?.kind === "json"
-                                ? step.body.fields.map((row, at) =>
-                                    at === index ? { ...row, value } : row,
-                                  )
-                                : [],
-                          },
-                        })
-                      }
+                      onChange={(value) => setFields(fields.with(index, { ...entry, value }))}
                     />
                   </div>
                   <IconButton
                     aria-label={`Remove body field ${index + 1}`}
                     title="Remove"
-                    onClick={() =>
-                      onChange({
-                        ...step,
-                        body: {
-                          kind: "json",
-                          fields:
-                            step.body?.kind === "json"
-                              ? step.body.fields.filter((_, at) => at !== index)
-                              : [],
-                        },
-                      })
-                    }
+                    onClick={() => setFields(fields.filter((_, at) => at !== index))}
                   >
                     <Trash2 size={13} aria-hidden />
                   </IconButton>
                 </div>
               ))}
-              <SecondaryButton
-                size="compact"
-                className="flex items-center gap-1 self-start"
+              <AddButton
+                className="self-start"
                 onClick={() =>
-                  onChange({
-                    ...step,
-                    body: {
-                      kind: "json",
-                      fields:
-                        step.body?.kind === "json"
-                          ? [
-                              ...step.body.fields,
-                              { key: "", value: { kind: "literal", value: "" } },
-                            ]
-                          : [{ key: "", value: { kind: "literal", value: "" } }],
-                    },
-                  })
+                  setFields([...fields, { key: "", value: { kind: "literal", value: "" } }])
                 }
               >
-                <Plus size={12} aria-hidden />
                 Add field
-              </SecondaryButton>
+              </AddButton>
             </div>
           ) : step.body?.kind === "text" ? (
             <textarea

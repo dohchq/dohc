@@ -9,7 +9,6 @@ import {
   Clock,
   FileCode2,
   Plus,
-  Save,
   Server,
   X,
 } from "lucide-react";
@@ -38,22 +37,32 @@ import { listAccount, ListAccountContext } from "../listAccount";
 import { relativeTime } from "../relativeTime";
 import { computerInSentence, shownScheduleHost } from "../scheduleHost";
 import { SwitchControl } from "../settings/SettingRow";
-import { ConfirmDialog } from "../ui/ConfirmDialog";
 import { EmptyState, IconButton, SecondaryButton } from "../ui/controls";
 import { MoreMenu } from "../ui/MoreMenu";
 import { useRequestSequence } from "../useRequestSequence";
 import { useNarrowPanelOverlay } from "./useNarrowPanelOverlay";
 import { AutomationBuilder } from "./AutomationBuilder";
 import { AutomationRuns } from "./AutomationRuns";
-import { newAutomation, type AutomationTable } from "./automationDraft";
-import { RUN_TIME, Sentence, StatusLine } from "./AutomationParts";
+import {
+  newAutomation,
+  LONGEST_TIMEOUT_MS,
+  MAX_NAME_LENGTH,
+  MAX_ID_LENGTH,
+  type AutomationTable,
+} from "./automationDraft";
+import {
+  RUN_TIME,
+  Sentence,
+  StatusLine,
+  ReformatDialog,
+  AUTOMATIONS_FILE,
+} from "./AutomationParts";
 import {
   automationSentence,
   collectionName,
   httpAllowText,
   sentenceText,
   type Automation,
-  type AutomationsFile,
   type AutomationSummary,
   type ValidAutomationSummary,
 } from "./automationSentence";
@@ -70,9 +79,6 @@ import { EMPTY_ART } from "../workbench/EmptyArt";
 
 // Mirrors of the file contract, which the renderer never loads.
 const MAX_AUTOMATIONS = 50;
-const MAX_ID_LENGTH = 64;
-const MAX_NAME_LENGTH = 120;
-export const AUTOMATIONS_FILE = "automations.yaml";
 
 type ErrorReport = (fallback: string, error: unknown, retry?: (() => void) | null) => void;
 
@@ -80,6 +86,8 @@ interface Editing {
   /** Keeps one builder mounted while its baseline changes after a conflict. */
   session: number;
   start: Automation;
+  /** The trigger before any edits, retained when a draft becomes the new start. */
+  initialWhen?: Automation["when"];
   /** What counts as unchanged. */
   baseline: Automation;
   /** The file's copy when editing began, or null for a new automation. */
@@ -102,7 +110,7 @@ export function resetKeptAutomationDraftsForTests(): void {
 
 /** What the panel can save over: the file's hash and its automations, or null when editing is off. */
 function editableOf(
-  file: AutomationsFile | null,
+  file: ListCollectionAutomationsResult | null,
 ): { contentHash: string | null; automations: Automation[] } | null {
   if (file?.status === "missing") return { contentHash: null, automations: [] };
   if (file?.status !== "read" || file.automations.some((entry) => !entry.valid)) return null;
@@ -226,7 +234,7 @@ async function restoreAutomation(
   const again = () => void restoreAutomation(target, automation, index, onError);
   try {
     const current = await bridge().listCollectionAutomations(target);
-    const editable = current.status === "unavailable" ? null : editableOf(current);
+    const editable = editableOf(current);
     if (editable === null) {
       onError(
         `dohc cannot read every automation in ${AUTOMATIONS_FILE}, so it did not put "${automation.name}" back.`,
@@ -337,10 +345,6 @@ function LastRun(props: { lastRun: ValidAutomationSummary["lastRun"]; onOpen: ()
     </IconButton>
   );
 }
-
-// How a next run shows: the person's local time, down to the minute.
-// The longest delay setTimeout keeps; a longer one fires at once.
-const LONGEST_TIMEOUT_MS = 2 ** 31 - 1;
 
 /** When a switched-on schedule that can run is next due after `nowMs`, or null. */
 function nextRunOf(summary: ValidAutomationSummary, nowMs: number): number | null {
@@ -737,7 +741,13 @@ function OwnerAutomationsPanel(props: {
     return () => {
       const open = editingRef.current;
       if (open && latestDraft.current?.dirty)
-        keptDrafts.put(draftKey, account, [{ ...open, start: latestDraft.current.automation }]);
+        keptDrafts.put(draftKey, account, [
+          {
+            ...open,
+            initialWhen: open.initialWhen ?? open.start.when,
+            start: latestDraft.current.automation,
+          },
+        ]);
       keptDrafts.put(
         draftKey,
         account,
@@ -879,8 +889,7 @@ function OwnerAutomationsPanel(props: {
       agreeAndSave?: () => void,
     ) => {
       const current = fileRef.current;
-      const editable =
-        current === null || current.status === "unavailable" ? null : editableOf(current);
+      const editable = editableOf(current);
       if (editable === null) return;
       const again = retry ?? (() => save(change, onSaved, agreed, onNotSaved));
       const epoch = scope.current();
@@ -1018,7 +1027,7 @@ function OwnerAutomationsPanel(props: {
       });
   };
 
-  const editable = file === null || file.status === "unavailable" ? null : editableOf(file);
+  const editable = editableOf(file);
   // The file's cap counts every automation in it, a dataset's other tables' too.
   const count = editable?.automations.length ?? 0;
   const shown =
@@ -1071,10 +1080,7 @@ function OwnerAutomationsPanel(props: {
     submittedDraft = latestDraft.current?.automation,
   ) => {
     const current = fileRef.current;
-    const listed =
-      current === null || current.status === "unavailable"
-        ? undefined
-        : editableOf(current)?.automations;
+    const listed = editableOf(current)?.automations;
     if (!open || !listed) return;
     const stillOpen = editingRef.current?.session === open.session;
     const { original } = open;
@@ -1118,6 +1124,7 @@ function OwnerAutomationsPanel(props: {
           setEditing({
             ...current,
             start: automation,
+            initialWhen: automation.when,
             original: automation,
             baseline: automation,
           });
@@ -1246,6 +1253,7 @@ function OwnerAutomationsPanel(props: {
             table={table ?? null}
             fields={props.fields}
             automation={editing.start}
+            initialWhen={editing.initialWhen ?? editing.start.when}
             baseline={editing.baseline}
             cannotRun={editing.cannotRun}
             reach={editing.reach}
@@ -1467,27 +1475,7 @@ function OwnerAutomationsPanel(props: {
         )}
       </div>
       {retryDialog}
-      {reformat ? (
-        <ConfirmDialog
-          icon={Save}
-          title={`Save ${AUTOMATIONS_FILE} in dohc's layout?`}
-          confirmLabel="Save"
-          testId="automations-reformat"
-          cancelTestId="automations-reformat-cancel"
-          confirmTestId="automations-reformat-confirm"
-          onCancel={() => setReformat(null)}
-          onConfirm={() => {
-            const agreed = reformat;
-            setReformat(null);
-            agreed();
-          }}
-        >
-          <p>
-            dohc rewrites the whole file when it saves, so you lose its comments and custom
-            formatting.
-          </p>
-        </ConfirmDialog>
-      ) : null}
+      {reformat ? <ReformatDialog save={reformat} onClose={() => setReformat(null)} /> : null}
     </aside>
   );
 }

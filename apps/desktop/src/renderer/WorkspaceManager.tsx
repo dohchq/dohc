@@ -22,6 +22,7 @@ import { JoinSyncedWorkspace } from "./JoinSyncedWorkspace";
 import { displayPath, NewWorkspaceCard, openExistingFolder } from "./NewWorkspaceCard";
 import { OpenSharedView } from "./OpenSharedView";
 import { ShareHandoffSurface } from "./ShareHandoffSurface";
+import { cornerTime } from "./relativeTime";
 import { ReportsPrivacyDialog } from "./settings/ReportsPrivacyDialog";
 import { ConnectionNotices, useConnectionNotices } from "./shell/connectionNotices";
 import { useStandalonePrivacy } from "./shell/useStandalonePrivacy";
@@ -84,15 +85,10 @@ function RouteButton(props: {
   );
 }
 
-export function openedLabel(thenMs: number, nowMs = Date.now()): string {
-  const minutes = Math.floor(Math.max(0, nowMs - thenMs) / 60_000);
-  if (minutes < 1) return "now";
-  if (minutes < 60) return `${minutes}m`;
-  const hours = Math.floor(minutes / 60);
-  if (hours < 24) return `${hours}h`;
-  const days = Math.floor(hours / 24);
-  if (days < 7) return `${days}d`;
-  return new Date(thenMs).toLocaleDateString(undefined, { month: "short", day: "numeric" });
+function openedLabel(thenMs: number): string {
+  const now = Date.now();
+  const days = Math.floor((now - thenMs) / 86_400_000);
+  return days >= 1 && days < 7 ? `${days}d` : cornerTime(thenMs, now);
 }
 
 // Most recently opened first; never-stamped rows keep registry order at the end.
@@ -513,7 +509,6 @@ export function WorkspaceManager(props: {
         onWorkspaceReady={onWorkspaceReady}
         onBack={() => props.onDismissShareHandoff?.()}
         onOpened={() => props.onShareHandoffOpened?.()}
-        ownWorkspace={props.workspaces.some((candidate) => candidate.shareView === undefined)}
         onConnectionError={connectionNotices.reporter(reopen("share"))}
         initialServerUrl={retryServerUrl}
       />

@@ -24,11 +24,11 @@ export function removalFacts(workspace: WorkspaceSummary): string[] {
   const chats = workspace.joinedChatCount ?? 0;
   if (chats === 1) {
     facts.push(
-      "1 shared chat leaves this workspace. In Chats, join it again from Shared with you or Message requests, unless its share has ended.",
+      "1 shared chat leaves this workspace. If the share is still active, open the invitation in your browser or on your phone to rejoin.",
     );
   } else if (chats > 1) {
     facts.push(
-      `${chats} shared chats leave this workspace. In Chats, join Groups again from Shared with you and direct messages from Message requests, unless their share has ended.`,
+      `${chats} shared chats leave this workspace. For shares that are still active, open the invitations in your browser or on your phone to rejoin.`,
     );
   }
 
