@@ -2,10 +2,11 @@
 // Usage, from the repository root:
 //   node scripts/verification/ios-ui.mjs classes
 //   node scripts/verification/ios-ui.mjs exclusions
-//   node scripts/verification/ios-ui.mjs skips <class>
-//   node scripts/verification/ios-ui.mjs check <class> <appearance> <results.json> <xcodebuild status>
+//   node scripts/verification/ios-ui.mjs run <light|dark> <simulator UDID>   (on a Mac, after build-for-testing)
 //   node scripts/verification/ios-ui.mjs flag <plain JS bundle> <name> <on|off>
-import { readFileSync } from "node:fs";
+import { execFileSync, spawn } from "node:child_process";
+import { appendFileSync, closeSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 
 export const IOS_UI_TARGET = "dohcUITests";
@@ -74,23 +75,190 @@ export function resultRows(data) {
   return rows;
 }
 
-/** One class in one appearance passes only if xcodebuild exited 0 and every expected test passed once, as an ordinary test. */
-export function checkClass({ name, source, results, status }) {
+/** A class passes only if every expected test passed once, as an ordinary test. `rows` are the class's own results. */
+export function checkClass({ name, source, rows }) {
   const { expected, problems } = expectedTests(name, source);
-  const rows = resultRows(results);
-  if (status !== 0) problems.push(`xcodebuild exited ${status}`);
   let passed = 0;
   for (const method of expected) {
-    const found = rows.filter((row) => row.suite === name && row.name === method);
+    const found = rows.filter((row) => row.name === method);
     if (!found.length) problems.push(`${name}/${method}: no result`);
     else if (found.length > 1) problems.push(`${name}/${method}: ${found.length} results`);
     else if (found[0].result !== "Passed") problems.push(`${name}/${method}: ${found[0].result}`);
     else passed++;
   }
   for (const row of rows)
-    if (row.suite !== name || !expected.includes(row.name))
-      problems.push(`${row.suite}/${row.name}: not selected, reported ${row.result}`);
-  return { expected, passed, rows, problems };
+    if (!expected.includes(row.name))
+      problems.push(`${name}/${row.name}: not selected, reported ${row.result}`);
+  return { name, expected, passed, rows, problems };
+}
+
+// What xcodebuild prints when the shared runner's simulator loses the app at launch.
+const LOST_APP =
+  /does not have a process ID|Failed to get background assertion|Failed to terminate app\.dohc\.mobile|has not loaded accessibility/u;
+
+/** The lines each class printed in one xcodebuild log, and the lines outside every class under "". */
+export function logByClass(log, names) {
+  const lines = new Map(["", ...names].map((name) => [name, []]));
+  let current = "";
+  for (const line of log.split("\n")) {
+    const suite = line.match(/^Test Suite '(\w+)' (started|passed|failed)/u);
+    if (suite?.[2] === "started" && lines.has(suite[1])) current = suite[1];
+    const named = line.match(/-\[\w+\.(\w+) \w+\]/u)?.[1];
+    lines.get(lines.has(named) ? named : current).push(line);
+    if (suite?.[1] === current && suite[2] !== "started") current = "";
+  }
+  return lines;
+}
+
+// What it prints when the simulator never started the test runner, so the classes left have no result at all.
+const NO_RUNNER = /failed to launch app\.dohc\.mobile\.uitests\.xctrunner/u;
+
+const unfinished = ({ expected, rows }) =>
+  expected.some((method) => !rows.some((row) => row.name === method));
+
+/** Whether a failed class failed only because of the simulator. `outside` holds the lines of no class. */
+export function lostApp({ expected, rows, own, outside }) {
+  if (own.some((line) => /error: -\[/u.test(line) && !LOST_APP.test(line))) return false;
+  if (!rows.length && outside.some((line) => NO_RUNNER.test(line))) return true;
+  return [...own, ...(unfinished({ expected, rows }) ? outside : [])].some((line) =>
+    LOST_APP.test(line),
+  );
+}
+
+/**
+ * Judges one xcodebuild run of several classes, each by its own results. `problems` are the run's own: a result from a
+ * class nobody selected, or a failing exit that no class explains. A failure of the runner itself, reported under
+ * "System Failures", is one of them only when every class still finished: otherwise the unfinished classes fail.
+ */
+export function checkRun({ names, sources, results, log, status }) {
+  const rows = resultRows(results);
+  const lines = logByClass(log, names);
+  const classes = names.map((name) => {
+    const verdict = checkClass({
+      name,
+      source: sources[name],
+      rows: rows.filter((row) => row.suite === name),
+    });
+    const lost =
+      verdict.problems.length > 0 &&
+      lostApp({ ...verdict, own: lines.get(name), outside: lines.get("") });
+    return { ...verdict, lost };
+  });
+  const problems = rows
+    .filter((row) => !names.includes(row.suite))
+    .filter((row) => row.suite !== "System Failures" || !classes.some(unfinished))
+    .map((row) => `${row.suite}/${row.name}: not selected, reported ${row.result}`);
+  if (status !== 0 && classes.every((one) => !one.problems.length))
+    problems.push(`xcodebuild exited ${status}, though every class passed`);
+  return { classes, problems };
+}
+
+/** One xcodebuild for all the classes: starting it for each class cost about 20 seconds every time. */
+export const xcodebuildArguments = ({ names, udid, xctestrun, derivedData, bundle }) => [
+  "test-without-building",
+  "-xctestrun",
+  xctestrun,
+  "-destination",
+  `id=${udid}`,
+  "-derivedDataPath",
+  derivedData,
+  ...names.map((name) => `-only-testing:${IOS_UI_TARGET}/${name}`),
+  ...Object.keys(IOS_UI_EXCLUSIONS)
+    .filter((test) => names.includes(test.split("/")[0]))
+    .map((test) => `-skip-testing:${IOS_UI_TARGET}/${test}`),
+  "-parallel-testing-enabled",
+  "NO",
+  "-test-timeouts-enabled",
+  "YES",
+  "-maximum-test-execution-time-allowance",
+  "300",
+  "-resultBundlePath",
+  bundle,
+];
+
+function xcodebuild(args, logPath) {
+  const log = openSync(logPath, "w");
+  return new Promise((resolve, reject) => {
+    const child = spawn("xcodebuild", args, { stdio: ["ignore", log, log] });
+    child.on("error", reject);
+    child.on("close", (code, signal) => resolve(code ?? signal));
+  }).finally(() => closeSync(log));
+}
+
+/** Runs every class in one appearance, and once more those that failed because of the simulator. */
+async function runAppearance(appearance, udid) {
+  const { DD: derivedData, OUT: out, RUNNER_TEMP: temp, XCTESTRUN: xctestrun } = process.env;
+  const say = (line) => {
+    console.log(line);
+    appendFileSync(join(out, "summary.txt"), `${line}\n`);
+  };
+  const simctl = (...args) => execFileSync("xcrun", ["simctl", ...args], { encoding: "utf8" });
+  const wear = () => {
+    simctl("ui", udid, "appearance", appearance);
+    const worn = simctl("ui", udid, "appearance").trim();
+    if (worn !== appearance)
+      throw new Error(`The simulator did not switch to ${appearance}: ${worn}`);
+  };
+  const sources = Object.fromEntries(
+    IOS_UI_CLASSES.map((name) => [name, readFileSync(`apps/mobile/uitests/${name}.swift`, "utf8")]),
+  );
+  const once = async (names, label) => {
+    const bundle = join(temp, "dohc-results", `${label}.xcresult`);
+    const logPath = join(out, "logs", `${label}.log`);
+    const status = await xcodebuild(
+      xcodebuildArguments({ names, udid, xctestrun, derivedData, bundle }),
+      logPath,
+    );
+    let results = null;
+    try {
+      const json = execFileSync(
+        "xcrun",
+        ["xcresulttool", "get", "test-results", "tests", "--path", bundle, "--compact"],
+        { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 },
+      );
+      writeFileSync(join(out, "results", `${label}.json`), json);
+      results = JSON.parse(json);
+    } catch (error) {
+      say(`${label}: the result bundle could not be read (${error.message})`);
+    }
+    rmSync(bundle, { recursive: true, force: true });
+    return checkRun({ names, sources, results, log: readFileSync(logPath, "utf8"), status });
+  };
+
+  const started = Date.now();
+  wear();
+  let { classes, problems } = await once(IOS_UI_CLASSES, appearance);
+  const lost = classes.filter((one) => one.lost).map((one) => one.name);
+  if (lost.length) {
+    say(
+      `${lost.join(", ")} ${appearance}: the simulator lost the app or the test runner at launch; restarting it and running them again`,
+    );
+    try {
+      simctl("shutdown", udid);
+    } catch {
+      // It may have shut down by itself already. The next line fails if it cannot start again.
+    }
+    simctl("bootstatus", udid, "-b");
+    wear();
+    const again = await once(lost, `${appearance}-retry`);
+    classes = [...classes.filter((one) => !one.lost), ...again.classes];
+    problems = [...problems, ...again.problems];
+  }
+  for (const one of classes) {
+    for (const row of one.rows) say(`  ${one.name}/${row.name}: ${row.result} (${row.seconds}s)`);
+    for (const problem of one.problems) say(`  FAILED ${problem}`);
+    say(
+      `${one.name} ${appearance}: ${one.problems.length ? "FAIL" : "PASS"}, ${one.passed} of ${one.expected.length} passed`,
+    );
+  }
+  for (const problem of problems) say(`FAILED ${problem}`);
+  say(`${appearance}: ${Math.round((Date.now() - started) / 1000)} s`);
+  const failed = classes.filter((one) => one.problems.length).length;
+  if (failed || problems.length)
+    console.log(
+      `::error::${failed} of ${classes.length} classes failed in ${appearance}. The job summary names each test.`,
+    );
+  return failed || problems.length ? 1 : 0;
 }
 
 /** How the plain JS bundle sets an exported build flag: `on`, `off`, or `undetermined`. */
@@ -109,7 +277,7 @@ export function flagReading(text, name) {
   return { state: "undetermined", hit: hits.slice(0, 3).join(" | ") };
 }
 
-function main([command, ...args]) {
+async function main([command, ...args]) {
   if (command === "classes") {
     console.log(IOS_UI_CLASSES.join("\n"));
     return 0;
@@ -120,39 +288,8 @@ function main([command, ...args]) {
     console.log("PageAccessibilityTests: needs VoiceOver");
     return 0;
   }
-  if (command === "skips") {
-    const [name] = args;
-    console.log(
-      Object.keys(IOS_UI_EXCLUSIONS)
-        .filter((test) => test.startsWith(`${name}/`))
-        .map((test) => `-skip-testing:${IOS_UI_TARGET}/${test}`)
-        .join(" "),
-    );
-    return 0;
-  }
-  if (command === "check") {
-    const [name, appearance, resultsPath, status] = args;
-    let results = null;
-    try {
-      results = JSON.parse(readFileSync(resultsPath, "utf8"));
-    } catch (error) {
-      console.log(`${name} ${appearance}: the result bundle could not be read (${error.message})`);
-    }
-    const source = readFileSync(`apps/mobile/uitests/${name}.swift`, "utf8");
-    const { expected, passed, rows, problems } = checkClass({
-      name,
-      source,
-      results,
-      status: /^\d+$/u.test(status ?? "") ? Number(status) : status,
-    });
-    for (const row of rows)
-      console.log(`  ${row.suite}/${row.name}: ${row.result} (${row.seconds}s)`);
-    for (const problem of problems) console.log(`  FAILED ${problem}`);
-    console.log(
-      `${name} ${appearance}: ${problems.length ? "FAIL" : "PASS"}, ${passed} of ${expected.length} passed`,
-    );
-    return problems.length ? 1 : 0;
-  }
+  if (command === "run" && ["light", "dark"].includes(args[0]) && args.length === 2)
+    return runAppearance(...args);
   if (command === "flag") {
     const [path, name, wanted] = args;
     const { state, hit } = flagReading(readFileSync(path, "utf8"), name);
@@ -160,10 +297,10 @@ function main([command, ...args]) {
     return state === wanted ? 0 : 1;
   }
   console.error(
-    "Usage: ios-ui.mjs classes | exclusions | skips <class> | check <class> <appearance> <results.json> <status> | flag <bundle> <name> <on|off>",
+    "Usage: ios-ui.mjs classes | exclusions | run <light|dark> <simulator UDID> | flag <bundle> <name> <on|off>",
   );
   return 2;
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href)
-  process.exitCode = main(process.argv.slice(2));
+  process.exitCode = await main(process.argv.slice(2));

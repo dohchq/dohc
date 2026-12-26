@@ -156,7 +156,8 @@ jobs:
           LC_ALL=C grep -aqF 'Lisbon trip' "$products/dohc.app/main.jsbundle" || { echo '::error::The bundle holds no sample data.'; exit 1; }
           node ../../../scripts/verification/ios-ui.mjs flag "$products/main.jsbundle" sampleBuild on
           df -h "$RUNNER_TEMP"
-      # One simulator, light then dark, each class once per appearance. A failed class doesn't stop the others.
+      # One simulator, light then dark, with one xcodebuild for all the classes in each. A failed class doesn't stop the
+      # others, and only a class that failed because of the simulator runs once more.
       - name: Run the UI tests in light, then dark
         timeout-minutes: 100
         run: |
@@ -164,42 +165,10 @@ jobs:
           [[ $udid =~ ^[0-9A-F-]{36}$ ]] || { echo "::error::simctl create returned $udid."; exit 1; }
           echo "IOS_UDID=$udid" >> "$GITHUB_ENV"
           xcrun simctl bootstatus "$udid" -b
-          runs=0 failed=0
-          for appearance in light dark; do
-            xcrun simctl ui "$udid" appearance "$appearance"
-            [[ $(xcrun simctl ui "$udid" appearance) == "$appearance" ]] || { echo "::error::The simulator did not switch to $appearance."; exit 1; }
-            for class in $(node scripts/verification/ios-ui.mjs classes); do
-              bundle="$RUNNER_TEMP/dohc-results/$class-$appearance.xcresult"
-              json="$OUT/results/$class-$appearance.json"
-              started=$SECONDS runs=$((runs + 1))
-              for attempt in 1 2; do
-                status=0 log="$OUT/logs/$class-$appearance.log"
-                if [[ $attempt == 2 ]]; then log="$OUT/logs/$class-$appearance-retry.log"; fi
-                xcodebuild test-without-building -xctestrun "$XCTESTRUN" -destination "id=$udid" -derivedDataPath "$DD" \
-                  "-only-testing:dohcUITests/$class" $(node scripts/verification/ios-ui.mjs skips "$class") \
-                  -parallel-testing-enabled NO -test-timeouts-enabled YES -maximum-test-execution-time-allowance 300 \
-                  -resultBundlePath "$bundle" > "$log" 2>&1 || status=$?
-                xcrun xcresulttool get test-results tests --path "$bundle" --compact > "$json" || true
-                rm -rf "$bundle"
-                verdict=0
-                node scripts/verification/ios-ui.mjs check "$class" "$appearance" "$json" "$status" > "$OUT/check.txt" || verdict=1
-                # The shared runner sometimes loses the app at launch. Only then, restart the simulator and run the class once more.
-                if (( verdict == 1 && attempt == 1 )) && grep -qE "does not have a process ID|Failed to get background assertion|Failed to terminate app\.dohc\.mobile|has not loaded accessibility" "$log" \
-                  && ! grep -E "error: -\[" "$log" | grep -vE "does not have a process ID|Failed to get background assertion|Failed to terminate app\.dohc\.mobile|has not loaded accessibility" > /dev/null; then
-                  echo "$class $appearance: the simulator lost the app at launch; restarting it and running the class again" | tee -a "$OUT/summary.txt"
-                  xcrun simctl shutdown "$udid" || true
-                  xcrun simctl bootstatus "$udid" -b
-                  xcrun simctl ui "$udid" appearance "$appearance"
-                  continue
-                fi
-                break
-              done
-              tee -a "$OUT/summary.txt" < "$OUT/check.txt"
-              (( verdict == 0 )) || failed=$((failed + 1))
-              echo "  $((SECONDS - started)) s" | tee -a "$OUT/summary.txt"
-            done
-          done
-          (( failed == 0 )) || { echo "::error::$failed of $runs class runs failed. The job summary names each test."; exit 1; }
+          status=0
+          node scripts/verification/ios-ui.mjs run light "$udid" || status=1
+          node scripts/verification/ios-ui.mjs run dark "$udid" || status=1
+          exit $status
       - name: Measure the caches to save
         id: cache-size
         if: github.event_name == 'workflow_dispatch' && github.ref_name == github.event.repository.default_branch && inputs.cache != 'cold' && vars.IOS_CACHE_SAVES_ENABLED == 'true'
