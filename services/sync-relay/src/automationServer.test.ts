@@ -1,4 +1,3 @@
-import type { RelayButtonInspection } from "@dohc/workspace-contracts/relay";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { TokenBucketLimiter } from "@dohc/service-http";
 import {
@@ -78,7 +77,7 @@ const groups = (floorMs: number, messageId: string): AutomationGroupHandover => 
     },
   ],
 });
-const reach = (verdict: "stopped" | "held", seq: number): ReachHandover => ({
+const reach: ReachHandover = {
   version: 2,
   unproven: [],
   unprovenAll: false,
@@ -89,12 +88,12 @@ const reach = (verdict: "stopped" | "held", seq: number): ReachHandover => ({
       automationId: PRESSED,
       definitionHash: "hash-pay",
       step: "0",
-      verdict,
-      stoppedFor: verdict === "stopped" ? "ana" : null,
-      seq,
+      verdict: "held",
+      stoppedFor: null,
+      seq: 9,
     },
   ],
-});
+};
 
 let clock = at(8);
 afterEach(async () => {
@@ -106,12 +105,8 @@ const cleanup: Array<() => Promise<void>> = [];
 function fakeExecutor(
   options: CollectionAutomationsOptions,
   marks: Map<string, { automationId: string; scheduleHash: string; throughMs: number }>,
-  engine: { answers: boolean } = { answers: true },
-  scheduled: ScheduledAutomation[] = [HOURLY],
 ) {
   let opened = false;
-  let marksAsked = 0;
-  const claims: Array<{ run: number[]; throughMs: number }> = [];
   const pressed: Array<{ pressId: string; pressedBy: string }> = [];
   const holds: CollectionAutomationHold[] = [];
   const asked: unknown[] = [];
@@ -135,7 +130,7 @@ function fakeExecutor(
       handover: groups(at(10, 30), "message-on-server"),
       watchedGeneration: 3,
     }),
-    reachHandover: async () => reach("held", 9),
+    reachHandover: async () => reach,
     relayedClaim: async () => null,
     inspectRelayedBatch: async (ids) =>
       ids.map(() => ({ kind: "unchecked", reason: "Host unavailable" })),
@@ -149,13 +144,9 @@ function fakeExecutor(
       };
     },
     automationName: () => "Pay",
-    schedules: () => (opened ? scheduled : null),
-    scheduleMarks: async () => {
-      marksAsked += 1;
-      return engine.answers ? [...marks.values()] : null;
-    },
+    schedules: () => (opened ? [HOURLY] : null),
+    scheduleMarks: async () => [...marks.values()],
     claimSchedule: async (input) => {
-      claims.push({ run: input.run, throughMs: input.throughMs });
       const mark = {
         automationId: input.automationId,
         scheduleHash: input.scheduleHash,
@@ -248,7 +239,7 @@ function fakeExecutor(
       return input.seq === HELD.seq ? "confirmed" : "changed";
     },
   };
-  return { executor, options, holds, claims, pressed, asked, marksAsked: () => marksAsked };
+  return { executor, options, holds, pressed, asked };
 }
 
 type Fake = ReturnType<typeof fakeExecutor>;
@@ -275,9 +266,6 @@ async function server(
   input: {
     datasetHost?: RelayDatasetHost;
     incarnation?: number;
-    schedules?: ScheduledAutomation[];
-    inspection?: RelayButtonInspection;
-    engine?: { answers: boolean };
     client?: EngineClient;
     recordDelivery?: AutomationServerOptions["recordDelivery"];
   } = {},
@@ -352,9 +340,7 @@ async function server(
     },
     ...(input.recordDelivery ? { recordDelivery: input.recordDelivery } : {}),
     createExecutor: (options) => {
-      const fake = fakeExecutor(options, marks, input.engine, input.schedules);
-      if (input.inspection)
-        fake.executor.inspectRelayedBatch = async (ids) => ids.map(() => input.inspection!);
+      const fake = fakeExecutor(options, marks);
       executors.push(fake);
       return fake.executor;
     },
@@ -364,7 +350,6 @@ async function server(
     run,
     errors,
     sync,
-    wanted: () => [...hooks!.wanted().keys()],
     async openReplica(): Promise<Fake> {
       open.set(WORKSPACE, replicaOf());
       hooks!.onChanged?.(WORKSPACE);
@@ -381,12 +366,7 @@ async function server(
             heldFiles: [],
             deferredWrites: [],
           });
-          vi.spyOn(engine, "getActiveVersion").mockImplementation((params) => {
-            // Existing write tests supply a prototype implementation.
-            return vi.isMockFunction(VersionedLiveAdapter.prototype.getActiveVersion)
-              ? VersionedLiveAdapter.prototype.getActiveVersion.call(engine, params)
-              : Promise.resolve(null);
-          });
+          vi.spyOn(engine, "getActiveVersion").mockResolvedValue(null);
         });
       return executors[0]!;
     },

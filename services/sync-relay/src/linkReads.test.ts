@@ -26,6 +26,7 @@ import {
   testHandler,
   testStorage as newStorage,
   type HandlerOverrides,
+  TEST_BROWSER_SESSION_LIMITS,
 } from "./testing";
 
 const OWNER = "owner";
@@ -171,14 +172,7 @@ it("lets a link's page follow a file moved out of the share, and one moved in", 
     h = handler(storage, {
       relayExchangeKey: EXCHANGE_KEY,
       publicEditRelease: { version: 1 },
-      namedBrowserSessionLimits: {
-        maxSessions: 8,
-        retentionMs: 60_000,
-        maxPendingRequests: 4,
-        maxRequestBytes: 8192,
-        maxResponseBytes: 16384,
-        timeoutMs: 1000,
-      },
+      namedBrowserSessionLimits: TEST_BROWSER_SESSION_LIMITS,
     });
   await seed(h);
   await putBlob(h, "arriving");
@@ -421,20 +415,12 @@ async function readRemainingBytes(
   firstChunk: Uint8Array,
 ): Promise<Uint8Array> {
   const chunks = [firstChunk];
-  let byteLength = firstChunk.byteLength;
   for (;;) {
     const read = await reader.read();
     if (read.done) break;
     chunks.push(read.value);
-    byteLength += read.value.byteLength;
   }
-  const bytes = new Uint8Array(byteLength);
-  let offset = 0;
-  for (const chunk of chunks) {
-    bytes.set(chunk, offset);
-    offset += chunk.byteLength;
-  }
-  return bytes;
+  return Buffer.concat(chunks);
 }
 
 describe("relay capability reads", () => {
@@ -860,14 +846,7 @@ describe("a link's visitor who already holds the file", () => {
     const h = handler(await newStorage(), {
       publicEditRelease: { version: 1 },
       relayExchangeKey: EXCHANGE_KEY,
-      namedBrowserSessionLimits: {
-        maxSessions: 8,
-        retentionMs: 60_000,
-        maxPendingRequests: 4,
-        maxRequestBytes: 8192,
-        maxResponseBytes: 16384,
-        timeoutMs: 1000,
-      },
+      namedBrowserSessionLimits: TEST_BROWSER_SESSION_LIMITS,
       linkGrantEgressRateLimiter: usedUp(),
     });
     const { capability, grantId, sharedSha } = await seed(h, "edit");

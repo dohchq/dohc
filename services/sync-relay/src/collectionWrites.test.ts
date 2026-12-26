@@ -22,10 +22,13 @@ import {
   seedLinkGrant,
   seedLinkSession,
   sha256,
+  linkCreate,
+  linkEdit,
   storagePath,
   testHandler,
   testStorage,
   type HandlerOverrides,
+  TEST_BROWSER_SESSION_LIMITS,
 } from "./testing";
 
 afterEach(closeTestStorages);
@@ -76,16 +79,11 @@ async function relay(
 class Owner {
   private seq = 0;
   readonly moments = new Map<string, string>();
-  private readonly contents = new Map<string, { text: string; contentKind: "text" | "binary" }>();
+  private readonly contents = new Map<string, string>();
 
   constructor(private readonly h: SyncRelayHandler) {}
 
-  async write(
-    objectId: string,
-    path: string,
-    text: string,
-    contentKind: "text" | "binary" = "text",
-  ): Promise<string> {
+  async write(objectId: string, path: string, text: string): Promise<string> {
     const blobSha256 = await putBlob(this.h, OWNER, WORKSPACE, text);
     const originSeq = this.seq++;
     const momentId = `owner-moment-${originSeq}`;
@@ -94,13 +92,13 @@ class Owner {
       previous === undefined
         ? { payloadBeforeBlobSha256: null, payloadBeforePath: null, beforePresent: "null" }
         : {
-            payloadBeforeBlobSha256: sha256(previous.text),
+            payloadBeforeBlobSha256: sha256(previous),
             payloadBeforePath: path,
-            payloadBeforeContentKind: previous.contentKind,
+            payloadBeforeContentKind: "text",
             beforePresent: "present",
             beforeObjectId: objectId,
             beforePath: path,
-            beforeBlobSha256: sha256(previous.text),
+            beforeBlobSha256: sha256(previous),
             beforeLatestMomentId: this.moments.get(path),
           };
     const response = await this.h(
@@ -123,7 +121,7 @@ class Owner {
                 operation: "write",
                 payloadAfterBlobSha256: blobSha256,
                 payloadAfterPath: path,
-                payloadAfterContentKind: contentKind,
+                payloadAfterContentKind: "text",
                 payloadAfterByteLength: new TextEncoder().encode(text).byteLength,
                 metadata: { origin: "user" },
                 ...before,
@@ -135,7 +133,7 @@ class Owner {
     );
     expect(response.status, await response.clone().text()).toBe(200);
     this.moments.set(path, momentId);
-    this.contents.set(path, { text, contentKind });
+    this.contents.set(path, text);
     return momentId;
   }
 
@@ -434,19 +432,11 @@ describe("direct writes through an Edit share link", () => {
 
   const LINK_GRANT = "grant-link";
   const TOKEN = "a".repeat(43);
-  const OTHER_TOKEN = "b".repeat(43);
   const PROFILE = "c".repeat(43);
   const release: HandlerOverrides = {
     publicEditRelease: { version: 1 },
     relayExchangeKey: "link-direct-write-relay-key-at-least-32",
-    namedBrowserSessionLimits: {
-      maxSessions: 8,
-      retentionMs: 60_000,
-      maxPendingRequests: 4,
-      maxRequestBytes: 8192,
-      maxResponseBytes: 16384,
-      timeoutMs: 1000,
-    },
+    namedBrowserSessionLimits: TEST_BROWSER_SESSION_LIMITS,
   };
 
   async function linkRelay(options: { access?: "view" | "comment" | "edit" } = {}): Promise<Relay> {
@@ -461,28 +451,7 @@ describe("direct writes through an Edit share link", () => {
       grantId: LINK_GRANT,
       capabilityHash: hashLinkBearer(TOKEN, LINK_KEY),
     });
-    seedLinkSession(r.storage, {
-      grantId: LINK_GRANT,
-      sessionId: "other-session",
-      capabilityHash: hashLinkBearer(OTHER_TOKEN, LINK_KEY),
-    });
     return r;
-  }
-
-  const encoded = (text: string) => Buffer.from(text).toString("base64");
-  function linkEdit(path: string, before: string, after: string): Record<string, unknown> {
-    return {
-      basedOnPath: path,
-      basedOnBlobSha256: sha256(before),
-      operation: "write",
-      afterPath: path,
-      afterContentKind: "text",
-      afterContentBase64: encoded(after),
-      recordedAtMs: 1,
-    };
-  }
-  function linkCreate(path: string, text: string): Record<string, unknown> {
-    return { ...linkEdit(path, "", text), basedOnPath: null, basedOnBlobSha256: null };
   }
 
   async function linkWrite(
@@ -490,23 +459,18 @@ describe("direct writes through an Edit share link", () => {
     changes: unknown,
     options: {
       submitId?: string;
-      token?: string;
-      profile?: string;
-      headers?: Record<string, string>;
-      body?: BodyInit;
+      body?: string;
     } = {},
   ): Promise<Response> {
     return await r.h(
-      linkRequest(options.token ?? TOKEN, "/sync/link/collection-writes", {
+      linkRequest(TOKEN, "/sync/link/collection-writes", {
         method: "POST",
         headers: {
           "content-type": "application/json",
-          "x-dohc-link-profile-secret": options.profile ?? PROFILE,
-          ...options.headers,
+          "x-dohc-link-profile-secret": PROFILE,
         },
         body: options.body ?? JSON.stringify({ submitId: options.submitId ?? "submit-1", changes }),
-        ...(options.body instanceof ReadableStream ? { duplex: "half" } : {}),
-      } as RequestInit),
+      }),
     );
   }
 

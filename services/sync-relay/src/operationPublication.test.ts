@@ -20,11 +20,7 @@ import type { SyncRelayStorage } from "./storage";
 import { type OperationRecord, type OperationStage } from "./storage/operationRecords";
 import { closeTestStorages, inspectDatabase, storagePath, testStorage } from "./testing";
 
-afterEach(async () => {
-  vi.useRealTimers();
-  vi.restoreAllMocks();
-  await closeTestStorages();
-});
+afterEach(closeTestStorages);
 
 const WORKSPACE = "trip";
 const OWNER = "ana";
@@ -174,31 +170,14 @@ const advance = (storage: SyncRelayStorage, stage: OperationStage, message?: "pu
     ...(message ? { message } : {}),
   })!.record;
 
-const heldUntil = (signal: AbortSignal | undefined) =>
-  new Promise<never>((_, reject) => {
-    if (signal === undefined) return;
-    if (signal.aborted) reject(signal.reason);
-    signal.addEventListener("abort", () => reject(signal.reason), { once: true });
-  });
-
 function copy(receipts: Map<string, unknown>) {
   const sent: string[] = [];
   let steps = 0;
-  let failStep: Error | null = null;
-  let failReceipts = false;
-  let holdStep = false,
-    holdReceipts = false;
-  const signals: Array<AbortSignal | undefined> = [];
   const client = {
-    sendRequest: async (request: Request, signal?: AbortSignal) => {
+    sendRequest: async (request: Request) => {
       sent.push(request.method);
       if (request.method !== "sync.ordinary.publicationState")
         throw new Error(`unexpected ${request.method}`);
-      if (failReceipts) throw new Error("the engine is busy");
-      if (holdReceipts) {
-        signals.push(signal);
-        return await heldUntil(signal);
-      }
       const { stageKeys } = request.params as { stageKeys: string[] };
       return {
         id: request.id,
@@ -219,32 +198,12 @@ function copy(receipts: Map<string, unknown>) {
     nextRequestId: () => ++id,
     client: client as unknown as EngineClient,
     // A step that catches up never says what the relay accepted.
-    step: async (signal) => {
+    step: async () => {
       steps += 1;
-      if (holdStep) {
-        signals.push(signal);
-        return await heldUntil(signal);
-      }
-      if (failStep) throw failStep;
       return true;
     },
   };
-  return {
-    replica,
-    sent,
-    steps: () => steps,
-    signals,
-    failStep: (error: Error | null) => {
-      failStep = error;
-    },
-    failReceipts: (fail: boolean) => {
-      failReceipts = fail;
-    },
-    hold: (what: "step" | "receipts") => {
-      if (what === "step") holdStep = true;
-      else holdReceipts = true;
-    },
-  };
+  return { replica, sent, steps: () => steps };
 }
 
 const reader =

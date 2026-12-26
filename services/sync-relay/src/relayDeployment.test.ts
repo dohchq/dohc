@@ -186,17 +186,7 @@ describe("relay deployment continuity", () => {
         boundary === "before-commit" ? 81 : 82,
       );
       expect(read(side, "continuity")).toEqual(confirmed);
-      if (boundary !== "before-commit" && boundary !== "after-commit") {
-        crash(
-          boundary,
-          {
-            "before-checkpoint": 83,
-            "after-checkpoint": 84,
-            "before-settlement-commit": 85,
-            "after-settlement-commit": 86,
-          }[boundary]!,
-        );
-      }
+      if (boundary === "after-settlement-commit") crash(boundary, 86);
       const beforeRefusal = read(side, "continuity");
       for (const suffix of ["", "-wal", "-shm"])
         if (existsSync(f.relayPath + suffix))

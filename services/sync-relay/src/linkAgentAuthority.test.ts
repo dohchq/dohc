@@ -23,11 +23,14 @@ import {
   RELAY_EXCHANGE_KEY,
   request,
   sha256,
+  linkCreate,
+  linkEdit,
   SHARE_WEB_ORIGIN,
   storagePath,
   testHandler,
   testStorage,
   type HandlerOverrides,
+  TEST_BROWSER_SESSION_LIMITS,
 } from "./testing";
 
 // A connected agent reads and writes its link through the routes share-web's
@@ -49,14 +52,7 @@ const STAMP =
 const automations = (...items: string[]) => `version: 1\nautomations:\n${items.join("")}`;
 const RELEASED: HandlerOverrides = {
   publicEditRelease: { version: 1 },
-  namedBrowserSessionLimits: {
-    maxSessions: 8,
-    retentionMs: 60_000,
-    maxPendingRequests: 4,
-    maxRequestBytes: 8192,
-    maxResponseBytes: 16384,
-    timeoutMs: 1000,
-  },
+  namedBrowserSessionLimits: TEST_BROWSER_SESSION_LIMITS,
 };
 
 afterEach(closeTestStorages);
@@ -134,28 +130,14 @@ async function expectRefused(response: Response): Promise<void> {
   });
 }
 
-async function createLink(
-  f: Fixture,
-  paths: string[] = ["docs"],
-  access = "view",
-  workspaceId = WORKSPACE,
-): Promise<Link> {
-  const shareId = await createShare(f.h, OWNER, workspaceId, {
+async function createLink(f: Fixture, paths: string[] = ["docs"], access = "view"): Promise<Link> {
+  const shareId = await createShare(f.h, OWNER, WORKSPACE, {
     recipientUserId: `link-seed-${randomUUID()}`,
     paths,
     access: access === "edit" ? "edit" : "view",
   });
-  return mintLink(f, shareId, access, workspaceId);
-}
-
-async function mintLink(
-  f: Fixture,
-  shareId: string,
-  access: string,
-  workspaceId = WORKSPACE,
-): Promise<Link> {
   const link = await ok(
-    await f.h(request(OWNER, `/sync/${workspaceId}/shares/${shareId}/links`, jsonBody({ access }))),
+    await f.h(request(OWNER, `/sync/${WORKSPACE}/shares/${shareId}/links`, jsonBody({ access }))),
   );
   const secret = linkSecret(link.url);
   return {
@@ -166,27 +148,21 @@ async function mintLink(
   };
 }
 
-function internal(
-  f: Pick<Fixture, "h">,
-  path: string,
-  body: unknown,
-  exchangeKey = RELAY_EXCHANGE_KEY,
-): Promise<Response> {
+function internal(f: Pick<Fixture, "h">, path: string, body: unknown): Promise<Response> {
   return f.h(
     request(null, `/sync/link/${path}`, {
       method: "POST",
-      headers: { "content-type": "application/json", "x-dohc-relay-exchange-key": exchangeKey },
+      headers: {
+        "content-type": "application/json",
+        "x-dohc-relay-exchange-key": RELAY_EXCHANGE_KEY,
+      },
       body: JSON.stringify(body),
     }),
   );
 }
 
-async function connect(
-  f: Pick<Fixture, "h">,
-  link: Link,
-  exchangeKey = RELAY_EXCHANGE_KEY,
-): Promise<Agent> {
-  const send = (path: string, body: unknown) => internal(f, path, body, exchangeKey);
+async function connect(f: Pick<Fixture, "h">, link: Link): Promise<Agent> {
+  const send = (path: string, body: unknown) => internal(f, path, body);
   const clientId = String(
     (
       await ok(
@@ -636,21 +612,6 @@ describe("an agent in its link's discussion", () => {
 });
 
 describe("an agent writing a Collection through an Edit link", () => {
-  const encoded = (text: string) => Buffer.from(text).toString("base64");
-  function linkEdit(path: string, before: string, after: string): Record<string, unknown> {
-    return {
-      basedOnPath: path,
-      basedOnBlobSha256: sha256(before),
-      operation: "write",
-      afterPath: path,
-      afterContentKind: "text",
-      afterContentBase64: encoded(after),
-      recordedAtMs: 1,
-    };
-  }
-  function linkCreate(path: string, text: string): Record<string, unknown> {
-    return { ...linkEdit(path, "", text), basedOnPath: null, basedOnBlobSha256: null };
-  }
   function writeBody(submitId: string, changes: unknown[]): RequestInit {
     return {
       method: "POST",

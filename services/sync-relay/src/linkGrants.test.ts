@@ -35,6 +35,7 @@ import {
   testHandler,
   testStorage,
   type HandlerOverrides,
+  TEST_BROWSER_SESSION_LIMITS,
 } from "./testing";
 
 const OWNER = "owner";
@@ -56,7 +57,7 @@ describe("recoverable owner link URLs", () => {
   });
 
   it("denies URLs to recipients, anonymous callers, and link capability holders", async () => {
-    const storage = await newStorage(),
+    const storage = await testStorage(),
       h = handler(storage);
     await seedFileShare(h);
     const created = await createLink(h);
@@ -130,8 +131,6 @@ describe("recoverable owner link URLs", () => {
     ).toBeNull();
   });
 });
-
-const newStorage = testStorage;
 
 async function newStorageWithPath(
   options?: Parameters<typeof testStorage>[0],
@@ -309,7 +308,7 @@ describe("atomic View and Comment link mint", () => {
 
 describe("owner link contract", () => {
   it("binds retune, named promotion, and named revoke to the requested workspace", async () => {
-    const storage = await newStorage();
+    const storage = await testStorage();
     const h = handler(storage);
     await seedFileShare(h, "edit");
     expect(
@@ -479,7 +478,7 @@ describe("owner link contract", () => {
 
 describe("owner link inventory and impact preconditions", () => {
   it("gives non-owners and former owners the byte-identical generic 404", async () => {
-    const storage = await newStorage();
+    const storage = await testStorage();
     const h = handler(storage);
     await seedFileShare(h);
     await createLink(h);
@@ -515,7 +514,7 @@ describe("owner link inventory and impact preconditions", () => {
 
 describe("relay link grants", () => {
   it("conforms to every accepted state-machine transition", async () => {
-    const storage = await newStorage();
+    const storage = await testStorage();
     const h = handler(storage);
     await seedFileShare(h);
 
@@ -763,7 +762,7 @@ describe("relay link grants", () => {
   });
 
   it("refuses every invalid state-machine transition without changing records", async () => {
-    const storage = await newStorage();
+    const storage = await testStorage();
     const h = handler(storage);
     await seedFileShare(h);
     const created = await createLink(h);
@@ -958,7 +957,7 @@ describe("relay link grants", () => {
   });
 
   it("exchanges a current secret for an HMAC-stored short-lived capability", async () => {
-    const storage = await newStorage();
+    const storage = await testStorage();
     const h = handler(storage);
     await seedFileShare(h);
     const created = await createLink(h);
@@ -1039,7 +1038,7 @@ describe("relay link grants", () => {
   });
 
   it("requires the configured relay exchange key before rate limiting", async () => {
-    const target = await newStorage();
+    const target = await testStorage();
     const lookups = countStorageCalls(target, "findLinkGrantByCredentialHash");
     const counted = lookups.storage;
     const credentialLookups = () => lookups.calls.length;
@@ -1084,7 +1083,7 @@ describe("relay link grants", () => {
   });
 
   it("makes every exchange refusal byte-identical", async () => {
-    const storage = await newStorage();
+    const storage = await testStorage();
     const h = handler(storage);
     await seedFileShare(h);
 
@@ -1310,14 +1309,7 @@ describe("explicit public Edit release", () => {
   const releaseOptions: HandlerOverrides = {
     publicEditRelease: { version: 1 },
     relayExchangeKey: exchangeKey,
-    namedBrowserSessionLimits: {
-      maxSessions: 8,
-      retentionMs: 60_000,
-      maxPendingRequests: 4,
-      maxRequestBytes: 8192,
-      maxResponseBytes: 16384,
-      timeoutMs: 1000,
-    },
+    namedBrowserSessionLimits: TEST_BROWSER_SESSION_LIMITS,
   };
   const exchangeRequest = (secret: string) =>
     request(null, "/sync/link-exchange", {
@@ -1326,7 +1318,7 @@ describe("explicit public Edit release", () => {
     });
 
   it("issues Edit only when released, then permits narrowing after release is removed", async () => {
-    const storage = await newStorage();
+    const storage = await testStorage();
     const enabled = handler(storage, releaseOptions);
     await seedFileShare(enabled, "edit");
     expect(
@@ -1382,7 +1374,7 @@ describe("explicit public Edit release", () => {
 
 describe("named share origin isolation", () => {
   it("isolates promoted recipients with equal replica sequences and learned origins", async () => {
-    const storage = await newStorage();
+    const storage = await testStorage();
     const h = handler(storage);
     await seedFileShare(h, "comment");
     seedStorageLink(storage, { grantId: "origin-link", access: "comment" });

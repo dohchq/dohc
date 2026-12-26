@@ -173,6 +173,19 @@ export async function typedRelayNote(
     return relaySeq(originSeq++);
   };
   type Text = { projectedMarkdownSha256: string; projectedMarkdownByteLength: number };
+  const insertObjectMoment = raw.prepare(
+    `INSERT INTO sync_relay_object_moments(workspace_id,object_id,relay_seq,moment_id,version_id,path,blob_sha256,content_kind,
+      byte_length,recorded_at_ms) VALUES ('workspace',?,?,?,'main',?,?,'text',?,0)`,
+  );
+  const recordMoment = (at: number, momentId: string, text: Text) =>
+    insertObjectMoment.run(
+      document.objectId,
+      at,
+      momentId,
+      path,
+      text.projectedMarkdownSha256,
+      text.projectedMarkdownByteLength,
+    );
   /**
    * Appends a write of the note's file with `text`, with the fields the engine's own writes carry, and returns its relay
    * position. With `objectMoment` the relay also records it as the object's moment, as it does for an accepted write.
@@ -190,48 +203,10 @@ export async function typedRelayNote(
       metadata: {},
       beforePresent: true,
     });
-    if (objectMoment)
-      raw
-        .prepare(`INSERT INTO sync_relay_object_moments(workspace_id,object_id,relay_seq,moment_id,version_id,path,blob_sha256,content_kind,
-      byte_length,recorded_at_ms) VALUES ('workspace',?,?,?,'main',?,?,'text',?,0)`)
-        .run(
-          document.objectId,
-          at,
-          momentId,
-          path,
-          text.projectedMarkdownSha256,
-          text.projectedMarkdownByteLength,
-        );
-    if (objectMoment) seedCurrentFiles(relayPath);
-    return at;
-  };
-  /** Appends a move of the note from `from` to `to` with its text unchanged, recorded as the object's moment at `to`, and returns its relay position. */
-  const appendRename = (from: string, to: string, text: Text) => {
-    const momentId = `move-${originSeq}`;
-    const at = appendMoment({
-      momentId,
-      path: to,
-      operation: "rename",
-      payloadBeforePath: from,
-      payloadAfterPath: to,
-      payloadBeforeContentKind: "text",
-      payloadAfterContentKind: "text",
-      payloadBeforeBlobSha256: text.projectedMarkdownSha256,
-      payloadAfterBlobSha256: text.projectedMarkdownSha256,
-      payloadAfterByteLength: text.projectedMarkdownByteLength,
-    });
-    raw
-      .prepare(`INSERT INTO sync_relay_object_moments(workspace_id,object_id,relay_seq,moment_id,version_id,path,blob_sha256,content_kind,
-      byte_length,recorded_at_ms) VALUES ('workspace',?,?,?,'main',?,?,'text',?,0)`)
-      .run(
-        document.objectId,
-        at,
-        momentId,
-        to,
-        text.projectedMarkdownSha256,
-        text.projectedMarkdownByteLength,
-      );
-    seedCurrentFiles(relayPath);
+    if (objectMoment) {
+      recordMoment(at, momentId, text);
+      seedCurrentFiles(relayPath);
+    }
     return at;
   };
   const relaySeq = (seq: number) =>
@@ -267,17 +242,7 @@ export async function typedRelayNote(
     );
     insertUpdate(note.baseline, basePayload);
     for (const bytes of note.updates) insertUpdate(bytes, {});
-    raw
-      .prepare(
-        "INSERT INTO sync_relay_object_moments(workspace_id,object_id,relay_seq,moment_id,version_id,path,blob_sha256,content_kind,byte_length,recorded_at_ms) VALUES ('workspace',?,?,'created','main',?,?,'text',?,0)",
-      )
-      .run(
-        document.objectId,
-        relaySeq(0),
-        path,
-        base.evidence.projectedMarkdownSha256,
-        base.evidence.projectedMarkdownByteLength,
-      );
+    recordMoment(relaySeq(0), "created", base.evidence);
     raw.exec("COMMIT");
     seedCurrentFiles(relayPath);
   } catch (error) {
@@ -360,7 +325,6 @@ export async function typedRelayNote(
     appendUpdate,
     appendMoment,
     appendWrite,
-    appendRename,
     end: end.evidence,
   };
 }

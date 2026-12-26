@@ -951,90 +951,57 @@ it("streams Collection attachment upload and download for owners and rejects rev
   const fileId = uploaded.result.file.fileId;
 
   // Create a record attaching the uploaded fileId.
-  const created = await f.call(
-    "collectionCreate",
-    {
-      datasetId: ATT_DS,
-      tableId: ATT_TABLE,
-      values: { [ATT_FILE]: fileId },
-      revision: 1,
-      revisionSha256: attRev.revisionSha256,
-      idempotencyKey: id(141),
-    },
-    {
-      as: "owner:s-att:browser",
-      body: {
-        workspaceId: scope.workspaceId,
-        operation: "collectionCreate",
-        args: {
-          datasetId: ATT_DS,
-          tableId: ATT_TABLE,
-          values: { [ATT_FILE]: fileId },
-          revision: 1,
-          revisionSha256: attRev.revisionSha256,
-          idempotencyKey: id(141),
-        },
+  const created = await f.call("collectionCreate", undefined, {
+    as: "owner:s-att:browser",
+    body: {
+      workspaceId: scope.workspaceId,
+      operation: "collectionCreate",
+      args: {
+        datasetId: ATT_DS,
+        tableId: ATT_TABLE,
+        values: { [ATT_FILE]: fileId },
+        revision: 1,
+        revisionSha256: attRev.revisionSha256,
+        idempotencyKey: id(141),
       },
     },
-  );
+  });
   expect(created.status).toBe(200);
   const recordId = String((created.body.result as { saved: { id: string } }).saved.id);
 
   // Stream the attachment back via read.
-  const readRes = await attachments
-    .read(
-      new Request(`http://relay.test${NAMED_COLLECTION_ATTACHMENT_READ_PATH}`, {
-        method: "POST",
-        headers: {
-          cookie: "session=owner:s-att:browser",
-          origin: VIEWER,
-          "x-dohc-relay-exchange-key": EXCHANGE,
-          "content-type": "application/json",
-        },
-        body: JSON.stringify({
-          workspaceId: scope.workspaceId,
-          args: {
-            datasetId: ATT_DS,
-            tableId: ATT_TABLE,
-            recordId,
-            fieldId: ATT_FILE,
-            fileId,
+  const readAttachment = () =>
+    attachments
+      .read(
+        new Request(`http://relay.test${NAMED_COLLECTION_ATTACHMENT_READ_PATH}`, {
+          method: "POST",
+          headers: {
+            cookie: "session=owner:s-att:browser",
+            origin: VIEWER,
+            "x-dohc-relay-exchange-key": EXCHANGE,
+            "content-type": "application/json",
           },
+          body: JSON.stringify({
+            workspaceId: scope.workspaceId,
+            args: {
+              datasetId: ATT_DS,
+              tableId: ATT_TABLE,
+              recordId,
+              fieldId: ATT_FILE,
+              fileId,
+            },
+          }),
         }),
-      }),
-    )
-    .catch((err) => errorResponse(err));
+      )
+      .catch((err) => errorResponse(err));
+  const readRes = await readAttachment();
   expect(readRes.status).toBe(200);
   const downloaded = new Uint8Array(await readRes.arrayBuffer());
-  expect(downloaded.byteLength).toBe(bytes.byteLength);
-  expect(downloaded[0]).toBe(bytes[0]);
-  expect(downloaded[downloaded.length - 1]).toBe(bytes[bytes.length - 1]);
+  expect(downloaded).toEqual(bytes);
 
   // Revoked session is refused.
   revoked.add("s-att");
-  const refusedRead = await attachments
-    .read(
-      new Request(`http://relay.test${NAMED_COLLECTION_ATTACHMENT_READ_PATH}`, {
-        method: "POST",
-        headers: {
-          cookie: "session=owner:s-att:browser",
-          origin: VIEWER,
-          "x-dohc-relay-exchange-key": EXCHANGE,
-          "content-type": "application/json",
-        },
-        body: JSON.stringify({
-          workspaceId: scope.workspaceId,
-          args: {
-            datasetId: ATT_DS,
-            tableId: ATT_TABLE,
-            recordId,
-            fieldId: ATT_FILE,
-            fileId,
-          },
-        }),
-      }),
-    )
-    .catch((err) => errorResponse(err));
+  const refusedRead = await readAttachment();
   expect(refusedRead.status).toBe(404);
   revoked.clear();
 });

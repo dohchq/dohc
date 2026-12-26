@@ -25,6 +25,7 @@ import {
   sha256,
   testHandler,
   testStorage,
+  TEST_BROWSER_SESSION_LIMITS,
 } from "./testing";
 
 afterEach(closeTestStorages);
@@ -40,14 +41,7 @@ const relay = (storage: SyncRelayStorage) =>
   testHandler(storage, {
     relayExchangeKey: RELAY_EXCHANGE_KEY,
     publicEditRelease: { version: 1 },
-    namedBrowserSessionLimits: {
-      maxSessions: 8,
-      retentionMs: 60_000,
-      maxPendingRequests: 4,
-      maxRequestBytes: 8192,
-      maxResponseBytes: 16384,
-      timeoutMs: 1000,
-    },
+    namedBrowserSessionLimits: TEST_BROWSER_SESSION_LIMITS,
   });
 
 async function readLog(h: SyncRelayHandler, user: string, shareId: string, since = 0) {

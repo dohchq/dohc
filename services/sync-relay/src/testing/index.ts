@@ -6,8 +6,11 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { UnauthorizedError, type AccountSession } from "@dohc/workspace-auth/session";
-import { NOTICE_LIST_ROW_LIMIT, NOTICE_UNREAD_RETENTION_MS } from "@dohc/workspace-contracts/relay";
+import {
+  UnauthorizedError,
+  type AccountSession,
+  type ResolveAccountSession,
+} from "@dohc/workspace-auth/session";
 import { expect } from "vitest";
 import { openEmptyRelayTestStorage } from "./emptyRelayStorage";
 import {
@@ -29,6 +32,68 @@ export const RELAY_EXCHANGE_KEY = "share-web-relay-exchange-key-at-least-32";
 export const SHARE_WEB_ORIGIN = "https://share.example.test";
 export const TEST_CLIENT_IP = "192.0.2.10";
 export const TEST_EMAIL_SUFFIX = "@dohc.test";
+
+export const TEST_BROWSER_SESSION_LIMITS = {
+  maxSessions: 8,
+  retentionMs: 60_000,
+  maxPendingRequests: 4,
+  maxRequestBytes: 8192,
+  maxResponseBytes: 16384,
+  timeoutMs: 1000,
+} as const;
+
+export function linkEdit(path: string, before: string, after: string): Record<string, unknown> {
+  return {
+    basedOnPath: path,
+    basedOnBlobSha256: sha256(before),
+    operation: "write",
+    afterPath: path,
+    afterContentKind: "text",
+    afterContentBase64: Buffer.from(after).toString("base64"),
+    recordedAtMs: 1,
+  };
+}
+export function linkCreate(path: string, text: string): Record<string, unknown> {
+  return { ...linkEdit(path, "", text), basedOnPath: null, basedOnBlobSha256: null };
+}
+
+/** Pause the nth upcoming session check so a test can change state during the wait. */
+export function pausableSession() {
+  let rename: string | null = null;
+  let checks = 0;
+  let held: { at: number; reached(): void; open: Promise<void> } | null = null;
+  const resolveAccountSession: ResolveAccountSession = async (incoming) => {
+    const match = /^Bearer session:([\w-]+):([\w-]+)$/u.exec(
+      incoming.headers.get("authorization") ?? "",
+    );
+    if (!match) throw new UnauthorizedError();
+    checks += 1;
+    if (held !== null && checks === held.at) {
+      const hold = held;
+      held = null;
+      hold.reached();
+      await hold.open;
+    }
+    return {
+      userId: match[1]!,
+      sessionId: rename ?? match[2]!,
+      expiresAtMs: Number.MAX_SAFE_INTEGER,
+      clientKind: "desktop",
+    } satisfies AccountSession;
+  };
+  return {
+    resolveAccountSession,
+    holdSession(nth: number) {
+      const reached = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      held = { at: checks + nth, reached: reached.resolve, open: release.promise };
+      return { reached: reached.promise, release: release.resolve };
+    },
+    signOut() {
+      rename = "another";
+    },
+  };
+}
 
 export function linkSecret(value: unknown): string {
   if (typeof value !== "string") {
@@ -620,55 +685,6 @@ export function sequenced(ops: ChatOp[], firstSeq = 0, recordedAtBase = 1000): L
 }
 
 // --- storage-level seeds -----------------------------------------------------
-
-/** Fills a new list at its configured limit without posting each fixture row. */
-export function seedFullNoticeList(
-  storage: SyncRelayStorage,
-  input: {
-    workspaceId: string;
-    recipientUserId: string;
-    idPrefix: string;
-    nowMs: number;
-    senderLabel?: string;
-    originInstallId?: string;
-    timeStepMs?: 0 | 1;
-  },
-): void {
-  const db = inspectDatabase(storagePath(storage));
-  try {
-    db.exec("BEGIN");
-    db.prepare(
-      `INSERT INTO sync_relay_notice_lists (recipient_user_id, change_seq, floor_seq, reach_token)
-       VALUES (?, ?, 0, NULL)
-       ON CONFLICT (recipient_user_id) DO UPDATE SET change_seq = MAX(change_seq, excluded.change_seq)`,
-    ).run(input.recipientUserId, NOTICE_LIST_ROW_LIMIT);
-    const insert = db.prepare(
-      `INSERT INTO sync_relay_notices (
-         recipient_user_id, notice_id, change_seq, workspace_id, recipient_share_id,
-         kind, sender_kind, sender_user_id, sender_label, title, body, target_json,
-         origin_install_id, created_at_ms, read_at_ms, dismissed_at_ms, expires_at_ms, removed_at_ms
-       ) VALUES (?, ?, ?, ?, NULL, 'mention', 'person', ?, ?, 'Mentioned', '', '{}',
-                 ?, ?, NULL, NULL, ?, NULL)`,
-    );
-    for (let index = 0; index < NOTICE_LIST_ROW_LIMIT; index += 1) {
-      const at = input.nowMs + index * (input.timeStepMs ?? 1);
-      insert.run(
-        input.recipientUserId,
-        `${input.idPrefix}${index}`,
-        index + 1,
-        input.workspaceId,
-        input.recipientUserId,
-        input.senderLabel ?? "Self",
-        input.originInstallId ?? "install-a",
-        at,
-        at + NOTICE_UNREAD_RETENTION_MS,
-      );
-    }
-    db.exec("COMMIT");
-  } finally {
-    db.close();
-  }
-}
 
 /** Inserts an active link grant with one current credential. */
 export function seedLinkGrant(

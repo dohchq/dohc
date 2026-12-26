@@ -13,7 +13,6 @@ import {
   json,
   jsonBody,
   request,
-  resetOpSeq,
   testHandler,
   testStorage,
 } from "./testing";
@@ -24,7 +23,6 @@ const WORKSPACE = "workspace-trip";
 const CLOCK = 10_000;
 
 async function relay(): Promise<{ h: SyncRelayHandler; storage: SyncRelayStorage }> {
-  resetOpSeq();
   const storage = await testStorage();
   const h = testHandler(storage, {
     nowMs: () => CLOCK,
@@ -38,10 +36,6 @@ async function notices(h: SyncRelayHandler, userId: string): Promise<RelayNotice
   const response = await h(request(userId, "/sync/notices"));
   expect(response.status, await response.clone().text()).toBe(200);
   return ((await response.json()) as RelayNoticePage).notices;
-}
-
-async function titles(h: SyncRelayHandler, userId: string): Promise<string[]> {
-  return (await notices(h, userId)).map((row) => row.title);
 }
 
 describe("a notice when a share reaches a person", () => {
@@ -95,7 +89,7 @@ describe("a notice when a share reaches a person", () => {
 
   it("delivers a notice the relay stopped before writing, on the recipient's next pull", async () => {
     const { storage } = await relay();
-    made(storage, { paths: ["trip"] }, "ana");
+    seedWaitingNotice(storage);
     const path = storagePath(storage);
     closeTestStorage(storage);
     const reopened = reopenTestStorage(path);
@@ -103,41 +97,31 @@ describe("a notice when a share reaches a person", () => {
       nowMs: () => CLOCK,
       lookupUserDisplayName: (userId) => `Name ${userId}`,
     });
-    expect(await titles(h, "ana")).toEqual([
+    expect((await notices(h, "ana")).map((row) => row.title)).toEqual([
       "Name owner (owner@dohc.test) shared a folder or file with you",
     ]);
     expect(waiting(reopened)).toEqual([]);
   });
 });
 
-let made_ = 0;
-// A named share made in storage: the grant and its waiting delivery commit
-// together, and nothing delivers it until a pull.
-function made(
-  storage: SyncRelayStorage,
-  selector: Record<string, unknown>,
-  recipientUserId: string,
-  access = "view",
-): string {
-  made_ += 1;
-  const shareId = `stored-share-${made_}`;
+// The grant and waiting delivery commit together. Nothing delivers it until a pull.
+function seedWaitingNotice(storage: SyncRelayStorage): void {
+  const shareId = "stored-share";
   storage.createShare({
     share: {
       shareId,
       workspaceId: WORKSPACE,
       granterUserId: "owner",
-      selectorJson: JSON.stringify(
-        "kind" in selector ? selector : { versionId: null, ...selector },
-      ),
+      selectorJson: JSON.stringify({ versionId: null, paths: ["trip"] }),
       createdAtMs: CLOCK,
     },
     grant: {
-      grantId: `stored-grant-${made_}`,
+      grantId: "stored-grant",
       shareId,
       principalKind: "user",
-      principalUserId: recipientUserId,
+      principalUserId: "ana",
       principalEmail: null,
-      access,
+      access: "view",
       generation: 1,
       status: "active",
       createdAtMs: CLOCK,
@@ -145,7 +129,6 @@ function made(
       parentGrantId: null,
     },
   });
-  return shareId;
 }
 
 function waiting(storage: SyncRelayStorage): string[] {

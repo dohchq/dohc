@@ -15,6 +15,7 @@ import {
   testHandler,
   testStorage,
   type HandlerOverrides,
+  TEST_BROWSER_SESSION_LIMITS,
 } from "./testing";
 
 afterEach(async () => {
@@ -201,14 +202,7 @@ async function fixture(access: "edit" | "read-write") {
     publicEditRelease: { version: 1 },
     shareWebOrigin: "https://viewer.dohc.test",
     relayExchangeKey: "e".repeat(64),
-    namedBrowserSessionLimits: {
-      maxSessions: 8,
-      retentionMs: 60_000,
-      maxPendingRequests: 4,
-      maxRequestBytes: 8192,
-      maxResponseBytes: 16384,
-      timeoutMs: 1000,
-    },
+    namedBrowserSessionLimits: TEST_BROWSER_SESSION_LIMITS,
   } as HandlerOverrides;
   const h = testHandler(storage, options);
   const exchanged = await json(
@@ -224,7 +218,6 @@ async function fixture(access: "edit" | "read-write") {
   );
   expect(exchanged.capabilityToken).toBeTypeOf("string");
   const capabilityToken = String(exchanged.capabilityToken);
-  let originSeq = 0;
   return {
     storage,
     options,
@@ -232,16 +225,16 @@ async function fixture(access: "edit" | "read-write") {
     capabilityToken,
     send: (path: string) =>
       h(request(null, path, { headers: { authorization: `LinkCapability ${capabilityToken}` } })),
-    publish(text = "live") {
-      const content = new TextEncoder().encode(text);
+    publish() {
+      const content = new TextEncoder().encode("live");
       storage.putBlob({ workspaceId: "w", sha256: sha256(content), content, createdAtMs: 1 });
-      const op = moment(group ? "private/docs/a.md" : "docs/a.md", text, { originSeq });
+      const op = moment(group ? "private/docs/a.md" : "docs/a.md", "live", { originSeq: 0 });
       storage.appendLogBatch({
         workspaceId: "w",
         originId: "files",
         ops: [
           {
-            originSeq: originSeq++,
+            originSeq: 0,
             opKind: op.opKind,
             recordedAtMs: op.recordedAtMs,
             payloadJson: JSON.stringify(op.payload),
