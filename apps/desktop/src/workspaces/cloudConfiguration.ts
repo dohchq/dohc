@@ -64,7 +64,6 @@ export function canonicalCloudOrigin(
       !(allowInsecureLoopbackForTests && ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname))
     )
       return null;
-    if (!url.hostname) return null;
     if (url.username || url.password || url.search || url.hash) return null;
     if (url.pathname !== "/") return null;
     return url.origin;

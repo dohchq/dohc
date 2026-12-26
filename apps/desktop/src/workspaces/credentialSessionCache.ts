@@ -36,7 +36,7 @@ export class CredentialSessionCache<Credentials> {
    */
   warm(load: () => Promise<Credentials | null>): Promise<{ error: unknown } | null> {
     if (this.ready) return this.ready;
-    this.beginLoad(load).catch(() => undefined);
+    this.refresh(load).catch(() => undefined);
     return this.ready!;
   }
 
@@ -56,10 +56,6 @@ export class CredentialSessionCache<Credentials> {
       if (unreadable) throw unreadable.error;
       return this.credentials;
     }
-  }
-
-  refresh(load: () => Promise<Credentials | null>): Promise<void> {
-    return this.beginLoad(load);
   }
 
   async adoptCurrent(
@@ -92,7 +88,7 @@ export class CredentialSessionCache<Credentials> {
     this.publish();
   }
 
-  private beginLoad(load: () => Promise<Credentials | null>): Promise<void> {
+  refresh(load: () => Promise<Credentials | null>): Promise<void> {
     const generation = this.generation + 1;
     this.generation = generation;
     // Reserve the generation before the read and expose no old authority while
