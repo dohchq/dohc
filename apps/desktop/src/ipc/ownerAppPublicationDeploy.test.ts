@@ -385,19 +385,15 @@ const useCollection = (h: ReturnType<typeof harness>) => {
   h.source.set("app/app.publish.json", manifest({ collection }));
   h.source.set("app/responses/collection.yaml", Buffer.from("fields:\n  name:\n    type: text\n"));
 };
-/** The other door: a link, then prepare and approve. */
-const approveDirectly = async (h: ReturnType<typeof harness>, linkReads?: object) => {
+const prepareDirectApproval = async (h: ReturnType<typeof harness>) => {
   const { shareId, grantId } = h.server.links[0]!;
   const prepared = await h.call({ action: "prepare", appRoot: "app", shareId, grantId });
   if (prepared.kind !== "prepared") throw new Error("not prepared");
   const { approvalId, candidateDigest } = prepared;
-  return h.call({
-    action: "approve",
-    approvalId,
-    candidateDigest,
-    ...(linkReads ? { linkReads } : {}),
-  });
+  return { action: "approve" as const, approvalId, candidateDigest };
 };
+const approveDirectly = async (h: ReturnType<typeof harness>) =>
+  h.call(await prepareDirectApproval(h));
 
 describe("deploy", () => {
   it("reviews a first publication locally and creates its link only once the owner confirms", async () => {
@@ -1025,7 +1021,8 @@ describe("dataset linkReads, schema migrations, and binding authority", () => {
     const refusal = 'asks to show "list" in Responses to anyone with its link, which the version';
     const before = h.server.mutations().length;
     await expect(h.deploy({ linkReads })).rejects.toThrow(refusal);
-    await expect(approveDirectly(h, linkReads)).rejects.toThrow(refusal);
+    const approval = await prepareDirectApproval(h);
+    await expect(h.call({ ...approval, linkReads })).rejects.toThrow(refusal);
     expect(h.server.mutations()).toHaveLength(before);
   });
 

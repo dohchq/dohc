@@ -87,7 +87,7 @@ async function harness() {
     assertAgentRunnableWorkspace: () => undefined,
     assertChatRunnerIdle: () => undefined,
     startAgentRunWithWorkspaceActivity: start,
-    agentYouRun: async () => null,
+    agentYouRun: async (id) => (id === "terminal" ? { id } : null),
     agentIntegration: { endAgentRun: unexpected, getAgentRunStatus: unexpected },
     mcpShareAccessOf: unexpected,
     mcpConfigFor: unexpected,
