@@ -24,11 +24,8 @@
     &::after {content:"";position:absolute;inset:0}
     & .cv-ink-tools {z-index:1}
   }
-  /* The cover shows grabbing over a widget before the first move transfers
-     pointer capture to the stage. Restyling every note here drops frames. */
   &[data-cv-panning] {
     cursor: grabbing;
-    &::after {content:"";position:absolute;inset:0}
   }
   &[data-cv-dragging] {
     user-select: none;
@@ -55,6 +52,12 @@
   border-radius: var(--cv-radius);
   outline: none;
 
+  /* Until the first move gives the stage pointer capture, only the widget
+     under the press needs its own cursors overridden. */
+  &[data-cv-pan-origin],
+  &[data-cv-pan-origin] * {
+    cursor: grabbing !important;
+  }
   &[inert] {
     visibility: hidden;
   }
