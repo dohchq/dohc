@@ -36,7 +36,7 @@ it("offline, lists and reads what this computer kept, and refuses a change at on
   await computer.data.list({});
   await computer.read();
 
-  computer.offline(true);
+  computer.server("refused");
   expect((await computer.data.list({})).datasets.map((dataset) => dataset.datasetId)).toEqual([
     id(1),
   ]);
@@ -61,7 +61,7 @@ it("offline, lists and reads what this computer kept, and refuses a change at on
   await expect(computer.write(id(7), { id: 1, name: "Offline" })).rejects.toEqual(refused);
 
   const back = computer.updated(id(1));
-  computer.offline(false);
+  computer.server("online");
   await computer.read();
   await back;
   expect(await computer.read()).toMatchObject({
