@@ -1,4 +1,9 @@
-import { Excalidraw, restoreAppState, restoreElements } from "@excalidraw/excalidraw";
+import {
+  CaptureUpdateAction,
+  Excalidraw,
+  restoreAppState,
+  restoreElements,
+} from "@excalidraw/excalidraw";
 import "@excalidraw/excalidraw/index.css";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type {
@@ -30,35 +35,45 @@ function usePrefersDark(): boolean {
 export default function ExcalidrawView(props: { scene: PublicExcalidrawScene }) {
   const dark = usePrefersDark();
   const [api, setApi] = useState<ExcalidrawImperativeAPI | null>(null);
-  const apiRef = useRef<ExcalidrawImperativeAPI | null>(null);
   const initialData = useMemo(() => {
     const scene = props.scene as unknown as ExcalidrawInitialDataState;
     return {
-      elements: restoreElements(scene.elements, null, { repairBindings: true }),
+      elements: restoreElements(scene.elements, null, {
+        repairBindings: true,
+        deleteInvisibleElements: true,
+      }),
       appState: restoreAppState(scene.appState, null),
       files: {},
       scrollToContent: true,
     } satisfies ExcalidrawInitialDataState;
   }, [props.scene]);
 
-  const handleApi = useCallback((instance: ExcalidrawImperativeAPI | null) => {
-    apiRef.current = instance;
-    setApi(instance);
-  }, []);
+  // Excalidraw consumes initialData once. Apply later saves to that same
+  // canvas, leaving the reader's pan and zoom alone.
+  const shown = useRef(initialData);
+  useEffect(() => {
+    if (!api || shown.current === initialData) return;
+    api.updateScene({
+      elements: initialData.elements,
+      appState: { viewBackgroundColor: initialData.appState.viewBackgroundColor },
+      captureUpdate: CaptureUpdateAction.NEVER,
+    });
+    shown.current = initialData;
+  }, [api, initialData]);
 
   const fitView = useCallback(() => {
-    const current = apiRef.current;
-    const elements = current?.getSceneElements() ?? [];
-    if (!current || elements.length === 0) return;
-    const { width, height } = current.getAppState();
+    if (!api) return;
+    const elements = api.getSceneElements();
+    if (elements.length === 0) return;
+    const { width, height } = api.getAppState();
     const [x, y] = [width * 0.05, height * 0.05];
-    current.setViewport({
+    api.setViewport({
       target: elements,
       fit: "scale-down",
       offsets: { top: y, right: x, bottom: y, left: x },
       animation: false,
     });
-  }, []);
+  }, [api]);
 
   useEffect(() => {
     if (!api) return;
@@ -67,9 +82,8 @@ export default function ExcalidrawView(props: { scene: PublicExcalidrawScene }) 
   }, [api, fitView]);
 
   const stepZoom = (factor: number) => {
-    const current = apiRef.current;
-    if (!current) return;
-    const { zoom, scrollX, scrollY, width, height } = current.getAppState();
+    if (!api) return;
+    const { zoom, scrollX, scrollY, width, height } = api.getAppState();
     const currentZoom = zoom.value;
     const value = (
       factor < 1
@@ -78,7 +92,7 @@ export default function ExcalidrawView(props: { scene: PublicExcalidrawScene }) 
     ) as ZoomValue;
     if (value === currentZoom) return;
     const delta = 1 / value - 1 / currentZoom;
-    current.updateScene({
+    api.updateScene({
       appState: {
         zoom: { value },
         scrollX: scrollX + (width / 2) * delta,
@@ -91,7 +105,7 @@ export default function ExcalidrawView(props: { scene: PublicExcalidrawScene }) 
     <div className="excalidraw-view">
       <Excalidraw
         initialData={initialData}
-        onExcalidrawAPI={handleApi}
+        onInitialize={setApi}
         theme={dark ? "dark" : "light"}
         viewModeEnabled
         autoFocus={false}

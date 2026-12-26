@@ -224,6 +224,7 @@ describe("App", () => {
     return {
       reads,
       waits: (path: string) => waiting.has(path),
+      reply: (path: string, response: Response) => act(async () => waiting.get(path)!(response)),
       answer: (path: string, ops: readonly RelayOp[], nextCursor: number) =>
         act(async () => waiting.get(path)!(logOpsPage(ops, nextCursor))),
     };
@@ -294,6 +295,104 @@ describe("App", () => {
     expect(container.textContent).not.toContain("budget.md");
     await settle(() => link.waits(NEXT_HELD_LOG));
     expect(link.reads).toEqual(["/api/view/current", HELD_LOG, NEXT_HELD_LOG]);
+  });
+
+  describe("while a replacement preview is loading", () => {
+    const file = shared("plan.md", "a");
+    const next = { ...file, blobSha256: "b".repeat(64) };
+    const blob = "/api/view/blob/" + next.blobSha256;
+
+    async function replace() {
+      const link = heldEditLink([file], { [file.blobSha256]: "Leave at nine." });
+      await renderApp();
+      await settle(() => container.textContent.includes("Leave at nine."));
+      const page = container.querySelector("article");
+      await link.answer(HELD_LOG, [changed(9, file, "write", next.blobSha256)], 9);
+      await settle(() => link.waits(blob) && link.waits(NEXT_HELD_LOG));
+      expect(container.querySelector("article")).toBe(page);
+      expect(page?.textContent).toContain("Leave at nine.");
+      return link;
+    }
+
+    it("keeps the page in place and ignores a late body after two quick saves", async () => {
+      const link = await replace();
+      let stream: ReadableStreamDefaultController<Uint8Array>;
+      await link.reply(
+        blob,
+        new Response(
+          new ReadableStream({
+            start(controller) {
+              stream = controller;
+            },
+          }),
+        ),
+      );
+      const newest = "c".repeat(64);
+      await link.answer(NEXT_HELD_LOG, [changed(10, next, "write", newest)], 10);
+      await settle(() => link.waits("/api/view/blob/" + newest));
+      expect(container.textContent).toContain("Leave at nine.");
+      await link.reply("/api/view/blob/" + newest, new Response("Leave at eleven."));
+      await settle(() => container.textContent.includes("Leave at eleven."));
+      await act(async () => {
+        stream.enqueue(new TextEncoder().encode("Leave at ten."));
+        stream.close();
+      });
+      expect(container.textContent).toContain("Leave at eleven.");
+    });
+
+    it.each([
+      ["deleted", "No files on this link"],
+      ["replaced", "Loading file"],
+      ["changed to binary", "Download file"],
+      ["refused", LINK_UNAVAILABLE],
+    ] as const)("drops the page when %s", async (change, expected) => {
+      const link = await replace();
+      if (change === "refused")
+        await link.reply(NEXT_HELD_LOG, new Response(null, { status: 403 }));
+      else {
+        const ops = [changed(10, next, "delete")];
+        if (change !== "deleted") {
+          const other =
+            change === "replaced" ? shared(file.path, "c") : { ...next, contentKind: "binary" };
+          ops.push({
+            relaySeq: 11,
+            opKind: "version.create",
+            recordedAtMs: 11,
+            payload: { forkSnapshots: [other] },
+          });
+        }
+        await link.answer(NEXT_HELD_LOG, ops, 11);
+      }
+      await settle(() => !container.textContent.includes("Leave at nine."));
+      await link.reply(blob, new Response("Too late."));
+      expect(container.textContent).not.toContain("Too late.");
+      expect(container.textContent).toContain(expected);
+    });
+
+    it("drops the page while rechecking a missing version", async () => {
+      const link = await replace();
+      const reload = Promise.withResolvers<Response>();
+      const fetch = globalThis.fetch;
+      vi.stubGlobal("fetch", (input: RequestInfo | URL, init?: RequestInit) =>
+        requestPath(input) === "/api/view/current" ? reload.promise : fetch(input, init),
+      );
+      await link.reply(blob, new Response(null, { status: 404 }));
+      await settle(() => container.textContent.includes("This file changed. Refreshing."));
+      expect(container.textContent).not.toContain("Leave at nine.");
+      await act(async () => reload.resolve(currentPage([next], 9)));
+      await settle(() => buttonNamed("Try again") !== undefined);
+    });
+
+    it("clears the previous text on failure and retries the new version", async () => {
+      const link = await replace();
+      await link.reply(blob, new Response(null, { status: 503 }));
+      await settle(() => buttonNamed("Try again") !== undefined);
+      expect(container.textContent).not.toContain("Leave at nine.");
+      clickButton("Try again");
+      expect(container.textContent).toContain("Loading file");
+      await link.reply(blob, new Response("Leave at ten."));
+      await settle(() => container.textContent.includes("Leave at ten."));
+    });
   });
 
   describe("opened with a link's secret", () => {

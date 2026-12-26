@@ -125,7 +125,7 @@ type Files = {
 };
 type View =
   | { status: "loading" }
-  | { status: "ready"; files: Files }
+  | { status: "ready"; files: Files; resetting?: boolean }
   // Another account signed in on this browser, as in another tab.
   | { status: "other-account"; name: string }
   | { status: "refused" | "ended" | "too-large" | "load-failed" | "version-mismatch" };
@@ -926,6 +926,7 @@ function useMemberFiles(
               continue;
             }
             if (stale || next.files.some((file) => !files.levels.has(file.path))) {
+              if (stale) setView({ status: "ready", files, resetting: true });
               reload = true;
               continue;
             }
@@ -955,6 +956,8 @@ function useMemberFiles(
             tooLarge();
             return;
           }
+          if (error instanceof EpochFloorChangedError && error.reason === "epoch")
+            setView({ status: "ready", files, resetting: true });
           let granted: ViewMeta | undefined;
           if (reading && refusedStatus(error)) {
             const confirmed = await confirm();
@@ -966,6 +969,7 @@ function useMemberFiles(
             granted ??= await loadMeta(session, stepSignal).catch(() => undefined);
             if (signal.aborted) return;
             stale = granted !== undefined && granted.reach !== files.meta.reach;
+            if (stale) setView({ status: "ready", files, resetting: true });
           }
           // A new epoch starts again from the current files. So do a refusal and a level change: a rule change
           // refuses a held read as a lost membership does, and only a refused read of the current files ends the membership.
@@ -1097,9 +1101,11 @@ function MemberWorkspace({
   const [sideNode, setSideNode] = useState<HTMLDivElement | null>(null);
   useCornerAboveComposer(narrow ? sideNode : null, toastSlot?.parentElement ?? null);
   const files = view.status === "ready" ? view.files : null;
-  const blobCache = useBlobPreviewCache(
-    files ? `${session}:${files.meta.access}:${files.meta.reach ?? ""}` : null,
-  );
+  const previewScope =
+    files && view.status === "ready" && !view.resetting
+      ? JSON.stringify([session, files.meta.access, files.meta.reach, files.epochLogFloor])
+      : null;
+  const blobCache = useBlobPreviewCache(previewScope);
   const name = files?.meta.subjectName ?? (owner ? "Unnamed workspace" : "Shared workspace");
   // An ended membership reads nothing more, so its page names the workspace as it was last read.
   const lastName = useRef<string | null>(null);
@@ -1376,7 +1382,7 @@ function MemberWorkspace({
   };
   const readView = selected ? (
     <FileView
-      key={`${selected.path}\n${selected.blobSha256}`}
+      scope={previewScope && JSON.stringify([previewScope, level])}
       session={session}
       file={selected}
       files={files.files}

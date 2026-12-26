@@ -103,6 +103,7 @@ type ViewerState =
       files: SharedFile[];
       nextCursor: number;
       epochLogFloor: number;
+      resetting?: boolean;
     };
 
 type ReadyState = Extract<ViewerState, { status: "ready" }>;
@@ -421,9 +422,11 @@ function OpenInDohc(props: { session: string }) {
 
 export function App() {
   const [state, setState] = useState<ViewerState>({ status: "loading" });
-  const blobCache = useBlobPreviewCache(
-    state.status === "ready" ? `${state.session}:${state.meta.access}` : null,
-  );
+  const previewScope =
+    state.status === "ready" && !state.resetting
+      ? JSON.stringify([state.session, state.meta.access, state.epochLogFloor])
+      : null;
+  const blobCache = useBlobPreviewCache(previewScope);
   const [loadAttempt, setLoadAttempt] = useState(0);
   const pendingExchange = useRef<{ secret: string | null }>({ secret: null });
   const agentLink = useRef<{ secret: string | null }>({ secret: null });
@@ -627,6 +630,7 @@ export function App() {
           : metaAtAccess(loaded.meta, latest.meta.access);
       const nextState: ReadyState = {
         ...previous,
+        resetting: false,
         meta,
         fileAccumulator: loaded.fileAccumulator,
         files: filesFromAccumulator(loaded.fileAccumulator),
@@ -752,6 +756,10 @@ export function App() {
             }
           }
           if (error instanceof EpochFloorChangedError) {
+            if (error.reason === "epoch")
+              setState((value) =>
+                value.status === "ready" ? { ...value, resetting: true } : value,
+              );
             reload = true;
             continue;
           }
@@ -1253,9 +1261,7 @@ export function App() {
                   ) : null}
                   {reads && ready && selected ? (
                     <FileView
-                      // A new file starts with empty preview state, so one file's text
-                      // never renders under another file's kind.
-                      key={`${ready.session}\n${selected.path}\n${selected.blobSha256}`}
+                      scope={previewScope}
                       session={ready.session}
                       file={selected}
                       files={files}
