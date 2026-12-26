@@ -294,11 +294,25 @@ test("only an archive that main uploaded, and that will not expire soon, is reus
     workflow_run: { id, head_branch: "main", repository_id: 1, head_repository_id: 1, ...run },
     ...extra,
   });
-  const find = (artifacts, status = 200) =>
+  const push = {
+    id: 7,
+    event: "push",
+    path: ".github/workflows/pr-checks.yml",
+    head_branch: "main",
+  };
+  const find = (artifacts, status = 200, run = push) =>
     mainArchiveRun("rust-tests-key", {
-      env: { GITHUB_API_URL: "https://api.invalid", GITHUB_REPOSITORY: "o/r", GITHUB_TOKEN: "t" },
+      env: {
+        GITHUB_API_URL: "https://api.invalid",
+        GITHUB_REPOSITORY: "o/r",
+        GITHUB_REPOSITORY_ID: "1",
+        GITHUB_TOKEN: "t",
+      },
       now: () => 0,
-      request: async () => new Response(JSON.stringify({ artifacts }), { status }),
+      request: async (url) =>
+        new Response(JSON.stringify(url.endsWith("/actions/runs/7") ? run : { artifacts }), {
+          status,
+        }),
     });
   const refused = [
     artifact(1, { head_branch: "topic" }),
@@ -307,8 +321,18 @@ test("only an archive that main uploaded, and that will not expire soon, is reus
     artifact(4, {}, { expires_at: new Date(day).toISOString() }),
     artifact(5, {}, { name: "rust-tests-other" }),
     artifact(6, {}, { workflow_run: null }),
+    artifact(8, { repository_id: 2, head_repository_id: 2 }),
   ];
   assert.equal(await find(refused), null);
   assert.equal(await find([...refused, artifact(7)]), 7);
   assert.equal(await find([artifact(7)], 500), null);
+  // A PR can also have main as its head branch. Only a push to main publishes the shared archive.
+  for (const change of [
+    { event: "pull_request" },
+    { path: ".github/workflows/other.yml" },
+    { head_branch: "topic" },
+    { id: 8 },
+  ]) {
+    assert.equal(await find([artifact(7)], 200, { ...push, ...change }), null);
+  }
 });

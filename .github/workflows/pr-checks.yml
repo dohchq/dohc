@@ -605,7 +605,8 @@ jobs:
         continue-on-error: true
         with:
           name: ${{ steps.main-archive.outputs.name }}
-          path: .agent-artifacts/verification
+          # A partial download must not leave files where the fallback build writes.
+          path: .agent-artifacts/verification/reused
           run-id: ${{ steps.main-archive.outputs.run }}
           github-token: ${{ github.token }}
       - name: Rust toolchain
@@ -629,8 +630,9 @@ jobs:
           MAIN_NAME: ${{ steps.main-archive.outputs.name }}
           MAIN_RUN: ${{ steps.reused-archive.outcome == 'success' && steps.main-archive.outputs.run || '' }}
           KEYED: ${{ steps.archive.outputs.keyed }}
+          SHARE_ARCHIVE: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
         run: |
-          if [ -n "$MAIN_RUN" ] || { [ "$KEYED" = true ] && [ -n "$MAIN_NAME" ]; }; then
+          if [ -n "$MAIN_RUN" ] || { [ "$SHARE_ARCHIVE" = true ] && [ "$KEYED" = true ] && [ -n "$MAIN_NAME" ]; }; then
             echo "name=$MAIN_NAME" >> "$GITHUB_OUTPUT"
           else
             echo "name=rust-tests-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
@@ -644,11 +646,19 @@ jobs:
           path: |-
             .agent-artifacts/verification/rust-tests.tar.zst
             .agent-artifacts/verification/rust-inventory.json
-            .agent-artifacts/verification/empty-store.db
           include-hidden-files: true
           if-no-files-found: error
           retention-days: 7
           compression-level: 0
+      # The empty store is generated once per run, even when the binaries came from main.
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: rust-empty-store
+          path: .agent-artifacts/verification/empty-store.db
+          overwrite: true
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 7
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
@@ -720,6 +730,10 @@ jobs:
           path: .agent-artifacts/verification
           run-id: ${{ needs.rust-archive.outputs.run }}
           github-token: ${{ github.token }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: rust-empty-store
+          path: .agent-artifacts/verification
       - name: Run every assigned test from the shared native archive
         run: node scripts/verification/cloud-rust.mjs tests ${{ matrix.shard }}
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02

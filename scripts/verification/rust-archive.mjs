@@ -112,18 +112,22 @@ export async function mainArchiveRun(
   { env = process.env, request = fetch, now = Date.now } = {},
 ) {
   try {
-    const response = await request(
-      `${env.GITHUB_API_URL}/repos/${env.GITHUB_REPOSITORY}/actions/artifacts?per_page=100&name=${name}`,
-      {
-        headers: {
-          Authorization: `Bearer ${env.GITHUB_TOKEN}`,
-          Accept: "application/vnd.github+json",
+    const signal = AbortSignal.timeout(10_000);
+    const read = async (path) => {
+      const response = await request(
+        `${env.GITHUB_API_URL}/repos/${env.GITHUB_REPOSITORY}/actions/${path}`,
+        {
+          headers: {
+            Authorization: `Bearer ${env.GITHUB_TOKEN}`,
+            Accept: "application/vnd.github+json",
+          },
+          signal,
         },
-        signal: AbortSignal.timeout(10_000),
-      },
-    );
-    if (!response.ok) throw new Error(`HTTP ${response.status}`);
-    const { artifacts } = await response.json();
+      );
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      return response.json();
+    };
+    const { artifacts } = await read(`artifacts?per_page=100&name=${name}`);
     const usable = artifacts.find(
       ({ name: found, expired, expires_at, workflow_run: run }) =>
         found === name &&
@@ -131,9 +135,19 @@ export async function mainArchiveRun(
         // Failed jobs may run again tomorrow, and download it then.
         Date.parse(expires_at) - now() > 2 * DAY &&
         run?.head_branch === "main" &&
+        run.repository_id === Number(env.GITHUB_REPOSITORY_ID) &&
         run.head_repository_id === run.repository_id,
     );
-    return usable?.workflow_run.id ?? null;
+    if (!usable) return null;
+    // The artifact listing cannot tell a push from a PR whose source branch is main.
+    const { id } = usable.workflow_run;
+    const run = await read(`runs/${id}`);
+    return run.id === id &&
+      run.event === "push" &&
+      run.head_branch === "main" &&
+      run.path === ".github/workflows/pr-checks.yml"
+      ? id
+      : null;
   } catch (error) {
     // Compiling needs no answer, so a failed lookup costs time and nothing else.
     console.log(`Main's Rust archives could not be read: ${error.message}`);
