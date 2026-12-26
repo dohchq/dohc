@@ -7,15 +7,7 @@
 
 import { spawn } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import {
-  appendFileSync,
-  existsSync,
-  mkdirSync,
-  readdirSync,
-  renameSync,
-  rmSync,
-  statSync,
-} from "node:fs";
+import { existsSync, mkdirSync, readdirSync, renameSync, rmSync, statSync } from "node:fs";
 import { chmod, lstat, readdir, rm } from "node:fs/promises";
 import { createServer } from "node:net";
 import { cpus, totalmem, uptime } from "node:os";
@@ -29,6 +21,7 @@ import {
   holdSocket,
   requestMarker,
   requestVariable,
+  rotatingLog,
   stopProcesses,
 } from "./queue-supervisor.mjs";
 import {
@@ -272,18 +265,6 @@ async function defaultWorker({ lane, request, grant, output, signal }) {
   });
 }
 
-function defaultLog(root) {
-  const path = join(root, "service.log");
-  return (line) => {
-    try {
-      if (existsSync(path) && statSync(path).size > 10 * 1024 * 1024) renameSync(path, `${path}.1`);
-      appendFileSync(path, `${new Date().toISOString()} ${line}\n`);
-    } catch {
-      /* The log is a record; losing a line must not stop the queue. */
-    }
-  };
-}
-
 const pipeName = (root) =>
   `\\\\.\\pipe\\dohc-verification-queue-${createHash("sha256").update(resolve(root).toLowerCase()).digest("hex").slice(0, 12)}`;
 
@@ -440,7 +421,7 @@ export async function runService({
   cleanupRetryMs = 60_000,
   prepareLimitMs = 45 * 60_000,
   stop,
-  log = defaultLog(root),
+  log = rotatingLog(join(root, "service.log"), 10 * 1024 * 1024),
   keepAwake = holdAwake,
   strays = stopStrays,
   strayRetryMs = 5000,
