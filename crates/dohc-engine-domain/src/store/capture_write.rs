@@ -442,10 +442,7 @@ where
     if batch.is_none() && !version_exists(tx, &input.workspace_id, &input.version_id)? {
         return Err(DomainError::VersionNotFound.into());
     }
-    let (author_kind, author_json) = match input.author_json.as_deref() {
-        Some(author_json) => (b"some".as_slice(), author_json.as_bytes()),
-        None => (b"none".as_slice(), b"".as_slice()),
-    };
+    let (author_kind, author_json) = hash_author_fields(input.author_json.as_deref());
     let (summary_kind, summary) = hash_optional_text_fields(input.metadata_summary.as_deref());
     let (correlation_kind, correlation) =
         hash_optional_text_fields(input.metadata_correlation_id.as_deref());
@@ -1059,10 +1056,7 @@ where
         return Err(DomainError::VersionNotFound.into());
     }
     let binary_sha256 = dohc_engine_storage::hex_sha256(&input.bytes);
-    let (author_kind, author_json) = match input.author_json.as_deref() {
-        Some(author_json) => (b"some".as_slice(), author_json.as_bytes()),
-        None => (b"none".as_slice(), b"".as_slice()),
-    };
+    let (author_kind, author_json) = hash_author_fields(input.author_json.as_deref());
     let (summary_kind, summary) = hash_optional_text_fields(input.metadata_summary.as_deref());
     let (correlation_kind, correlation) =
         hash_optional_text_fields(input.metadata_correlation_id.as_deref());

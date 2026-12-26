@@ -71,10 +71,15 @@ fn version_create_crash_after_commit_is_exactly_once() {
         1
     );
 
+    let retry = fork_input(Some("req-fork"));
+    let preflight = vt.preflight_create_named_version(&retry).unwrap();
     let replayed = vt
-        .create_named_version(&fork_input(Some("req-fork")), &NO_FAULTS)
+        .create_named_version_with(&retry, &NO_FAULTS, |_, _| {
+            panic!("a replay must not repeat the fork side effect")
+        })
         .expect("retry replays");
     assert_eq!(replayed.version_id, "feat");
+    assert_eq!(preflight.as_ref(), Some(&replayed));
     let versions = vt.list_versions(WS).expect("versions");
     assert_eq!(
         versions.iter().filter(|v| v.version_id == "feat").count(),

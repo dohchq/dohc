@@ -19,9 +19,8 @@ use crate::collections::{
     parent_path,
 };
 use crate::error::DomainError;
-use dohc_engine_storage::{
-    EngineStore, FaultInjector, MAX_IDENTIFIER_BYTES, StorageError, TxnOutcome,
-};
+use crate::store::committed;
+use dohc_engine_storage::{EngineStore, FaultInjector, MAX_IDENTIFIER_BYTES, StorageError};
 
 /// The product chain limit: an automation's
 /// writes carry depth one greater than their trigger, and a change already at
@@ -523,15 +522,6 @@ fn mint_claim_id() -> Result<String, DomainError> {
         reason: "automation claim id entropy unavailable",
     })?;
     Ok(format!("atc_{}", base32_lowercase_no_padding(&random)))
-}
-
-fn committed<T>(outcome: TxnOutcome<T>) -> Result<T, DomainError> {
-    match outcome {
-        TxnOutcome::Committed(value) => Ok(value),
-        TxnOutcome::Crashed { .. } => Err(DomainError::Storage(StorageError::persist_public(
-            std::io::Error::other("crash fault fired before ack"),
-        ))),
-    }
 }
 
 const CLAIM_COLUMNS: &str = "claim_id, automation_id, trigger_origin_id, trigger_origin_seq, \

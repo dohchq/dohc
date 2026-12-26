@@ -65,10 +65,10 @@ pub use thread_projection::{linked_chat_projection_path, render_chat_thread_proj
 
 use crate::automations::claim_group_message_in_tx;
 use crate::error::DomainError;
-use crate::store::{hash_fields, lookup_request, record_request};
+use crate::store::{committed, hash_fields, lookup_request, record_request};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use dohc_engine_storage::{EngineStore, FaultInjector, StorageError, TxnOutcome, hex};
+use dohc_engine_storage::{EngineStore, FaultInjector, TxnOutcome, hex};
 use late::{FIRST_LATE_ORDER, LATE_UNREAD_COUNT, LEAVES_THIS_COPY, LateCover, late_for_agent};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use sha2::{Digest, Sha256};
@@ -6474,15 +6474,6 @@ SELECT b.bookmark_id, b.owner_user_id, b.target_kind, b.target_id, b.thread_id, 
 FROM chat_bookmarks b \
 JOIN chat_bookmark_outbox o \
   ON o.workspace_id = b.workspace_id AND o.bookmark_id = b.bookmark_id";
-
-fn committed<T>(outcome: TxnOutcome<T>) -> Result<T, DomainError> {
-    match outcome {
-        TxnOutcome::Committed(value) => Ok(value),
-        TxnOutcome::Crashed { .. } => Err(DomainError::Storage(StorageError::persist_public(
-            std::io::Error::other("crash fault fired before ack"),
-        ))),
-    }
-}
 
 fn collect<T>(
     rows: impl Iterator<Item = rusqlite::Result<Result<T, DomainError>>>,

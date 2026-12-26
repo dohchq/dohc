@@ -47,25 +47,6 @@ pub(crate) fn record_request(
     Ok(())
 }
 
-pub(crate) fn record_merge_request(
-    tx: &Connection,
-    request_id: Option<&str>,
-    payload_hash: &str,
-    result_seq: i64,
-    now_ms: i64,
-) -> Result<(), DomainError> {
-    if let Some(request_id) = request_id {
-        tx.execute(
-            "INSERT INTO engine_requests \
-             (request_id, payload_hash, result_seq, committed_at, kind) \
-             VALUES (?1, ?2, ?3, ?4, 'merge')",
-            params![request_id, payload_hash, result_seq, now_ms],
-        )
-        .map_err(DomainError::sql_persist)?;
-    }
-    Ok(())
-}
-
 /// Deterministic fingerprint over length-framed fields (idempotency
 /// payloads). Length framing means a NUL or any other byte inside a
 /// caller-supplied field can never shift field boundaries and collide two
@@ -79,12 +60,7 @@ pub(crate) fn hash_fields(fields: &[&[u8]]) -> String {
     hex(&hasher.finalize())
 }
 
-pub(crate) fn hash_author_fields(author_json: Option<&str>) -> (&'static [u8], &[u8]) {
-    match author_json {
-        Some(author_json) => (b"some", author_json.as_bytes()),
-        None => (b"none", b""),
-    }
-}
+pub(crate) use hash_optional_text_fields as hash_author_fields;
 
 pub(crate) fn hash_optional_text_fields(value: Option<&str>) -> (&'static [u8], &[u8]) {
     match value {

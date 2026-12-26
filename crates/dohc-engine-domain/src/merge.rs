@@ -11,16 +11,15 @@ use crate::records::{
     WriteResult, WriteText,
 };
 use crate::store::{
-    VersionedTextStore, delete_result_from_moment, delete_text_in_tx, get_file_object, get_moment,
-    hash_fields, lookup_request, record_merge_request, refuse_tracking_recorded_file,
-    require_unarchived_version, validate_delete_input, validate_path, validate_write_input,
-    write_result_from_moment, write_revived_text_in_tx, write_text_in_tx,
+    VersionedTextStore, committed_with_context, delete_result_from_moment, delete_text_in_tx,
+    get_file_object, get_moment, hash_author_fields, hash_fields, lookup_request, record_request,
+    refuse_tracking_recorded_file, require_unarchived_version, validate_delete_input,
+    validate_path, validate_write_input, write_result_from_moment, write_revived_text_in_tx,
+    write_text_in_tx,
 };
 use crate::synced_deletion::refuse_synced_deletion_revival;
 use dohc_engine_storage::text;
-use dohc_engine_storage::{
-    FaultInjector, Preimage, StorageError, TxnOutcome, is_large_file, track_large_file,
-};
+use dohc_engine_storage::{FaultInjector, Preimage, is_large_file, track_large_file};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -305,10 +304,7 @@ impl VersionedTextStore<'_> {
         F: Fn(&Transaction<'_>, &MergeTextFileResult) -> Result<(), DomainError>,
     {
         validate_path(&input.path)?;
-        let (author_kind, author_json) = match input.author_json.as_deref() {
-            Some(author_json) => (b"some".as_slice(), author_json.as_bytes()),
-            None => (b"none".as_slice(), b"".as_slice()),
-        };
+        let (author_kind, author_json) = hash_author_fields(input.author_json.as_deref());
         let payload_hash = hash_fields(&[
             input.workspace_id.as_bytes(),
             input.target_version_id.as_bytes(),
@@ -554,7 +550,7 @@ impl VersionedTextStore<'_> {
             };
             finish_merge(tx, input, &payload_hash, result, &after)
         })?;
-        committed(outcome)
+        committed_with_context(outcome, "merge transaction crashed before acknowledgement")
     }
 
     /// Metadata-only keyset page for the compareFiles RPC. Content equality is
@@ -1014,12 +1010,13 @@ where
     let ledger_json = serde_json::to_string(&ledger).map_err(|_| DomainError::StateCorrupt {
         reason: "merge ledger outcome could not be encoded",
     })?;
-    record_merge_request(
+    record_request(
         tx,
         input.request_id.as_deref(),
         &ledger_json,
         result_seq,
         input.now_ms,
+        "merge",
     )?;
     Ok(result)
 }
@@ -1843,15 +1840,6 @@ fn conflict_side(path: &str, side: &Option<ComparisonSide>) -> ConflictFileState
         ),
         Some(side) => ConflictFileState::text(path.to_owned(), Some(side.snapshot.clone())),
         None => ConflictFileState::text(path.to_owned(), None),
-    }
-}
-
-fn committed<T>(outcome: TxnOutcome<T>) -> Result<T, DomainError> {
-    match outcome {
-        TxnOutcome::Committed(value) => Ok(value),
-        TxnOutcome::Crashed { .. } => Err(DomainError::Storage(StorageError::persist_public(
-            std::io::Error::other("merge transaction crashed before acknowledgement"),
-        ))),
     }
 }
 

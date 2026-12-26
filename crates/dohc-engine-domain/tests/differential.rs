@@ -7,10 +7,7 @@
 //! (`versions-create-named-version`, `versions-set-active-version`,
 //! `versions-list-moments`).
 //!
-//! Ids that carry identity are pinned in the trace, so the capture is fully
-//! deterministic and compared to a golden STRING with no ID substitution. A
-//! live TS-process runner would drive the same trace through the TS engine and
-//! apply N7 structural ID substitution before comparing — see the PR notes.
+//! The trace pins IDs so the canonical string can be compared directly.
 
 use dohc_engine_domain::normalize;
 use dohc_engine_domain::{
