@@ -295,12 +295,13 @@
     const { limit, offset } = pageInput(ctx, input, 100);
     const filter =
       input.status === undefined || input.status === "all" ? "" : status(ctx, input.status);
-    const search = input.search === undefined ? "" : input.search;
-    if (typeof search !== "string" || search.length > 150)
-      invalid(ctx, "Keep the search under 150 characters.");
+    const search = tableSearch(ctx, input);
+    // SQLite lower() folds ASCII only. Handle Filipino Ñ explicitly in both name operands.
+    const digits = search.replace(/[()\s-]/g, "");
+    const phone = /^0(?:9|817)/.test(digits) ? "+63" + digits.slice(1) : digits || search;
     const rows = ctx.db.query(
-      "SELECT id,status,full_name,mobile,source,payment_method,receipt_file_id,total_php,version,created_at_ms,updated_at_ms FROM registrations WHERE (?='' OR status=?) AND (?='' OR instr(lower(full_name),lower(?))>0 OR instr(mobile,?)>0) ORDER BY created_at_ms DESC,id DESC LIMIT ? OFFSET ?",
-      [filter, filter, search, search, search, limit + 1, offset],
+      "SELECT id,status,full_name,mobile,source,payment_method,receipt_file_id,total_php,version,created_at_ms,updated_at_ms FROM registrations WHERE (?='' OR status=?) AND (?='' OR instr(lower(replace(full_name,'Ñ','ñ')),lower(replace(?,'Ñ','ñ')))>0 OR instr(mobile,?)>0 OR instr(mobile,?)>0) ORDER BY created_at_ms DESC,id DESC LIMIT ? OFFSET ?",
+      [filter, filter, search, search, search, phone, limit + 1, offset],
     );
     return {
       records: rows.slice(0, limit).map((row) =>
@@ -323,10 +324,10 @@
     const row = registration(ctx, input.id);
     if (!Number.isSafeInteger(input.expectedVersion) || row.version !== input.expectedVersion)
       ctx.refuse("conflict", "This registration changed. Reload it before updating.");
-    const method =
-      input.paymentMethod === undefined
-        ? row.payment_method
-        : payment(ctx, input.paymentMethod, true);
+    let method = row.payment_method;
+    if (input.paymentMethod !== undefined) method = payment(ctx, input.paymentMethod, true);
+    else if (nextStatus === "pending_verification" && method === "cash" && row.submission_json)
+      method = JSON.parse(row.submission_json).contact.paymentMethod;
     if (nextStatus === "pay_at_venue" && method !== "cash")
       invalid(ctx, "Use cash for a pay-at-venue reservation.");
     if (
@@ -346,7 +347,8 @@
       "UPDATE registrations SET status=?,payment_method=?,version=version+1,updated_at_ms=? WHERE id=? AND version=?",
       [nextStatus, method, ctx.nowMs, row.id, row.version],
     );
-    return summary(ctx, Object.assign({}, row, { status: nextStatus, version: row.version + 1 }));
+    const updated = summary(ctx, Object.assign({}, row, { status: nextStatus, version: row.version + 1 }));
+    return Object.assign(updated, { paymentMethod: method });
   }
   function updateRegistration(ctx, input) {
     organizer(ctx);

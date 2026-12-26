@@ -1,7 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { createRegistrationAttempt } from "./client.ts";
-import { parseRecovery, recoveryText, readRecoveryFile } from "./recovery.ts";
+import { createRegistrationAttempt, parseRecovery, recoveryText, readRecoveryFile, restoreRegistrationAttempt, validRegistrationAttemptResult } from "./recovery.ts";
 
 async function attempt() {
   return createRegistrationAttempt(
@@ -28,6 +27,23 @@ test("import keeps app retry authority but refreshes expired or foreign staged f
     readRecoveryFile(new File([recoveryText(original)], "corrupted.json")),
     /receipt.*changed/,
   );
+});
+
+test("a retained registration reuses its uploaded receipt and original registration key", async () => {
+  const original = await attempt();
+  const saved = {
+    token: "a".repeat(43),
+    idempotencyKey: original.registerKey,
+    input: { ...original.input, receiptFileId: "uploaded_receipt_123" },
+  };
+  assert.equal(validRegistrationAttemptResult({ attempt: saved }), true);
+  const restored = restoreRegistrationAttempt(saved);
+  assert.equal(restored.fileId, saved.input.receiptFileId);
+  assert.equal(restored.receipt, null);
+  assert.equal(restored.registerKey, original.registerKey);
+  assert.deepEqual(restored.input, original.input);
+  saved.input.sessions.push(saved.input.sessions[0]);
+  assert.equal(validRegistrationAttemptResult({ attempt: saved }), false);
 });
 
 test("a maximum-sized receipt round trips without recursive regexp failure", async () => {
