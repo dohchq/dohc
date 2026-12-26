@@ -749,7 +749,6 @@ pub(super) fn read_state_by_identity(
     budget: &mut budget::Budget,
 ) -> Result<Ydoc, ApplicationError> {
     let view = Registration {
-        workspace_id: binding.workspace_id.clone(),
         namespace: namespace.to_owned(),
         coordinate,
         binding,
