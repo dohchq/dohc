@@ -1752,6 +1752,105 @@ describe("record actions across a refresh", () => {
     },
   );
 
+  it.each(["same", "other", "failed", "checking", "verified", "cancelled", "late"])(
+    "keeps a restored file picker mounted and waits for verification (%s)",
+    async (outcome) => {
+      labelField = "attachment";
+      const finish = await delayedAdd();
+      await press("Edit Detail: empty");
+      const input = () =>
+        host.querySelector<HTMLInputElement>('.named-cell-editor input[type="file"]')!;
+      async function select(file: HTMLInputElement, name: string) {
+        Object.defineProperty(file, "files", {
+          configurable: true,
+          value: [new File(["receipt"], name)],
+        });
+        await act(async () => {
+          file.dispatchEvent(new Event("change", { bubbles: true }));
+        });
+      }
+      const uploads = () =>
+        vi
+          .mocked(fetch)
+          .mock.calls.filter(([url]) =>
+            String(url).endsWith("/api/named/collection-attachment/upload"),
+          );
+      await select(input(), "Original.pdf");
+      await shows("Original.pdf");
+      history_ = RESTORED;
+      heldPath = "collectionRecords";
+      await act(async () => finish());
+      await settle(() => !!letGo);
+      expect(host.querySelector(".named-kept-value")?.textContent).toBe("Original.pdf");
+      await act(async () => letGo!());
+      await settle(() => !!input());
+      const file = input();
+      const filename = () =>
+        file.closest("form")!.querySelector(".named-attachment-current span")?.textContent;
+      expect(filename()).toBe("Original.pdf");
+      await sleep();
+      expect(input()).toBe(file);
+      expect(file.closest("form")!.style.display).toBe("none");
+      expect(text()).not.toContain("Original.pdf");
+      expect(button("Save")).toBeUndefined();
+      if (outcome === "cancelled")
+        await act(async () => {
+          file.dispatchEvent(new Event("cancel", { bubbles: true }));
+        });
+      else if (!["checking", "verified", "late"].includes(outcome))
+        await select(file, "Second.pdf");
+      expect(uploads()).toHaveLength(1);
+      if (outcome === "other") user = { id: "lee", name: "Lee" };
+      sessionFails = outcome === "failed";
+      heldPath = "/api/account/session";
+      letGo = null;
+      await wake();
+      await settle(() => !!letGo);
+      expect(uploads()).toHaveLength(1);
+      expect(file.closest("form")!.style.display).toBe("none");
+      if (outcome === "checking") await select(file, "Second.pdf");
+      expect(uploads()).toHaveLength(1);
+      await act(async () => letGo!());
+      if (outcome === "cancelled") {
+        expect(input()).toBe(file);
+        expect(filename()).toBe("Original.pdf");
+        expect(file.closest("form")!.style.display).toBe("");
+        expect(uploads()).toHaveLength(1);
+        expect(writes).toHaveLength(1);
+        return;
+      }
+      if (outcome === "verified") await select(file, "Second.pdf");
+      if (outcome === "late") {
+        const reply = Promise.withResolvers<Response>();
+        vi.mocked(fetch).mockImplementationOnce(() => reply.promise);
+        await select(file, "Second.pdf");
+        await press("Cancel", file.closest("form")!);
+        await press("Edit Detail: empty");
+        await act(async () =>
+          reply.resolve(jsonResponse({ ok: true, result: { file: { fileId: "second" } } })),
+        );
+        expect(text()).not.toContain("Second.pdf");
+        expect(input()).not.toBe(file);
+        return;
+      }
+      if (outcome === "other") {
+        expect(uploads()).toHaveLength(1);
+        expect(input()).toBeNull();
+        return;
+      }
+      if (outcome === "failed") {
+        expect(uploads()).toHaveLength(1);
+        sessionFails = false;
+        await press("Try again");
+      }
+      await settle(() => uploads().length === 2);
+      await shows("Second.pdf");
+      expect(input()).toBe(file);
+      expect(file.closest("form")!.style.display).toBe("");
+      expect(writes).toHaveLength(1);
+    },
+  );
+
   function replace() {
     replaced = true;
     rows = [{ id: "hotel", version: 4, values: { item: "Another", amount: 88 } }];

@@ -1034,7 +1034,11 @@ export function CollectionTable(props: {
     }
   };
 
+  // A phone can return a File before the page is visible or its account is known.
+  // Only this editor can use the selection, once, after the account check.
+  const pendingPick = useRef<(() => void) | null>(null);
   const cancelUploads = () => {
+    pendingPick.current = null;
     uploads.current?.abort();
     uploads.current = null;
     setUploadingField(null);
@@ -1105,6 +1109,12 @@ export function CollectionTable(props: {
   useLayoutEffect(() => {
     if (protectDraft) return lists?.protectCopy();
   }, [lists, protectDraft]);
+  useLayoutEffect(() => {
+    if (!pendingPick.current || lists?.snapshot().hidden || lists?.snapshot().paused) return;
+    const resume = pendingPick.current;
+    pendingPick.current = null;
+    resume();
+  }, [lists, snapshot, editing]);
 
   useEffect(() => {
     props.onDirty(dirty);
@@ -2014,7 +2024,7 @@ export function CollectionTable(props: {
     draft: DraftValue,
     label: string,
     onChange: (next: DraftValue, picked?: RelationOption) => void,
-    options?: { autoFocus?: boolean; disabled?: boolean },
+    options?: { autoFocus?: boolean; disabled?: boolean; picker?: { edit: Editing; row: Row } },
   ) => {
     if (field.type === "checkbox") {
       return (
@@ -2068,94 +2078,129 @@ export function CollectionTable(props: {
       );
     }
     if (field.type === "attachment" && table && described) {
+      const picker = options?.picker;
+      const concealed = picker && hidden;
       const currentFileId = typeof draft === "string" && draft !== "" ? draft : null;
       const busy = Boolean(options?.disabled) || uploadingField !== null;
       const fieldError = uploadError[field.fieldId];
       return (
         <div className="named-attachment-input">
           <input
+            key={picker?.row.version}
             type="file"
-            aria-label={label}
+            aria-label={concealed ? undefined : label}
             disabled={busy}
             onChange={(event) => {
+              const input = event.currentTarget;
               const file = event.target.files?.[0];
               event.target.value = "";
               if (!file || uploadingField !== null) return;
-              uploads.current?.abort();
-              const controller = (uploads.current = new AbortController());
-              setUploadingField(field.fieldId);
-              setUploadError((current) => {
-                const next = { ...current };
-                delete next[field.fieldId];
-                return next;
-              });
-              void uploadAttachment(
-                target,
-                {
-                  datasetId: collection.datasetId,
-                  tableId: table.tableId,
-                  fieldId: field.fieldId,
-                  revision: described.revision,
-                  revisionSha256: described.revisionSha256,
-                  idempotencyKey: crypto.randomUUID(),
-                },
-                file,
-                controller.signal,
-                props.onRefused,
-              )
-                .then((res) => {
-                  if (controller.signal.aborted || uploads.current !== controller) return;
-                  if ("fileId" in res) {
-                    setFiles((current) => ({
-                      ...current,
-                      [res.fileId]: file.name || "attachment",
-                    }));
-                    onChange(res.fileId);
-                  } else if ("rulesChanged" in res) {
-                    rejected(described, "rules");
-                    setUploadError((current) => ({
-                      ...current,
-                      [field.fieldId]: "The Collection's rules changed. Try uploading again.",
-                    }));
-                    void load();
-                  } else {
-                    setUploadError((current) => ({
-                      ...current,
-                      [field.fieldId]: res.refused.message,
-                    }));
-                  }
-                })
-                .catch(() => {
-                  if (!controller.signal.aborted && uploads.current === controller) {
-                    setUploadError((current) => ({
-                      ...current,
-                      [field.fieldId]: `dohc could not upload ${file.name || "that file"}. Try again.`,
-                    }));
-                  }
-                })
-                .finally(() => {
-                  if (uploads.current === controller) {
-                    uploads.current = null;
-                    setUploadingField(null);
-                  }
+              const stillOpen = () =>
+                !picker ||
+                (input.isConnected &&
+                  mounted.current &&
+                  current(picker.edit.context) &&
+                  openEdit.current === picker.edit &&
+                  !picker.edit.saving &&
+                  picker.edit.copy === undefined &&
+                  picker.edit.fieldId === field.fieldId &&
+                  picker.edit.rowId === picker.row.id &&
+                  latestRows.current?.some(
+                    (row) => row.id === picker.row.id && row.version === picker.row.version,
+                  ) &&
+                  (!picker.edit.from ||
+                    lists?.get(picker.edit.from.id)?.request === picker.edit.from.request));
+              const upload = () => {
+                if (!stillOpen()) return;
+                uploads.current?.abort();
+                const controller = (uploads.current = new AbortController());
+                setUploadingField(field.fieldId);
+                setUploadError((current) => {
+                  const next = { ...current };
+                  delete next[field.fieldId];
+                  return next;
                 });
+                void uploadAttachment(
+                  target,
+                  {
+                    datasetId: collection.datasetId,
+                    tableId: table.tableId,
+                    fieldId: field.fieldId,
+                    revision: described.revision,
+                    revisionSha256: described.revisionSha256,
+                    idempotencyKey: crypto.randomUUID(),
+                  },
+                  file,
+                  controller.signal,
+                  props.onRefused,
+                )
+                  .then((res) => {
+                    if (controller.signal.aborted || uploads.current !== controller || !stillOpen())
+                      return;
+                    if ("fileId" in res) {
+                      setFiles((current) => ({
+                        ...current,
+                        [res.fileId]: file.name || "attachment",
+                      }));
+                      onChange(res.fileId);
+                    } else if ("rulesChanged" in res) {
+                      rejected(described, "rules");
+                      setUploadError((current) => ({
+                        ...current,
+                        [field.fieldId]: "The Collection's rules changed. Try uploading again.",
+                      }));
+                      void load();
+                    } else {
+                      setUploadError((current) => ({
+                        ...current,
+                        [field.fieldId]: res.refused.message,
+                      }));
+                    }
+                  })
+                  .catch(() => {
+                    if (
+                      !controller.signal.aborted &&
+                      uploads.current === controller &&
+                      stillOpen()
+                    ) {
+                      setUploadError((current) => ({
+                        ...current,
+                        [field.fieldId]: `dohc could not upload ${file.name || "that file"}. Try again.`,
+                      }));
+                    }
+                  })
+                  .finally(() => {
+                    if (uploads.current === controller) {
+                      uploads.current = null;
+                      setUploadingField(null);
+                    }
+                  });
+              };
+              if (picker && (lists?.snapshot().hidden || lists?.snapshot().paused))
+                pendingPick.current = upload;
+              else upload();
             }}
           />
-          {uploadingField === field.fieldId && <span role="status">Uploading…</span>}
-          {currentFileId && (
-            <span className="named-attachment-current">
-              <span>{files[currentFileId] ?? "Attached file"}</span>
-              <button
-                type="button"
-                className="named-link"
-                disabled={busy}
-                onClick={() => onChange("")}
-              >
-                Remove
-              </button>
-            </span>
+          {!concealed && (
+            <>
+              {uploadingField === field.fieldId && <span role="status">Uploading…</span>}
+              {currentFileId && (
+                <span className="named-attachment-current">
+                  {/* A refreshed page only names attachments already saved to its rows. */}
+                  <span>{picker?.edit.draftText ?? files[currentFileId] ?? "Attached file"}</span>
+                  <button
+                    type="button"
+                    className="named-link"
+                    disabled={busy}
+                    onClick={() => onChange("")}
+                  >
+                    Remove
+                  </button>
+                </span>
+              )}
+              {fieldError && <p role="alert">{fieldError}</p>}
+            </>
           )}
-          {fieldError && <p role="alert">{fieldError}</p>}
         </div>
       );
     }
@@ -2237,7 +2282,8 @@ export function CollectionTable(props: {
   // Out of sight, not gone. A phone's file picker hides the page too, and its file comes back to this same form.
   const away = (from?: ListChange) => (hidden && from ? { display: "none" } : undefined);
   const editor = (field: Field, row: Row, edit: Editing) => {
-    if (hidden && protectDraft) return null;
+    const concealed = hidden && protectDraft;
+    if (concealed && field.type !== "attachment") return null;
     const set = (draft: DraftValue, picked?: RelationOption) =>
       setEditing((current) => {
         if (!current || current.id !== edit.id || current.saving || current.copy !== undefined)
@@ -2281,6 +2327,7 @@ export function CollectionTable(props: {
     };
     const submit = (event: FormEvent<HTMLFormElement>) => {
       event.preventDefault();
+      if (concealed) return;
       void submitEdit(edit, field);
     };
     const primaryField = table!.fields[0];
@@ -2290,51 +2337,56 @@ export function CollectionTable(props: {
       <form
         className="named-cell-editor"
         onSubmit={submit}
-        onKeyDown={keys}
-        style={away(edit.from)}
+        onKeyDown={concealed ? undefined : keys}
+        style={concealed ? { display: "none" } : away(edit.from)}
       >
         {renderFieldInput(field, edit.draft, label, set, {
           autoFocus: true,
           disabled: edit.saving,
+          picker: protectDraft ? { edit, row } : undefined,
         })}
-        <button
-          type="submit"
-          className="handoff-button primary"
-          disabled={edit.saving || edit.from?.state === "saving" || uploadingField !== null}
-        >
-          {edit.saving ? "Saving…" : edit.notice === "uncertain" ? "Try again" : "Save"}
-        </button>
-        <button
-          type="button"
-          className="handoff-button secondary"
-          disabled={edit.saving}
-          onClick={close}
-        >
-          Cancel
-        </button>
-        {notice && (
-          <p role="alert">
-            {notice}
-            {LOAD_ROW.has(edit.notice!) && (
-              <button type="button" className="named-link" onClick={() => void reloadRow(edit)}>
-                Load current row
-              </button>
+        {!concealed && (
+          <>
+            <button
+              type="submit"
+              className="handoff-button primary"
+              disabled={edit.saving || edit.from?.state === "saving" || uploadingField !== null}
+            >
+              {edit.saving ? "Saving…" : edit.notice === "uncertain" ? "Try again" : "Save"}
+            </button>
+            <button
+              type="button"
+              className="handoff-button secondary"
+              disabled={edit.saving}
+              onClick={close}
+            >
+              Cancel
+            </button>
+            {notice && (
+              <p role="alert">
+                {notice}
+                {LOAD_ROW.has(edit.notice!) && (
+                  <button type="button" className="named-link" onClick={() => void reloadRow(edit)}>
+                    Load current row
+                  </button>
+                )}
+              </p>
             )}
-          </p>
-        )}
-        {edit.now !== undefined && (
-          <p className="named-collection-note">
-            {sharingWords.valueNow(edit.now || collectionWords.emptyValue)}
-          </p>
-        )}
-        {kept && edit.from && !edit.saving && (
-          <KeptChange
-            change={edit.from}
-            kept={kept}
-            open
-            said={notice !== undefined || edit.fresh}
-            onDiscard={close}
-          />
+            {edit.now !== undefined && (
+              <p className="named-collection-note">
+                {sharingWords.valueNow(edit.now || collectionWords.emptyValue)}
+              </p>
+            )}
+            {kept && edit.from && !edit.saving && (
+              <KeptChange
+                change={edit.from}
+                kept={kept}
+                open
+                said={notice !== undefined || edit.fresh}
+                onDiscard={close}
+              />
+            )}
+          </>
         )}
       </form>
     );
