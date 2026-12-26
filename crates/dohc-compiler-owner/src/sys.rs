@@ -31,11 +31,6 @@ pub enum State {
     Live(Identity),
 }
 
-pub enum Signalled {
-    Sent,
-    Gone,
-}
-
 fn os_error() -> io::Error {
     io::Error::last_os_error()
 }
@@ -44,16 +39,17 @@ fn is(error: &io::Error, code: c_int) -> bool {
     error.raw_os_error() == Some(code)
 }
 
-pub fn kill(pid: Pid) -> io::Result<Signalled> {
+/// A process that already exited needs no further signal.
+pub fn kill(pid: Pid) -> io::Result<()> {
     // SAFETY: kill takes two integers and touches no memory of ours.
     #[allow(unsafe_code)]
     let result = unsafe { libc::kill(pid, libc::SIGKILL) };
     if result == 0 {
-        return Ok(Signalled::Sent);
+        return Ok(());
     }
     let error = os_error();
     if is(&error, libc::ESRCH) {
-        Ok(Signalled::Gone)
+        Ok(())
     } else {
         Err(error)
     }
@@ -94,6 +90,31 @@ pub fn lead_process_group() -> io::Result<Pid> {
         }
     }
     Ok(pid)
+}
+
+/// Marks every descriptor above stderr close-on-exec, so the worker inherits
+/// only stdin, stdout and stderr whatever the desktop left open.
+pub fn close_inherited_descriptors_on_exec() -> io::Result<()> {
+    for fd in open_descriptors()?.filter(|&fd| fd > 2) {
+        // SAFETY: fcntl with F_GETFD and F_SETFD reads and writes descriptor
+        // flags only.
+        #[allow(unsafe_code)]
+        let flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
+        if flags < 0 {
+            let error = os_error();
+            // The descriptor closed after the listing.
+            if is(&error, libc::EBADF) {
+                continue;
+            }
+            return Err(error);
+        }
+        // SAFETY: As above.
+        #[allow(unsafe_code)]
+        if unsafe { libc::fcntl(fd, libc::F_SETFD, flags | libc::FD_CLOEXEC) } < 0 {
+            return Err(os_error());
+        }
+    }
+    Ok(())
 }
 
 pub fn set_nonblocking(fd: RawFd) -> io::Result<()> {
@@ -189,6 +210,14 @@ fn report(message: &str) {
 type Resource = libc::__rlimit_resource_t;
 #[cfg(not(all(target_os = "linux", target_env = "gnu")))]
 type Resource = c_int;
+
+fn limit_worker(cpu_seconds: u64) -> io::Result<()> {
+    limit(libc::RLIMIT_CORE, 0)
+        .and_then(|()| limit(libc::RLIMIT_CPU, cpu_seconds))
+        .inspect_err(|_| {
+            report("The app compiler could not set its limits, so dohc did not build the app.\n")
+        })
+}
 
 fn limit(resource: Resource, value: u64) -> io::Result<()> {
     let mut current = libc::rlimit {

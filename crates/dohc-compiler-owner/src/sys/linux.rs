@@ -1,6 +1,6 @@
 //! The Linux process table through /proc, the owner's descriptors, and the
 //! confinement of the worker with the rules `rules.rs` builds.
-use super::{Identity, Pid, State, is, limit, os_error, report};
+use super::{Identity, Pid, State, is, limit_worker, os_error, report};
 use std::ffi::c_int;
 use std::io;
 use std::os::unix::process::CommandExt;
@@ -36,9 +36,7 @@ pub fn adopt_orphans() -> io::Result<()> {
 /// short-lived processes could hold the user's pids as zombies until
 /// teardown.
 pub fn reap_adopted(worker: Pid) -> io::Result<()> {
-    // SAFETY: getpid takes no arguments.
-    #[allow(unsafe_code)]
-    let owner = unsafe { libc::getpid() };
+    let owner = std::process::id() as Pid;
     for pid in children(owner)?.into_iter().filter(|&pid| pid != worker) {
         let mut status: c_int = 0;
         // SAFETY: `status` is a valid c_int for waitpid to fill. WNOHANG
@@ -178,35 +176,14 @@ pub fn threads(pid: Pid) -> io::Result<u64> {
     }
 }
 
-/// Marks every descriptor above stderr close-on-exec, so the worker inherits
-/// only stdin, stdout and stderr whatever the desktop left open.
-pub fn close_inherited_descriptors_on_exec() -> io::Result<()> {
+pub(super) fn open_descriptors() -> io::Result<impl Iterator<Item = c_int>> {
     let mut descriptors: Vec<c_int> = Vec::new();
     for entry in std::fs::read_dir("/proc/self/fd")? {
         if let Some(fd) = entry?.file_name().to_str().and_then(|fd| fd.parse().ok()) {
             descriptors.push(fd);
         }
     }
-    for fd in descriptors.into_iter().filter(|&fd| fd > 2) {
-        // SAFETY: fcntl with F_GETFD and F_SETFD reads and writes descriptor
-        // flags only.
-        #[allow(unsafe_code)]
-        let flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
-        if flags < 0 {
-            let error = os_error();
-            // Closed since the listing, like the listing's own descriptor.
-            if is(&error, libc::EBADF) {
-                continue;
-            }
-            return Err(error);
-        }
-        // SAFETY: As above.
-        #[allow(unsafe_code)]
-        if unsafe { libc::fcntl(fd, libc::F_SETFD, flags | libc::FD_CLOEXEC) } < 0 {
-            return Err(os_error());
-        }
-    }
-    Ok(())
+    Ok(descriptors.into_iter())
 }
 
 /// The Landlock ruleset and seccomp filters, built before the fork.
@@ -221,9 +198,7 @@ pub fn sandbox(root: &Path, node: &Path, build: &Path) -> Result<Sandbox, String
 /// Landlock rules and seccomp filters. Any failure stops the exec, so the
 /// worker never runs unconfined.
 pub fn confine(command: &mut Command, sandbox: Sandbox, cpu_seconds: u64) {
-    // SAFETY: getpid takes no arguments.
-    #[allow(unsafe_code)]
-    let owner = unsafe { libc::getpid() };
+    let owner = std::process::id() as Pid;
     let mut sandbox = Some(sandbox);
     // SAFETY: The closure runs in the forked child before exec. The owner has
     // a single thread, so no other thread can hold a lock that the allocator
@@ -232,14 +207,7 @@ pub fn confine(command: &mut Command, sandbox: Sandbox, cpu_seconds: u64) {
     #[allow(unsafe_code)]
     unsafe {
         command.pre_exec(move || {
-            let limited =
-                limit(libc::RLIMIT_CORE, 0).and_then(|()| limit(libc::RLIMIT_CPU, cpu_seconds));
-            if let Err(error) = limited {
-                report(
-                    "The app compiler could not set its limits, so dohc did not build the app.\n",
-                );
-                return Err(error);
-            }
+            limit_worker(cpu_seconds)?;
             // The owner may have died before the signal was armed.
             if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL, 0, 0, 0) != 0
                 || libc::getppid() != owner
@@ -615,15 +583,14 @@ mod tests {
         }
         assert!(matches!(state(pid).unwrap(), State::Live(identity) if identity.pid == pid));
         assert!(footprint(pid).unwrap().unwrap() > 0);
-        assert!(matches!(
-            super::super::kill(pid).unwrap(),
-            super::super::Signalled::Sent
-        ));
+        super::super::kill(pid).unwrap();
         let mut status: c_int = 0;
         // SAFETY: `status` is a valid c_int for waitpid to fill.
         #[allow(unsafe_code)]
         let reaped = unsafe { libc::waitpid(pid, &mut status, 0) };
         assert_eq!(reaped, pid);
+        assert!(libc::WIFSIGNALED(status));
+        assert_eq!(libc::WTERMSIG(status), libc::SIGKILL);
         assert!(matches!(state(pid).unwrap(), State::Gone));
     }
 }

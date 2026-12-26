@@ -1,5 +1,5 @@
 //! The processes one build started, and how the owner measures and stops them.
-use crate::sys::{self, Identity, Pid, Signalled, State};
+use crate::sys::{self, Identity, Pid, State};
 use std::collections::{HashMap, HashSet};
 use std::io;
 use std::thread::sleep;
@@ -13,7 +13,7 @@ pub trait Table {
     fn footprint(&mut self, pid: Pid) -> io::Result<Option<u64>>;
     /// How many of the user's task slots a live `pid` takes.
     fn threads(&mut self, pid: Pid) -> io::Result<u64>;
-    fn kill(&mut self, pid: Pid) -> io::Result<Signalled>;
+    fn kill(&mut self, pid: Pid) -> io::Result<()>;
     /// Collects every exited child of the owner. True while the owner still
     /// has a child, or may have one.
     fn reap(&mut self) -> bool;
@@ -38,7 +38,7 @@ impl Table for System {
     fn threads(&mut self, pid: Pid) -> io::Result<u64> {
         sys::threads(pid)
     }
-    fn kill(&mut self, pid: Pid) -> io::Result<Signalled> {
+    fn kill(&mut self, pid: Pid) -> io::Result<()> {
         sys::kill(pid)
     }
     fn reap(&mut self) -> bool {
@@ -197,33 +197,33 @@ impl<T: Table> Tree<T> {
     /// one it cannot inspect, cannot hold the owner forever.
     pub fn stop(&mut self, budget: Duration) -> Result<(), String> {
         let deadline = Instant::now() + budget;
-        let mut last_problem = String::new();
         loop {
             let parenting = self.table.reap();
-            match self.census(false) {
+            let problem = match self.census(false) {
                 Ok(census) if census.live.is_empty() && census.complete && !parenting => {
                     return Ok(());
                 }
                 Ok(census) => {
-                    if !census.complete {
-                        last_problem = "part of the process table could not be read".to_owned();
-                    } else if census.live.is_empty() {
-                        last_problem = "a child of the owner is still running".to_owned();
-                    }
-                    for pid in census.live {
-                        match self.table.kill(pid) {
-                            Ok(Signalled::Sent | Signalled::Gone) => {}
-                            Err(error) => {
-                                last_problem =
-                                    format!("process {pid} could not be stopped: {error}")
-                            }
+                    let mut failure = None;
+                    for &pid in &census.live {
+                        if let Err(error) = self.table.kill(pid) {
+                            failure = Some((pid, error));
                         }
                     }
+                    if let Some((pid, error)) = failure {
+                        format!("process {pid} could not be stopped: {error}")
+                    } else if !census.complete {
+                        "part of the process table could not be read".to_owned()
+                    } else if let Some(pid) = census.live.first() {
+                        format!("could not confirm that process {pid} exited before the deadline")
+                    } else {
+                        "a child of the owner is still running".to_owned()
+                    }
                 }
-                Err(error) => last_problem = error.to_string(),
-            }
+                Err(error) => error.to_string(),
+            };
             if Instant::now() >= deadline {
-                return Err(last_problem);
+                return Err(problem);
             }
             sleep(Duration::from_millis(1));
         }
@@ -284,13 +284,12 @@ mod tests {
         fn threads(&mut self, pid: Pid) -> io::Result<u64> {
             Ok(self.threads.get(&pid).copied().unwrap_or(1))
         }
-        fn kill(&mut self, pid: Pid) -> io::Result<Signalled> {
-            if self.live.remove(&pid).is_none() {
-                return Ok(Signalled::Gone);
+        fn kill(&mut self, pid: Pid) -> io::Result<()> {
+            if self.live.remove(&pid).is_some() {
+                self.killed.push(pid);
+                self.group.retain(|&member| member != pid);
             }
-            self.killed.push(pid);
-            self.group.retain(|&member| member != pid);
-            Ok(Signalled::Sent)
+            Ok(())
         }
         fn reap(&mut self) -> bool {
             self.unlisted_child
@@ -322,6 +321,19 @@ mod tests {
         let mut tree = escaped_descendant();
         tree.table.failures.insert(ESCAPED, 1);
         assert_eq!(tree.stop(Duration::from_secs(5)), Ok(()));
+        assert_eq!(tree.table.killed, [ESCAPED]);
+    }
+
+    #[test]
+    fn teardown_names_the_process_whose_exit_it_could_not_confirm() {
+        let mut tree = escaped_descendant();
+        // One round can send the signal but cannot observe the next census.
+        assert_eq!(
+            tree.stop(Duration::ZERO),
+            Err(format!(
+                "could not confirm that process {ESCAPED} exited before the deadline"
+            ))
+        );
         assert_eq!(tree.table.killed, [ESCAPED]);
     }
 
