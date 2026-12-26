@@ -84,11 +84,13 @@ try {
     "tools/self-host/compose.cloudflare-apps.yml",
     "tools/self-host/compose.caddy-routes.yml",
     "scripts/self-host/refresh-cloudflare-ranges.mjs",
-    "scripts/self-host/recovery.mjs",
-    "scripts/self-host/archive.mjs",
-    "docs/how-to/self-host.md",
-    "docs/how-to/self-host-recovery.md",
-    "services/share-web/README.md",
+    ...[
+      "scripts/self-host/recovery.mjs",
+      "scripts/self-host/archive.mjs",
+      "docs/how-to/self-host.md",
+      "docs/how-to/self-host-recovery.md",
+      "services/share-web/README.md",
+    ].filter(existsSync),
   ];
   for (const path of files) {
     const destination = join(output, path);
