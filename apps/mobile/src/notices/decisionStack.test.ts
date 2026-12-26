@@ -1,3 +1,4 @@
+import { chatMessage, queued } from "../server/testMessages";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { OutboxRecord, WriteOutbox } from "../conversation/conversationWrites";
 import { createPollDraftStore } from "../conversation/pollDrafts";
@@ -30,24 +31,18 @@ const asked = (n: number, workspaceId = "w1") => ({
   askedAtMs: n,
 });
 const id = (n: number, workspaceId = "w1") => questionId(asked(n, workspaceId));
-const message = (n: number, fields: Partial<ChatMessage> = {}): ChatMessage => ({
-  id: `q${n}`,
-  threadId: threadOf(n),
-  authorKind: "agent",
-  authorName: "Nova",
-  body: `Question ${n}?`,
-  createdAtMs: n,
-  parentMessageId: null,
-  attachments: [],
-  needsDecision: true,
-  decisionState: "open",
-  options: [],
-  optionDetails: [],
-  chosenOption: null,
-  resolvedByMessageId: null,
-  reactions: [],
-  ...fields,
-});
+const message = (n: number, fields: Partial<ChatMessage> = {}): ChatMessage =>
+  chatMessage({
+    id: `q${n}`,
+    threadId: threadOf(n),
+    authorKind: "agent",
+    authorName: "Nova",
+    body: `Question ${n}?`,
+    createdAtMs: n,
+    needsDecision: true,
+    decisionState: "open",
+    ...fields,
+  });
 
 function harness(first: readonly number[]) {
   // The server: how the thread of question n, `t<n>`, has it.
@@ -122,14 +117,9 @@ function harness(first: readonly number[]) {
         operationId: `op-${kept}`,
         messageId: `m-${kept}`,
         sequence: kept,
-        dependsOn: null,
+        ...queued,
         target: { kind: "thread", id: threadId },
         write: input.write,
-        stage: "queued",
-        attempted: false,
-        withheld: false,
-        pendingSinceMs: null,
-        result: null,
       };
       void setRecords([...records, record]);
       return record;

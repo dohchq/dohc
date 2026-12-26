@@ -1,3 +1,4 @@
+import { chatMessage } from "../server/testMessages";
 import { describe, expect, it } from "vitest";
 import { deferred } from "../server/testServer";
 import type { AccountWorkspace } from "../server/api";
@@ -36,24 +37,13 @@ const listed: WorkspaceList = {
   pending: new Set(),
 };
 
-const message = (fields: Partial<ChatMessage> = {}): ChatMessage => ({
-  id: "m1",
-  threadId: "t1",
-  authorKind: "human",
-  authorName: "Maya Chen",
-  body: "Can you check the train times?",
-  createdAtMs: 1,
-  parentMessageId: null,
-  attachments: [],
-  needsDecision: false,
-  decisionState: null,
-  options: [],
-  optionDetails: [],
-  chosenOption: null,
-  resolvedByMessageId: null,
-  reactions: [],
-  ...fields,
-});
+const message = (fields: Partial<ChatMessage> = {}): ChatMessage =>
+  chatMessage({
+    id: "m1",
+    threadId: "t1",
+    body: "Can you check the train times?",
+    ...fields,
+  });
 const thread = (messages: readonly ChatMessage[], id = "t1"): ChatThread => ({
   kind: "thread",
   id,

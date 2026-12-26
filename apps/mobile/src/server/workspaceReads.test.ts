@@ -19,16 +19,18 @@ const message = {
   needsDecision: false,
 };
 
-function serve(result: unknown) {
+function serveOps(name: string, result: unknown) {
   const server = testServer();
-  server.on("POST", "/sync/ws-a/ops/chat", answered(result));
-  const client = createServerClient({
-    origin: server.origin,
-    token: "tok",
-    fetch: server.fetch,
-    signal: new AbortController().signal,
-  });
-  return client;
+  server.on("POST", "/sync/ws-a/ops/" + name, answered(result));
+  return {
+    server,
+    client: createServerClient({
+      origin: server.origin,
+      token: "tok",
+      fetch: server.fetch,
+      signal: new AbortController().signal,
+    }),
+  };
 }
 
 const stream = (...messages: unknown[]) => ({
@@ -48,26 +50,18 @@ describe("a chat read's messages", () => {
   it("never shows a Group picked by name in place of the requested engine id", async () => {
     const other = stream(message);
     other.stream.group.name = "channel-2";
-    const read = await readStream(serve(other), "ws-a", "channel-2", new AbortController().signal);
+    const read = await readStream(
+      serveOps("chat", other).client,
+      "ws-a",
+      "channel-2",
+      new AbortController().signal,
+    );
     expect(read.value).toEqual({ kind: "missing" });
   });
 });
 
 describe("the account's unread state", () => {
   const signal = new AbortController().signal;
-  function serveOps(name: string, result: unknown) {
-    const server = testServer();
-    server.on("POST", `/sync/ws-a/ops/${name}`, answered(result));
-    return {
-      server,
-      client: createServerClient({
-        origin: server.origin,
-        token: "tok",
-        fetch: server.fetch,
-        signal,
-      }),
-    };
-  }
 
   it("marks a thread read with exactly its ID and the message's, and takes a missing thread as done", async () => {
     const { server, client } = serveOps("markRead", { ok: true });
@@ -92,17 +86,6 @@ describe("the account's unread state", () => {
 
 describe("a stream's lanes", () => {
   const signal = new AbortController().signal;
-  function serve(result: unknown) {
-    const server = testServer();
-    server.on("POST", "/sync/ws-a/ops/chatContext", answered(result));
-    const client = createServerClient({
-      origin: server.origin,
-      token: "tok",
-      fetch: server.fetch,
-      signal,
-    });
-    return { server, client };
-  }
   const context = (conversation: Record<string, unknown>) => ({
     ok: true,
     conversation: {
@@ -113,31 +96,20 @@ describe("a stream's lanes", () => {
       canSend: false,
       ...conversation,
     },
-    mentions: [],
-    // The lanes read ignores wakes; the server sends them named.
-    wakes: [
-      {
-        wakeId: `wake-${"0".repeat(32)}`,
-        messageId: "message-1",
-        threadId: "thread-1",
-        generation: 1,
-        state: "waiting",
-        winnerLabel: null,
-        agentName: "Claude",
-        canRetry: false,
-      },
-    ],
-    wakeCursor: "4",
   });
 
   it("takes a hidden or missing chat as missing, and rejects another stream's answer", async () => {
-    const missing = serve({ ok: false, refusal: "missing", reason: "chat not found" });
+    const missing = serveOps("chatContext", {
+      ok: false,
+      refusal: "missing",
+      reason: "chat not found",
+    });
     await expect(readStreamLanes(missing.client, "ws-a", "channel-1", signal)).resolves.toEqual({
       value: { kind: "missing" },
       cursor: "0.1.1",
     });
     for (const wrong of [{ groupId: "channel-2" }, { canSend: "yes" }, { kind: "thread" }]) {
-      const { client } = serve(context(wrong));
+      const { client } = serveOps("chatContext", context(wrong));
       await expect(readStreamLanes(client, "ws-a", "channel-1", signal)).rejects.toMatchObject({
         problem: "invalid",
       });

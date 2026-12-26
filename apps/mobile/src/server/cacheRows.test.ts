@@ -2,7 +2,7 @@ import { existsSync } from "node:fs";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createAccount, type StoredSignIn } from "./account";
 import { createCacheRows, SCOPE_MAX_BYTES, type CacheRows, type SavedView } from "./cacheRows";
-import { createServerClient } from "./client";
+import { signedIn as testSignIn } from "./testApps";
 import { createOpenWorkspace } from "./openWorkspace";
 import { keptDisk, type KeptDisk } from "./testKeptDisk";
 import { memoryStore, serveSessionEnd, testServer, deferred, type Answer } from "./testServer";
@@ -178,25 +178,11 @@ function serverWithA() {
   return server;
 }
 
-function signInTo(server: ReturnType<typeof testServer>) {
-  return {
-    client: createServerClient({
-      origin: server.origin,
-      token: "tok",
-      fetch: server.fetch,
-      signal: new AbortController().signal,
-    }),
-    isCurrent: () => true,
-    origin: server.origin,
-    userId: "u-1",
-  };
-}
-
 function open(
   server: ReturnType<typeof testServer>,
   cache: ReadCache,
   workspaceId = "ws-a",
-  signIn = signInTo(server),
+  signIn = testSignIn(server),
   sleep?: () => Promise<void>,
 ) {
   const data = createWorkspaceData({ signIn, workspaceId, cache, ...(sleep ? { sleep } : {}) });
@@ -239,7 +225,7 @@ describe("a relaunch", () => {
   it("reads the file list again when an earlier build saved it, which never said it was settled", async () => {
     const server = serverWithA();
     const disk = keptDisk();
-    const scope = cacheScope(signInTo(server), "ws-a");
+    const scope = cacheScope(testSignIn(server), "ws-a");
     const old = launch(disk).files;
     old.write(scope, () => ({
       views: [saved("files", [{ path: "old.md", objectId: "object-a", page: true }], "0.5.2")],
@@ -344,7 +330,12 @@ describe("emptying the cache", () => {
         }),
     );
     const onGone = vi.fn();
-    const a = createWorkspaceData({ signIn: signInTo(server), workspaceId: "ws-a", cache, onGone });
+    const a = createWorkspaceData({
+      signIn: testSignIn(server),
+      workspaceId: "ws-a",
+      cache,
+      onGone,
+    });
     a.resume();
     a.subscribe(views.files, () => {});
     await vi.waitFor(() => expect(count(server, feedPath("ws-a", "0.5.2"))).toBe(1));
@@ -354,7 +345,7 @@ describe("emptying the cache", () => {
     answer(NOT_FOUND);
     await vi.waitFor(() => expect(onGone).toHaveBeenCalled());
     await files.flush();
-    expect(stored(disk)).toEqual([cacheScope(signInTo(server), "ws-b")]);
+    expect(stored(disk)).toEqual([cacheScope(testSignIn(server), "ws-b")]);
   });
 });
 
@@ -374,7 +365,7 @@ describe("the saved workspace list", () => {
   function launchAccount(
     server: ReturnType<typeof testServer>,
     disk: KeptDisk,
-    signIn = signInTo(server),
+    signIn = testSignIn(server),
   ) {
     const { files, cache } = launch(disk);
     const list = createWorkspaceList(signIn, cache.savedList(signIn));
@@ -455,7 +446,7 @@ describe("the saved workspace list", () => {
   function relaunch(
     server: ReturnType<typeof testServer>,
     disk: KeptDisk,
-    signIn = signInTo(server),
+    signIn = testSignIn(server),
   ) {
     const launched = launchAccount(server, disk, signIn);
     const opened: string[] = [];
@@ -466,14 +457,12 @@ describe("the saved workspace list", () => {
     return { ...launched, opened };
   }
 
-  /** A relaunch whose read of the choice saved last waits for `choice`, after the list has landed. */
-
   it("keeps the choice to its own account, and loses it when cache.db is deleted", async () => {
     const server = serverWithA();
     const disk = keptDisk();
     await chooseB(server, disk);
     server.on("GET", "/sync/account/workspaces", held);
-    const otherAccount = { ...signInTo(server), userId: "u-2" };
+    const otherAccount = { ...testSignIn(server), userId: "u-2" };
     await launch(disk).files.writeList(JSON.stringify([server.origin, "u-2"]), [
       entry("ws-a"),
       entry("ws-b"),
@@ -654,14 +643,14 @@ describe("persistent feed watermark and batched stale writes", () => {
     await files.flush();
     data.stop();
 
-    const restored = await launch(disk).files.readListings(cacheScope(signInTo(server), "ws-a"));
+    const restored = await launch(disk).files.readListings(cacheScope(testSignIn(server), "ws-a"));
     expect(restored.watermark).toBe("0.5.0");
   });
 
   it("refuses to persist a watermark after a transient restore read failure", async () => {
     const server = testServer();
     const disk = keptDisk();
-    const scope = cacheScope(signInTo(server), "ws-a");
+    const scope = cacheScope(testSignIn(server), "ws-a");
     // Pre-populate disk with an old view at 0.10.0.
     const first = launch(disk);
     first.files.write(scope, () => ({
@@ -770,7 +759,7 @@ describe("persistent feed watermark and batched stale writes", () => {
   it("seeds directly from validated watermark even when fresh cursorless views coexist with newer views, and ignores watermark when all views are cursorless", async () => {
     const server = testServer();
     const disk = keptDisk();
-    const scope = cacheScope(signInTo(server), "ws-a");
+    const scope = cacheScope(testSignIn(server), "ws-a");
     const first = launch(disk);
     // Fresh cursorless collections view + newer page at 0.150.0, with watermark at 0.100.0.
     first.files.write(scope, () => ({
@@ -789,7 +778,7 @@ describe("persistent feed watermark and batched stale writes", () => {
     data.stop();
 
     // Scope with ONLY cursorless views must ignore any watermark and not start the feed.
-    const scopeB = cacheScope(signInTo(server), "ws-b");
+    const scopeB = cacheScope(testSignIn(server), "ws-b");
     const third = launch(disk);
     third.files.write(scopeB, () => ({
       views: [saved("apps", [], null, false)],
@@ -806,7 +795,7 @@ describe("persistent feed watermark and batched stale writes", () => {
   it("discards a watermark whose floor disagrees with cached views, and cleans watermarks on keep and trimTotal", async () => {
     const server = testServer();
     const disk = keptDisk();
-    const scope = cacheScope(signInTo(server), "ws-a");
+    const scope = cacheScope(testSignIn(server), "ws-a");
     const first = launch(disk);
     first.files.write(scope, () => ({
       views: [saved("fileList", A_FILES, "0.10.0")],
@@ -862,7 +851,7 @@ describe("persistent feed watermark and batched stale writes", () => {
   it("preserves explicit invalidate() and drop calls made while cold restore is still in flight", async () => {
     const server = testServer();
     const disk = keptDisk();
-    const scope = cacheScope(signInTo(server), "ws-a");
+    const scope = cacheScope(testSignIn(server), "ws-a");
     const first = launch(disk);
     first.files.write(scope, () => ({
       views: [
@@ -911,7 +900,7 @@ describe("persistent feed watermark and batched stale writes", () => {
   it("keeps an unloaded thread's onDisk guard active after transient hydration and network failures", async () => {
     const server = testServer();
     const disk = keptDisk();
-    const signIn = signInTo(server);
+    const signIn = testSignIn(server);
     const scope = cacheScope(signIn, "ws-a");
     const first = launch(disk);
     first.files.write(scope, () => ({
@@ -1008,7 +997,7 @@ describe("persistent feed watermark and batched stale writes", () => {
   it("conservatively invalidates unloaded pages on journal-only edits when listing ownership is uncertain after restart", async () => {
     const server = testServer();
     const disk = keptDisk();
-    const scope = cacheScope(signInTo(server), "ws-a");
+    const scope = cacheScope(testSignIn(server), "ws-a");
     const first = launch(disk);
     // Stale files listing still says a.md -> obj-1, while fresh unloaded page:a.md on disk holds obj-2.
     const cachedFiles = [{ path: "a.md", objectId: "obj-1", page: true }];
@@ -1057,52 +1046,52 @@ describe("persistent feed watermark and batched stale writes", () => {
     data.stop();
   });
 
-  it("ignores a pending disk hydration that resolves after a newer network read has started", async () => {
+  const cachedFiles = [{ path: "a.md", objectId: "obj-1", page: true }];
+  async function gatedHydration(markdown: string, pause: "before read" | "after read") {
     const server = testServer();
     const disk = keptDisk();
-    const scope = cacheScope(signInTo(server), "ws-a");
+    const scope = cacheScope(testSignIn(server), "ws-a");
     const first = launch(disk);
-    const cachedFiles = [{ path: "a.md", objectId: "obj-1", page: true }];
     first.files.write(scope, () => ({
       views: [
         saved("fileList", cachedFiles, "0.10.0", false),
-        saved(
-          "page:a.md",
-          { kind: "page", markdown: "# Cached Stale", objectId: "obj-1" },
-          "0.10.0",
-          false,
-        ),
+        saved("page:a.md", { kind: "page", markdown, objectId: "obj-1" }, "0.10.0", false),
       ],
       watermark: "0.10.0",
     }));
     await first.files.flush();
-
     const feedChange = deferred<Answer>();
-    const networkRead = deferred<Answer>();
-    let docCalls = 0;
     server.on("GET", feedPath("ws-a", "0.10.0"), () => feedChange.promise);
     server.on("GET", feedPath("ws-a", "0.11.0"), held);
+    const second = launch(disk);
+    const gate = deferred<void>();
+    const hydrationDone = deferred<void>();
+    const wrappedCache: typeof second.cache = {
+      ...second.cache,
+      hydrate: (s, id) => {
+        if (pause === "before read") {
+          if (!second.cache.hasLazy(s, id)) return null;
+          return gate.promise.then(() => second.cache.hydrate(s, id));
+        }
+        const inner = second.cache.hydrate(s, id);
+        if (!inner) return null;
+        return gate.promise.then(() => inner).finally(() => hydrationDone.resolve());
+      },
+    };
+    return { server, scope, second, feedChange, gate, hydrationDone, wrappedCache };
+  }
+
+  it("ignores a pending disk hydration that resolves after a newer network read has started", async () => {
+    const { server, feedChange, gate, hydrationDone, wrappedCache } = await gatedHydration(
+      "# Cached Stale",
+      "after read",
+    );
+    const networkRead = deferred<Answer>();
+    let docCalls = 0;
     server.on("POST", "/sync/ws-a/ops/documentRead", () => {
       docCalls += 1;
       return networkRead.promise;
     });
-
-    const second = launch(disk);
-    const gate = deferred<void>();
-    const hydrationDone = deferred<void>();
-    const originalHydrate = second.cache.hydrate!.bind(second.cache);
-    const wrappedCache: typeof second.cache = {
-      ...second.cache,
-      hydrate: (s, viewId) => {
-        const inner = originalHydrate(s, viewId);
-        if (!inner) return null;
-        return gate.promise
-          .then(() => inner)
-          .finally(() => {
-            hydrationDone.resolve();
-          });
-      },
-    };
 
     const data = open(server, wrappedCache);
     await vi.waitFor(() => expect(count(server, feedPath("ws-a", "0.10.0"))).toBe(1));
@@ -1142,53 +1131,23 @@ describe("persistent feed watermark and batched stale writes", () => {
   });
 
   it("preserves cached fallback when a network read superseding hydration fails (both orderings and offline reopen)", async () => {
-    const cachedFiles = [{ path: "a.md", objectId: "obj-1", page: true }];
     const cachedPage = { kind: "page", markdown: "# Offline Fallback", objectId: "obj-1" };
 
     // Ordering A: hydration resolves while network read is in flight, then network read fails.
     {
-      const server = testServer();
-      const disk = keptDisk();
-      const scope = cacheScope(signInTo(server), "ws-a");
-      const first = launch(disk);
-      first.files.write(scope, () => ({
-        views: [
-          saved("fileList", cachedFiles, "0.10.0", false),
-          saved("page:a.md", cachedPage, "0.10.0", false),
-        ],
-        watermark: "0.10.0",
-      }));
-      await first.files.flush();
-
-      const feedChange = deferred<Answer>();
+      const { server, feedChange, gate, hydrationDone, wrappedCache } = await gatedHydration(
+        cachedPage.markdown,
+        "after read",
+      );
       const networkRead = deferred<Answer>();
       let docCalls = 0;
-      server.on("GET", feedPath("ws-a", "0.10.0"), () => feedChange.promise);
-      server.on("GET", feedPath("ws-a", "0.11.0"), held);
       server.on("POST", "/sync/ws-a/ops/documentRead", () => {
         docCalls += 1;
         if (docCalls === 1) return networkRead.promise;
         return { status: 503, body: { ok: false, code: "server_busy" } };
       });
 
-      const second = launch(disk);
-      const gate = deferred<void>();
-      const hydrationDone = deferred<void>();
-      const originalHydrate = second.cache.hydrate!.bind(second.cache);
-      const wrappedCache: typeof second.cache = {
-        ...second.cache,
-        hydrate: (s, viewId) => {
-          const inner = originalHydrate(s, viewId);
-          if (!inner) return null;
-          return gate.promise
-            .then(() => inner)
-            .finally(() => {
-              hydrationDone.resolve();
-            });
-        },
-      };
-
-      const data = open(server, wrappedCache, "ws-a", signInTo(server), async () => {});
+      const data = open(server, wrappedCache, "ws-a", testSignIn(server), async () => {});
       await vi.waitFor(() => expect(count(server, feedPath("ws-a", "0.10.0"))).toBe(1));
       const close = data.subscribe(views.page("a.md"), () => {});
       feedChange.resolve(feed({ cursor: "0.11.0", changed: { files: ["obj-1"] } }));
@@ -1227,40 +1186,17 @@ describe("persistent feed watermark and batched stale writes", () => {
 
     // Ordering B: superseding network read fails BEFORE hydration resolves.
     {
-      const server = testServer();
-      const disk = keptDisk();
-      const scope = cacheScope(signInTo(server), "ws-a");
-      const first = launch(disk);
-      first.files.write(scope, () => ({
-        views: [
-          saved("fileList", cachedFiles, "0.10.0", false),
-          saved("page:a.md", cachedPage, "0.10.0", false),
-        ],
-        watermark: "0.10.0",
-      }));
-      await first.files.flush();
-
-      const feedChange = deferred<Answer>();
+      const { server, scope, second, feedChange, gate, wrappedCache } = await gatedHydration(
+        cachedPage.markdown,
+        "before read",
+      );
       let docCalls = 0;
-      server.on("GET", feedPath("ws-a", "0.10.0"), () => feedChange.promise);
-      server.on("GET", feedPath("ws-a", "0.11.0"), held);
       server.on("POST", "/sync/ws-a/ops/documentRead", () => {
         docCalls += 1;
         return { status: 503, body: { ok: false, code: "server_busy" } };
       });
 
-      const second = launch(disk);
-      const gate = deferred<void>();
-      const originalHydrate = second.cache.hydrate!.bind(second.cache);
-      const wrappedCache: typeof second.cache = {
-        ...second.cache,
-        hydrate: (s, viewId) => {
-          if (!second.cache.hasLazy(s, viewId)) return null;
-          return gate.promise.then(() => originalHydrate(s, viewId));
-        },
-      };
-
-      const data = open(server, wrappedCache, "ws-a", signInTo(server), async () => {});
+      const data = open(server, wrappedCache, "ws-a", testSignIn(server), async () => {});
       await vi.waitFor(() => expect(count(server, feedPath("ws-a", "0.10.0"))).toBe(1));
       data.subscribe(views.page("a.md"), () => {});
       feedChange.resolve(feed({ cursor: "0.11.0", changed: { files: ["obj-1"] } }));

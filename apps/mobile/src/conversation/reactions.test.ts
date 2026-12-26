@@ -1,3 +1,4 @@
+import { queued } from "../server/testMessages";
 import { describe, expect, it } from "vitest";
 import type { ChatWrite } from "../server/chatWrites";
 import type { OutboxState } from "../server/outbox";
@@ -21,14 +22,9 @@ function reacted(
     operationId: `op-${sequence}`,
     messageId: null,
     sequence,
-    dependsOn: null,
+    ...queued,
     target: { kind: "thread", id: "thread-1" },
     write,
-    stage: "queued",
-    attempted: false,
-    withheld: false,
-    pendingSinceMs: null,
-    result: null,
     ...fields,
   };
 }

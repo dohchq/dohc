@@ -367,8 +367,6 @@ describe("signing out", () => {
     expect(empty).not.toHaveBeenCalled();
   });
 
-  /** An account whose Sign out hook waits for `cleanup`, then rejects before `leave`, as a failed outbox delete does. */
-
   it("ends this phone's session on the server first, then deletes the token", async () => {
     const { server, tokens, account } = setup();
     await account.restore();
@@ -432,11 +430,7 @@ describe("signing out", () => {
   it("shows a failed delete, still revokes, and never signs in with that token again", async () => {
     const { server, tokens, account } = setup();
     await account.restore();
-    server.on("GET", "/sync/account/sessions", SESSIONS);
-    server.on("POST", "/sync/account/sessions/s-phone/revoke", {
-      status: 200,
-      body: { ok: true, sessionId: "s-phone" },
-    });
+    serveSessionEnd(server);
     tokens.failClears(1);
     await expect(account.signOut()).resolves.toBeUndefined();
     expect(account.state()).toEqual({

@@ -374,16 +374,12 @@ export function createOutbox(options: {
   readonly sleep?: (ms: number, signal: AbortSignal) => Promise<void>;
   /** The wait before trying again after `failures` failed or pending answers, or failed changes, in a row. */
   readonly retryMs?: (failures: number) => number;
-  readonly stalledAfterMs?: number;
-  readonly stalledRetryMs?: number;
 }): Outbox {
   const { store } = options;
   const now = options.now ?? Date.now;
   const sleep = options.sleep ?? timerSleep;
   const retryMs =
     options.retryMs ?? ((failures) => Math.min(RETRY_MS * 2 ** (failures - 1), RETRY_MAX_MS));
-  const stalledAfterMs = options.stalledAfterMs ?? STALLED_AFTER_MS;
-  const stalledRetryMs = options.stalledRetryMs ?? STALLED_RETRY_MS;
 
   let status: OutboxState["status"] = "loading";
   const records = new Map<number, OutboxRecord>();
@@ -760,7 +756,7 @@ export function createOutbox(options: {
     const rest = async (stalled: boolean) => {
       failures += 1;
       resting.add(sequence);
-      await pause(stalled ? stalledRetryMs : retryMs(failures), own.signal);
+      await pause(stalled ? STALLED_RETRY_MS : retryMs(failures), own.signal);
       resting.delete(sequence);
     };
     try {
@@ -850,7 +846,7 @@ export function createOutbox(options: {
           pendingSince ??= now();
           const since = pendingSince;
           const stage =
-            sent.stage === "stalled" || now() - since >= stalledAfterMs ? "stalled" : "sending";
+            sent.stage === "stalled" || now() - since >= STALLED_AFTER_MS ? "stalled" : "sending";
           await commit(
             sequence,
             (current) =>

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { createServerClient } from "./client";
+import { signedIn as testSignIn } from "./testApps";
 import {
   coerceDocumentFieldValue,
   documentCollectionWrites,
@@ -14,13 +14,7 @@ const ops = (result: unknown, cursor = "0.1.1") => ({
   status: 200,
   body: { ok: true, result, cursor },
 });
-const clientOf = (server: ReturnType<typeof testServer>) =>
-  createServerClient({
-    origin: server.origin,
-    token: "tok",
-    fetch: server.fetch,
-    signal: new AbortController().signal,
-  });
+const clientOf = (server: ReturnType<typeof testServer>) => testSignIn(server).client;
 
 describe("phoneDocumentCollections client & validation", () => {
   it("refuses to silently clear unlisted choices when saving a property", () => {

@@ -1,5 +1,5 @@
 import type { Fetch } from "./client";
-import type { EndedSignIn, SignInStore, StoredSignIn } from "./account";
+import type { AccountState, EndedSignIn, SignInStore, StoredSignIn } from "./account";
 
 // Tests only: a server whose answers each test scripts, and a token store in memory.
 
@@ -82,6 +82,22 @@ export function deferred<T>() {
     resolve = done;
   });
   return { promise, resolve };
+}
+
+export function stubAccount(initial: AccountState) {
+  let state = initial;
+  const listeners = new Set<() => void>();
+  return {
+    state: () => state,
+    subscribe(listener: () => void) {
+      listeners.add(listener);
+      return () => void listeners.delete(listener);
+    },
+    move(next: AccountState) {
+      state = next;
+      for (const listener of listeners) listener();
+    },
+  };
 }
 
 export function memoryStore(initial: StoredSignIn | null = null) {

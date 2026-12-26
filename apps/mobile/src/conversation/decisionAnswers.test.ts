@@ -1,9 +1,9 @@
+import { queued } from "../server/testMessages";
 import { describe, expect, it, vi } from "vitest";
-import type { AccountState, SignIn } from "../server/account";
-import { createServerClient } from "../server/client";
-import { createOutbox, OutboxError, type Outbox, type OutboxState } from "../server/outbox";
+import { launch, READY, ops } from "./testOutbox";
+import { OutboxError } from "../server/outbox";
 import { keptDisk } from "../server/testKeptDisk";
-import { testServer, type Answer } from "../server/testServer";
+import { testServer } from "../server/testServer";
 import {
   createConversationWrites,
   type OutboxRecord,
@@ -15,17 +15,6 @@ type Server = ReturnType<typeof testServer>;
 
 const ORIGIN = "https://dohc.example.com";
 const SCOPE = { origin: ORIGIN, accountId: "u-1", workspaceId: "ws-1" } as const;
-const READY: OutboxState = {
-  status: "ready",
-  records: [],
-  unreadable: [],
-  deletion: "none",
-  unconfirmed: [],
-};
-const ops = (result: unknown): Answer => ({
-  status: 200,
-  body: { ok: true, result, cursor: "0.1.1" },
-});
 
 const question = (fields: Partial<Asked> = {}): Asked => ({
   id: "q-1",
@@ -47,7 +36,7 @@ function answer(fields: Partial<OutboxRecord> = {}, option?: string): OutboxReco
     operationId: "op-1",
     messageId: "message-mine",
     sequence: 1,
-    dependsOn: null,
+    ...queued,
     target: { kind: "thread", id: "thread-lane" },
     write: {
       operation: "reply",
@@ -57,11 +46,6 @@ function answer(fields: Partial<OutboxRecord> = {}, option?: string): OutboxReco
         resolves: { messageId: "q-1", ...(option === undefined ? {} : { chosenOption: option }) },
       },
     },
-    stage: "queued",
-    attempted: false,
-    withheld: false,
-    pendingSinceMs: null,
-    result: null,
     ...fields,
   };
 }
@@ -77,31 +61,6 @@ const unsure: WriteOutbox = {
 };
 
 /** The real outbox over a fresh disk, signed in to `server`, with retry waits that never end on their own. */
-function launch(server: Server, disk = keptDisk()): Outbox {
-  const outbox = createOutbox({
-    store: disk.launch(),
-    sleep: (_ms, signal) =>
-      new Promise((_, reject) => signal.addEventListener("abort", () => reject(new Error("cut")))),
-  });
-  const signIn: SignIn = {
-    origin: server.origin,
-    userId: "u-1",
-    email: "u-1@example.com",
-    isCurrent: () => true,
-    accountName: async () => "Ice",
-    client: createServerClient({
-      origin: server.origin,
-      token: "tok-1",
-      fetch: server.fetch,
-      signal: new AbortController().signal,
-      onSignedOut: () => undefined,
-    }),
-  };
-  const state: AccountState = { status: "signed-in", signIn };
-  outbox.follow({ state: () => state, subscribe: () => () => undefined });
-  return outbox;
-}
-
 const replies = (server: Server) =>
   server.calls.filter((call) => call.path === "/sync/ws-1/ops/reply").map((call) => call.body);
 
@@ -195,7 +154,7 @@ describe("answers that wait", () => {
     );
     const server = testServer();
     server.on("POST", "/sync/ws-1/ops/reply", ops({ ok: true, state: "saved", threadId: "t" }));
-    const real = launch(server, disk);
+    const real = launch(disk, server);
     await vi.waitFor(() => expect(real.state().status).toBe("ready"));
     expect(decisionOf(poll(), answerRecords(real.state(), SCOPE).get("q-1"))?.state).toEqual({
       kind: "held",

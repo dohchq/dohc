@@ -1,10 +1,10 @@
 import { expect, it, onTestFinished, vi } from "vitest";
 import { createDraftStore } from "../conversation/drafts";
-import { createAccount, type AccountState } from "../server/account";
+import { createAccount } from "../server/account";
 import { createOutbox } from "../server/outbox";
 import { pendingSignOuts, readGeneration, saveRegistration } from "../server/pushRegistration";
 import { keptDisk } from "../server/testKeptDisk";
-import { testServer } from "../server/testServer";
+import { stubAccount, testServer } from "../server/testServer";
 import { ownerOf } from "./alertReply";
 import { createTappedReplies } from "./tappedReplies";
 
@@ -84,33 +84,21 @@ it.each(["sign-in", "sign-out"] as const)(
 
 it("gives nothing back to a sign-in after a Sign out, even to the same account", async () => {
   const f = await launch();
-  let state: AccountState = f.account.state();
-  const listeners = new Set<() => void>();
-  const move = (next: AccountState) => {
-    state = next;
-    for (const listener of listeners) listener();
-  };
+  const signedIn = f.account.state();
+  const account = stubAccount(signedIn);
   const tapped = createTappedReplies({
     outbox: f.outbox,
     drafts: f.drafts,
     generation: async () => 4,
     againMs: 10,
   });
-  const stop = tapped.follow({
-    state: () => state,
-    subscribe: (listener) => {
-      listeners.add(listener);
-      return () => listeners.delete(listener);
-    },
-  });
-  onTestFinished(stop);
-  const signedIn = state;
+  onTestFinished(tapped.follow(account));
   f.disk.failCommits = { match: /message_drafts/, lands: false };
   tapped.hold(alert("r1", "t1", "Tuesday"));
   await vi.waitFor(() => expect(tapped.state().unsaved?.text).toBe("Tuesday"));
   // As AccountProvider's Sign out does.
   f.drafts.clear();
-  move({
+  account.move({
     status: "signed-out",
     origin: OWNER.origin,
     ended: false,
@@ -118,7 +106,7 @@ it("gives nothing back to a sign-in after a Sign out, even to the same account",
     pendingSignOut: null,
   });
   f.disk.failCommits = null;
-  move(signedIn);
+  account.move(signedIn);
   await new Promise((resolve) => setTimeout(resolve, 60));
   expect(f.kept()).toEqual({});
   expect(tapped.words("r1", f.signedIn()!)).toBeUndefined();

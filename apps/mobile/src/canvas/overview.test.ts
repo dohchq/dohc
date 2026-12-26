@@ -1,13 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { roomBinding, selectedCanvas } from "./overview";
 
-const card = (id: string, x: number, y: number, z = 0) => ({
-  id,
-  reference: "one-source",
-  z,
-  bounds: { x, y, width: 300, height: 200 },
-});
-const cards = [card("right", 230, 60), card("left", -90, 0), card("low", 200, 1000000)];
 const ready = {
   status: "ready",
   id: "plan",
@@ -20,7 +13,7 @@ const ready = {
     roomId: "room",
     channelName: "Plan",
     version: 1 as const,
-    cards,
+    cards: [],
   },
 } as const;
 const pin = {

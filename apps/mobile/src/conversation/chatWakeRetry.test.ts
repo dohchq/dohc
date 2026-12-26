@@ -1,42 +1,28 @@
 import type { PhoneChatWake } from "@dohc/workspace-contracts/chat-wakes";
-import { afterEach, describe, expect, it, vi } from "vitest";
-import { createServerClient } from "../server/client";
-import { deferred, testServer, type Answer } from "../server/testServer";
-import { createChatWakes, type ChatWakes, type RetryGate } from "./chatWakeState";
+import { describe, expect, it, vi } from "vitest";
+import {
+  wake,
+  thread,
+  context as answer,
+  CONTEXT,
+  waitPath,
+  THREAD,
+  SHOWN,
+  never,
+  setup as launch,
+} from "./testWakes";
+import { deferred, type Answer } from "../server/testServer";
+import type { RetryGate } from "./chatWakeState";
 
 // Try again on a wake line: one request per press, its operation ID minted once and sent again for the same wake. The
 // answer shows nothing of its own: the conversation's context is read again, and Try again waits for that read.
 
-const wake = (sequence: number, fields: Partial<PhoneChatWake> = {}): PhoneChatWake => ({
-  wakeId: `wake-${String(sequence).padStart(32, "0")}`,
-  messageId: "m-1",
-  threadId: "thread-1",
-  generation: 1,
-  state: "unclaimed",
-  winnerLabel: null,
-  agentName: "Nova",
-  canRetry: true,
-  ...fields,
-});
-
-const SOURCE = wake(1);
+const SOURCE = wake(1, { state: "unclaimed", canRetry: true });
 /** The next generation as the reread shows it. */
 const NEXT = wake(2, { generation: 2, state: "waiting", canRetry: false });
 
-const context = (wakes: PhoneChatWake[], wakeCursor = "7"): Answer => ({
-  status: 200,
-  body: {
-    ok: true,
-    cursor: "0.1.1",
-    result: {
-      ok: true,
-      conversation: { kind: "thread", threadId: "thread-1", groupKind: "group", nextBefore: null },
-      mentions: [],
-      wakes,
-      wakeCursor,
-    },
-  },
-});
+const context = (wakes: PhoneChatWake[], cursor = "7") =>
+  answer(thread(THREAD.threadId), wakes, cursor);
 /** The route's generation: its computer's label is one the reread never shows. */
 const RETRIED: Answer = {
   status: 200,
@@ -59,32 +45,15 @@ const RETRIED: Answer = {
   },
 };
 
-const CONTEXT = "/sync/w1/ops/chatContext";
 const RETRY = "/sync/w1/ops/retryWake";
-const THREAD = { kind: "thread", threadId: "thread-1" } as const;
-const SHOWN = new Set(["thread-1"]);
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u;
 
-const never = () => new Promise<Answer>(() => undefined);
 const GATE: RetryGate = { allowed: () => true, confirm: async () => true };
 
-let stopping: ChatWakes | null = null;
-afterEach(() => stopping?.stop());
-
 function setup(...answers: (Answer | (() => Promise<Answer>))[]) {
-  const server = testServer();
-  const client = createServerClient({
-    origin: server.origin,
-    token: "tok",
-    fetch: server.fetch,
-    signal: new AbortController().signal,
-  });
-  const wakes = createChatWakes({ signIn: { client, isCurrent: () => true }, holdMs: 1000 });
-  stopping = wakes;
+  const { server, wakes, callsTo } = launch();
   server.on("POST", CONTEXT, ...answers);
-  for (const cursor of ["7", "8"])
-    server.on("GET", `/sync/w1/ops/wakeChanges?since=${cursor}&hold=1000`, never);
-  const callsTo = (path: string) => server.calls.filter((call) => call.path === path);
+  for (const cursor of ["7", "8"]) server.on("GET", waitPath(cursor), never);
   const view = () => wakes.view("w1", THREAD);
   return {
     server,

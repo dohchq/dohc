@@ -1,3 +1,4 @@
+import { stubAccount } from "../server/testServer";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AccountState } from "../server/account";
 
@@ -38,22 +39,6 @@ const out = (pendingSignOut: "running" | "failed" | null = null): AccountState =
 });
 const signedIn: AccountState = { status: "signed-in", signIn: {} as never };
 
-function account(initial: AccountState) {
-  let state = initial;
-  const listeners = new Set<() => void>();
-  return {
-    state: () => state,
-    subscribe(listener: () => void) {
-      listeners.add(listener);
-      return () => listeners.delete(listener);
-    },
-    move(next: AccountState) {
-      state = next;
-      for (const listener of listeners) listener();
-    },
-  };
-}
-
 beforeEach(() => {
   calls.length = 0;
   answers = [];
@@ -93,7 +78,7 @@ describe("Android's registration", () => {
 
 describe("clearing Android's alerts", () => {
   it("is done before anything after the sign-out runs, once, and at a launch with nobody signed in", () => {
-    const one = account({ status: "loading" });
+    const one = stubAccount({ status: "loading" });
     clearAlertsAtSignOut(one);
     one.move(signedIn);
     expect(calls).toEqual([]);
@@ -106,14 +91,14 @@ describe("clearing Android's alerts", () => {
     expect(calls).toEqual(["clear", "clear"]);
 
     calls.length = 0;
-    const launched = account({ status: "loading" });
+    const launched = stubAccount({ status: "loading" });
     clearAlertsAtSignOut(launched);
     launched.move(out());
     expect(calls).toEqual(["clear"]);
   });
 
   it("waits while the saved sign-in is loading or can't be read", () => {
-    const locked = account({ status: "loading" });
+    const locked = stubAccount({ status: "loading" });
     clearAlertsAtSignOut(locked);
     locked.move({ status: "unreadable", what: "sign-in" });
     locked.move(signedIn);

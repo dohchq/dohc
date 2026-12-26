@@ -19,20 +19,6 @@ import { liveLimits, liveServer, ready } from "./liveFixtures";
 import { createPageLive } from "./pageLive";
 import { createPageReconnect } from "./usePageReconnect";
 
-// A test can hand the page a provider it drives by hand; every other test runs the real one.
-const providers = vi.hoisted(() => ({ next: null as null | (() => LiveProvider) }));
-vi.mock("@dohc/ydoc-projection/named-live-provider", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@dohc/ydoc-projection/named-live-provider")>();
-  return {
-    ...actual,
-    createNamedLiveProvider: (...args: Parameters<typeof actual.createNamedLiveProvider>) => {
-      const make = providers.next;
-      providers.next = null;
-      return make ? make() : actual.createNamedLiveProvider(...args);
-    },
-  };
-});
-
 // The page's side of a live connection (editor/liveAdapter.ts), run against the relay's side of the protocol through
 // the bridge, as the app passes it.
 
@@ -277,13 +263,9 @@ describe("the page's live connection", () => {
   });
 
   const successor = { ...binding, lineageClaimId: "claim-2" };
-  async function replaced(t: ReturnType<typeof page>, typed = "") {
+  async function replaced(t: ReturnType<typeof page>) {
     const first = t.connect();
     await first.sync(document("base"));
-    if (typed) {
-      type(t.provider(), typed);
-      await vi.waitFor(() => expect(first.submissions).toHaveLength(1));
-    }
     first.lose();
     await settled();
     const old = t.provider();

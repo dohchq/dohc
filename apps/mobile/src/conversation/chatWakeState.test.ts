@@ -1,79 +1,18 @@
-import type { PhoneChatWake } from "@dohc/workspace-contracts/chat-wakes";
-import { afterEach, describe, expect, it, vi } from "vitest";
-import { createServerClient } from "../server/client";
-import { deferred, testServer, type Answer } from "../server/testServer";
-import { createChatWakes, type ChatWakes } from "./chatWakeState";
+import { wake, thread, context, CONTEXT, waitPath, THREAD, SHOWN, never, setup } from "./testWakes";
+import { describe, expect, it, vi } from "vitest";
+import { deferred, type Answer } from "../server/testServer";
 
 // The wakes of the conversations on screen: each wanted conversation reads its context, then one wait per workspace
 // follows the account's wake changes from the earliest cursor read. Background, release, a sign-in change and stop
 // abort what they started, and a late answer never lands.
 
-const wake = (sequence: number, fields: Partial<PhoneChatWake> = {}): PhoneChatWake => ({
-  wakeId: `wake-${String(sequence).padStart(32, "0")}`,
-  messageId: "m-1",
-  threadId: "thread-1",
-  generation: 1,
-  state: "waiting",
-  winnerLabel: null,
-  agentName: "Nova",
-  canRetry: false,
-  ...fields,
-});
-
 const stream = { kind: "stream", groupId: "g-1", groupKind: "group", canPost: true, canSend: true };
-const thread = (threadId: string) => ({
-  kind: "thread",
-  threadId,
-  groupKind: "group",
-  nextBefore: null,
-});
-const context = (conversation: unknown, wakes: PhoneChatWake[], wakeCursor: string): Answer => ({
-  status: 200,
-  body: {
-    ok: true,
-    cursor: "0.1.1",
-    result: { ok: true, conversation, mentions: [], wakes, wakeCursor },
-  },
-});
 const changes = (body: Record<string, unknown>): Answer => ({
   status: 200,
   body: { ok: true, ...body },
 });
 
-const CONTEXT = "/sync/w1/ops/chatContext";
-const waitPath = (since: string) => `/sync/w1/ops/wakeChanges?since=${since}&hold=1000`;
 const STREAM = { kind: "stream", groupId: "g-1" } as const;
-const THREAD = { kind: "thread", threadId: "thread-1" } as const;
-const SHOWN = new Set(["thread-1"]);
-
-/** A route that never answers. */
-const never = () => new Promise<Answer>(() => undefined);
-
-let stopping: ChatWakes | null = null;
-afterEach(() => stopping?.stop());
-
-function setup() {
-  const server = testServer();
-  const ending = new AbortController();
-  let current = true;
-  const client = createServerClient({
-    origin: server.origin,
-    token: "tok",
-    fetch: server.fetch,
-    signal: ending.signal,
-  });
-  const wakes = createChatWakes({ signIn: { client, isCurrent: () => current }, holdMs: 1000 });
-  stopping = wakes;
-  return {
-    server,
-    wakes,
-    endSignIn() {
-      current = false;
-      ending.abort();
-    },
-    callsTo: (path: string) => server.calls.filter((call) => call.path === path),
-  };
-}
 
 describe("createChatWakes", () => {
   it("reads a wanted stream's wakes, waits from its cursor, and reads it again when a shown thread changes", async () => {

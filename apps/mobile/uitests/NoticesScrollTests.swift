@@ -116,54 +116,51 @@ final class NoticesScrollTests: XCTestCase {
   }
 
   @MainActor
+  private func tap(_ app: XCUIApplication, _ label: String, file: StaticString = #filePath, line: UInt = #line) {
+    let button = app.buttons[label].firstMatch
+    XCTAssertTrue(button.waitForExistence(timeout: 15) && button.isEnabled, label, file: file, line: line)
+    button.tap()
+  }
+
+  @MainActor
   func testAddAndUndoCanvasWidget() {
     let app = launchOnCanvas()
-    func tap(_ label: String) {
-      let button = app.buttons[label].firstMatch
-      XCTAssertTrue(button.waitForExistence(timeout: 15) && button.isEnabled, label)
-      button.tap()
-    }
-    tap("Switch canvas, Travel plans")
-    tap("New canvas")
+    tap(app, "Switch canvas, Travel plans")
+    tap(app, "New canvas")
     XCTAssertTrue(app.buttons["Switch canvas, Canvas"].waitForExistence(timeout: 10))
-    tap("Library")
-    tap("packing-list")
+    tap(app, "Library")
+    tap(app, "packing-list")
     XCTAssertTrue(app.buttons["Undo"].waitForExistence(timeout: 10))
     XCTAssertTrue(waitUntil(10) {
       app.buttons["Switch canvas, Canvas"].isHittable && app.buttons["packing-list"].isHittable
     })
     XCTAssertFalse(app.buttons["Save"].exists)
     keep(app, "added-widget")
-    tap("Undo")
+    tap(app, "Undo")
     XCTAssertTrue(waitUntil(10) {
       app.buttons["Switch canvas, Canvas"].isHittable && !app.buttons["packing-list"].exists
     })
-    tap("Switch canvas, Canvas")
-    tap("Travel plans")
-    tap("packing-list")
+    tap(app, "Switch canvas, Canvas")
+    tap(app, "Travel plans")
+    tap(app, "packing-list")
     XCTAssertTrue(app.webViews.firstMatch.staticTexts["packing-list"].waitForExistence(timeout: 45))
   }
 
   @MainActor
   func testAddAndArrangeCanvasWidget() {
     let app = launchOnCanvas()
-    func tap(_ label: String) {
-      let button = app.buttons[label].firstMatch
-      XCTAssertTrue(button.waitForExistence(timeout: 15) && button.isEnabled, label)
-      button.tap()
-    }
-    tap("Switch canvas, Travel plans")
-    tap("New canvas")
+    tap(app, "Switch canvas, Travel plans")
+    tap(app, "New canvas")
     XCTAssertTrue(app.buttons["Switch canvas, Canvas"].waitForExistence(timeout: 10))
-    tap("Arrange widgets")
-    tap("Add widget")
-    tap("packing-list")
-    tap("Move right")
-    tap("Remove from canvas")
+    tap(app, "Arrange widgets")
+    tap(app, "Add widget")
+    tap(app, "packing-list")
+    tap(app, "Move right")
+    tap(app, "Remove from canvas")
     XCTAssertFalse(app.buttons["Save"].isEnabled)
-    tap("Undo")
+    tap(app, "Undo")
     keep(app, "arrange-widget")
-    tap("Save")
+    tap(app, "Save")
     XCTAssertTrue(app.buttons["Switch canvas, Canvas"].waitForExistence(timeout: 10))
     XCTAssertTrue(app.buttons["packing-list"].waitForExistence(timeout: 10))
   }
@@ -171,28 +168,23 @@ final class NoticesScrollTests: XCTestCase {
   @MainActor
   func testDrawAndUndoOnAnEmptyCanvas() {
     let app = launchOnCanvas()
-    func tap(_ label: String) {
-      let button = app.buttons[label].firstMatch
-      XCTAssertTrue(button.waitForExistence(timeout: 15) && button.isEnabled, label)
-      button.tap()
-    }
-    tap("Switch canvas, Travel plans")
-    tap("New canvas")
+    tap(app, "Switch canvas, Travel plans")
+    tap(app, "New canvas")
     XCTAssertTrue(app.buttons["Switch canvas, Canvas"].waitForExistence(timeout: 10))
-    tap("Arrange widgets")
+    tap(app, "Arrange widgets")
     let middle = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
     middle.tap()
-    tap("Remove from canvas")
-    tap("Save")
-    tap("Arrange widgets")
-    tap("Draw on canvas")
+    tap(app, "Remove from canvas")
+    tap(app, "Save")
+    tap(app, "Arrange widgets")
+    tap(app, "Draw on canvas")
     let end = middle.withOffset(CGVector(dx: 80, dy: -90))
     middle.press(forDuration: 0.2, thenDragTo: end)
-    tap("Undo")
+    tap(app, "Undo")
     XCTAssertFalse(app.buttons["Save"].isEnabled)
     middle.press(forDuration: 0.2, thenDragTo: end)
-    tap("Save")
-    tap("Drawing")
+    tap(app, "Save")
+    tap(app, "Drawing")
     XCTAssertTrue(app.buttons["Draw on canvas"].waitForExistence(timeout: 10))
     keep(app, "canvas-drawing")
   }

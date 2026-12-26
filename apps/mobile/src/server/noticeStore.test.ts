@@ -10,7 +10,7 @@ import {
   type NoticeStore,
 } from "./noticeStore";
 import { keptDisk, type KeptDisk } from "./testKeptDisk";
-import { noticePageBody, relayRow } from "./testServer";
+import { stubAccount, noticePageBody, relayRow } from "./testServer";
 import type { WorkspaceList } from "./workspaceList";
 
 const ORIGIN = "https://dohc.example.com";
@@ -19,7 +19,7 @@ interface Call {
   readonly path: string;
   readonly body: unknown;
   readonly keys: readonly unknown[];
-  answer(status: number, body?: unknown, headers?: Readonly<Record<string, string>>): void;
+  answer(status: number, body?: unknown): void;
   offline(): void;
 }
 
@@ -40,10 +40,9 @@ function fakeServer() {
       const call: Call = {
         path: url.slice(ORIGIN.length),
         ...withoutKeys(init.body === undefined ? undefined : JSON.parse(init.body)),
-        answer: (status, body, headers) =>
+        answer: (status, body) =>
           resolve({
             status,
-            ...(headers ? { headers: new Headers(headers) } : {}),
             json: async () => body,
           }),
         offline: () => reject(new TypeError("Network request failed")),
@@ -158,18 +157,10 @@ afterEach(() => {
   stores = [];
 });
 
-function setup(
-  options: {
-    readonly disk?: KeptDisk;
-    readonly workspaces?: readonly AccountWorkspace[];
-    readonly now?: () => number;
-    readonly held?: () => boolean;
-  } = {},
-) {
+function setup({ disk = keptDisk() }: { readonly disk?: KeptDisk } = {}) {
   const server = fakeServer();
   const timers = fakeSleep();
-  const disk = options.disk ?? keptDisk();
-  const list = fakeList(options.workspaces ?? [trip, work]);
+  const list = fakeList([trip, work]);
   let current = true;
   let checked: (() => void) | null = null;
   const signIn = {
@@ -197,10 +188,9 @@ function setup(
     signIn,
     list,
     store: kept,
-    held: options.held,
     listSaveMs: 0,
     sleep: timers.sleep,
-    now: options.now ?? (() => NOW),
+    now: () => NOW,
   });
   stores.push(store);
   const ids = () => store.state().notices.map((row) => row.noticeId);
@@ -346,8 +336,6 @@ describe("marks on the account's Notices", () => {
     });
     expect(second.ids()).toEqual([]);
   });
-
-  /** What the next sign-in to the account sends first, after a Read of its own: a mark left on disk would go first. */
 });
 
 describe("Show on phone and the account's Notices", () => {
@@ -387,22 +375,6 @@ describe("Show on phone and the account's Notices", () => {
   });
 });
 
-function fakeAccount(initial: AccountState) {
-  let state = initial;
-  const listeners = new Set<() => void>();
-  return {
-    state: () => state,
-    subscribe(listener: () => void) {
-      listeners.add(listener);
-      return () => void listeners.delete(listener);
-    },
-    set(next: AccountState) {
-      state = next;
-      for (const listener of listeners) listener();
-    },
-  };
-}
-
 const signedOut: AccountState = {
   status: "signed-out",
   origin: ORIGIN,
@@ -414,7 +386,7 @@ const signedOut: AccountState = {
 describe("the account's Notices across sign-out and failure", () => {
   it("lands nothing a read held before a 401 answers, deletes the list, and sends the marks after the next sign-in", async () => {
     const { server, store, ids, disk, kept, signIn, signOut } = setup();
-    const account = fakeAccount({ status: "signed-in", signIn: { ...signIn, email: "a@b.c" } });
+    const account = stubAccount({ status: "signed-in", signIn: { ...signIn, email: "a@b.c" } });
     clearNoticeListsOnSignInChange(account, kept);
     store.resume();
     const held = await reply(server, server.read(), [relayRow("a")], { replace: true });
@@ -422,7 +394,7 @@ describe("the account's Notices across sign-out and failure", () => {
     await server.marks();
     await vi.waitFor(() => expect(listed(disk)).toHaveLength(1));
     const checked = signOut();
-    account.set({ ...signedOut, ended: true });
+    account.move({ ...signedOut, ended: true });
     held.answer(200, noticePageBody([relayRow("b", { changeSeq: 2 })]));
     await checked;
     store.mark("a", "unread");
@@ -446,9 +418,9 @@ describe("the account's Notices across sign-out and failure", () => {
         ORIGIN,
       );
       const kept = disk.launch();
-      const account = fakeAccount(from);
+      const account = stubAccount(from);
       clearNoticeListsOnSignInChange(account, kept);
-      account.set(to);
+      account.move(to);
       // After the delete, if one was asked.
       await kept.transaction(async () => undefined);
       return listed(disk) === undefined;

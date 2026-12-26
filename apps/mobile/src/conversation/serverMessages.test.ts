@@ -1,3 +1,4 @@
+import { chatMessage } from "../server/testMessages";
 import { describe, expect, it } from "vitest";
 import type { ChatMessage } from "../server/workspaceReads";
 import {
@@ -15,23 +16,15 @@ const entry = (
   authorKind: ChatMessage["authorKind"],
   authorName: string,
   minutes: number,
-): ChatMessage => ({
-  id,
-  threadId: "thread-1",
-  authorKind,
-  authorName,
-  body: id,
-  createdAtMs: at + minutes * 60_000,
-  parentMessageId: null,
-  attachments: [],
-  needsDecision: false,
-  decisionState: null,
-  options: [],
-  optionDetails: [],
-  chosenOption: null,
-  resolvedByMessageId: null,
-  reactions: [],
-});
+): ChatMessage =>
+  chatMessage({
+    id,
+    threadId: "thread-1",
+    authorKind,
+    authorName,
+    body: id,
+    createdAtMs: at + minutes * 60_000,
+  });
 const continued = (...entries: ChatMessage[]) =>
   conversationItems(
     entries.map((item) => serverMessage(item, null)),
