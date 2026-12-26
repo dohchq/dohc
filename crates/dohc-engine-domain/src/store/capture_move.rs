@@ -85,12 +85,7 @@ pub fn capture_move_admit_in_tx(
             &head.content_kind
         }
     };
-    let sha = if head.content_kind == "binary" {
-        head.binary_sha256
-    } else {
-        head.blob_sha256
-    };
-    let as_seen = head.content_kind == *kind && sha.as_deref() == Some(input.sha256.as_str());
+    let as_seen = head.content_kind == *kind && head.sha256() == Some(input.sha256.as_str());
     if !(as_seen || (with_folder && head_on_disk_at(tx, ws, ver, from)?)) {
         return Ok(Err(Refusal::ContentChanged));
     }

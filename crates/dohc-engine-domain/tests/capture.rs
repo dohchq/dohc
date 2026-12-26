@@ -68,6 +68,35 @@ fn binary_capture_keeps_consecutive_dots_in_history() {
 }
 
 #[test]
+fn a_text_only_retirement_replays_its_no_op_after_the_binary_head_is_deleted() {
+    let (_scratch, mut store) = open_store();
+    let mut versions = VersionedTextStore::new(&mut store);
+    let path = "photo.bin";
+    let captured = versions
+        .capture_ingest_binary(&ingest_binary(path, &[1, 2], 10), &NO_FAULTS)
+        .unwrap();
+    let text_only = CaptureRetire {
+        only_if_text_head: true,
+        request_id: Some("text-only".into()),
+        ..retire(path, 20)
+    };
+    let skipped = versions.capture_retire(&text_only, &NO_FAULTS).unwrap();
+    assert!(skipped.retired.is_none() && !skipped.deduped);
+    let delete = CaptureRetire {
+        request_id: Some("delete".into()),
+        ..retire(path, 30)
+    };
+    let deleted = versions.capture_retire(&delete, &NO_FAULTS).unwrap();
+    let before = deleted.retired.expect("retired binary").before;
+    assert_eq!(before.blob_sha256, captured.binary_sha256);
+    let replay = versions.capture_retire(&delete, &NO_FAULTS).unwrap();
+    assert!(replay.deduped);
+    assert_eq!(replay.retired.unwrap().before, before);
+    let replay = versions.capture_retire(&text_only, &NO_FAULTS).unwrap();
+    assert!(replay.retired.is_none() && replay.deduped);
+}
+
+#[test]
 fn binary_capture_over_cap_and_bad_paths_are_refused() {
     let (_scratch, mut store) = open_store();
     let oversized = vec![0u8; dohc_engine_domain::MAX_CAPTURE_BINARY_FILE_BYTES + 1];

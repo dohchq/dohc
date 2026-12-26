@@ -11,7 +11,7 @@ use std::hash::Hash;
 use std::rc::Rc;
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 
-use dohc_engine_files::canonical_workspace_path_meets_shared_bounds;
+use dohc_engine_files::{canonical_workspace_path_meets_shared_bounds, folder_names::last_name};
 use dohc_engine_storage::StorageError;
 use rusqlite::{Connection, OptionalExtension, params};
 use saphyr::{LoadableYamlNode, MappingOwned, ScalarStyle, Tag, YamlOwned};
@@ -1407,10 +1407,6 @@ fn degraded_document(code: CollectionSchemaReasonCode) -> CollectionSchemaParseR
 
 pub(crate) fn parent_path(path: &str) -> &str {
     path.rsplit_once('/').map_or("", |(parent, _)| parent)
-}
-
-fn path_basename(path: &str) -> &str {
-    path.rsplit('/').next().unwrap_or(path)
 }
 
 /// Whether `path` carries the Markdown extension (ASCII case-insensitive) —
@@ -4622,7 +4618,7 @@ pub fn reconcile_collections_in_tx(
     let mut parsed_schemas: Vec<(&CollectionSnapshot, String, CollectionSchemaParseResult)> =
         snapshots
             .iter()
-            .filter(|snapshot| path_basename(&snapshot.path) == COLLECTION_SCHEMA_FILENAME)
+            .filter(|snapshot| last_name(&snapshot.path) == COLLECTION_SCHEMA_FILENAME)
             .map(|snapshot| {
                 let collection_path = parent_path(&snapshot.path).to_owned();
                 let parsed = if collection_path.is_empty() {
@@ -5944,7 +5940,7 @@ fn load_collection_records(
 }
 
 fn filename_label(path: &str) -> String {
-    let basename = path_basename(path);
+    let basename = last_name(path);
     basename
         .get(..basename.len().saturating_sub(3))
         .filter(|_| is_collection_markdown_path(basename))

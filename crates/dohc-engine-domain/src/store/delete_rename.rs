@@ -1,3 +1,4 @@
+use super::capture_write::head_sha256;
 use super::{
     VersionedTextStore, alias_object_id, blob_text, committed, get_file_object, get_moment,
     get_snapshot, hash_author_fields, hash_fields, hash_optional_text_fields, lookup_request,
@@ -514,11 +515,7 @@ fn delete_text_in_tx_prepared(
     let before =
         get_snapshot(tx, ws, &input.version_id, &object_id)?.ok_or(DomainError::FileNotFound)?;
     if let Some(expected) = expected_sha256 {
-        let current_sha256 = if before.content_kind == "binary" {
-            before.binary_sha256.as_deref()
-        } else {
-            before.blob_sha256.as_deref()
-        };
+        let current_sha256 = head_sha256(&before);
         if current_sha256 != Some(expected) {
             return Err(DomainError::WritePreconditionFailed {
                 current_sha256: current_sha256.map(str::to_owned),
