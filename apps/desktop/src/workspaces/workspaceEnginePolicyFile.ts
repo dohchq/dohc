@@ -56,7 +56,7 @@ async function readPolicyFile<T>(
         errors: [`${fileName} was too large and was ignored.`],
       };
     }
-    const parsed = parse(await readFile(path, "utf8"));
+    const parsed = parse(new TextDecoder("utf-8", { fatal: true }).decode(await readFile(path)));
     if (!parsed.ok) {
       return {
         rules: null,
@@ -78,6 +78,15 @@ async function readPolicyFile<T>(
 export type EngineSearchPolicyDecision =
   | { kind: "blocked"; message: string }
   | { kind: "search"; fileVisibility: (file: TextFileSnapshot) => SearchVisibility };
+
+// The policy the capture seam read for this change, once it left the queue.
+export function historyAdmission(policy: WorkspaceEnginePolicySnapshot): (path: string) => boolean {
+  if (policy.errors.length)
+    throw new Error(
+      `dohc could not read the workspace file policy: ${policy.errors.join("; ")}. Fix the reported policy errors.`,
+    );
+  return historyPathAdmission(policy);
+}
 
 // History read through the CLI and the MCP shows a path only while the
 // workspace's current policy tracks it: canonical, inside the workspace, not a

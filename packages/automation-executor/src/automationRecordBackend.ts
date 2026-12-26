@@ -6,7 +6,6 @@ import {
   MAX_HTTP_HEADER_VALUE_BYTES,
   MAX_HTTP_TOTAL_HEADER_BYTES,
   httpStepTargetLabel,
-  type Automation,
   type AutomationHttpStep,
 } from "@dohc/workspace-contracts/automations";
 import {
@@ -32,6 +31,7 @@ import type { ChangeAuthor } from "@dohc/workspace-contracts/engine";
 import {
   parseCollectionAutomationId,
   codeFilesOf,
+  runFilesOf,
   codeStepOrdinals,
   codeRecordKey,
   definitionDigest,
@@ -47,7 +47,7 @@ import {
   type RunClaim,
   type PlannedEffect,
 } from "./automationPlan";
-import { AutomationChatSessionWait, chatNeedsOf } from "./automationChat";
+import { chatNeedsOf } from "./automationChat";
 import {
   automationTargetPathProblem,
   checkAutomationReach,
@@ -76,7 +76,9 @@ import {
   RULES_CHANGED_ERROR,
   savedRunOf,
   type CollectionAutomationRunDependencies,
+  type HttpApprovalSnapshot,
   type CollectionAutomationRunInput,
+  failed,
   type CollectionAutomationRunOutcome,
   type CollectionAutomationReads,
   type CollectionRecordWrites,
@@ -91,7 +93,9 @@ import {
   readDatasetRecord,
   readDatasetRecords,
   rowsOf,
-  type DatasetAutomationRunDependencies,
+  resultObject,
+  DATASET_READ_PAGE,
+  READ_KEY,
   type DatasetRow,
 } from "./datasetAutomationRun";
 import { datasetRecordKey, type DatasetRecordId } from "./datasetAutomationPlan";
@@ -101,42 +105,7 @@ import { AutomationRunWait } from "./automationRunWait";
 import { resolveAutomationInventory, type AutomationInventory } from "./automationInventory";
 import type { AutomationTarget } from "./automationTargets";
 
-export type RecordRunDependencies = Pick<
-  CollectionAutomationRunDependencies,
-  | "makeDurable"
-  | "targets"
-  | "evaluator"
-  | "store"
-  | "nowMs"
-  | "personName"
-  | "chat"
-  | "postNotice"
-  | "recipientVerdicts"
-  | "readMessageBody"
-  | "readCode"
-  | "onUsageSuccess"
-  | "beforeEffect"
-  | "onRunEnded"
-> &
-  Partial<
-    Pick<
-      CollectionAutomationRunDependencies,
-      | "withReads"
-      | "withRecordWrites"
-      | "collectionIdOf"
-      | "collectionPathOf"
-      | "isIndexReading"
-      | "checkReach"
-      | "localPersonId"
-      | "checkPresser"
-      | "authorizeDataset"
-      | "isButtonField"
-      | "httpWebhook"
-      | "readHttpApprovals"
-      | "serverSends"
-    >
-  > &
-  Partial<Pick<DatasetAutomationRunDependencies, "withHost" | "cachedRoster">>;
+export type RecordRunDependencies = CollectionAutomationRunDependencies;
 export type RecordRunInput = Omit<CollectionAutomationRunInput, "claim"> & {
   claim: Pick<AutomationClaim, "automationId" | "claimId" | "run" | "depth" | "createdAtMs">;
 };
@@ -161,19 +130,12 @@ export interface RunSource {
     readable: ReadonlySet<string>,
     resuming: boolean,
   ): RunClaim | { outcome: CollectionAutomationRunOutcome };
-  reads(
-    access: RecordReads,
-    inventory: AutomationInventory,
-    readable: ReadonlySet<string>,
-  ): Pick<StepReads, "trigger">;
+  reads(access: RecordReads, inventory: AutomationInventory): Pick<StepReads, "trigger">;
 }
-const failed = (error: string): CollectionAutomationRunOutcome => ({
-  kind: "failed",
-  error,
-  timedOut: false,
+const refused = (error: string) => ({
+  outcome: failed(error),
+  httpRefusedBeforeSend: true as const,
 });
-// The largest page a generated read operation returns (packages/security-contract/src/datasetOperations.ts).
-const DATASET_FIND_PAGE = 100;
 const DOCUMENT_READ_CONCURRENCY = 8;
 
 function savedHttpHeadersAndBodyMatchDeclaration(
@@ -200,11 +162,6 @@ function savedHttpHeadersAndBodyMatchDeclaration(
   return Buffer.byteLength(effect.body, "utf8") <= MAX_HTTP_BODY_BYTES;
 }
 
-function refetches(automation: Automation, ordinal: number): boolean {
-  const entry = stepsInOrder(automation).find((step) => step.ordinal === ordinal);
-  return entry?.step.kind === "http" && entry.step.method === "GET";
-}
-
 export async function prepareRecordBackend(
   deps: RecordRunDependencies,
   input: RecordRunInput,
@@ -225,7 +182,7 @@ export async function prepareRecordBackend(
     const id = parseCollectionAutomationId(claim.automationId)?.collectionId ?? null;
     return id === null
       ? null
-      : (deps.collectionPathOf?.(id) ?? (id === source.datasetId ? collection.path : null));
+      : (deps.collectionPathOf(id) ?? (id === source.datasetId ? collection.path : null));
   };
   const checkSourceMoved = () => {
     const path = sourcePath();
@@ -245,7 +202,7 @@ export async function prepareRecordBackend(
     source.kind === "document" &&
     automation.when.kind === "button" &&
     current === null &&
-    !(await deps.isButtonField!(collection.path, automation.when.field))
+    !(await deps.isButtonField(collection.path, automation.when.field))
   ) {
     return { outcome: failed(changedSincePressed(automation.when.field)) };
   }
@@ -271,7 +228,7 @@ export async function prepareRecordBackend(
   if (current !== null) {
     const result = rebaseRun(
       current,
-      (id) => deps.collectionPathOf?.(id) ?? (id === source.datasetId ? collection.path : null),
+      (id) => deps.collectionPathOf(id) ?? (id === source.datasetId ? collection.path : null),
     );
     if (result.lost) return { outcome: failed(LOST_COLLECTION_ERROR) };
     moved = result.moved;
@@ -348,12 +305,14 @@ export async function prepareRecordBackend(
     inventory.reach = inventory.reach.filter(
       (step) => step.kind !== "post" && step.kind !== "notify" && step.kind !== "personal",
     );
-  const verdicts = checkAutomationReach(roster, {
-    id: automation.id,
-    collection,
-    codeFiles: codeFilesOf(automation, collection.path),
-    steps: inventory.reach,
-  });
+  const reachOf = (roster: ReachRoster, steps: readonly ReachStep[]) =>
+    checkAutomationReach(roster, {
+      id: automation.id,
+      collection,
+      codeFiles: codeFilesOf(automation, collection.path),
+      steps,
+    });
+  const verdicts = reachOf(roster, inventory.reach);
   if (await deps.checkReach?.(inventory.reach, roster, true))
     return { outcome: { kind: "wait", reason: "held" } };
   for (const [index, verdict] of verdicts.entries()) {
@@ -375,7 +334,8 @@ export async function prepareRecordBackend(
   };
   let message: RunContext["message"] = null;
   if (source.engineClaim?.change.kind === "message") {
-    const got = await groupMessage(deps, source.engineClaim, automation, chat);
+    if (automation.when.kind !== "group-message") return { outcome: { kind: "skipped" } };
+    const got = await groupMessage(deps, source.engineClaim.change.message, automation.when);
     if ("outcome" in got) return got;
     message = got.message;
   }
@@ -398,6 +358,42 @@ export async function prepareRecordBackend(
     run: { claimId: claim.claimId, automationName: automation.name },
   };
   const ordered = new Map(stepsInOrder(automation).map(({ ordinal, step }) => [ordinal, step]));
+  const refetches = (ordinal: number) => {
+    const step = ordered.get(ordinal);
+    return step?.kind === "http" && step.method === "GET";
+  };
+  const runFiles = runFilesOf(automation);
+  const approvedDigest = (
+    approvals: HttpApprovalSnapshot | null,
+    collectionId: string,
+    step: AutomationHttpStep,
+    stepOrdinal: number,
+    codeFileHashes: Array<{ file: string; sha256: string }>,
+  ) => {
+    if (!approvals) return null;
+    const identity = {
+      collectionId,
+      collectionPath: collection.path,
+      automationId: automation.id,
+      step,
+    };
+    const digest = computeHttpStepApprovalDigest({
+      ...identity,
+      secretBindings: workspaceSecretApprovalBindings(approvals.secrets),
+    });
+    if (digest === null || approvals.approved.has(digest)) return digest;
+    if (approvals.approved.size) {
+      const legacy = computeLegacyHttpStepApprovalDigest({
+        ...identity,
+        stepOrdinal,
+        definitionDigest: definitionDigest(automation),
+        codeFileHashes,
+        secretBindings: legacyWorkspaceSecretApprovalBindings(approvals.secrets),
+      });
+      if (legacy !== null && approvals.approved.has(legacy)) return legacy;
+    }
+    return false;
+  };
   const pathOf = (ordinal: number) => inventory.destinations.get(ordinal) ?? collection.path;
   const association = (path: string) => {
     const target = inventory.targets.get(path)!;
@@ -514,12 +510,7 @@ export async function prepareRecordBackend(
         collection: { path: request.collection, name: request.collection.split("/").at(-1)! },
         identity: JSON.stringify(["code", request.ordinal, request.collection]),
       };
-      const [pathVerdict] = checkAutomationReach(currentRoster, {
-        id: automation.id,
-        collection,
-        codeFiles: codeFilesOf(automation, collection.path),
-        steps: [pathReach],
-      });
+      const [pathVerdict] = reachOf(currentRoster, [pathReach]);
       let target: Exclude<AutomationTarget, { kind: "problem" }>;
       try {
         target = await loadCodeTarget(request.collection);
@@ -634,12 +625,7 @@ export async function prepareRecordBackend(
         );
         const allowed =
           schema.length > 0 &&
-          checkAutomationReach(currentRoster, {
-            id: automation.id,
-            collection,
-            codeFiles: codeFilesOf(automation, collection.path),
-            steps: schema,
-          }).every((verdict) => verdict.allowed) &&
+          reachOf(currentRoster, schema).every((verdict) => verdict.allowed) &&
           (await presserHoldsCodeOperations(currentRoster, schema));
         if (allowed) for (const reach of schema) addReach(request.ordinal, reach);
         else
@@ -652,12 +638,10 @@ export async function prepareRecordBackend(
       }
     }
     const checks = [...checkedReach.values()];
-    const verdicts = checkAutomationReach(currentRoster, {
-      id: automation.id,
-      collection,
-      codeFiles: codeFilesOf(automation, collection.path),
-      steps: checks.map(({ reach }) => reach),
-    });
+    const verdicts = reachOf(
+      currentRoster,
+      checks.map(({ reach }) => reach),
+    );
     const staticIds = new Set(inventory.reach.map(reachStepId));
     const recipients = checks.flatMap(({ ordinal, reach }, index) => {
       if (
@@ -790,12 +774,7 @@ export async function prepareRecordBackend(
           resumeReach.push(reach);
         }
     }
-  checkAutomationReach(roster, {
-    id: automation.id,
-    collection,
-    codeFiles: codeFilesOf(automation, collection.path),
-    steps: resumeReach,
-  }).forEach((verdict, index) => {
+  reachOf(roster, resumeReach).forEach((verdict, index) => {
     const step = resumeReach[index]!;
     if (verdict.allowed)
       readable.add(datasetFieldKey(step.datasetId, step.tableId, step.field.fieldId));
@@ -828,7 +807,7 @@ export async function prepareRecordBackend(
       throw new AutomationRunWait("The automation's Collection moved.", "moved");
     for (const target of state.collections)
       if (
-        (deps.collectionPathOf?.(target.collectionId) ??
+        (deps.collectionPathOf(target.collectionId) ??
           (target.collectionId === source.datasetId ? collection.path : null)) !== target.path
       )
         throw new AutomationRunWait("A Collection moved while this run was active.", "moved");
@@ -866,12 +845,7 @@ export async function prepareRecordBackend(
       if (steps == null && inventory.datasets.size > 0)
         throw new AutomationRunWait("The dataset host is unavailable.");
       const fresh = { reach: steps ?? allReach };
-      const checks = checkAutomationReach(currentRoster, {
-        id: automation.id,
-        collection,
-        codeFiles: codeFilesOf(automation, collection.path),
-        steps: fresh.reach,
-      });
+      const checks = reachOf(currentRoster, fresh.reach);
       if (
         recordVerdicts &&
         (await deps.checkReach?.(fresh.reach.slice(0, inventory.reach.length), currentRoster))
@@ -951,32 +925,32 @@ export async function prepareRecordBackend(
   let engineWriteAttempted = false;
   const documentDeps = {
     ...deps,
-    withRecordWrites:
-      deps.withRecordWrites === undefined
-        ? undefined
-        : <T>(writeSignal: AbortSignal, work: (writes: CollectionRecordWrites) => Promise<T>) =>
-            deps.withRecordWrites!(writeSignal, (writes) =>
-              work({
-                setFields: async (input) => {
-                  try {
-                    const result = await writes.setFields(input);
-                    if (
-                      Object.keys(result.replaced).length > 0 ||
-                      Object.keys(result.sharedFileUpdates ?? {}).length > 0
-                    )
-                      engineWriteAttempted = true;
-                    return result;
-                  } catch (error) {
-                    engineWriteAttempted = true;
-                    throw error;
-                  }
-                },
-                create: (input) => {
-                  engineWriteAttempted = true;
-                  return writes.create(input);
-                },
-              }),
-            ),
+    withRecordWrites: <T>(
+      writeSignal: AbortSignal,
+      work: (writes: CollectionRecordWrites) => Promise<T>,
+    ) =>
+      deps.withRecordWrites(writeSignal, (writes) =>
+        work({
+          setFields: async (input) => {
+            try {
+              const result = await writes.setFields(input);
+              if (
+                Object.keys(result.replaced).length > 0 ||
+                Object.keys(result.sharedFileUpdates ?? {}).length > 0
+              )
+                engineWriteAttempted = true;
+              return result;
+            } catch (error) {
+              engineWriteAttempted = true;
+              throw error;
+            }
+          },
+          create: (input) => {
+            engineWriteAttempted = true;
+            return writes.create(input);
+          },
+        }),
+      ),
   };
   const backend: StepBackend = {
     needsDurability: () => engineWriteAttempted,
@@ -1059,7 +1033,7 @@ export async function prepareRecordBackend(
               person: source.writeAuthorId,
               authorizeOperation,
             }),
-            { ...rules, operationId, input: value, idempotencyKey: "automation-read", signal },
+            { ...rules, operationId, input: value, idempotencyKey: READ_KEY, signal },
           );
         });
         if (result == null) throw new AutomationRunWait("The dataset host is unavailable.");
@@ -1073,7 +1047,7 @@ export async function prepareRecordBackend(
           if (snapshots.has(key)) return snapshots.get(key)!;
           const found =
             reads === null
-              ? await deps.withReads?.(async (reader) => ({
+              ? await deps.withReads(async (reader) => ({
                   record: await readDocumentRecord(reader, path, id),
                 }))
               : { record: await readDocumentRecord(reads, path, id) };
@@ -1126,7 +1100,7 @@ export async function prepareRecordBackend(
             return true as const;
           };
           const finished =
-            reads === null ? await deps.withReads?.(loadBatch) : await loadBatch(reads);
+            reads === null ? await deps.withReads(loadBatch) : await loadBatch(reads);
           if (finished == null) throw new AutomationRunWait("The workspace engine is unavailable.");
           return loaded;
         };
@@ -1140,7 +1114,6 @@ export async function prepareRecordBackend(
                   readDatasetRecord((op, value) => call(path, op, value), operation, table, id),
               },
               inventory,
-              visible,
             ),
             async codeRecords(changes, { record }) {
               const requests: CodeTarget[] = [];
@@ -1390,7 +1363,7 @@ export async function prepareRecordBackend(
                 let result;
                 try {
                   result = await call(path, operation.operationId, {
-                    limit: DATASET_FIND_PAGE,
+                    limit: DATASET_READ_PAGE,
                     filters,
                     ...(after === undefined ? {} : { after }),
                   });
@@ -1415,11 +1388,7 @@ export async function prepareRecordBackend(
                   throw new StepRecordChanged();
                 revision = result.revision;
                 rows.push(...rowsOf(result));
-                const page = result.result;
-                const next =
-                  page !== null && typeof page === "object" && !Array.isArray(page)
-                    ? (page.nextCursor ?? null)
-                    : null;
+                const next = resultObject(result.result)?.nextCursor ?? null;
                 if (next === null) break;
                 if (rows.length >= MAX_FOUND_RECORDS)
                   return { problem: findOverflowError(ordinal) };
@@ -1477,17 +1446,15 @@ export async function prepareRecordBackend(
                       codeFilesOf(automation, collection.path),
                     ).map((operation) => operation.operationId),
                 );
-                return "problem" in effects
-                  ? effects
-                  : effects.map((effect) =>
-                      effect.kind === "dataset-edit" || effect.kind === "dataset-create"
-                        ? { ...effect, collectionPath: path }
-                        : effect,
-                    );
+                return effects.map((effect) =>
+                  effect.kind === "dataset-edit" || effect.kind === "dataset-create"
+                    ? { ...effect, collectionPath: path }
+                    : effect,
+                );
               };
               if (!codeOrdinals.has(ordinal)) {
                 const converted = convert(planned, pathOf(ordinal));
-                return "problem" in converted ? converted : await markRead(converted);
+                return markRead(converted);
               }
               const effects: StoredRun["steps"][number]["effects"] = [];
               for (const effect of planned) {
@@ -1498,7 +1465,6 @@ export async function prepareRecordBackend(
                       ? effect.collectionPath
                       : collection.path;
                 const converted = convert([effect], path);
-                if ("problem" in converted) return converted;
                 effects.push(...converted);
               }
               return effects;
@@ -1526,10 +1492,7 @@ export async function prepareRecordBackend(
           throw error;
         }
       };
-      if (
-        !deps.withReads ||
-        ![...inventory.targets.values()].some((target) => target.kind === "document")
-      )
+      if (![...inventory.targets.values()].some((target) => target.kind === "document"))
         return execute(null);
       const result = await deps.withReads(async (reads) => ({ value: await execute(reads) }));
       if (result === null) throw new AutomationRunWait("The workspace engine is unavailable.");
@@ -1552,7 +1515,7 @@ export async function prepareRecordBackend(
         const collectionId =
           target?.kind === "dataset"
             ? target.approved.datasetId
-            : (deps.collectionIdOf?.(path) ?? null);
+            : (deps.collectionIdOf(path) ?? null);
         return collectionId === null ? [] : [{ collectionId, path }];
       }),
     added(run, ordinal) {
@@ -1585,15 +1548,12 @@ export async function prepareRecordBackend(
       const collectionId =
         parseCollectionAutomationId(claim.automationId)?.collectionId ??
         source.datasetId ??
-        deps.collectionIdOf?.(collection.path) ??
+        deps.collectionIdOf(collection.path) ??
         null;
-      const ordered = stepsInOrder(automation);
-      const fetch = ordered.find((entry) => entry.ordinal === ordinal)?.step;
+      const fetch = ordered.get(ordinal);
       if (collectionId === null || fetch?.kind !== "http" || !deps.readHttpApprovals)
         return "unavailable";
-      const files = new Set(
-        ordered.flatMap(({ step }) => (step.kind === "run-file" ? [step.file] : [])),
-      );
+      const files = runFiles;
       const codeFileHashes: Array<{ file: string; sha256: string }> = [];
       for (const name of files) {
         const read = await deps.readCode(`${collection.path}/${name}`);
@@ -1603,36 +1563,16 @@ export async function prepareRecordBackend(
         codeFileHashes.push({ file: name, sha256: hash });
       }
       const approvals = await deps.readHttpApprovals();
-      const approvalDigest =
-        approvals === null
-          ? null
-          : computeHttpStepApprovalDigest({
-              collectionId,
-              collectionPath: collection.path,
-              automationId: automation.id,
-              step: fetch,
-              secretBindings: workspaceSecretApprovalBindings(approvals.secrets),
-            });
-      if (approvals === null || approvalDigest === null) return "unavailable";
-      if (approvals.approved.has(approvalDigest)) return "approved";
-      const legacyDigest = computeLegacyHttpStepApprovalDigest({
-        collectionId,
-        collectionPath: collection.path,
-        automationId: automation.id,
-        stepOrdinal: ordinal,
-        step: fetch,
-        definitionDigest: definitionDigest(automation),
-        codeFileHashes,
-        secretBindings: legacyWorkspaceSecretApprovalBindings(approvals.secrets),
-      });
-      if (legacyDigest !== null && approvals.approved.has(legacyDigest)) return "approved";
+      const digest = approvedDigest(approvals, collectionId, fetch, ordinal, codeFileHashes);
+      if (digest === null) return "unavailable";
+      if (digest !== false) return "approved";
       await deps.checkReach?.(
         [{ kind: "http", target: httpStepTargetLabel(fetch), stepOrdinal: ordinal }],
         roster,
       );
       return "unapproved";
     },
-    async apply(run, effect, place, chat) {
+    async apply(run, effect, place) {
       if (
         current !== null &&
         (effect.kind === "message" || effect.kind === "wake") &&
@@ -1653,11 +1593,7 @@ export async function prepareRecordBackend(
       if (effect.kind === "message" && effect.to.kind === "direct-message") {
         return { outcome: failed(RETIRED_DIRECT_MESSAGE_ERROR) };
       }
-      if (
-        effect.kind === "http" &&
-        place.mode !== "fresh" &&
-        !refetches(automation, place.ordinal)
-      ) {
+      if (effect.kind === "http" && place.mode !== "fresh" && !refetches(place.ordinal)) {
         return {
           outcome: failed(
             `dohc stopped while sending the webhook in step ${place.ordinal + 1}. The request may have reached its destination, so dohc did not send it again. Check the destination before choosing Try again.`,
@@ -1688,16 +1624,10 @@ export async function prepareRecordBackend(
         if (error instanceof AutomationRunWait) {
           return { outcome: { kind: "wait", reason: error.reason }, httpRefusedBeforeSend: true };
         }
-        if (error instanceof AutomationChatSessionWait) {
-          return { outcome: { kind: "wait", reason: "session" }, httpRefusedBeforeSend: true };
-        }
-        throw error;
+        if (input.stopped.aborted || input.signal.aborted) throw error;
+        return refused(error instanceof Error ? error.message : String(error));
       }
-      if (
-        effect.kind === "dataset-edit" ||
-        effect.kind === "dataset-create" ||
-        effect.kind === "dataset-action"
-      ) {
+      if (datasetEffect) {
         const path = effectPath;
         const dataset = inventory.datasets.get(path)!;
         if (
@@ -1708,7 +1638,7 @@ export async function prepareRecordBackend(
         const result = await deps.withHost?.((host) =>
           applyDatasetEffect(
             {
-              dependencies: deps as DatasetAutomationRunDependencies,
+              dependencies: deps,
               host:
                 deps.authorizeDataset === undefined
                   ? host
@@ -1748,37 +1678,26 @@ export async function prepareRecordBackend(
       }
       if (effect.kind === "http") {
         if (claim.depth >= AUTOMATION_CHAIN_DEPTH_CAP) {
-          return {
-            outcome: failed(
-              `This automation chain reached the maximum depth of ${AUTOMATION_CHAIN_DEPTH_CAP}, so dohc did not send the webhook in step ${place.ordinal + 1}.`,
-            ),
-            httpRefusedBeforeSend: true,
-          };
+          return refused(
+            `This automation chain reached the maximum depth of ${AUTOMATION_CHAIN_DEPTH_CAP}, so dohc did not send the webhook in step ${place.ordinal + 1}.`,
+          );
         }
         const collectionId =
           parseCollectionAutomationId(claim.automationId)?.collectionId ??
           source.datasetId ??
-          deps.collectionIdOf?.(collection.path) ??
+          deps.collectionIdOf(collection.path) ??
           null;
         if (collectionId === null) {
-          return {
-            outcome: failed(
-              `dohc could not identify this Collection before sending the webhook in step ${place.ordinal + 1}.`,
-            ),
-            httpRefusedBeforeSend: true,
-          };
+          return refused(
+            `dohc could not identify this Collection before sending the webhook in step ${place.ordinal + 1}.`,
+          );
         }
-        const orderedSteps = stepsInOrder(automation);
-        const stepEntry = orderedSteps.find(({ ordinal }) => ordinal === place.ordinal);
-        if (!stepEntry || stepEntry.step.kind !== "http") {
-          return {
-            outcome: failed(
-              `Step ${place.ordinal + 1} is no longer an outbound webhook step in this automation.`,
-            ),
-            httpRefusedBeforeSend: true,
-          };
+        const declaredStep = ordered.get(place.ordinal);
+        if (declaredStep?.kind !== "http") {
+          return refused(
+            `Step ${place.ordinal + 1} is no longer an outbound webhook step in this automation.`,
+          );
         }
-        const declaredStep = stepEntry.step;
         const expectedTargetLabel = httpStepTargetLabel(declaredStep);
         const expectedDefaultContentType =
           declaredStep.body?.kind === "json"
@@ -1796,12 +1715,9 @@ export async function prepareRecordBackend(
           !isDeepStrictEqual(effect.secretHeaders, declaredStep.secretHeaders) ||
           !savedHttpHeadersAndBodyMatchDeclaration(effect, declaredStep)
         ) {
-          return {
-            outcome: failed(
-              `The saved webhook request in step ${place.ordinal + 1} no longer matches the approved automation definition, so dohc did not send it.`,
-            ),
-            httpRefusedBeforeSend: true,
-          };
+          return refused(
+            `The saved webhook request in step ${place.ordinal + 1} no longer matches the approved automation definition, so dohc did not send it.`,
+          );
         }
         const httpReachStep: ReachStep = {
           kind: "http",
@@ -1812,138 +1728,71 @@ export async function prepareRecordBackend(
           if (await deps.checkReach?.([httpReachStep], currentRoster)) {
             return { outcome: { kind: "wait", reason: "held" }, httpRefusedBeforeSend: true };
           }
-          const [reach] = checkAutomationReach(currentRoster, {
-            id: automation.id,
-            collection,
-            codeFiles: codeFilesOf(automation, collection.path),
-            steps: [httpReachStep],
-          });
-          if (reach && !reach.allowed) {
-            return { outcome: failed(reach.reason), httpRefusedBeforeSend: true };
-          }
         }
-        const stepByOrdinal = new Map(orderedSteps.map((entry) => [entry.ordinal, entry.step]));
         const executedCodeHashes = new Map<string, string>();
         for (const savedStep of run.steps) {
-          const def = stepByOrdinal.get(savedStep.ordinal);
+          const def = ordered.get(savedStep.ordinal);
           if (def?.kind !== "run-file") continue;
           if (savedStep.codeFileSha256 === undefined) {
-            return {
-              outcome: failed(
-                `dohc could not verify the executed revision of code file "${def.file}" before sending the webhook in step ${place.ordinal + 1}.`,
-              ),
-              httpRefusedBeforeSend: true,
-            };
+            return refused(
+              `dohc could not verify the executed revision of code file "${def.file}" before sending the webhook in step ${place.ordinal + 1}.`,
+            );
           }
           const previousHash = executedCodeHashes.get(def.file);
           if (previousHash !== undefined && previousHash !== savedStep.codeFileSha256) {
-            return {
-              outcome: failed(
-                `Code file "${def.file}" changed during this run, so dohc did not send the webhook in step ${place.ordinal + 1}.`,
-              ),
-              httpRefusedBeforeSend: true,
-            };
+            return refused(
+              `Code file "${def.file}" changed during this run, so dohc did not send the webhook in step ${place.ordinal + 1}.`,
+            );
           }
           executedCodeHashes.set(def.file, savedStep.codeFileSha256);
         }
         const codeFileHashes: Array<{ file: string; sha256: string }> = [];
-        const uniqueFiles = [
-          ...new Set(
-            orderedSteps.flatMap(({ step }) => (step.kind === "run-file" ? [step.file] : [])),
-          ),
-        ].sort((left, right) => (left < right ? -1 : left > right ? 1 : 0));
+        const uniqueFiles = [...runFiles].sort();
         for (const file of uniqueFiles) {
           const read = await deps.readCode(`${collection.path}/${file}`);
           if (read === null || read.truncated) {
-            return {
-              outcome: failed(
-                `dohc could not verify code file "${file}" before sending the webhook in step ${place.ordinal + 1}.`,
-              ),
-              httpRefusedBeforeSend: true,
-            };
+            return refused(
+              `dohc could not verify code file "${file}" before sending the webhook in step ${place.ordinal + 1}.`,
+            );
           }
           const currentHash = createHash("sha256").update(read.text).digest("hex");
           const executedHash = executedCodeHashes.get(file);
           if (executedHash !== undefined && executedHash !== currentHash) {
-            return {
-              outcome: failed(
-                `Code file "${file}" changed after it ran, so dohc did not send the webhook in step ${place.ordinal + 1}.`,
-              ),
-              httpRefusedBeforeSend: true,
-            };
+            return refused(
+              `Code file "${file}" changed after it ran, so dohc did not send the webhook in step ${place.ordinal + 1}.`,
+            );
           }
           codeFileHashes.push({ file, sha256: currentHash });
         }
-        const digest = definitionDigest(automation);
-        const approvals = deps.readHttpApprovals ? await deps.readHttpApprovals() : null;
-        const approvalDigest =
-          approvals === null
-            ? null
-            : computeHttpStepApprovalDigest({
-                collectionId,
-                collectionPath: collection.path,
-                automationId: automation.id,
-                step: declaredStep,
-                secretBindings: workspaceSecretApprovalBindings(approvals.secrets),
-              });
-        if (approvals === null || approvalDigest === null) {
-          return {
-            outcome: failed(
-              `dohc could not verify owner confirmation for the webhook in step ${place.ordinal + 1}. Check Settings or sync status and try again.`,
-            ),
-            httpRefusedBeforeSend: true,
-          };
+        const approvals = (await deps.readHttpApprovals?.()) ?? null;
+        const matchedApprovalDigest = approvedDigest(
+          approvals,
+          collectionId,
+          declaredStep,
+          place.ordinal,
+          codeFileHashes,
+        );
+        if (approvals === null || matchedApprovalDigest === null) {
+          return refused(
+            `dohc could not verify owner confirmation for the webhook in step ${place.ordinal + 1}. Check Settings or sync status and try again.`,
+          );
         }
-        let matchedApprovalDigest: string | null = approvals.approved.has(approvalDigest)
-          ? approvalDigest
-          : null;
-        if (matchedApprovalDigest === null && approvals.approved.size > 0) {
-          const legacyDigest = computeLegacyHttpStepApprovalDigest({
-            collectionId,
-            collectionPath: collection.path,
-            automationId: automation.id,
-            stepOrdinal: place.ordinal,
-            step: declaredStep,
-            definitionDigest: digest,
-            codeFileHashes,
-            secretBindings: legacyWorkspaceSecretApprovalBindings(approvals.secrets),
-          });
-          if (legacyDigest !== null && approvals.approved.has(legacyDigest)) {
-            matchedApprovalDigest = legacyDigest;
-          }
-        }
-        if (matchedApprovalDigest === null) {
+        if (matchedApprovalDigest === false) {
           return { outcome: { kind: "wait", reason: "held" }, httpRefusedBeforeSend: true };
         }
         if (!deps.httpWebhook) {
-          return {
-            outcome: failed("Outbound webhooks are not available for this workspace."),
-            httpRefusedBeforeSend: true,
-          };
+          return refused("Outbound webhooks are not available for this workspace.");
         }
-        const boundEffect: Extract<PlannedEffect, { kind: "http" }> = {
-          kind: "http",
-          deliveryId: effect.deliveryId,
-          collectionPath: collection.path,
-          automationId: automation.id,
-          stepOrdinal: place.ordinal,
-          targetLabel: expectedTargetLabel,
-          url: declaredStep.url,
-          headers: effect.headers.map((entry) => ({ name: entry.name, value: entry.value })),
-          secretHeaders: declaredStep.secretHeaders,
-          body: effect.body,
-          defaultContentType: expectedDefaultContentType,
-        };
         const readResponse = declaredStep.as !== null;
         const sent = await deps.httpWebhook.execute({
           collectionId,
           collectionPath: collection.path,
           automation,
-          definitionDigest: digest,
+          definitionDigest: definitionDigest(automation),
           approvalDigest: matchedApprovalDigest,
           codeFileHashes,
           secrets: approvals.secrets ?? [],
-          effect: boundEffect,
+          effect,
           method: declaredStep.method,
           readResponse,
           depth: claim.depth,
@@ -2015,22 +1864,15 @@ export async function prepareRecordBackend(
               noticeList,
             },
             [{ ordinal: place.ordinal, effects: [effect] }],
-            chat,
           );
-          if ("outcome" in checked) return checked;
-          chat = checked.chat;
+          if (checked) return { outcome: checked };
           if (effect.kind === "wake") {
-            const [reach] = checkAutomationReach(currentRoster, {
-              id: automation.id,
-              collection,
-              codeFiles: codeFilesOf(automation, collection.path),
-              steps: [
-                {
-                  kind: "personal",
-                  person: { userId: effect.person, name: deps.personName(effect.person) },
-                },
-              ],
-            });
+            const [reach] = reachOf(currentRoster, [
+              {
+                kind: "personal",
+                person: { userId: effect.person, name: deps.personName(effect.person) },
+              },
+            ]);
             if (reach && !reach.allowed) return { outcome: failed(reach.reason) };
           }
         }
@@ -2042,16 +1884,8 @@ export async function prepareRecordBackend(
           noticeList,
         );
       }
-      if (
-        !deps.withRecordWrites ||
-        !deps.withReads ||
-        !deps.collectionPathOf ||
-        !deps.collectionIdOf
-      ) {
-        throw new Error("The workspace engine is unavailable.");
-      }
       return applyDocumentEffect(
-        documentDeps as CollectionAutomationRunDependencies,
+        documentDeps,
         {
           run,
           author,

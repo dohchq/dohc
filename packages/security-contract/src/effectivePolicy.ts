@@ -7,8 +7,6 @@ import {
 export {
   policyGlobMatches,
   validatePolicyGlob,
-  resolveVisibilityPolicy,
-  prepareVisibilityPolicy,
   type VisibilityPolicyRule,
 } from "./visibilityPolicy";
 import { isRecord } from "@dohc/workspace-core/records";
@@ -135,11 +133,7 @@ export function parseFilesPolicy(tomlText: string): PolicyParseResult<FilesPolic
       if (searchable !== undefined && typeof searchable !== "boolean") {
         errors.push(`${label}: searchable must be a boolean`);
       }
-      if (
-        path &&
-        (tracked === undefined || typeof tracked === "boolean") &&
-        (searchable === undefined || typeof searchable === "boolean")
-      ) {
+      if (path) {
         rules.push({
           path,
           ...(typeof tracked === "boolean" ? { tracked } : {}),

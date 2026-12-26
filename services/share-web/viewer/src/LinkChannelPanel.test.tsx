@@ -35,36 +35,23 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
-function server(
-  options: {
-    access?: "read-only" | "read-write";
-    profileName?: string;
-    channels?: (attempt: number) => Promise<Response> | undefined;
-    post?: (body: Record<string, unknown>, attempt: number) => Response | undefined;
-  } = {},
-) {
-  let channelReads = 0;
+function server(options: { post?: () => Response } = {}) {
   vi.stubGlobal(
     "fetch",
     vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = new URL(String(input), "https://viewer.test"),
         signal = init?.signal ?? new AbortController().signal;
       if (url.pathname === "/api/view/chat/channels")
-        return (
-          (await options.channels?.(channelReads++)) ??
-          jsonResponse({
-            shareId: "share",
-            profileName: options.profileName ?? null,
-            channels: [
-              { channelWireId: "wire", name: "Team", access: options.access ?? "read-write" },
-            ],
-          })
-        );
+        return jsonResponse({
+          shareId: "share",
+          profileName: null,
+          channels: [{ channelWireId: "wire", name: "Team", access: "read-write" }],
+        });
       if (init?.method === "POST") {
         const body = JSON.parse(String(init.body)) as Record<string, unknown>;
         posts.push({ headers: new Headers(init.headers), body });
         return (
-          options.post?.(body, posts.length - 1) ??
+          options.post?.() ??
           jsonResponse({
             shareId: "share",
             channelWireId: "wire",
@@ -101,14 +88,10 @@ const composer = () => container.querySelector<HTMLTextAreaElement>('textarea[na
 const nameField = () => container.querySelector<HTMLInputElement>('input[name="claimedName"]');
 const send = () =>
   [...container.querySelectorAll("button")].find((node) => node.textContent === "Send")!;
-async function render(channelWireId: string | null = "wire") {
+async function render() {
   await act(async () =>
     root.render(
-      <LinkChannelPanel
-        session="session-a"
-        channelWireId={channelWireId}
-        fallback={<p>Discussion</p>}
-      />,
+      <LinkChannelPanel session="session-a" channelWireId="wire" fallback={<p>Discussion</p>} />,
     ),
   );
 }

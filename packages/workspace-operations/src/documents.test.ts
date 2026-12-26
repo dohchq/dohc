@@ -1,30 +1,9 @@
-import { describe, expect, it } from "vitest";
-import {
-  listFiles,
-  readDocument,
-  readText,
-  type DocumentsHost,
-  type FilesHost,
-  type FileTextRead,
-  type WorkspaceFile,
-} from "./documents";
-
-function documents(files: Record<string, string>): DocumentsHost & { reads: string[] } {
-  const reads: string[] = [];
-  return {
-    reads,
-    read: async (path) => {
-      reads.push(path);
-      const markdown = files[path];
-      if (markdown === undefined) throw new Error(`${path} is not a document`);
-      return { path, markdown };
-    },
-  };
-}
+import { describe, expect, it, vi } from "vitest";
+import { listFiles, readDocument, readText, type FilesHost, type WorkspaceFile } from "./documents";
 
 describe("readDocument", () => {
   it("refuses a path under the platform's rules without reading", async () => {
-    const host = documents({});
+    const host = { read: vi.fn<() => Promise<never>>() };
     expect(await readDocument(host, ".dohc/engine/state", "darwin")).toEqual({
       ok: false,
       reason: "path rejected (reserved): .dohc/engine/state",
@@ -33,52 +12,34 @@ describe("readDocument", () => {
       ok: false,
       reason: "path rejected (unsupported-name): a:b.md",
     });
-    expect(host.reads).toEqual([]);
+    expect(host.read).not.toHaveBeenCalled();
   });
 });
 
-function files(
-  entries: Array<WorkspaceFile & { text?: string }>,
-  fail?: Error,
-): FilesHost & { reads: string[] } {
-  const reads: string[] = [];
+function files(paths: string[] = []) {
   return {
-    reads,
     errorDetail: "operation-only",
-    list: async () => {
-      if (fail) throw fail;
-      return entries.map(({ text: _text, ...file }) => file);
-    },
-    readText: async (path): Promise<FileTextRead> => {
-      reads.push(path);
-      if (fail) throw fail;
-      const file = entries.find((entry) => entry.path === path);
-      if (!file) return { kind: "missing" };
-      if (file.text === undefined) return { kind: "binary" };
-      return file.text.length > 8
-        ? { kind: "too-large", maxBytes: 8 }
-        : { kind: "text", text: file.text };
-    },
-  };
+    list: async () =>
+      paths.map((path): WorkspaceFile => ({
+        path,
+        objectId: "object-" + path,
+        contentKind: path.endsWith(".md") ? "text" : "binary",
+        byteLength: null,
+      })),
+    readText: vi.fn<FilesHost["readText"]>(),
+  } satisfies FilesHost;
 }
-const file = (path: string, text?: string): WorkspaceFile & { text?: string } => ({
-  path,
-  objectId: `object-${path}`,
-  contentKind: text === undefined ? "binary" : "text",
-  byteLength: text?.length ?? 3,
-  ...(text === undefined ? {} : { text }),
-});
 
 describe("listFiles", () => {
   const host = files([
-    file("notes/b.md", "B"),
-    file("Notes/a.md", "a"),
-    file("notes/a.md", "A"),
-    file("notes/deep/c.md", "C"),
-    file("notes/.DS_Store"),
-    file(".dohc/engine/state"),
-    file("photo.png"),
-    file("notes.md", "n"),
+    "notes/b.md",
+    "Notes/a.md",
+    "notes/a.md",
+    "notes/deep/c.md",
+    "notes/.DS_Store",
+    ".dohc/engine/state",
+    "photo.png",
+    "notes.md",
   ]);
   const paths = (result: Awaited<ReturnType<typeof listFiles>>) =>
     result.ok
@@ -110,14 +71,8 @@ describe("listFiles", () => {
 });
 
 describe("readText", () => {
-  const host = files([
-    file("notes/a.md", "Alfama"),
-    file("notes/long.txt", "123456789"),
-    file("photo.png"),
-  ]);
-
   it("refuses a path by the read path rules without reading, and words a host failure by its detail", async () => {
-    const reads = host.reads.length;
+    const host = files();
     expect(await readText(host, ".dohc/engine/state", "darwin")).toEqual({
       ok: false,
       reason: "path rejected (reserved): .dohc/engine/state",
@@ -126,9 +81,11 @@ describe("readText", () => {
       ok: false,
       reason: "path rejected (reserved): notes/.DS_Store",
     });
-    expect(host.reads.slice(reads)).toEqual([]);
-    expect(
-      await readText(files([], new Error("/srv/engine.db is locked")), "a.md", "darwin"),
-    ).toEqual({ ok: false, reason: "failed to read file: a.md" });
+    expect(host.readText).not.toHaveBeenCalled();
+    host.readText.mockRejectedValueOnce(new Error("/srv/engine.db is locked"));
+    expect(await readText(host, "a.md", "darwin")).toEqual({
+      ok: false,
+      reason: "failed to read file: a.md",
+    });
   });
 });

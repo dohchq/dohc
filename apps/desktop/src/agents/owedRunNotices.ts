@@ -1,5 +1,7 @@
-import { mkdir, readFile, rename } from "node:fs/promises";
-import { atomicWriteFile, type DurableFileOperations } from "../atomicReplaceFile";
+import { mkdir } from "node:fs/promises";
+import { readAgentState } from "./readAgentState";
+import { z } from "zod";
+import { atomicWriteFile } from "../atomicReplaceFile";
 import { dirname } from "node:path";
 
 // The agent runs whose notice is owed: each is added before the run's end
@@ -17,17 +19,16 @@ const OWED_RUN_NOTICES_LIMIT = 1_000;
 
 type Owed = Array<[workspaceId: string, runId: string]>;
 
-export function createOwedRunNotices(
-  path: () => string,
-  fileOperations?: DurableFileOperations,
-): OwedRunNotices {
+export function createOwedRunNotices(path: () => string): OwedRunNotices {
   let loaded: Promise<Owed> | null = null;
   let writes: Promise<unknown> = Promise.resolve();
   const load = () =>
-    (loaded ??= read(path()).catch((error: unknown) => {
-      loaded = null;
-      throw error;
-    }));
+    (loaded ??= readAgentState(path(), z.tuple([z.string(), z.string()])).catch(
+      (error: unknown) => {
+        loaded = null;
+        throw error;
+      },
+    ));
   // Memory changes after a successful save. A failed replacement clears
   // the cache because the rename may have succeeded before directory sync failed.
   const change = (update: (owed: Owed) => Owed | null): Promise<void> => {
@@ -38,7 +39,7 @@ export function createOwedRunNotices(
       const destination = path();
       await mkdir(dirname(destination), { recursive: true });
       try {
-        await atomicWriteFile(destination, JSON.stringify(changed), fileOperations);
+        await atomicWriteFile(destination, JSON.stringify(changed));
       } catch (error) {
         loaded = null;
         throw error;
@@ -68,34 +69,4 @@ export function createOwedRunNotices(
     list: async (workspaceId) =>
       (await load()).filter(([workspace]) => workspace === workspaceId).map(([, run]) => run),
   };
-}
-
-// A missing file owes nothing. A damaged one is set aside, as the notice
-// store does, so it does not stop every later notice.
-async function read(path: string): Promise<Owed> {
-  let raw: string;
-  try {
-    raw = await readFile(path, "utf8");
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
-    throw error;
-  }
-  try {
-    const value: unknown = JSON.parse(raw);
-    if (
-      Array.isArray(value) &&
-      value.every(
-        (entry) =>
-          Array.isArray(entry) &&
-          entry.length === 2 &&
-          entry.every((part) => typeof part === "string"),
-      )
-    ) {
-      return value as Owed;
-    }
-  } catch {
-    // Set aside below.
-  }
-  await rename(path, `${path}.damaged`);
-  return [];
 }

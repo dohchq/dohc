@@ -2,14 +2,12 @@
 
 import { appendFile, readFile, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { repoRootFromScript } from "./resolve-desktop-release.mjs";
 
 const VERSION_PATTERN =
   /^\d+\.\d+\.\d+(?:-[0-9A-Za-z][0-9A-Za-z.-]*)?(?:\+[0-9A-Za-z][0-9A-Za-z.-]*)?$/;
 
-export function repoRootFromScript() {
-  return resolve(fileURLToPath(new URL("..", import.meta.url)));
-}
+export { repoRootFromScript };
 
 export function validateDesktopPackageVersion(version) {
   if (!VERSION_PATTERN.test(version)) {

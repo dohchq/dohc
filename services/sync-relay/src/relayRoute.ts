@@ -123,29 +123,20 @@ export type SyncRelayRoute =
 
 export function parseRoute(request: Pick<Request, "url">): SyncRelayRoute {
   const parts = relayPathSegments(new URL(request.url).pathname);
-  if (
-    parts.length === 3 &&
-    parts[0] === "sync" &&
-    parts[1] === "internal" &&
-    parts[2] === "work-references"
-  ) {
+  if (parts[0] !== "sync") throw notFound();
+  if (parts.length === 3 && parts[1] === "internal" && parts[2] === "work-references") {
     return { route: "internal-work-reference" };
   }
-  if (
-    parts.length === 4 &&
-    parts[0] === "sync" &&
-    parts[1] === "shares" &&
-    parts[3] === "work-references"
-  ) {
+  if (parts.length === 4 && parts[1] === "shares" && parts[3] === "work-references") {
     return { route: "share-work-references", shareId: parseShareId(parts[2]) };
   }
-  if (parts.length === 3 && parts[0] === "sync" && parts[1] === "work-references") {
+  if (parts.length === 3 && parts[1] === "work-references") {
     return { route: "work-reference", reference: parts[2]! };
   }
-  if (parts.length === 3 && parts[0] === "sync" && parts[2] === "work-references") {
+  if (parts.length === 3 && parts[2] === "work-references") {
     return { route: "work-references", workspaceId: parseWorkspaceId(parts[1]) };
   }
-  if (parts[0] === "sync" && parts[1] === "link" && parts[2] === "app-publications") {
+  if (parts[1] === "link" && parts[2] === "app-publications") {
     if (parts.length === 3) return { route: "link-app-publication" };
     const publicationId = parts[3];
     if (!publicationId || !/^[0-9a-f]{64}$/.test(publicationId)) throw notFound();
@@ -179,19 +170,19 @@ export function parseRoute(request: Pick<Request, "url">): SyncRelayRoute {
     }
     throw notFound();
   }
-  if (parts.length === 2 && parts[0] === "sync" && parts[1] === "link-exchange") {
+  if (parts.length === 2 && parts[1] === "link-exchange") {
     return { route: "link-exchange" };
   }
-  if (parts.length === 2 && parts[0] === "sync" && parts[1] === "link-refresh") {
+  if (parts.length === 2 && parts[1] === "link-refresh") {
     return { route: "link-refresh" };
   }
-  if (parts.length === 2 && parts[0] === "sync" && parts[1] === "link-handoff") {
+  if (parts.length === 2 && parts[1] === "link-handoff") {
     return { route: "link-handoff" };
   }
-  if (parts.length === 2 && parts[0] === "sync" && parts[1] === "link-redeem") {
+  if (parts.length === 2 && parts[1] === "link-redeem") {
     return { route: "link-redeem" };
   }
-  if (parts[0] === "sync" && parts[1] === "link" && parts[2] === "agent-authorizations") {
+  if (parts[1] === "link" && parts[2] === "agent-authorizations") {
     if (parts.length === 3) return { route: "agent-authorizations", action: "begin" };
     if (
       parts.length === 4 &&
@@ -204,22 +195,12 @@ export function parseRoute(request: Pick<Request, "url">): SyncRelayRoute {
     }
     throw notFound();
   }
-  if (
-    parts.length === 4 &&
-    parts[0] === "sync" &&
-    parts[1] === "link" &&
-    parts[2] === "agent-chat"
-  ) {
+  if (parts.length === 4 && parts[1] === "link" && parts[2] === "agent-chat") {
     if (parts[3] === "post" || parts[3] === "wait")
       return { route: "agent-chat", action: parts[3] };
     throw notFound();
   }
-  if (
-    parts.length === 4 &&
-    parts[0] === "sync" &&
-    parts[1] === "link" &&
-    parts[2] === "personal-agent"
-  ) {
+  if (parts.length === 4 && parts[1] === "link" && parts[2] === "personal-agent") {
     const action = parts[3];
     if (
       action === "workspaces" ||
@@ -238,7 +219,7 @@ export function parseRoute(request: Pick<Request, "url">): SyncRelayRoute {
     }
     throw notFound();
   }
-  if (parts.length === 3 && parts[0] === "sync" && parts[1] === "link") {
+  if (parts.length === 3 && parts[1] === "link") {
     if (parts[2] === "agent-clients") return { route: "agent-clients" };
     if (parts[2] === "agent-token") return { route: "agent-token" };
     if (parts[2] === "agent-introspect") return { route: "agent-introspect" };
@@ -250,24 +231,23 @@ export function parseRoute(request: Pick<Request, "url">): SyncRelayRoute {
   }
   if (
     parts.length === 4 &&
-    parts[0] === "sync" &&
     parts[1] === "link" &&
     parts[2] === "discussion" &&
     parts[3] === "activity"
   ) {
     return { route: "link-discussion-activity" };
   }
-  if (parts.length === 4 && parts[0] === "sync" && parts[1] === "link" && parts[2] === "chat") {
+  if (parts.length === 4 && parts[1] === "link" && parts[2] === "chat") {
     if (parts[3] === "channels") return { route: "link-chat-channels" };
     if (parts[3] === "messages") return { route: "link-chat-messages" };
   }
-  if (parts.length === 4 && parts[0] === "sync" && parts[1] === "link" && parts[2] === "blobs") {
+  if (parts.length === 4 && parts[1] === "link" && parts[2] === "blobs") {
     return { route: "link-blob", sha256: parts[3]! };
   }
-  if (parts.length === 2 && parts[0] === "sync" && parts[1] === "workspaces") {
+  if (parts.length === 2 && parts[1] === "workspaces") {
     return { route: "workspaces" };
   }
-  if (parts[0] !== "sync" || !parts[1]) throw notFound();
+  if (!parts[1]) throw notFound();
   // "workspaces", "personal-agents", "account" and "wakes" are reserved as workspace ids (parseWorkspaceId), like "notices".
   if (parts[1] === "workspaces") {
     if (parts.length === 4 && parts[3] === "name")
@@ -359,47 +339,18 @@ export function parseRoute(request: Pick<Request, "url">): SyncRelayRoute {
     if (parts.length === 4 && parts[3] === "undo") return { route: "share-undo", shareId };
     if (parts.length === 4 && parts[3] === "leave") return { route: "share-leave", shareId };
     if (parts.length === 4 && parts[3] === "revoke") return { route: "share-revoke", shareId };
-    if (parts.length === 6 && parts[3] === "links" && parts[5] === "rotate") {
-      return {
-        route: "share-link-rotate",
-        shareId,
-        grantId: parseShareId(parts[4]),
-      };
-    }
-    if (parts.length === 6 && parts[3] === "links" && parts[5] === "retune") {
-      return {
-        route: "share-link-retune",
-        shareId,
-        grantId: parseShareId(parts[4]),
-      };
-    }
-    if (parts.length === 6 && parts[3] === "grants" && parts[5] === "promote") {
-      return {
-        route: "share-grant-promote",
-        shareId,
-        grantId: parseShareId(parts[4]),
-      };
-    }
-    if (parts.length === 6 && parts[3] === "grants" && parts[5] === "retune") {
-      return {
-        route: "share-grant-retune",
-        shareId,
-        grantId: parseShareId(parts[4]),
-      };
-    }
-    if (parts.length === 6 && parts[3] === "grants" && parts[5] === "revoke") {
-      return {
-        route: "share-grant-revoke",
-        shareId,
-        grantId: parseShareId(parts[4]),
-      };
-    }
-    if (parts.length === 6 && parts[3] === "grants" && parts[5] === "invitation-email") {
-      return {
-        route: "share-grant-invitation-email",
-        shareId,
-        grantId: parseShareId(parts[4]),
-      };
+    if (parts.length === 6) {
+      const action = parts[5];
+      if (parts[3] === "links" && (action === "rotate" || action === "retune"))
+        return { route: `share-link-${action}`, shareId, grantId: parseShareId(parts[4]) };
+      if (
+        parts[3] === "grants" &&
+        (action === "promote" ||
+          action === "retune" ||
+          action === "revoke" ||
+          action === "invitation-email")
+      )
+        return { route: `share-grant-${action}`, shareId, grantId: parseShareId(parts[4]) };
     }
     if (parts.length === 4 && parts[3] === "log") return { route: "share-log", shareId };
     if (parts.length === 4 && parts[3] === "discussion") {
@@ -545,17 +496,11 @@ export function parseRoute(request: Pick<Request, "url">): SyncRelayRoute {
     if (!publicationId || !/^[0-9a-f]{64}$/.test(publicationId)) throw notFound();
     if (parts.length === 4)
       return { route: "owner-app-publication", workspaceId, publicationId, action: "read" };
-    if (parts.length === 5 && parts[4] === "withdraw")
-      return { route: "owner-app-publication", workspaceId, publicationId, action: "withdraw" };
-    if (parts.length === 5 && parts[4] === "reactivate")
-      return { route: "owner-app-publication", workspaceId, publicationId, action: "reactivate" };
-    if (parts.length === 5 && parts[4] === "collection-approval")
-      return {
-        route: "owner-app-publication",
-        workspaceId,
-        publicationId,
-        action: "collection-approval",
-      };
+    if (
+      parts.length === 5 &&
+      (parts[4] === "withdraw" || parts[4] === "reactivate" || parts[4] === "collection-approval")
+    )
+      return { route: "owner-app-publication", workspaceId, publicationId, action: parts[4] };
     if (
       parts.length === 6 &&
       parts[4] === "backend" &&

@@ -1,6 +1,10 @@
 import { randomUUID } from "node:crypto";
 import { sameCursor } from "../datasetCursor";
-import { datasetBaseFolder, datasetRevisionsPreserveAccess } from "@dohc/security-contract/dataset";
+import {
+  DATASET_METADATA_MAX_BYTES,
+  datasetBaseFolder,
+  datasetRevisionsPreserveAccess,
+} from "@dohc/security-contract/dataset";
 import type { CreationStage, CreationPartial } from "@dohc/cli/creation";
 import { CreatedFileWriteError } from "../workspaces/workspaceFiles";
 import { CollectionsRefusalError } from "../workspaces/collectionsHolder";
@@ -299,7 +303,6 @@ export function createDatasetHandler<
       review: LocalDatasetMigrationPreparation;
       unused?: PrivateField;
       recovery?: PrivateField;
-      restore?: Record<string, string>;
       clear(): void;
     }
   >();
@@ -609,8 +612,6 @@ export function createDatasetHandler<
             }
             throw new Error("This Collection action is unavailable.");
           }
-          const writeSources = (files: Record<string, string>) =>
-            dependencies.createSources(operation.workspace, files, operation.signal);
           if (
             agent &&
             agent.depth > 0 &&
@@ -685,10 +686,24 @@ export function createDatasetHandler<
                 const definition = approved.revision.definition;
                 const folder = datasetBaseFolder(definition);
                 datasetPath = folder === "." ? "dataset.json" : `${folder}/dataset.json`;
+                const pretty = JSON.stringify(definition, null, 2) + "\n";
+                const descriptor =
+                  Buffer.byteLength(pretty) <= DATASET_METADATA_MAX_BYTES
+                    ? pretty
+                    : JSON.stringify(definition) + "\n";
+                const bytes = Buffer.byteLength(descriptor);
+                if (bytes > DATASET_METADATA_MAX_BYTES)
+                  throw new Error(
+                    "Restored dataset.json is " +
+                      bytes +
+                      " bytes. The limit is " +
+                      DATASET_METADATA_MAX_BYTES +
+                      " bytes.",
+                  );
                 const files = {
                   [definition.schemaPath]: approved.schemaSql,
                   [definition.operationsPath]: approved.operationSource,
-                  [datasetPath]: JSON.stringify(definition, null, 2) + "\n",
+                  [datasetPath]: descriptor,
                 };
                 const paths = Object.keys(files);
                 const existing = await withSourceAdapter((adapter) =>
@@ -736,43 +751,14 @@ export function createDatasetHandler<
             current();
             return { kind: "recovery-discarded" as const };
           }
-          const readsData = [
-            "list",
-            "describe",
-            "types",
-            "sql",
-            "trace",
-            "createForm",
-            "invoke",
-            "call",
-            "invokeMany",
-            "upload",
-            "file",
-            "history",
-            "historyRevision",
-            "prepareHistoryRestore",
-            "permissions",
-            "setGrant",
-            "removeGrant",
-            "lifecycle",
-            "archive",
-            "restore",
-            "deletePreview",
-            "delete",
-            "pendingAttempts",
-            "reconcileAttempt",
-            "cancelAttempt",
-            "prepareSchemaChange",
-            "prepareRelationChoices",
-            "prepareMigration",
-            "askToApply",
-            "approveMigration",
-            "discardMigration",
-            "migrationPreviewPage",
-            "approval",
-          ].includes(input.action);
+          // Creating and preparing sources and resolving their reviews use the local host.
+          const local =
+            input.action === "prepare" ||
+            input.action === "create" ||
+            input.action === "approve" ||
+            input.action === "discard";
           const openData = async () =>
-            readsData && dependencies.dataForWorkspace
+            !local && dependencies.dataForWorkspace
               ? await dependencies.dataForWorkspace(operation.workspace, operation.signal)
               : await localHost();
           if (input.action === "list") {
@@ -1117,7 +1103,6 @@ export function createDatasetHandler<
               pending.clear();
               await migrationAuthority.discardMigrationCandidate(candidate);
               migrationAuthority.assertCurrent();
-              if (pending.restore) await writeSources(pending.restore);
               return { kind: "migration-discarded" as const };
             }
             // The CLI shares one review list between the Owner and agents.
@@ -1226,9 +1211,8 @@ export function createDatasetHandler<
                   datasetId: string;
                   descriptorPath: string;
                   migrationPath: string | null;
-                  restore?: Record<string, string>;
                 }
-              | { undo: DatasetHistoryRevision; restore?: undefined; recovery?: PrivateField },
+              | { undo: DatasetHistoryRevision; recovery?: PrivateField },
           ) => {
             if (migrations.size + preparingMigrations >= 8)
               throw new Error(
@@ -1260,13 +1244,10 @@ export function createDatasetHandler<
               const preparationId = prepared.preparationId;
               const clear = () => {
                 migrations.delete(preparationId);
-                signal.removeEventListener("abort", expire);
+                signal.removeEventListener("abort", clear);
                 clearTimeout(timer);
               };
-              const expire = () => {
-                clear();
-              };
-              const timer = setTimeout(expire, Math.max(0, prepared.expiresAtMs - Date.now()));
+              const timer = setTimeout(clear, Math.max(0, prepared.expiresAtMs - Date.now()));
               timer.unref();
               migrations.set(prepared.preparationId, {
                 caller: key,
@@ -1275,11 +1256,10 @@ export function createDatasetHandler<
                 scope: operation.scope,
                 credentialGeneration,
                 review: structuredClone(prepared),
-                restore: selection.restore,
                 recovery: "undo" in selection ? selection.recovery : undefined,
                 clear,
               });
-              operation.signal.addEventListener("abort", expire, { once: true });
+              operation.signal.addEventListener("abort", clear, { once: true });
               return prepared;
             } finally {
               preparingMigrations--;
@@ -1538,8 +1518,6 @@ export function createDatasetHandler<
             return await preparedWithBoundApps(prepared);
           }
           if (input.action === "history") {
-            if (!("history" in data) || !data.history)
-              throw new Error("Collection history is unavailable. Restart dohc and try again.");
             const result = await data.history(input);
             current();
             // History names each automation as its Collection names it now.
@@ -1801,7 +1779,7 @@ export function createDatasetHandler<
               throw new Error(
                 "Collection rules changed. Refresh the Collection before changing fields.",
               );
-            const changed =
+            const generated =
               input.action === "prepareSchemaChange"
                 ? generateDatasetSchemaChange({
                     ...approved,
@@ -1814,7 +1792,6 @@ export function createDatasetHandler<
                     fieldId: input.fieldId,
                     labelFieldId: input.labelFieldId,
                   });
-            const generated = changed;
             const expected = describeDatasetRevision({
               definition: generated.definition,
               revision: input.revision + 1,
@@ -1842,7 +1819,9 @@ export function createDatasetHandler<
               }
             }
             const prepared = await (async () => {
-              await onMainLocked(() => writeSources(generated.files));
+              await onMainLocked(() =>
+                dependencies.createSources(operation.workspace, generated.files, operation.signal),
+              );
               current();
               return prepareMigration({
                 datasetId: input.datasetId,

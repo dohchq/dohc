@@ -145,7 +145,7 @@ fn json_depth_boundary() {
 
 #[test]
 fn wire_integer_boundary() {
-    let limits = WireLimits::SPIKE_DEFAULTS;
+    let limits = WireLimits::default();
     for (id, ok) in [
         (MAX_WIRE_INTEGER - 1, true),
         (MAX_WIRE_INTEGER, true),
@@ -165,7 +165,7 @@ fn wire_integer_boundary() {
 
 #[test]
 fn blob_stream_id_boundary_on_encode_and_decode() {
-    let limits = WireLimits::SPIKE_DEFAULTS;
+    let limits = WireLimits::default();
     for (stream_id, ok) in [
         (MAX_WIRE_INTEGER - 1, true),
         (MAX_WIRE_INTEGER, true),

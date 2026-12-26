@@ -1,7 +1,4 @@
-import type { EngineStoreRefusal } from "@dohc/workspace-engine-client";
-import type { WorkspaceEngineCapture } from "./workspaceEngineCapture";
-import type { ActiveAgentRun, AgentRunSlot } from "../agents/activeAgentRun";
-import type { CreatedWorkspace } from "./createWorkspaceFolder";
+import type { ActiveAgentRun } from "../agents/activeAgentRun";
 import {
   createWorkspaceActivity,
   WorkspaceActivityState,
@@ -9,7 +6,6 @@ import {
   type WorkspaceActivityOptions,
 } from "./workspaceActivity";
 
-type TestActivityWorkspace = CreatedWorkspace & { attachmentId?: symbol };
 export const idleObservation: WorkspaceActivityOptions["observationFor"] = () => ({
   ready: Promise.resolve(),
   stop: async () => {},
@@ -25,179 +21,40 @@ export function createInMemoryWorkspaceActivity(
   options: Partial<WorkspaceActivityOptions> = {},
 ) {
   const service = createWorkspaceActivity(notify, { observationFor: idleObservation, ...options });
-  const authorities = new Map<
-    string,
-    { workspace: ActivityWorkspace; state: WorkspaceActivityState }
-  >();
-
-  function authorityFor(workspace: TestActivityWorkspace) {
-    const current = authorities.get(workspace.workspaceId);
-    if (
-      current &&
-      (current.workspace.rootPath === workspace.rootPath || service.isOpen(current.state))
-    ) {
-      current.workspace = {
-        ...workspace,
-        attachmentId: workspace.attachmentId ?? current.workspace.attachmentId,
-      };
-      return current;
-    }
-    const created = {
-      workspace: {
-        ...workspace,
-        attachmentId:
-          workspace.attachmentId ?? Symbol(`test-workspace-attachment:${workspace.workspaceId}`),
-      },
-      state: new WorkspaceActivityState(),
-    };
-    authorities.set(workspace.workspaceId, created);
-    return created;
-  }
-
-  function requireAuthority(workspaceId: string) {
-    const current = authorities.get(workspaceId);
-    if (current) return current;
-    const created = {
-      workspace: {
-        workspaceId,
-        rootPath: "",
-        kind: "personal",
-        mode: "local-first",
-        attachmentId: Symbol(`test-workspace-attachment:${workspaceId}`),
-      } as ActivityWorkspace,
-      state: new WorkspaceActivityState(),
-    };
-    authorities.set(workspaceId, created);
-    return created;
+  let state = new WorkspaceActivityState();
+  let current: ActivityWorkspace | undefined;
+  const opened = (id: string) => {
+    if (!current || current.workspaceId !== id) throw new Error("This workspace is not open.");
+    return current;
+  };
+  function openedState(id: string) {
+    opened(id);
+    return state;
   }
 
   return {
-    open: (workspace: TestActivityWorkspace) => {
-      const authority = authorityFor(workspace);
-      return service.open(authority.workspace, authority.state);
+    open(workspace: ActivityWorkspace) {
+      current = workspace;
+      return service.open(workspace, state);
     },
-    close: (
-      workspaceId: string,
-      closeOptions?: {
-        preserveStatus?: boolean;
-        notify?: boolean;
-        expectedRootPath?: string;
-        ignoreFailure?: (error: unknown) => boolean;
-      },
-    ) => {
-      const authority = authorities.get(workspaceId);
-      if (!authority) return Promise.resolve(false);
-      return service.close(authority.workspace, authority.state, closeOptions);
-    },
-    enableCloud: (
-      workspace: TestActivityWorkspace,
-      engineOptions?: { joinBootstrap?: boolean },
-    ) => {
-      const authority = authorityFor(workspace);
-      return service.enableCloud(authority.workspace, authority.state, engineOptions);
-    },
-    reconcileCloud: (engineFor: Parameters<typeof service.reconcileCloud>[1]): void => {
-      for (const authority of authorities.values()) {
-        service.reconcileCloud(authority.state, engineFor, false);
-      }
-      notify();
-    },
-    stopEngines: async (): Promise<void> => {
-      await Promise.all(
-        [...authorities.values()].map(({ state }) => service.stopEngine(state, false)),
-      );
-      notify();
-    },
-    getStatus: (workspaceId: string) => {
-      const authority = requireAuthority(workspaceId);
-      return service.getStatus(authority.workspace, authority.state);
-    },
-    checkFolderNow: (workspaceId: string) =>
-      service.checkFolderNow(requireAuthority(workspaceId).state),
-    recordShareViewStoreRefusal: (
-      workspaceId: string,
-      refusal: EngineStoreRefusal | null,
-      detail: string | null,
-    ) => service.recordShareViewStoreRefusal(requireAuthority(workspaceId).state, refusal, detail),
-    listOpenWorkspaceIds: () =>
-      [...authorities.entries()]
-        .filter(([, authority]) => service.isOpen(authority.state))
-        .map(([workspaceId]) => workspaceId),
-    queueCloudSync: (workspaceId: string): void => {
-      const authority = authorities.get(workspaceId);
-      if (authority) service.queueCloudSync(authority.state);
-    },
-    retryCloudSync: (workspaceId: string, reason: "person" | "reconnect"): Promise<void> => {
-      const authority = authorities.get(workspaceId);
-      return authority ? service.retryCloudSync(authority.state, reason) : Promise.resolve();
-    },
-    syncNow: async (workspaceId: string): Promise<void> => {
-      const authority = authorities.get(workspaceId);
-      if (!authority) throw new Error("This workspace is not open.");
-      await service.syncNow(authority.state);
-    },
-    drainRecorded: async (workspaceId: string): Promise<void> => {
-      const authority = authorities.get(workspaceId);
-      if (!authority) throw new Error("This workspace is not open.");
-      await service.drainRecorded(authority.state);
-    },
-    setAgentRun: (workspaceId: string, run: ActiveAgentRun | null): Promise<void> => {
-      const authority = requireAuthority(workspaceId);
-      return service.setAgentRun(authority.workspace, authority.state, run);
-    },
-    claimAgentRun: (
-      workspaceId: string,
-      run: ActiveAgentRun,
-      expectedRootPath?: string,
-      secret?: string,
-    ): Promise<boolean> => {
-      const authority = requireAuthority(workspaceId);
-      return service.claimAgentRun(
-        authority.workspace,
-        authority.state,
-        run,
-        expectedRootPath,
-        secret,
-      );
-    },
-    clearAgentRun: (
-      workspaceId: string,
-      agentRunId: string,
-      expectedRootPath?: string,
-    ): Promise<void> => {
-      const authority = authorities.get(workspaceId);
-      if (!authority) return Promise.resolve();
-      return service.clearAgentRun(authority.state, agentRunId, expectedRootPath);
-    },
-    hasAgentRun: (workspaceId: string, expectedRootPath?: string): boolean => {
-      const authority = authorities.get(workspaceId);
-      return authority ? service.hasAgentRun(authority.state, expectedRootPath) : false;
-    },
-    agentRunSlot: (workspaceId: string): AgentRunSlot => {
-      const authority = authorities.get(workspaceId);
-      return authority ? service.agentRunSlot(authority.state) : null;
-    },
-    engineCaptureFor: (
-      workspaceId: string,
-      expectedRootPath?: string,
-    ): WorkspaceEngineCapture | null => {
-      const authority = authorities.get(workspaceId);
-      return authority ? service.engineCaptureFor(authority.state, expectedRootPath) : null;
-    },
-    workspaceRootPath: (workspaceId: string): string | null => {
-      const authority = authorities.get(workspaceId);
-      return authority ? service.workspaceRootPath(authority.state) : null;
-    },
-    registerExpectedEngineEvents: (
-      workspaceId: string,
-      events: Parameters<WorkspaceEngineCapture["registerExpectedEngineEvents"]>[0],
-    ) => {
-      const authority = requireAuthority(workspaceId);
-      return service.registerExpectedEngineEvents(authority.workspace, authority.state, events);
-    },
-    stopAll: async (): Promise<void> => {
-      await Promise.all([...authorities.values()].map(({ state }) => service.stop(state)));
-      authorities.clear();
+    close: (id: string, options?: Parameters<typeof service.close>[2]) =>
+      service.close(opened(id), state, options),
+    getStatus: (id: string) => service.getStatus(opened(id), state),
+    checkFolderNow: (id: string) => service.checkFolderNow(openedState(id)),
+    listOpenWorkspaceIds: () => (current && service.isOpen(state) ? [current.workspaceId] : []),
+    queueCloudSync: (id: string) => service.queueCloudSync(openedState(id)),
+    drainRecorded: (id: string) => service.drainRecorded(openedState(id)),
+    claimAgentRun: (id: string, run: ActiveAgentRun, expectedRootPath?: string, secret?: string) =>
+      service.claimAgentRun(opened(id), state, run, expectedRootPath, secret),
+    clearAgentRun: (id: string, runId: string, expectedRootPath?: string) =>
+      service.clearAgentRun(openedState(id), runId, expectedRootPath),
+    hasAgentRun: (id: string, expectedRootPath?: string) =>
+      service.hasAgentRun(openedState(id), expectedRootPath),
+    agentRunSlot: (id: string) => service.agentRunSlot(openedState(id)),
+    async stopAll() {
+      await service.stop(state);
+      state = new WorkspaceActivityState();
+      current = undefined;
     },
   };
 }

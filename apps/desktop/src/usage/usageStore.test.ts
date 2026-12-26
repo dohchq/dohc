@@ -101,14 +101,12 @@ function memoryStore(initial: unknown = seed(), buildMapping = mapping) {
     }),
   } satisfies UsageFileSystem;
   const stateDir = vi.fn(() => "isolated-state");
-  const onWriteFailure = vi.fn();
   const onStop = vi.fn();
   const store = createUsageStore({
     stateDir,
     appVersion: "0.1.0",
     coverage: buildMapping,
     io,
-    onWriteFailure,
     onStop,
   });
   stores.push(store);

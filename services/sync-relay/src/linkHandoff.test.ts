@@ -21,6 +21,7 @@ import {
   testStorage,
   type HandlerOverrides,
   type InspectionDatabase as SqliteDatabase,
+  TEST_BROWSER_SESSION_LIMITS,
 } from "./testing";
 
 const OWNER = "owner";
@@ -157,12 +158,8 @@ async function expectGeneric(response: Response): Promise<void> {
   expect(await serialized(response)).toEqual(GENERIC_REFUSAL);
 }
 
-function codeCount(database: SqliteDatabase, grantId?: string): number {
-  const row = grantId
-    ? database
-        .prepare("SELECT COUNT(*) AS count FROM sync_relay_link_handoff_codes WHERE grant_id = ?")
-        .get(grantId)
-    : database.prepare("SELECT COUNT(*) AS count FROM sync_relay_link_handoff_codes").get();
+function codeCount(database: SqliteDatabase): number {
+  const row = database.prepare("SELECT COUNT(*) AS count FROM sync_relay_link_handoff_codes").get();
   return Number(row?.count ?? 0);
 }
 
@@ -625,14 +622,7 @@ describe("released Edit handoff", () => {
     const state = await setup(
       {
         publicEditRelease: { version: 1 },
-        namedBrowserSessionLimits: {
-          maxSessions: 8,
-          retentionMs: 60_000,
-          maxPendingRequests: 4,
-          maxRequestBytes: 8192,
-          maxResponseBytes: 16384,
-          timeoutMs: 1000,
-        },
+        namedBrowserSessionLimits: TEST_BROWSER_SESSION_LIMITS,
       },
       "edit",
     );

@@ -15,16 +15,10 @@ vi.mock("./betterAuth", () => {
   throw new Error("Session helpers must not initialize Better Auth.");
 });
 
-function fixture(
-  session: { user: { id: string }; session: { id: string; clientKind: string } } | null,
-) {
-  const getSession = vi.fn(async () => session);
-  const auth = { api: { getSession } } as unknown as WorkspaceAuth;
-  return { getSession, resolve: createSessionActorResolver(auth) };
-}
-
 it("refuses a request without a validated session", async () => {
-  const { resolve } = fixture(null);
+  const resolve = createSessionActorResolver({
+    api: { getSession: async () => null },
+  } as unknown as WorkspaceAuth);
   await expect(
     resolve(new Request("https://workspace.example/files"), "workspace-one"),
   ).rejects.toMatchObject(new UnauthorizedError());

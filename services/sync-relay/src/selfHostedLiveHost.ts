@@ -181,7 +181,7 @@ export async function startSelfHostedLiveHost(options: {
   });
   if (!provision.ok || provision.snapshot.transition)
     throw new Error(
-      "Self-host live editing requires its provisioned service host. Existing device hosts must use the host transition procedure.",
+      "Self-host live editing requires its provisioned service host. If a device already hosts these documents, keep using that device and disable DOHC_SELF_HOST_LIVE on this server.",
     );
   let current: Host | undefined;
   let initialReconciliationComplete = false,

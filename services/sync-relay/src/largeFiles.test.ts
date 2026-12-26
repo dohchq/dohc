@@ -27,6 +27,7 @@ import {
   request,
   testHandler as handler,
   testStorage,
+  TEST_BROWSER_SESSION_LIMITS,
 } from "./testing";
 
 afterEach(async () => {
@@ -85,14 +86,7 @@ async function home(options: OpenSyncRelayStorageOptions = {}) {
   const h = handler(storage, {
     relayExchangeKey: RELAY_EXCHANGE_KEY,
     publicEditRelease: { version: 1 },
-    namedBrowserSessionLimits: {
-      maxSessions: 8,
-      retentionMs: 60_000,
-      maxPendingRequests: 4,
-      maxRequestBytes: 8192,
-      maxResponseBytes: 16384,
-      timeoutMs: 1000,
-    },
+    namedBrowserSessionLimits: TEST_BROWSER_SESSION_LIMITS,
   });
   await claimWorkspace(h, OWNER, HOME);
   return { storage, h, now: engine(h), old: engine(h, false) };
@@ -351,6 +345,10 @@ describe("receiving", () => {
 });
 
 describe("access", () => {
+  const first = sha256Hex("first");
+  const last = sha256Hex("last");
+  const note = sha256Hex("note");
+
   it("answers another account as if the home didn't exist", async () => {
     const { h } = await synced();
     const stranger = engine(h, true, "stranger");
@@ -491,13 +489,12 @@ describe("access", () => {
       return (path: string) =>
         reader(linkRequest(String(exchange.capabilityToken), `/sync/link${path}`));
     };
-    await write("docs/clip.mov", null, sha256Hex("first"));
+    await write("docs/clip.mov", null, first);
     return { ...f, shares, write, remove, log, linked };
   }
 
   it("takes a shared file back when a large one replaces it, and serves the next small one", async () => {
     const { write, remove, log } = await shared();
-    const [first, last] = ["first", "last"].map(sha256Hex) as [string, string];
     const clip = "docs/clip.mov";
     const wrote = ["write", clip, null, first];
     expect(await log("view")).toEqual([wrote]);
@@ -530,15 +527,11 @@ describe("access", () => {
   it("takes the small file back even when the large one has left the folder since", async () => {
     const { write, log } = await shared();
     const clip = "docs/clip.mov";
-    await write(clip, sha256Hex("first"), file.sha256);
+    await write(clip, first, file.sha256);
     await write("private/clip.mov", file.sha256, file.sha256, "clip", clip);
     const gone = ["delete", clip, null, undefined];
     // The move out takes it away once more, from anyone who missed the first.
-    const all = [
-      ["write", clip, null, sha256Hex("first")],
-      ["delete", clip, sha256Hex("first"), undefined],
-      gone,
-    ];
+    const all = [["write", clip, null, first], ["delete", clip, first, undefined], gone];
     expect(await log("view")).toEqual([gone, gone]);
     expect(await log("edit")).toEqual(all);
 
@@ -551,7 +544,7 @@ describe("access", () => {
   it("follows a small file that becomes large and then moves within the folder", async () => {
     const { write, log } = await shared();
     const clip = "docs/clip.mov";
-    await write(clip, sha256Hex("first"), file.sha256);
+    await write(clip, first, file.sha256);
     await write("docs/film.mov", file.sha256, file.sha256, "clip", clip);
     const gone = ["delete", clip, null, undefined];
     expect(await log("view")).toEqual([gone, gone]);
@@ -559,7 +552,6 @@ describe("access", () => {
 
   it("keeps a shared file when an outdated large edit loses to it", async () => {
     const { write, log } = await shared();
-    const [first, last] = ["first", "last"].map(sha256Hex) as [string, string];
     const clip = "docs/clip.mov";
     await write(clip, first, last);
     // Another computer of the owner still had the first one.
@@ -571,17 +563,16 @@ describe("access", () => {
     expect(await log("view")).toEqual([["write", clip, null, last]]);
 
     // What happens to the file later doesn't make that edit count.
-    await write("docs/note.mov", last, sha256Hex("note"), "clip", clip);
+    await write("docs/note.mov", last, note, "clip", clip);
     expect(await log("edit")).toEqual([
       ["write", clip, null, first],
       ["write", clip, first, last],
-      ["rename", "docs/note.mov", last, sha256Hex("note")],
+      ["rename", "docs/note.mov", last, note],
     ]);
   });
 
   it("serves no outdated small edit in place of a large file", async () => {
     const { write, remove, log } = await shared();
-    const [first, last] = ["first", "last"].map(sha256Hex) as [string, string];
     const clip = "docs/clip.mov";
     await write(clip, first, file.sha256);
     // Another computer of the owner still had the first one.
@@ -602,8 +593,8 @@ describe("access", () => {
     expect(await log("view")).toEqual([gone, next]);
 
     // Another computer still had the large one.
-    await write(clip, file.sha256, sha256Hex("note"));
-    await write("docs/note.mov", file.sha256, sha256Hex("note"), "clip", clip);
+    await write(clip, file.sha256, note);
+    await write("docs/note.mov", file.sha256, note, "clip", clip);
     expect(await log("edit")).toEqual([wrote, taken, next]);
     expect(await log("view")).toEqual([gone, next]);
 
@@ -622,11 +613,6 @@ describe("access", () => {
   });
 
   it("shows the answer to a question as a change to the file people had", async () => {
-    const [first, last, note] = ["first", "last", "note"].map(sha256Hex) as [
-      string,
-      string,
-      string,
-    ];
     const clip = "docs/clip.mov";
     for (const [path, chosen] of [
       [clip, note],
@@ -671,11 +657,6 @@ describe("access", () => {
     ["docs/cut.mov", "private/end.mov"],
     [null, "docs/end.mov"],
   ])("keeps one name for a file renamed to %s and to %s at once", async (one, two) => {
-    const [first, last, note] = ["first", "last", "note"].map(sha256Hex) as [
-      string,
-      string,
-      string,
-    ];
     const clip = "docs/clip.mov";
     for (const kept of ["one", "two"] as const)
       for (const startsFrom of ["one", "two"] as const) {
@@ -744,8 +725,8 @@ describe("access", () => {
       const { ops } = (await json(await get("/log?since=0"))) as { ops: RelayOp[] };
       expect(JSON.stringify(ops)).not.toContain("old.mov");
       expect(JSON.stringify(ops)).toContain("clip.mov");
-      expect((await get(`/blobs/${sha256Hex("last")}`)).status).toBe(200);
-      expect((await get(`/blobs/${sha256Hex("note")}`)).status).toBe(404);
+      expect((await get(`/blobs/${last}`)).status).toBe(200);
+      expect((await get(`/blobs/${note}`)).status).toBe(404);
     }
   });
 
@@ -754,11 +735,11 @@ describe("access", () => {
     "shows a file that a version began with once, though two computers send it (%s)",
     async (forkBaseOnly) => {
       const { h, now, storage, write } = await shared();
-      await write("docs/clip.mov", sha256Hex("first"), file.sha256);
+      await write("docs/clip.mov", first, file.sha256);
       const row = {
         path: "docs/clip.mov",
         objectId: "clip",
-        blobSha256: sha256Hex("first"),
+        blobSha256: first,
         contentKind: "binary",
         updatedAtMs: 1,
         latestMomentId: "moment-0",
@@ -768,21 +749,21 @@ describe("access", () => {
         ...row,
         path: "docs/other.mov",
         objectId: "other",
-        blobSha256: sha256Hex("note"),
+        blobSha256: note,
         latestMomentId: "other-0",
       };
       const begin = (forkSnapshots: unknown[]) => {
         const version = { versionId: "copy", name: "Copy", kind: "named", createdAtMs: 1 };
         return { ...logOp("version.create", { ...version, forkSnapshots }), originSeq: 0 };
       };
-      const renamed = names(sha256Hex("last"), {
+      const renamed = names(last, {
         versionId: "copy",
         objectId: "clip",
         momentId: "copy-1",
         operation: "rename",
         path: "docs/cut.mov",
         payloadBeforePath: "docs/clip.mov",
-        payloadBeforeBlobSha256: sha256Hex("first"),
+        payloadBeforeBlobSha256: first,
         payloadBeforeContentKind: "binary",
         payloadAfterPath: "docs/cut.mov",
         beforePresent: "present",
@@ -838,10 +819,10 @@ describe("access", () => {
         const { ops } = await json(await get(access, "/log?since=0"));
         const shown = filesFromLog(ops as RelayOp[]).map(({ blobSha256 }) => blobSha256);
         expect(shown).toEqual(isLarge ? [] : [content]);
-        expect(JSON.stringify(ops)).not.toContain(sha256Hex("note"));
+        expect(JSON.stringify(ops)).not.toContain(note);
         // Edit includes the history, so what the version names can be read there.
         const inHistory = access === "edit" ? 200 : 404;
-        expect((await get(access, `/blobs/${sha256Hex("note")}`)).status).toBe(inHistory);
+        expect((await get(access, `/blobs/${note}`)).status).toBe(inHistory);
         expect((await get(access, `/blobs/${content}`)).status).toBe(isLarge ? 404 : 200);
       }
     },
@@ -849,7 +830,6 @@ describe("access", () => {
 
   it("lets readers download each file that a version names again after it was written", async () => {
     const { h, now } = await synced();
-    const [note, last] = ["note", "last"].map(sha256Hex) as [string, string];
     for (const small of ["note", "last"]) await putBlob(h, OWNER, HOME, small);
     const path = "docs/note.png";
     const change = names(note, { versionId: "copy", objectId: "note", momentId: "note-1" });
@@ -903,12 +883,12 @@ describe("access", () => {
     const content = sha256Hex("cut");
     const get = await versionWithTwoFilesAtOneName(h, now, "later", "clip", content);
     const { ops } = await json(await get("edit", "/log?since=0"));
-    expect(JSON.stringify(ops)).toContain(sha256Hex("note"));
+    expect(JSON.stringify(ops)).toContain(note);
   });
 
   it("goes on sharing a version's small file after the file became large elsewhere", async () => {
     const { h, storage, write } = await shared();
-    const small = sha256Hex("first");
+    const small = first;
     const inCopy = { versionId: "copy" };
     const row = {
       path: "docs/clip.mov",
@@ -920,7 +900,7 @@ describe("access", () => {
       metadata: {},
     };
     // A rename to a name in use has no effect, and the version is sent after it.
-    await write("docs/cut.mov", null, sha256Hex("note"), "other", undefined, inCopy);
+    await write("docs/cut.mov", null, note, "other", undefined, inCopy);
     await write("docs/cut.mov", small, small, "clip", "docs/clip.mov", inCopy);
     const version = { versionId: "copy", name: "Copy", kind: "named", createdAtMs: 1 };
     const begin = logOp("version.create", { ...version, forkSnapshots: [row] });
@@ -947,11 +927,6 @@ describe("access", () => {
 
   it("keeps the earlier content of an answer that started outside the folder", async () => {
     const { write, linked, h, shares } = await shared();
-    const [first, last, note] = ["first", "last", "note"].map(sha256Hex) as [
-      string,
-      string,
-      string,
-    ];
     const [clip, cut] = ["docs/clip.mov", "docs/cut.mov"];
     await write(clip, first, file.sha256);
     await write(clip, file.sha256, first);
@@ -969,11 +944,6 @@ describe("access", () => {
 
   it("shows an answer although another file has the name it starts from", async () => {
     const { write, log } = await shared();
-    const [first, last, note] = ["first", "last", "note"].map(sha256Hex) as [
-      string,
-      string,
-      string,
-    ];
     const clip = "docs/clip.mov";
     await write(clip, first, last);
     await write("docs/note.mov", first, file.sha256, "clip", clip);
@@ -988,7 +958,7 @@ describe("access", () => {
     const [clip, a, b] = ["docs/clip.mov", "docs/a.mov", "docs/b.mov"];
     const { sha256 } = file;
     const place = () => storage.objectCurrentPath(HOME, "clip");
-    await write(clip, sha256Hex("first"), sha256);
+    await write(clip, first, sha256);
     await write(a, sha256, sha256, "clip", clip);
     expect(place()).toBe(a);
     // The other computer's name for it is outdated until someone chooses it.
@@ -1004,7 +974,7 @@ describe("access", () => {
   // No dohc app sends a change without its time.
   it("leaves a large file where it is when a change would move it to a name dohc doesn't keep", async () => {
     const untimed = { recordedAtMs: undefined };
-    const [clip, first] = ["docs/clip.mov", sha256Hex("first")];
+    const clip = "docs/clip.mov";
     for (const moved of [{}, untimed]) {
       const large = await shared();
       await large.write(clip, first, file.sha256);
@@ -1013,17 +983,16 @@ describe("access", () => {
 
       // It is small here and large in another version, and no index knows this change.
       const small = await shared();
-      await small.write(clip, first, sha256Hex("last"), "clip", clip, untimed);
+      await small.write(clip, first, last, "clip", clip, untimed);
       await small.write(clip, null, file.sha256, "clip", clip, { versionId: "copy" });
       expect(small.storage.objectCurrentPath(HOME, "clip")).toBe(clip);
-      await small.write(".env", sha256Hex("last"), sha256Hex("last"), "clip", clip, moved);
+      await small.write(".env", last, last, "clip", clip, moved);
       expect(small.storage.objectCurrentPath(HOME, "clip")).toBe(clip);
     }
   });
 
   it("records which edits the server refused, and never one it took", async () => {
     const { storage, write, log } = await shared();
-    const [first, last] = ["first", "last"].map(sha256Hex) as [string, string];
     const clip = "docs/clip.mov";
     const { db } = storage as unknown as { db: SqliteDb };
     const refused = () =>
@@ -1034,7 +1003,7 @@ describe("access", () => {
         .all()
         .map((row) => row.origin_seq);
     await write(clip, first, last);
-    await write(clip, first, sha256Hex("note"));
+    await write(clip, first, note);
     expect(refused()).toEqual([2]);
     // Once large, small again, and then moved to a name dohc doesn't keep.
     await write(clip, last, file.sha256);
@@ -1046,7 +1015,6 @@ describe("access", () => {
 
   it("tells a phone to list the files again when a file starts or stops being large", async () => {
     const { storage, write } = await shared();
-    const [first, last] = ["first", "last"].map(sha256Hex) as [string, string];
     const clip = "docs/clip.mov";
     await write(clip, first, last);
     await write(clip, last, file.sha256);
@@ -1079,7 +1047,7 @@ describe("access", () => {
   it("serves nobody else a large file that is also here whole", async () => {
     const { h, now, write, shares, linked } = await shared();
     const clip = "docs/clip.mov";
-    await write(clip, sha256Hex("first"), file.sha256);
+    await write(clip, first, file.sha256);
     const root = `/sync/shares/${shares.edit}/blobs/${file.sha256}`;
     const uploaded = await h(request("edit", root, { method: "PUT", body: bytes }));
     expect(uploaded.status, await uploaded.clone().text()).toBe(200);
@@ -1096,7 +1064,6 @@ describe("access", () => {
   async function proposing() {
     const f = await shared();
     const { h, shares } = f;
-    const last = sha256Hex("last");
     const root = `/sync/shares/${shares.edit}`;
     await h(request("edit", `${root}/blobs/${last}`, { method: "PUT", body: "last" }));
     let sent = 0;
@@ -1128,8 +1095,7 @@ describe("access", () => {
 
   it("refuses a proposed change to a large file its sender can't see, or to its name", async () => {
     const { write, propose, accept, content } = await proposing();
-    const [first, last] = ["first", "last"].map(sha256Hex) as [string, string];
-    await write("docs/note.md", null, sha256Hex("note"), "note");
+    await write("docs/note.md", null, note, "note");
     const create = { afterPath: "docs/Clip.MOV", ...content };
     // Sent while the name was free, and accepted once a large file had it.
     const early = await propose({ ...create, afterPath: "docs/film.mov" });
@@ -1152,7 +1118,7 @@ describe("access", () => {
       [
         {
           basedOnPath: "docs/note.md",
-          basedOnBlobSha256: sha256Hex("note"),
+          basedOnBlobSha256: note,
           afterPath: "docs/clip.mov",
           ...content,
         },
@@ -1172,7 +1138,6 @@ describe("access", () => {
     "refuses to accept a change to a file whose name a large one took: %s",
     async (large) => {
       const { write, remove, propose, accept, content } = await proposing();
-      const first = sha256Hex("first");
       const clip = "docs/clip.mov";
       const edit = { basedOnPath: clip, basedOnBlobSha256: first, afterPath: clip, ...content };
       const early = await propose(edit);
@@ -1186,7 +1151,6 @@ describe("access", () => {
 
   it("accepts a change to a file that became large, for the owner to resolve", async () => {
     const { write, propose, accept, content } = await proposing();
-    const first = sha256Hex("first");
     const clip = "docs/clip.mov";
     const edit = { basedOnPath: clip, basedOnBlobSha256: first, afterPath: clip, ...content };
     const early = await propose(edit);
@@ -1203,11 +1167,6 @@ describe("access", () => {
 
   it("takes a change to the file it shares now, whatever an outdated edit said", async () => {
     const { write, propose, accept, content } = await proposing();
-    const [first, last, note] = ["first", "last", "note"].map(sha256Hex) as [
-      string,
-      string,
-      string,
-    ];
     const path = "docs/clip.mov";
     const change = (sha256: string) => ({
       basedOnPath: path,
@@ -1236,7 +1195,7 @@ describe("access", () => {
 
   it("leaves a large file out of a shared version, and of a link's list and feed", async () => {
     const { h, now, write, ...f } = await shared();
-    await write("docs/note.md", null, sha256Hex("note"), "note");
+    await write("docs/note.md", null, note, "note");
     const viaLink = await f.linked("view");
     const linked = async (path: string) => {
       const response = await viaLink(path);
@@ -1249,7 +1208,7 @@ describe("access", () => {
     expect(before).toHaveLength(2);
     const feed = await linked("/log?current=true&since=0&limit=500");
 
-    await write("docs/clip.mov", sha256Hex("first"), file.sha256);
+    await write("docs/clip.mov", first, file.sha256);
     expect(await listed()).toEqual(before.filter((path) => path.endsWith("note.md")));
     const changed = await linked(`/log?current=true&since=${String(feed.nextCursor)}&limit=500`);
     expect(changed.ops).toMatchObject([{ opKind: "file.current", payload: { file: null } }]);
@@ -1288,10 +1247,7 @@ describe("access", () => {
             name: "Copy",
             kind: "named",
             createdAtMs: 1,
-            forkSnapshots: [
-              snapshot("docs/clip.mov", file.sha256),
-              snapshot("docs/note.md", sha256Hex("note")),
-            ],
+            forkSnapshots: [snapshot("docs/clip.mov", file.sha256), snapshot("docs/note.md", note)],
           }),
           originSeq: 0,
         },

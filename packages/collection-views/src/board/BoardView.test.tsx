@@ -2,23 +2,7 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-// @dnd-kit/dom references ResizeObserver while its module evaluates and
-// tracks droppable geometry with IntersectionObserver. jsdom implements
-// neither, so the stubs must exist before the imports below run.
-vi.hoisted(() => {
-  class ObserverStub {
-    observe() {}
-    unobserve() {}
-    disconnect() {}
-    takeRecords(): never[] {
-      return [];
-    }
-  }
-  Object.assign(globalThis, {
-    ResizeObserver: ObserverStub,
-    IntersectionObserver: ObserverStub,
-  });
-});
+import "../observers.test-helper";
 
 import { BoardView } from "./BoardView";
 import { indexedValue, makeGroup, makeRecord, makeSchema, statusStore } from "../testSupport";
@@ -216,6 +200,33 @@ describe("BoardView", () => {
     });
   });
 
+  it.each([false, true])(
+    "respects a pending clear behind an empty first field (host name %s)",
+    (host) => {
+      const { store, set } = statusStore();
+      render(
+        <BoardView
+          schema={makeSchema()}
+          groups={makeGroups()}
+          groupBy="status"
+          visibleFields={["due", "title"]}
+          cellStatuses={store}
+          recordName={
+            host
+              ? (record) => (record.id === "rec-a" ? "Write the spec" : "Ship the board")
+              : undefined
+          }
+          onOpenRecord={vi.fn()}
+        />,
+      );
+      expect(screen.getByRole("listitem", { name: "Write the spec" })).toBeTruthy();
+      set({ "rec-a:title": { state: "pending", value: null } });
+      const fallback = host ? "Untitled" : "rec-a";
+      expect(screen.getByRole("listitem", { name: fallback })).toBeTruthy();
+      expect(screen.getByRole("button", { name: `Open ${fallback}` })).toBeTruthy();
+    },
+  );
+
   it("repaints memoized cards when mutable cell statuses update", () => {
     const { store, set } = statusStore();
     const groups = [
@@ -227,12 +238,23 @@ describe("BoardView", () => {
       ]),
     ];
     render(
-      <BoardView schema={makeSchema()} groups={groups} groupBy="status" cellStatuses={store} />,
+      <BoardView
+        schema={makeSchema()}
+        groups={groups}
+        groupBy="status"
+        cellStatuses={store}
+        onOpenRecord={vi.fn()}
+      />,
     );
     expect(screen.getByText("Original title")).toBeTruthy();
+    set({ "rec-a:title": { state: "pending", value: null } });
+    expect(screen.getByRole("listitem", { name: "Untitled" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Open Untitled" })).toBeTruthy();
 
     set({ "rec-a:title": { state: "pending", value: "Optimistic title" } });
     expect(screen.getByText("Optimistic title")).toBeTruthy();
+    expect(screen.getByRole("listitem", { name: "Optimistic title" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Open Optimistic title" })).toBeTruthy();
     expect(screen.getByText("Saving")).toBeTruthy();
 
     set({

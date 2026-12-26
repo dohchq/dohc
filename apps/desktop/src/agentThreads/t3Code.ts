@@ -1,3 +1,11 @@
+import type {
+  AgentThreadQuestionBox,
+  AgentThreadAnswers,
+  T3CodeAccess,
+  T3CodeProjectList,
+  T3CodeThreadPage,
+  T3CodeModelList,
+} from "../ipc/bridgeContract";
 import { createHash, randomBytes } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { createServer } from "node:http";
@@ -51,12 +59,7 @@ export class T3CodeError extends Error {
   }
 }
 
-export interface T3CodeAddress {
-  origin: string;
-  version: string | null;
-}
-
-const RuntimeFile = z.object({ origin: z.string(), serverVersion: z.string().optional() });
+const RuntimeFile = z.object({ origin: z.string() });
 
 /**
  * `origin` when it is plain http on this computer by number, spelled as T3
@@ -84,7 +87,7 @@ export function t3CodeOriginOnThisComputer(origin: string): string | null {
  * Null when there is no such file. Throws when the file names a server that
  * is not on this computer.
  */
-export async function readT3CodeAddress(home: string): Promise<T3CodeAddress | null> {
+export async function readT3CodeAddress(home: string): Promise<string | null> {
   let text: string;
   try {
     text = await readFile(join(home, "userdata", "server-runtime.json"), "utf8");
@@ -100,7 +103,7 @@ export async function readT3CodeAddress(home: string): Promise<T3CodeAddress | n
   const origin = t3CodeOriginOnThisComputer(file.origin);
   if (origin === null)
     throw new T3CodeError("not-this-computer", "T3 Code's server is not on this computer.");
-  return { origin, version: file.serverVersion ?? null };
+  return origin;
 }
 
 type Fetch = typeof fetch;
@@ -138,8 +141,6 @@ function shaped<T>(schema: z.ZodType<T>, value: unknown): T {
   return parsed.data;
 }
 
-const base64Url = (bytes: Buffer) => bytes.toString("base64url");
-
 const SignInMetadata = z.object({
   issuer: z.string(),
   authorization_endpoint: z.string(),
@@ -153,18 +154,6 @@ const IssuedToken = z.object({
   token_type: z.string().refine((type) => type.toLowerCase() === "bearer"),
   expires_in: z.number().positive(),
 });
-
-/**
- * What dohc may do in T3 Code, in T3 Code's own words for a thread's mode.
- * dohc can message a thread that runs with this mode or less.
- */
-export const T3_CODE_ACCESS = [
-  "approval-required",
-  "auto-accept-edits",
-  "auto",
-  "full-access",
-] as const;
-export type T3CodeAccess = (typeof T3_CODE_ACCESS)[number];
 
 export interface T3CodeSignIn {
   /** The address T3 Code issued it at. dohc sends the token nowhere else. */
@@ -193,10 +182,8 @@ interface Redirect {
 // can reach the listener, and only the answer that carries this sign-in's
 // state is taken. The page reaches the browser before the sign-in goes on.
 async function listenForRedirect(input: { state: string; issuer: string }): Promise<Redirect> {
-  let settle!: { resolve(code: string): void; reject(error: Error): void };
-  const code = new Promise<string>((resolve, reject) => {
-    settle = { resolve, reject };
-  });
+  const settle = Promise.withResolvers<string>();
+  const code = settle.promise;
   // The caller awaits the code only after it opens the browser.
   code.catch(() => undefined);
   const server = createServer((request, response) => {
@@ -299,8 +286,6 @@ export async function signInToT3Code(input: {
   };
   signal?: AbortSignal;
   fetch?: Fetch;
-  nowMs?: () => number;
-  timeoutMs?: number;
 }): Promise<T3CodeSignIn> {
   const origin = t3CodeOriginOnThisComputer(input.origin);
   if (origin === null)
@@ -315,7 +300,7 @@ export async function signInToT3Code(input: {
   stopped.catch(() => undefined);
   const timer = setTimeout(
     () => stop.abort(new T3CodeError("not-allowed", "Nobody allowed dohc in T3 Code in time.")),
-    input.timeoutMs ?? T3_CODE_ALLOW_TIMEOUT_MS,
+    T3_CODE_ALLOW_TIMEOUT_MS,
   );
   const cancel = () =>
     stop.abort(new T3CodeError("not-allowed", "The sign-in to T3 Code was cancelled."));
@@ -350,8 +335,8 @@ export async function signInToT3Code(input: {
     ) {
       throw new T3CodeError("not-this-computer", "T3 Code's sign-in is not on this computer.");
     }
-    const verifier = base64Url(randomBytes(32));
-    const state = base64Url(randomBytes(16));
+    const verifier = randomBytes(32).toString("base64url");
+    const state = randomBytes(16).toString("base64url");
     const resource = `${origin}/mcp`;
     redirect = await listenForRedirect({ state, issuer: metadata.issuer });
     const registered = await answerOf(fetcher, metadata.registration_endpoint, {
@@ -374,7 +359,7 @@ export async function signInToT3Code(input: {
       response_type: "code",
       client_id: client.client_id,
       redirect_uri: redirect.uri,
-      code_challenge: base64Url(createHash("sha256").update(verifier).digest()),
+      code_challenge: createHash("sha256").update(verifier).digest("base64url"),
       code_challenge_method: "S256",
       state,
       resource,
@@ -435,7 +420,7 @@ export async function signInToT3Code(input: {
     return {
       origin,
       token: token.access_token,
-      expiresAtMs: (input.nowMs ?? Date.now)() + token.expires_in * 1000,
+      expiresAtMs: Date.now() + token.expires_in * 1000,
       access: input.approve?.access ?? null,
     };
   } catch (error) {
@@ -470,8 +455,8 @@ const ToolResult = z.object({
 // T3 Code answers a request with JSON or with an event stream that carries
 // JSON. An event's data can span lines; a blank line ends the event.
 async function payloadsOf(response: Response): Promise<unknown[]> {
-  const text = await response.text();
   try {
+    const text = await response.text();
     if ((response.headers.get("content-type") ?? "").includes("text/event-stream")) {
       return text
         .split(/\r?\n\r?\n/u)
@@ -622,10 +607,7 @@ export async function openT3CodeSession(input: {
   };
 }
 
-export interface T3CodeProject {
-  id: string;
-  title: string;
-}
+type T3CodeProject = T3CodeProjectList["projects"][number];
 
 const ProjectPage = z.object({
   projects: z.array(
@@ -660,20 +642,10 @@ export async function listT3CodeProjects(session: T3CodeSession): Promise<T3Code
   return projects;
 }
 
-export interface T3CodeThread {
-  id: string;
-  projectId: string;
-  title: string;
-  /** T3 Code's word for the thread's newest run, such as "running" or "completed". */
-  status: string | null;
-  updatedAt: string;
-}
-
 const ThreadPage = z.object({
   threads: z.array(
     z.object({
       threadId: z.string(),
-      projectId: z.string(),
       title: z.string(),
       status: z.string().nullable(),
       updatedAt: z.string(),
@@ -686,7 +658,7 @@ const ThreadPage = z.object({
 export async function listT3CodeThreads(
   session: T3CodeSession,
   input: { projectId: string; titleContains?: string; cursor?: number },
-): Promise<{ threads: T3CodeThread[]; nextCursor: number | null }> {
+): Promise<T3CodeThreadPage> {
   const page = shaped(
     ThreadPage,
     await session.call("t3_thread_list", {
@@ -701,7 +673,6 @@ export async function listT3CodeThreads(
   return {
     threads: page.threads.map((thread) => ({
       id: thread.threadId,
-      projectId: thread.projectId,
       title: thread.title,
       status: thread.status,
       updatedAt: thread.updatedAt,
@@ -710,11 +681,7 @@ export async function listT3CodeThreads(
   };
 }
 
-export interface T3CodeProvider {
-  instanceId: string;
-  name: string;
-  models: Array<{ id: string; name: string; effort?: { id: string; values: string[] } }>;
-}
+type T3CodeProvider = T3CodeModelList["providers"][number];
 
 const Capabilities = z.object({
   providers: z.array(
@@ -955,30 +922,6 @@ export async function readT3CodeRun(
   }
 }
 
-/** One question an agent asks the person in T3 Code's own question box. */
-export interface T3CodeQuestion {
-  id: string;
-  header: string;
-  question: string;
-  /** The choices T3 Code offers. `value` is what an answer carries for one. */
-  options: Array<{ label: string; description: string; value: string }>;
-  multiSelect: boolean;
-  /** The person may write an answer of their own. */
-  allowCustomAnswer: boolean;
-  required: boolean;
-}
-
-/** A question box: one request, with the questions it asks together. */
-export type T3CodeQuestionBox =
-  | { status: "open"; requestId: string; questions: T3CodeQuestion[] }
-  // Someone answered it, in T3 Code or in dohc.
-  | { status: "already-answered" }
-  // It no longer waits for an answer: its work ended, or T3 Code withdrew it.
-  | { status: "closed" };
-
-/** What the person answers, by question id: their own text, or the values of the options they picked. */
-export type T3CodeAnswers = Record<string, string | string[]>;
-
 // The limits of what dohc shows from a question box. A box past them is one
 // the person answers in T3 Code.
 const MAX_ID_CHARS = 512;
@@ -1047,7 +990,7 @@ async function listT3CodeQuestions(
 export async function readT3CodeQuestion(
   session: T3CodeSession,
   input: { threadId: string; requestId: string },
-): Promise<T3CodeQuestionBox> {
+): Promise<AgentThreadQuestionBox> {
   try {
     const answer = await session.call("t3_pending_request", { action: "read", ...input });
     // A box too large to lay out at once is one the person answers in T3 Code.
@@ -1090,7 +1033,7 @@ export type T3CodeAnswered = "answered" | "already-answered" | "closed";
  */
 export async function answerT3CodeQuestion(
   session: T3CodeSession,
-  input: { threadId: string; requestId: string; answers: T3CodeAnswers },
+  input: { threadId: string; requestId: string; answers: AgentThreadAnswers },
 ): Promise<T3CodeAnswered> {
   try {
     await session.call("t3_pending_request", { action: "respond", ...input });
@@ -1202,8 +1145,6 @@ const CanvasMessages = z.object({
     readOnly: z.boolean().nullish(),
     archived: z.boolean(),
     settled: z.boolean(),
-    parentThreadId: z.string().nullish(),
-    relationshipToParent: z.string().nullish(),
     activeRunId: z.string().nullish(),
     pendingRequestCount: z.number(),
     waitingForInput: z.boolean().nullish(),

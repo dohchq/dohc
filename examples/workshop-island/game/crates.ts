@@ -21,7 +21,7 @@ export interface Crate {
   readonly text: string;
   readonly par: number;
   // What it brings, in line order, and the flags each piece must have for the crate to work as made. Keep in step
-  // with PIECES in operations.js; the example's test checks both.
+  // with PIECES in operations.js.
   readonly pieces: readonly (readonly [word: string, where: string, flags: readonly Flag[]])[];
   // What the gull has to be when it opens: fed, or it takes what the crate needs; hungry, or it won't take what the
   // crate gives it; or either.
@@ -67,31 +67,25 @@ export const AREAS: Readonly<Record<Area, readonly string[] | null>> = {
 export const alike = (crate: Crate, piece: number, index: number) =>
   crate.pieces[piece]![0] === crate.pieces[index]![0] ||
   (!!crate.loose?.includes(piece) && crate.loose.includes(index));
-export function matches(
+export function holds(
+  island: Island,
   crate: Crate,
-  fits: (piece: number, name: string, area: Area) => boolean,
+  pieces: readonly (Thing | undefined)[],
   used: readonly number[] = [],
 ): boolean {
   const entry = crate.goal[used.length];
   if (!entry) return true;
   const [index, name, area] = entry;
-  return crate.pieces.some(
-    (_, piece) =>
-      alike(crate, piece, index) &&
-      !used.includes(piece) &&
-      fits(piece, name, area) &&
-      matches(crate, fits, [...used, piece]),
-  );
-}
-
-export function holds(island: Island, crate: Crate, pieces: readonly (Thing | undefined)[]) {
-  return matches(crate, (piece, name, area) => {
+  const places = AREAS[area];
+  return crate.pieces.some((_, piece) => {
     const thing = pieces[piece];
-    const places = AREAS[area];
     return (
       !!thing &&
+      alike(crate, piece, index) &&
+      !used.includes(piece) &&
       kindOf(island.world, thing.word).name === name &&
-      (!places || places.includes(thing.where))
+      (!places || places.includes(thing.where)) &&
+      holds(island, crate, pieces, [...used, piece])
     );
   });
 }
@@ -467,13 +461,11 @@ export function blocked(island: Island, crate: Crate, box?: Thing): string | nul
     return `This crate needs ${word}'s original rules. Change ${word} back in world.json to open it.`;
   if (crate.pieces.some(([, where]) => where === "nest") && island.at("nest").length)
     return "This crate unpacks into the nest, so clear out whatever's in there first.";
-  const fed = island.at("ledge").some((thing) => kindOf(island.world, thing.word).flags.tasty);
-  if (crate.gull === "fed" && !fed)
+  if (crate.gull === "fed" && !island.gullFed)
     return "The gull's hungry and will snatch what's inside! Toss it some food first.";
-  if (crate.gull === "hungry" && fed)
+  if (crate.gull === "hungry" && island.gullFed)
     return "The gull's already full, so it won't take what's in here. Change its food on Gull Rock to something else first.";
-  const lit = island.at("ledge").some((thing) => kindOf(island.world, thing.word).flags.hot);
-  if (crate.lit && !lit)
+  if (crate.lit && !island.rockLit)
     return "This crate needs Gull Rock's fire lit. Light a fire up there first!";
   // Each crate lands settled: nothing where it unpacks may act on what it brings.
   const landed = crate.pieces.map(([word, where], index) => ({
@@ -495,7 +487,6 @@ export function blocked(island: Island, crate: Crate, box?: Thing): string | nul
 export function crates(
   island: Island,
   log: readonly Opened[],
-  bottlesRead: boolean,
   world: string,
   // A phone's copy, which world.json is never changed from, and which may be behind the computer's.
   away: string | null = null,
@@ -562,8 +553,7 @@ export function crates(
     }
   } else if (!out && done && island.line(done.line)?.where === "stowing")
     next = { op: "stow", crate: done.crate };
-  else if (bottlesRead && rows.length < CRATES.length)
-    next = { op: "tide", crate: rows.length + 1 };
+  else if (rows.length < CRATES.length) next = { op: "tide", crate: rows.length + 1 };
   const carried = !!out && !open && island.line(out.line)?.where === "pack";
   return { kept, out, crate, open, carried, blocked: stop, next };
 }

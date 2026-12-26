@@ -1,25 +1,17 @@
 import { z } from "zod";
+import type { CreateRelaySharePayload } from "./bridgeContract";
 import {
   ShareGrantResult,
   type ShareCanvasResult,
   type ShareGrantInput,
-  type ShareLevel,
   type ShareLevelInput,
 } from "@dohc/workspace-contracts/canvas-share";
 import { assertOriginalWorkspace, pushRecordedFirst } from "./ownerRelayShareHandler";
 import { createRelayShareGrantActions } from "./relayShareGrantActions";
 
 // What a canvas share names besides its folder (canvasShareRoutes.ts).
-export type CanvasShareBody = {
-  canvasFolder: string;
-  channelWireId: string;
-  access: ShareLevel;
-  subjectName: string;
-  lists: { datasetId: string; operationIds: string[]; revision: number; revisionSha256: string }[];
-  /** The folders of the Document Collections it includes, or absent when none. */
-  collections?: string[];
-  recipientEmail: string;
-};
+export type CanvasShareBody = Pick<CreateRelaySharePayload, "recipientEmail" | "access"> &
+  NonNullable<CreateRelaySharePayload["canvas"]> & { canvasFolder: string };
 
 type Workspace = { workspaceId: string; shareView?: unknown };
 type Operation<W> = { workspace: W; assertCurrent(): void };
@@ -37,7 +29,7 @@ export function createCanvasShareActions<W extends Workspace>(
     webhooksAShareWouldPause(
       workspaceId: string,
       paths: readonly string[],
-      options: { pushed: true; collections?: readonly string[] },
+      collections?: readonly string[],
     ): Promise<Array<{ name: string; collectionPath: string }> | "unknown">;
   },
 ) {
@@ -56,10 +48,7 @@ export function createCanvasShareActions<W extends Workspace>(
       operation.assertCurrent();
       // Asked first: once shared, the relay has paused them.
       const paused = await dependencies
-        .webhooksAShareWouldPause(workspaceId, [canvasFolder], {
-          pushed: true,
-          ...(canvas.collections ? { collections: canvas.collections } : {}),
-        })
+        .webhooksAShareWouldPause(workspaceId, [canvasFolder], canvas.collections)
         .catch(() => "unknown" as const);
       const shared = await grants.create(
         operation,

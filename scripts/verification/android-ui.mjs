@@ -468,16 +468,7 @@ async function jumpToLatest(shot) {
   shot();
   if (missing) return missing;
   tap(jump);
-  const until = Date.now() + 10_000;
-  while (Date.now() < until) {
-    try {
-      if (!screenText().includes(jump)) return "";
-    } catch {
-      // uiautomator fails while the screen changes; read it again.
-    }
-    await new Promise((resolve) => setTimeout(resolve, 500));
-  }
-  return "Jump to latest stayed after a press";
+  return (await waitGone(jump)) ? "Jump to latest stayed after a press" : "";
 }
 
 // What the launcher starts for the icon's shortcut, with the flags Android adds to a static shortcut: a new, cleared task.

@@ -1,5 +1,4 @@
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { connectInMemory } from "./testTransport";
 import { expect, it, onTestFinished, vi } from "vitest";
 import {
   advertisedCapabilityTools,
@@ -8,7 +7,7 @@ import {
   type PinnedTool,
 } from "./capabilityExposure.fixture";
 import mainTools from "./toolsList.main.json";
-import { createDohcMcpServer, parseArgs } from "./server";
+import { parseArgs } from "./server";
 
 it.each(PINNED_LEVELS)("preserves main tools/list output for %s", async (level) => {
   // Hand-reviewed baseline, each tool once with the share levels that list it. A PR that adds
@@ -19,11 +18,8 @@ it.each(PINNED_LEVELS)("preserves main tools/list output for %s", async (level) 
 });
 
 it("refuses a bad UUID, though the list leaves out its pattern", async () => {
-  const server = createDohcMcpServer({ root: "/w", home: "/h" });
-  const client = new Client({ name: "bad-uuid", version: "1" });
-  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
-  await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
-  onTestFinished(() => server.close());
+  const { client, close } = await connectInMemory({ root: "/w", home: "/h" }, "bad-uuid");
+  onTestFinished(close);
   const refused = await client.callTool({
     name: "dohc_remove_widget",
     arguments: { widgetId: "not-a-uuid", revision: "0".repeat(64) },

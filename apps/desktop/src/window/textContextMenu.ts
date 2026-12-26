@@ -1,6 +1,7 @@
 import {
   Menu,
   type BrowserWindow,
+  type WebContents,
   type ContextMenuParams,
   type MenuItemConstructorOptions,
 } from "electron";
@@ -15,13 +16,6 @@ type TextMenuParams = Pick<
   | "editFlags"
   | "formControlType"
 >;
-
-export interface TextMenuActions {
-  replaceMisspelling(suggestion: string): void;
-  addToDictionary(word: string): void;
-  // macOS only: the system's definition panel for the selection.
-  lookUp(): void;
-}
 
 const LOOK_UP_CHARS = 25;
 
@@ -49,12 +43,11 @@ const SPEECH: MenuItemConstructorOptions = {
 // Redo, add Paste and Match Style, and end with Substitutions for a field
 // and Speech for a selection, as Edit does. Empty when the target is neither
 // editable nor selected, so no menu opens.
-export function textMenuTemplate(
+function textMenuTemplate(
   params: TextMenuParams,
-  platform: NodeJS.Platform,
-  actions: TextMenuActions,
+  contents: WebContents,
 ): MenuItemConstructorOptions[] {
-  const mac = platform === "darwin";
+  const mac = process.platform === "darwin";
   const flags = params.editFlags;
   // Selected spaces still copy, but there is nothing to look up or speak.
   // A password never leaves its field, not even into a menu label, and
@@ -67,12 +60,17 @@ export function textMenuTemplate(
       ? [
           ...params.dictionarySuggestions.map((suggestion) => ({
             label: suggestion,
-            click: () => actions.replaceMisspelling(suggestion),
+            click: () => contents.replaceMisspelling(suggestion),
           })),
-          { label: "Add to dictionary", click: () => actions.addToDictionary(misspelled) },
+          {
+            label: "Add to dictionary",
+            click: () => contents.session.addWordToSpellCheckerDictionary(misspelled),
+          },
         ]
       : [],
-    mac && words ? [{ label: lookUpLabel(words), click: () => actions.lookUp() }] : [],
+    mac && words
+      ? [{ label: lookUpLabel(words), click: () => contents.showDefinitionForSelection() }]
+      : [],
     ...(params.isEditable
       ? [
           mac
@@ -106,20 +104,13 @@ export function textMenuTemplate(
 // facts about the right-click. The renderer's workbench menus cancel the DOM
 // event, and a cancelled event never reaches this handler, so the two never
 // both open.
-export function installTextContextMenu(
-  window: BrowserWindow,
-  platform: NodeJS.Platform = process.platform,
-): void {
+export function installTextContextMenu(window: BrowserWindow): void {
   const contents = window.webContents;
   contents.on("context-menu", (_event, params) => {
     // Only the window's own page gets the menu. Any other frame, such as an
     // app or site preview, keeps Electron's default, which is no menu.
     if (!params.frame || params.frame !== contents.mainFrame) return;
-    const template = textMenuTemplate(params, platform, {
-      replaceMisspelling: (suggestion) => contents.replaceMisspelling(suggestion),
-      addToDictionary: (word) => contents.session.addWordToSpellCheckerDictionary(word),
-      lookUp: () => contents.showDefinitionForSelection(),
-    });
+    const template = textMenuTemplate(params, contents);
     if (template.length === 0) return;
     // Given the frame, macOS adds its own items for the target, such as
     // Services, Writing Tools and AutoFill. A password field's menu leaves

@@ -1,3 +1,4 @@
+import { findRecord } from "./collectionRecordEdits";
 import { writeConfirmed } from "./automationRunStore";
 import { posix } from "node:path";
 import { createHash } from "node:crypto";
@@ -13,23 +14,47 @@ import {
   type CollectionRecordWrites,
 } from "./collectionAutomationRun";
 
-// Undo for one run of a Collection automation (AGENTS.md: every reversible
-// change gets a way back). A field goes back to what it held before the run
+// A field goes back to what it held before the run
 // only while it still holds what the run wrote, so a later change by anyone
 // stays. Records the run added move to the workspace trash, where the person
 // can restore them. The writes are the person's own edits, recorded as any
 // hand edit from this computer is.
 
-const RECORD_NOT_FOUND = "collection-record-not-found";
 export const PERSON: ChangeAuthor = { kind: "user", userId: "local" };
 
 /** A record with a sync conflict, which the engine will not let Undo write until someone resolves it. */
-export class RecordConflictError extends Error {
-  constructor(readonly path: string) {
-    super(`${path} has a sync conflict. Resolve the conflict, then try again.`);
-  }
+export function recordConflict(path: string) {
+  return `${path} has a sync conflict. Resolve the conflict, then try again.`;
 }
 
+export const emptyUndone = () => ({
+  reverted: 0,
+  removed: 0,
+  kept: 0,
+  deleted: 0,
+  keptChanged: 0,
+  gone: 0,
+  changedSince: 0,
+  missing: 0,
+  irreversible: 0,
+  actions: 0,
+  actionsReversed: 0,
+});
+
+export function countWebhooks(runs: readonly StoredRun[]) {
+  return runs.reduce(
+    (total, run) =>
+      total +
+      run.applied.reduce(
+        (stepTotal, applied) =>
+          stepTotal +
+          applied.writes.filter((write) => write.kind === "http-sent" && write.method !== "GET")
+            .length,
+        0,
+      ),
+    0,
+  );
+}
 /** What an Undo did, for the sentence its notice shows. */
 export interface CollectionAutomationUndone {
   sharedReversals?: Array<UndoWrite & { state: "pending" | "not-accepted" }>;
@@ -202,30 +227,36 @@ export function documentUndoChanges(runs: readonly StoredRun[]): {
  * chain left straight to that value, so an Undo that stops part way leaves
  * each field where it was or where it goes.
  */
-function wayBack(writes: readonly FieldWrite[]): {
-  to: JsonValue;
-  from: JsonValue[];
-  scope: string;
-} {
+export function wayBack(
+  writes: readonly (Pick<FieldWrite, "before" | "after" | "sure"> & {
+    known?: boolean;
+    reversible?: boolean;
+  })[],
+) {
   const last = writes.at(-1)!;
   const from = last.sure ? [last.after] : [last.after, last.before];
   let uncertain = !last.sure;
   let value = last.before;
-  for (let index = writes.length - 2; index >= 0; index -= 1) {
+  let known = last.known ?? true;
+  let reversible = last.reversible ?? true;
+  for (let index = writes.length - 2; known && index >= 0; index -= 1) {
     const earlier = writes[index]!;
     if (isDeepStrictEqual(earlier.after, value)) {
       uncertain &&= !earlier.sure;
-      if (uncertain) from.push(earlier.after, earlier.before);
+      known = earlier.known ?? true;
+      reversible &&= earlier.reversible ?? true;
+      if (uncertain && known) from.push(earlier.after, earlier.before);
       value = earlier.before;
     }
     // An unrecorded write the next one did not find never landed.
-    else if (!earlier.sure && isDeepStrictEqual(earlier.before, value)) continue;
+    else if (!earlier.sure && earlier.known !== false && isDeepStrictEqual(earlier.before, value))
+      continue;
     else break;
   }
   return {
     to: value,
-    from: from.filter((candidate) => !isDeepStrictEqual(candidate, value)),
-    scope: last.scope,
+    from: known ? from.filter((candidate) => !isDeepStrictEqual(candidate, value)) : from,
+    reversible: known && reversible,
   };
 }
 
@@ -235,21 +266,12 @@ export async function locate(
   path: string,
   recordId: string,
 ): Promise<{ path: string; conflicted: boolean } | null> {
-  const found = await dependencies.withReads(async (reads) => {
-    try {
-      const { record } = await reads.getCollectionRecord({
-        collectionPath: posix.dirname(path),
-        recordId,
-        historyLimit: 1,
-      });
-      return { record: { path: record.path, conflicted: record.conflicted } };
-    } catch (error) {
-      if (error instanceof Error && error.message === RECORD_NOT_FOUND) return { record: null };
-      throw error;
-    }
-  });
+  const found = await dependencies.withReads(async (reads) => ({
+    record: await findRecord(reads, posix.dirname(path), recordId),
+  }));
   if (found === null) throw new Error("The workspace engine is not running.");
-  return found.record;
+  const { record } = found;
+  return record ? { path: record.path, conflicted: record.conflicted } : null;
 }
 
 /**
@@ -286,32 +308,9 @@ export async function undoCollectionAutomationRuns(
         return moved;
       }),
     );
-  const undone: CollectionAutomationUndone = {
-    reverted: 0,
-    removed: 0,
-    deleted: 0,
-    kept: 0,
-    keptChanged: 0,
-    gone: 0,
-    changedSince: 0,
-    missing: 0,
-    irreversible: 0,
-    actions: 0,
-    actionsReversed: 0,
-  };
+  const undone: CollectionAutomationUndone = emptyUndone();
   if (onlyRecordId === undefined) {
-    const sent = runs.reduce(
-      (total, run) =>
-        total +
-        run.applied.reduce(
-          (stepTotal, applied) =>
-            stepTotal +
-            applied.writes.filter((write) => write.kind === "http-sent" && write.method !== "GET")
-              .length,
-          0,
-        ),
-      0,
-    );
+    const sent = countWebhooks(runs);
     if (sent > 0) undone.webhooksSent = sent;
   }
   const keptFields: UndoKeptField[] = [];
@@ -346,7 +345,7 @@ export async function undoCollectionAutomationRuns(
     // A record the run added goes to the trash whole.
     if (added.has(record.recordId) && tried === null) continue;
     const fields = [...record.fields]
-      .map(([field, writes]) => ({ field, ...wayBack(writes) }))
+      .map(([field, writes]) => ({ field, ...wayBack(writes), scope: writes.at(-1)!.scope }))
       .filter(({ field, from }) => {
         const key = JSON.stringify([record.recordId, field]);
         return (
@@ -362,7 +361,7 @@ export async function undoCollectionAutomationRuns(
       continue;
     }
     // The engine refuses to open a record with a sync conflict.
-    if (found.conflicted) throw new RecordConflictError(found.path);
+    if (found.conflicted) throw new Error(recordConflict(found.path));
     const path = found.path;
     // Each field goes back only from a value the runs left it at: first the
     // likeliest, then, for a write the runs did not record, the value before it.
@@ -431,7 +430,7 @@ export async function undoCollectionAutomationRuns(
         // A conflict that opened since the read above: the engine refuses
         // without naming it, so read the record again to say what to do.
         const now = await locate(dependencies, path, record.recordId).catch(() => null);
-        if (now?.conflicted) throw new RecordConflictError(now.path);
+        if (now?.conflicted) throw new Error(recordConflict(now.path));
         throw error;
       }
       for (const field of new Set([

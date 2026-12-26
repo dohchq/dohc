@@ -1,3 +1,4 @@
+import { testBrowserLimits } from "./testing/liveLimits";
 import { afterEach, expect, it } from "vitest";
 import { once } from "node:events";
 import { createHash } from "node:crypto";
@@ -12,33 +13,8 @@ import {
 import { parseHostEpoch } from "@dohc/live-session-contract/host-control";
 import { createLinkLiveClient } from "./linkLiveClient";
 import { remoteLiveDocument } from "./remoteLiveDocument";
-import { type LiveUpdateRefusal } from "@dohc/live-session-contract/live-update-admission";
 
-const limits = {
-  provider: {
-    frames: {
-      receive: {
-        maxFrameBytes: 1024,
-        maxStateVectorBytes: 4096,
-        maxUpdateBytes: 8192,
-        maxSyncBytes: 16384,
-      },
-      maxQueuedBytes: 16384,
-      maxQueuedFrames: 64,
-      maxControlBytes: 4096,
-      maxControlFrames: 8,
-      maxAssemblyBytes: 16384,
-    },
-    maxPendingUpdateBytes: 16384,
-    maxPendingUpdates: 8,
-    maxDeliveryAttempts: 4,
-  },
-  maxHttpResponseBytes: 16384,
-  maxSocketBufferedBytes: 16384,
-  connectTimeoutMs: 2000,
-  sendTimeoutMs: 500,
-  drainPollMs: 10,
-};
+const limits = testBrowserLimits();
 const cleanup: (() => Promise<void>)[] = [];
 afterEach(async () => {
   for (const stop of cleanup.splice(0)) await stop();
@@ -46,11 +22,7 @@ afterEach(async () => {
 const accessToken = "A".repeat(43),
   resource = `https://share.example.test/mcp/s/${"S".repeat(43)}`;
 
-async function fixture(
-  acknowledge: boolean,
-  maxPendingUpdateBytes = limits.provider.maxPendingUpdateBytes,
-  result?: LiveUpdateRefusal | "application-pending",
-) {
+async function fixture() {
   const doc = markdownToYDoc("Hello **world**.\n");
   const server = new WebSocketServer({
     port: 0,
@@ -151,33 +123,8 @@ async function fixture(
               kind: "link",
               publicPrincipalId: "public-link-agent",
             });
-            if (result) {
-              await send(
-                result === "application-pending"
-                  ? {
-                      kind: "result",
-                      result: "retry",
-                      deliveryId: transfer.begin.deliveryId,
-                      updateDigest: transfer.begin.digest,
-                      reason: result,
-                    }
-                  : {
-                      kind: "result",
-                      result: "refused",
-                      deliveryId: transfer.begin.deliveryId,
-                      updateDigest: transfer.begin.digest,
-                      reason: result,
-                    },
-              );
-              submission();
-              return;
-            }
             Y.applyUpdate(doc, transfer.bytes);
             submission();
-            if (!acknowledge) {
-              socket.terminate();
-              return;
-            }
             await ackGate;
             await send({
               kind: "result",
@@ -245,7 +192,7 @@ async function fixture(
       remoteLiveDocument(
         {
           live: client.agent({ accessToken, resource }),
-          limits: { ...limits, provider: { ...limits.provider, maxPendingUpdateBytes } },
+          limits,
           signal: AbortSignal.timeout(20_000),
         },
         "doc.md",
@@ -255,7 +202,7 @@ async function fixture(
 }
 
 it("waits for host acknowledgement over the real live socket", async () => {
-  const f = await fixture(true);
+  const f = await fixture();
   let finished = false;
   const result = f.run().then((value) => {
     finished = true;

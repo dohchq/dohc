@@ -24,9 +24,7 @@ const HANDOFF_EXCHANGE_KEY = "share-web-to-relay-handoff-exchange-key";
 const PUBLIC_RELAY_URL = "https://relay.public.test";
 
 function createShareWebHandler(
-  options: Omit<CreateShareWebApplicationOptions, "publicRelayUrl"> & {
-    publicRelayUrl?: string;
-  },
+  options: Omit<CreateShareWebApplicationOptions, "publicRelayUrl">,
 ): ReturnType<typeof createShareWebApplication>["handle"] {
   return createShareWebApplication({ publicRelayUrl: PUBLIC_RELAY_URL, ...options }).handle;
 }
@@ -63,8 +61,24 @@ function cookiePairs(response: Response): string[] {
   return response.headers.getSetCookie().map((cookie) => cookie.split(";", 1)[0]!);
 }
 
-function cookieHeader(...pairs: Array<string | undefined>): string {
-  return pairs.filter((pair): pair is string => pair !== undefined).join("; ");
+function sessionCookies(response: Response): string {
+  return [cookiePair(response), profileCookiePair(response)].join("; ");
+}
+
+function exchangeReply(grantId: string) {
+  return Response.json({
+    ok: true,
+    grantId,
+    capabilityToken: CAP_ALPHA_1,
+    capabilityExpiresAtMs: 2_701_000,
+  });
+}
+
+async function expectRefused(response: Response) {
+  expect({ status: response.status, body: await response.text() }).toEqual({
+    status: 404,
+    body: shareWebRefusalBody,
+  });
 }
 
 function expectSecurityHeaders(response: Response): void {
@@ -83,12 +97,7 @@ describe("share-web sessions", () => {
     const relay = async (relayRequest: Request): Promise<Response> => {
       relayRequests.push(relayRequest.clone());
       if (new URL(relayRequest.url).pathname === "/sync/link-exchange") {
-        return Response.json({
-          ok: true,
-          grantId: "grant-alpha",
-          capabilityToken: CAP_ALPHA_1,
-          capabilityExpiresAtMs: 2_701_000,
-        });
+        return exchangeReply("grant-alpha");
       }
       expect(relayRequest.headers.get("authorization")).toBe(`LinkCapability ${CAP_ALPHA_1}`);
       return Response.json({
@@ -155,12 +164,7 @@ describe("share-web sessions", () => {
       fetchRelay: async (relayRequest) => {
         const pathname = new URL(relayRequest.url).pathname;
         if (pathname === "/sync/link-exchange") {
-          return Response.json({
-            ok: true,
-            grantId: "grant-renewed",
-            capabilityToken: CAP_ALPHA_1,
-            capabilityExpiresAtMs: 2_701_000,
-          });
+          return exchangeReply("grant-renewed");
         }
         if (pathname === "/sync/link-refresh") {
           refreshCalls += 1;
@@ -249,12 +253,7 @@ describe("share-web sessions", () => {
       nowMs: () => 1_000,
       fetchRelay: async () => {
         exchanges += 1;
-        return Response.json({
-          ok: true,
-          grantId: "grant-exchange-transport",
-          capabilityToken: CAP_ALPHA_1,
-          capabilityExpiresAtMs: 2_701_000,
-        });
+        return exchangeReply("grant-exchange-transport");
       },
     });
     const send = (headers: Record<string, string>) =>
@@ -305,12 +304,7 @@ describe("share-web sessions", () => {
       newSessionToken: () => Buffer.alloc(32, ++tokenId).toString("base64url"),
       fetchRelay: async (relayRequest) => {
         if (new URL(relayRequest.url).pathname === "/sync/link-exchange") {
-          return Response.json({
-            ok: true,
-            grantId: "grant-shared-blob-budget",
-            capabilityToken: CAP_ALPHA_1,
-            capabilityExpiresAtMs: 2_701_000,
-          });
+          return exchangeReply("grant-shared-blob-budget");
         }
         blobReads += 1;
         return new Response(
@@ -368,12 +362,7 @@ describe("share-web sessions", () => {
       fetchRelay: async (relayRequest) => {
         const pathname = new URL(relayRequest.url).pathname;
         if (pathname === "/sync/link-exchange") {
-          return Response.json({
-            ok: true,
-            grantId: "grant-images",
-            capabilityToken: CAP_ALPHA_1,
-            capabilityExpiresAtMs: 2_701_000,
-          });
+          return exchangeReply("grant-images");
         }
         if (pathname.endsWith(pngSha))
           return new Response(png, { headers: { "x-dohc-content-kind": "binary" } });
@@ -435,19 +424,13 @@ describe("share-web protected discussion proxy", () => {
 
   async function discussionSession(
     handler: ReturnType<typeof createShareWebHandler>,
-    secret = SECRET_ALPHA,
   ): Promise<{ session: string; cookies: string }> {
-    const exchanged = await handler(request("/api/exchange", exchange(secret)));
+    const exchanged = await handler(request("/api/exchange", exchange(SECRET_ALPHA)));
     const { session } = (await exchanged.clone().json()) as { session: string };
     return {
       session,
-      cookies: cookieHeader(cookiePair(exchanged), profileCookiePair(exchanged)),
+      cookies: sessionCookies(exchanged),
     };
-  }
-
-  async function expectDiscussionUnavailable(response: Response): Promise<void> {
-    expect(response.status).toBe(503);
-    expect(await response.json()).toEqual(linkRefusalBody("link_unavailable"));
   }
 
   it("cancels on the first relay byte beyond 2 MiB without pulling later chunks", async () => {
@@ -463,12 +446,7 @@ describe("share-web protected discussion proxy", () => {
       newProfileSecret: () => PROFILE_ALPHA,
       fetchRelay: async (relayRequest) => {
         if (new URL(relayRequest.url).pathname === "/sync/link-exchange") {
-          return Response.json({
-            ok: true,
-            grantId: "grant-response-overflow",
-            capabilityToken: CAP_ALPHA_1,
-            capabilityExpiresAtMs: 2_701_000,
-          });
+          return exchangeReply("grant-response-overflow");
         }
         return new Response(
           new ReadableStream<Uint8Array>(
@@ -495,7 +473,8 @@ describe("share-web protected discussion proxy", () => {
       }),
     );
 
-    await expectDiscussionUnavailable(received);
+    expect(received.status).toBe(503);
+    expect(await received.json()).toEqual(linkRefusalBody("link_unavailable"));
     expect(pulls).toBe(2);
     expect(cancellations).toBe(1);
   });
@@ -516,12 +495,7 @@ describe("share-web protected discussion proxy", () => {
         relayRequests.push(relayRequest.clone());
         const url = new URL(relayRequest.url);
         if (url.pathname === "/sync/link-exchange") {
-          return Response.json({
-            ok: true,
-            grantId: "grant-profile-sentinel",
-            capabilityToken: CAP_ALPHA_1,
-            capabilityExpiresAtMs: 2_701_000,
-          });
+          return exchangeReply("grant-profile-sentinel");
         }
         if (relayRequest.method === "GET") {
           return Response.json({ ok: true, messages: [], nextCursor: null });
@@ -531,7 +505,7 @@ describe("share-web protected discussion proxy", () => {
     });
     const exchanged = await handler(request("/api/exchange", exchange(SECRET_ALPHA)));
     const exchangeBody = (await exchanged.clone().json()) as { session: string };
-    const cookies = cookieHeader(cookiePair(exchanged), profileCookiePair(exchanged));
+    const cookies = sessionCookies(exchanged);
 
     const read = await handler(
       request(
@@ -612,38 +586,27 @@ describe("share-web protected discussion proxy", () => {
       newProfileSecret: () => PROFILE_ALPHA,
       fetchRelay: async (relayRequest) => {
         if (new URL(relayRequest.url).pathname === "/sync/link-exchange") {
-          return Response.json({
-            ok: true,
-            grantId: "grant-validation",
-            capabilityToken: CAP_ALPHA_1,
-            capabilityExpiresAtMs: 2_701_000,
-          });
+          return exchangeReply("grant-validation");
         }
         discussionCalls += 1;
         forwardedAppends.push(await relayRequest.clone().text());
         return Response.json(publicMessage("accepted"));
       },
     });
-    const exchanged = await handler(request("/api/exchange", exchange(SECRET_ALPHA)));
-    const { session } = (await exchanged.clone().json()) as { session: string };
-    const cookies = cookieHeader(cookiePair(exchanged), profileCookiePair(exchanged));
+    const { session, cookies } = await discussionSession(handler);
     const headers = {
       ...sessionHeaders(session, cookies),
       "content-type": "application/json",
     };
+    const post = (body: string) =>
+      request("/api/view/discussion", { method: "POST", headers, body });
     const maximumBody = "🙂".repeat(2_000);
     const maximumText = JSON.stringify({
       body: maximumBody,
       claimedName: "🙂".repeat(40),
       idempotencyKey: '"'.repeat(64),
     });
-    const maximum = await handler(
-      request("/api/view/discussion", {
-        method: "POST",
-        headers,
-        body: maximumText,
-      }),
-    );
+    const maximum = await handler(post(maximumText));
     expect(maximum.status).toBe(200);
     expect(discussionCalls).toBe(1);
     expect(forwardedAppends).toEqual([maximumText]);
@@ -652,17 +615,8 @@ describe("share-web protected discussion proxy", () => {
       body: "x".repeat(16 * 1_024),
       idempotencyKey: "oversized-transport",
     });
-    const oversized = await handler(
-      request("/api/view/discussion", {
-        method: "POST",
-        headers,
-        body: oversizedText,
-      }),
-    );
-    expect({ status: oversized.status, body: await oversized.text() }).toEqual({
-      status: 404,
-      body: shareWebRefusalBody,
-    });
+    const oversized = await handler(post(oversizedText));
+    await expectRefused(oversized);
     expect(discussionCalls).toBe(1);
 
     const mismatchedSession = "mismatch1234";
@@ -677,33 +631,14 @@ describe("share-web protected discussion proxy", () => {
         }),
       }),
     );
-    expect({ status: mismatched.status, body: await mismatched.text() }).toEqual({
-      status: 404,
-      body: shareWebRefusalBody,
-    });
+    await expectRefused(mismatched);
     expect(discussionCalls).toBe(1);
 
     const invalidRequests = [
-      request("/api/view/discussion", {
-        method: "POST",
-        headers,
-        body: `${maximumText} trailing-garbage`,
-      }),
-      request("/api/view/discussion", {
-        method: "POST",
-        headers,
-        body: "{not-json",
-      }),
-      request("/api/view/discussion", {
-        method: "POST",
-        headers,
-        body: "[]",
-      }),
-      request("/api/view/discussion", {
-        method: "POST",
-        headers,
-        body: JSON.stringify({ body: "missing key" }),
-      }),
+      post(`${maximumText} trailing-garbage`),
+      post("{not-json"),
+      post("[]"),
+      post(JSON.stringify({ body: "missing key" })),
       ...[
         "authorId",
         "principalId",
@@ -716,15 +651,13 @@ describe("share-web protected discussion proxy", () => {
         "markupMode",
         "urlMetadata",
       ].map((field) =>
-        request("/api/view/discussion", {
-          method: "POST",
-          headers,
-          body: JSON.stringify({
+        post(
+          JSON.stringify({
             body: "closed body",
             idempotencyKey: `forged-${field}`,
             [field]: `forged-${field}`,
           }),
-        }),
+        ),
       ),
       request("/api/view/discussion", {
         method: "PUT",
@@ -742,10 +675,7 @@ describe("share-web protected discussion proxy", () => {
     ];
     for (const invalidRequest of invalidRequests) {
       const refusal = await handler(invalidRequest);
-      expect({ status: refusal.status, body: await refusal.text() }).toEqual({
-        status: 404,
-        body: shareWebRefusalBody,
-      });
+      await expectRefused(refusal);
       expectSecurityHeaders(refusal);
       expect(refusal.headers.get("cache-control")).toBe("private, no-store");
     }
@@ -753,16 +683,9 @@ describe("share-web protected discussion proxy", () => {
 
     now = 2_701_000 + LINK_SESSION_RENEWAL_GRACE_MS + 1;
     const stale = await handler(
-      request("/api/view/discussion", {
-        method: "POST",
-        headers,
-        body: JSON.stringify({ body: "stale", idempotencyKey: "stale-session" }),
-      }),
+      post(JSON.stringify({ body: "stale", idempotencyKey: "stale-session" })),
     );
-    expect({ status: stale.status, body: await stale.text() }).toEqual({
-      status: 404,
-      body: shareWebRefusalBody,
-    });
+    await expectRefused(stale);
     expect(discussionCalls).toBe(1);
   });
 
@@ -777,12 +700,7 @@ describe("share-web protected discussion proxy", () => {
       newProfileSecret: () => PROFILE_ALPHA,
       fetchRelay: async (relayRequest) => {
         if (new URL(relayRequest.url).pathname === "/sync/link-exchange") {
-          return Response.json({
-            ok: true,
-            grantId: "grant-viewer-origin",
-            capabilityToken: CAP_ALPHA_1,
-            capabilityExpiresAtMs: 2_701_000,
-          });
+          return exchangeReply("grant-viewer-origin");
         }
         forwarded.push(await relayRequest.clone().text());
         return Response.json(publicMessage("accepted"));
@@ -838,65 +756,19 @@ describe("share-web protected discussion proxy", () => {
 });
 
 describe("share-web handoff adapter", () => {
-  async function exchangedSession(options: {
-    fetchRelay: (request: Request) => Promise<Response>;
-    nowMs?: () => number;
-    publicRelayUrl?: string;
-  }): Promise<{
-    handler: ReturnType<typeof createShareWebHandler>;
-    discriminator: string;
-    cookie: string;
-  }> {
-    const handler = createShareWebHandler({
-      relayUrl: "http://relay.test",
-      relayExchangeKey: HANDOFF_EXCHANGE_KEY,
-      publicHosts: new Set([HOST]),
-      fetchRelay: async (relayRequest) => {
-        if (new URL(relayRequest.url).pathname === "/sync/link-exchange") {
-          return Response.json({
-            ok: true,
-            grantId: "grant-handoff",
-            capabilityToken: CAP_ALPHA_1,
-            capabilityExpiresAtMs: 2_701_000,
-          });
-        }
-        return await options.fetchRelay(relayRequest);
-      },
-      nowMs: options.nowMs ?? (() => 1_000),
-      newSessionToken: () => Buffer.alloc(32, 41).toString("base64url"),
-      ...(options.publicRelayUrl ? { publicRelayUrl: options.publicRelayUrl } : {}),
-    });
-    const exchanged = await handler(request("/api/exchange", exchange(SECRET_ALPHA)));
-    expect(exchanged.status).toBe(200);
-    const body = (await exchanged.json()) as { session: string };
-    return {
-      handler,
-      discriminator: body.session,
-      cookie: cookiePair(exchanged),
-    };
-  }
-
-  async function generic(response: Response, status: 404 | 429 | 503): Promise<void> {
-    expect({ status: response.status, body: await response.text() }).toEqual({
-      status,
-      body: shareWebRefusalBody,
-    });
-  }
-
-  function handoffHeaders(discriminator: string, cookie: string): Record<string, string> {
-    return {
-      cookie,
-      "x-dohc-link-session": discriminator,
-    };
-  }
-
   it("requires an allowed Host, viewer cookie, and explicit handoff session header", async () => {
     let now = 1_000;
     let mintCalls = 0;
     const upstreamSecret = Buffer.alloc(32, 51).toString("base64url");
-    const state = await exchangedSession({
+    const handler = createShareWebHandler({
+      relayUrl: "http://relay.test",
+      relayExchangeKey: HANDOFF_EXCHANGE_KEY,
+      publicHosts: new Set([HOST]),
       nowMs: () => now,
+      newSessionToken: () => Buffer.alloc(32, 41).toString("base64url"),
       fetchRelay: async (relayRequest) => {
+        if (new URL(relayRequest.url).pathname === "/sync/link-exchange")
+          return exchangeReply("grant-handoff");
         expect(new URL(relayRequest.url).pathname).toBe("/sync/link-handoff");
         mintCalls += 1;
         return new Response(
@@ -905,47 +777,49 @@ describe("share-web handoff adapter", () => {
         );
       },
     });
-    const headers = handoffHeaders(state.discriminator, state.cookie);
+    const exchanged = await handler(request("/api/exchange", exchange(SECRET_ALPHA)));
+    expect(exchanged.status).toBe(200);
+    const { session: discriminator } = (await exchanged.json()) as { session: string };
+    const cookie = cookiePair(exchanged);
+    const headers = { cookie, "x-dohc-link-session": discriminator };
 
     const failures = [
-      await state.handler(
+      await handler(
         request("/api/handoff", {
           method: "POST",
-          headers: { "x-dohc-link-session": state.discriminator },
+          headers: { "x-dohc-link-session": discriminator },
         }),
       ),
-      await state.handler(
-        request("/api/handoff", { method: "POST", headers: { cookie: state.cookie } }),
-      ),
-      await state.handler(
-        request(`/api/handoff?session=${state.discriminator}`, {
+      await handler(request("/api/handoff", { method: "POST", headers: { cookie } })),
+      await handler(
+        request(`/api/handoff?session=${discriminator}`, {
           method: "POST",
-          headers: { cookie: state.cookie },
+          headers: { cookie },
         }),
       ),
-      await state.handler(
+      await handler(
         request("/api/handoff", {
           method: "POST",
-          headers: { cookie: state.cookie, "x-dohc-link-session": "wrongsession" },
+          headers: { cookie, "x-dohc-link-session": "wrongsession" },
         }),
       ),
-      await state.handler(
+      await handler(
         new Request("https://evil.example/api/handoff", {
           method: "POST",
           headers: { host: "evil.example", ...headers },
         }),
       ),
-      await state.handler(request("/api/handoff", { method: "POST", headers })),
+      await handler(request("/api/handoff", { method: "POST", headers })),
     ];
 
     now = 2_701_000 + LINK_SESSION_RENEWAL_GRACE_MS + 1;
-    failures.push(await state.handler(request("/api/handoff", { method: "POST", headers })));
+    failures.push(await handler(request("/api/handoff", { method: "POST", headers })));
 
     for (const failure of failures) {
       const text = await failure.clone().text();
       expect(text).not.toContain(HANDOFF_CODE);
       expect(text).not.toContain(upstreamSecret);
-      await generic(failure, 404);
+      await expectRefused(failure);
     }
     expect(mintCalls).toBe(1);
   });
@@ -1006,65 +880,63 @@ it("serves account deletion only on its internal host with the correct key", asy
   expect(invalidate).toHaveBeenCalledWith("deleted", ["owned"]);
 });
 
-describe("share-web HTTP compression, BREACH allowlist, Undici proxy safety, and static cache", () => {
-  it("enforces BREACH-safe compression allowlist and rejects auth, token, launch, and Set-Cookie responses", () => {
-    const check = (method: string, path: string, response?: Response) => {
-      const url = new URL(`https://${HOST}${path}`);
-      return isCompressibleShareWebResponse(url, new Request(url, { method }), response);
-    };
+it("enforces BREACH-safe compression allowlist and rejects auth, token, launch, and Set-Cookie responses", () => {
+  const check = (method: string, path: string, response?: Response) => {
+    const url = new URL(`https://${HOST}${path}`);
+    return isCompressibleShareWebResponse(url, new Request(url, { method }), response);
+  };
 
-    for (const [method, path] of [
-      ["GET", "/l/abc123"],
-      ["POST", "/mcp/s/secret123"],
-      ["GET", "/mcp/agent/ws1"],
-      ["GET", "/api/view/meta"],
-      ["GET", "/api/view/current"],
-      ["GET", "/api/view/log"],
-      ["GET", "/api/view/discussion"],
-      ["GET", "/api/view/discussion/activity"],
-      ["GET", "/api/view/chat/channels"],
-      ["GET", "/api/view/chat/messages"],
-      ["GET", "/api/named-chat/channels"],
-      ["GET", "/api/named-chat/messages"],
-      ["POST", "/api/named/collections"],
-      ["POST", "/api/live/named-documents"],
-      ["GET", "/api/apps"],
-      ["GET", "/api/apps/source"],
-      ["POST", "/backend"],
-      ["POST", "/collection"],
-    ] as const) {
-      expect(check(method, path), `ALLOW ${method} ${path}`).toBe(true);
-    }
+  for (const [method, path] of [
+    ["GET", "/l/abc123"],
+    ["POST", "/mcp/s/secret123"],
+    ["GET", "/mcp/agent/ws1"],
+    ["GET", "/api/view/meta"],
+    ["GET", "/api/view/current"],
+    ["GET", "/api/view/log"],
+    ["GET", "/api/view/discussion"],
+    ["GET", "/api/view/discussion/activity"],
+    ["GET", "/api/view/chat/channels"],
+    ["GET", "/api/view/chat/messages"],
+    ["GET", "/api/named-chat/channels"],
+    ["GET", "/api/named-chat/messages"],
+    ["POST", "/api/named/collections"],
+    ["POST", "/api/live/named-documents"],
+    ["GET", "/api/apps"],
+    ["GET", "/api/apps/source"],
+    ["POST", "/backend"],
+    ["POST", "/collection"],
+  ] as const) {
+    expect(check(method, path), `ALLOW ${method} ${path}`).toBe(true);
+  }
 
-    for (const [method, path] of [
-      ["POST", "/oauth/token"],
-      ["GET", "/oauth/authorize"],
-      ["POST", "/api/exchange"],
-      ["POST", "/api/handoff"],
-      ["GET", "/api/account/session"],
-      ["POST", "/api/account/sign-in"],
-      ["POST", "/api/apps/launch"],
-      ["POST", "/api/apps/phone-launch"],
-      ["GET", "/bootstrap"],
-      ["POST", "/api/live/named-ticket"],
-      ["POST", "/api/live/link-ticket"],
-      ["POST", "/api/live/owner-open"],
-      ["POST", "/api/live/named-session"],
-      ["GET", `/api/view/blob/${"a".repeat(64)}`],
-      // Static viewer routes pre-compress inside serveViewer instead of dynamic response buffering.
-      ["GET", "/s"],
-      ["GET", "/s/assets/index-AbC12_-9.js"],
-      ["GET", "/workspaces"],
-    ] as const) {
-      expect(check(method, path), `DENY ${method} ${path}`).toBe(false);
-    }
+  for (const [method, path] of [
+    ["POST", "/oauth/token"],
+    ["GET", "/oauth/authorize"],
+    ["POST", "/api/exchange"],
+    ["POST", "/api/handoff"],
+    ["GET", "/api/account/session"],
+    ["POST", "/api/account/sign-in"],
+    ["POST", "/api/apps/launch"],
+    ["POST", "/api/apps/phone-launch"],
+    ["GET", "/bootstrap"],
+    ["POST", "/api/live/named-ticket"],
+    ["POST", "/api/live/link-ticket"],
+    ["POST", "/api/live/owner-open"],
+    ["POST", "/api/live/named-session"],
+    ["GET", `/api/view/blob/${"a".repeat(64)}`],
+    // Static viewer routes pre-compress inside serveViewer instead of dynamic response buffering.
+    ["GET", "/s"],
+    ["GET", "/s/assets/index-AbC12_-9.js"],
+    ["GET", "/workspaces"],
+  ] as const) {
+    expect(check(method, path), `DENY ${method} ${path}`).toBe(false);
+  }
 
-    expect(
-      check(
-        "GET",
-        "/api/view/meta",
-        new Response("{}", { headers: { "set-cookie": "dohc_share_x=1" } }),
-      ),
-    ).toBe(false);
-  });
+  expect(
+    check(
+      "GET",
+      "/api/view/meta",
+      new Response("{}", { headers: { "set-cookie": "dohc_share_x=1" } }),
+    ),
+  ).toBe(false);
 });

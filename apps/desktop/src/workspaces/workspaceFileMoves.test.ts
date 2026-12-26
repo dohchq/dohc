@@ -245,7 +245,7 @@ describe("agent moves and deletes", () => {
     expect(existsSync(join(f.rootPath, "notes"))).toBe(false);
     expect(await readFile(await f.systemTrashed("photo.bin"))).toEqual(Buffer.from([0, 1, 2, 255]));
     expect(await f.workspaceTrash()).toEqual([]);
-    expect(f.markDeleted).toHaveBeenCalledWith("photo.bin");
+    expect(f.markDeleted.mock.calls).toEqual([["person.txt"], ["notes"], ["photo.bin"]]);
     await f.engine().stop();
   });
 
@@ -629,6 +629,7 @@ describe.skipIf(process.platform === "linux")("a move into a folder files.toml l
       expect(await f.move("notes/a.md", "Private/kept.md", named, true)).toMatchObject({
         ok: true,
       });
+      expect(f.markDeleted.mock.calls).toEqual([["notes/a.md"], ["Private/kept.md"]]);
       expect(await readFile(join(f.rootPath, "Private/kept.md"), "utf8")).toBe("a");
       expect(await f.move("Private/kept.md", "Private/moved.md")).toMatchObject({ ok: true });
       expect(await f.remove("Private/moved.md")).toMatchObject({ ok: true });
@@ -652,6 +653,7 @@ describe.skipIf(process.platform === "linux")("a move into a folder files.toml l
         '[[rule]]\npath = "private/**"\ntracked = false\n',
       );
       expect(await f.move("Private", "Open")).toMatchObject({ ok: false });
+      expect(f.markDeleted).not.toHaveBeenCalled();
       await f.settle();
       expect(await f.reference("Private/a.txt")).toEqual(before);
       expect(await readFile(join(f.rootPath, "Private/a.txt"), "utf8")).toBe("a");

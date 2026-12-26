@@ -1,6 +1,7 @@
+import { replaceStagedDirectory } from "./replace-staged-directory.mjs";
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { copyFile, mkdir, mkdtemp, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
@@ -75,16 +76,13 @@ export async function requireAgentProbe(
 
 /** csc output is not byte-reproducible, so unchanged sources reuse the checked staged tree. */
 export async function stageAgentProbe(options = {}) {
-  const platform = options.platform ?? process.platform,
-    arch = options.arch ?? process.arch;
+  const { platform, arch } = process;
   if (platform !== "win32" || arch !== "x64") return { supported: false };
   const destination = resolve(options.destination ?? join(desktopRoot, "resources/agent-probe"));
   const compilerRoot = resolve(options.compilerRoot ?? join(desktopRoot, "resources/app-compiler"));
-  const sourceRoot = resolve(options.desktopRoot ?? desktopRoot);
   const sources = {};
   for (const path of [ownerSource, relaySource])
-    sources[path] = sha256(await readFile(join(sourceRoot, path)));
-  // This module is the compile recipe; hash the running copy, not a file under sourceRoot.
+    sources[path] = sha256(await readFile(join(desktopRoot, path)));
   sources[stagerSource] = sha256(await readFile(fileURLToPath(import.meta.url)));
   const current = await readFile(join(destination, "manifest.json"), "utf8").then(
     JSON.parse,
@@ -105,8 +103,8 @@ export async function stageAgentProbe(options = {}) {
   await mkdir(dirname(destination), { recursive: true });
   const staging = await mkdtemp(`${destination}.staging-`);
   try {
-    await compileOwner([join(sourceRoot, ownerSource)], join(staging, "agentProbeOwner.exe"));
-    await copyFile(join(sourceRoot, relaySource), join(staging, "agentProbeRelay.mjs"));
+    await compileOwner([join(desktopRoot, ownerSource)], join(staging, "agentProbeOwner.exe"));
+    await copyFile(join(desktopRoot, relaySource), join(staging, "agentProbeRelay.mjs"));
     const identities = {};
     for (const path of files) identities[path] = sha256(await readFile(join(staging, path)));
     await writeFile(
@@ -114,28 +112,7 @@ export async function stageAgentProbe(options = {}) {
       JSON.stringify({ nodeSha256, platform, arch, sources, files: identities }, null, 2),
     );
     await requireAgentProbe(staging, compilerRoot, platform, arch);
-    const exists = await stat(destination).then(
-      () => true,
-      (error) => {
-        if (error.code === "ENOENT") return false;
-        throw error;
-      },
-    );
-    const previous = `${staging}.previous`;
-    if (exists) await rename(destination, previous);
-    try {
-      await rename(staging, destination);
-    } catch (error) {
-      if (exists) await rename(previous, destination);
-      throw error;
-    }
-    // A running owner can keep the replaced tree open; leave it for the build owner.
-    const retained = exists
-      ? await rm(previous, { recursive: true, force: true }).then(
-          () => null,
-          () => previous,
-        )
-      : null;
+    const retained = await replaceStagedDirectory(staging, destination);
     return { supported: true, destination, changed: true, retained };
   } finally {
     await rm(staging, { recursive: true, force: true });

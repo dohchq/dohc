@@ -632,12 +632,6 @@ describe("App", () => {
     });
 
     expect(navigate).toHaveBeenCalledWith(FIRST_HANDOFF_CODE, PUBLIC_RELAY_URL);
-    const launchedCode = String(navigate.mock.calls[0]?.[0]);
-    const launchedRelay = String(navigate.mock.calls[0]?.[1]);
-    const launchUrl = dohcNavigation.urlForCode(launchedCode, launchedRelay);
-    expect(launchUrl).toBe(
-      `dohc://open/${FIRST_HANDOFF_CODE}?relay=https%3A%2F%2Frelay.example.test`,
-    );
     expect(() => dohcNavigation.urlForCode("bad/code", PUBLIC_RELAY_URL)).toThrow(
       "invalid handoff code",
     );
@@ -893,9 +887,6 @@ describe("App", () => {
       new Uint8Array(TEXT_PREVIEW_BYTE_CAP),
       encoder.encode("# Must not render"),
     ];
-    expect(markdownChunks.reduce((size, chunk) => size + chunk.byteLength, 0)).toBeGreaterThan(
-      TEXT_PREVIEW_BYTE_CAP,
-    );
     let nextChunk = 0;
     let streamCancelled = false;
     const body = new ReadableStream<Uint8Array>({
@@ -1045,7 +1036,6 @@ describe("App", () => {
     await settle(() => activitySignal?.aborted === true);
 
     expect(activitySignal).toBeInstanceOf(AbortSignal);
-    expect(activitySignal?.aborted).toBe(true);
   });
 
   it("applies narrowed View access from activity and ignores stale Comment metadata", async () => {

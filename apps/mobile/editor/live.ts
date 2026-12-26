@@ -65,7 +65,6 @@ export function applyCheckedFrontmatterPatch(
 export function followLive(input: {
   /** The read text's body, which the live one replaces. */
   readonly body: HTMLElement;
-  readonly readOnly: { destroy(): void };
   readonly label: string;
   readonly onLinkTap?: LinkTap;
   readonly loadImage?: (src: string, holder: HTMLElement) => Promise<string | null>;
@@ -74,8 +73,6 @@ export function followLive(input: {
   readonly toolbar?: EditorToolbar;
   readonly onPropertiesDoc?: (doc: Y.Doc | null) => void;
   readonly getPropertyField?: (key: string) => FieldDefinition | undefined;
-  /** An edit the live editor took, for keystroke-to-paint timing. */
-  readonly onEdit?: () => void;
   endEditing(): void;
 }) {
   let shown: LiveProvider | null = null;
@@ -136,7 +133,6 @@ export function followLive(input: {
       edit(change) {
         if (!takesEdits()) return false;
         change();
-        input.onEdit?.();
         return true;
       },
       unwritten: (why) => why !== "guarded" && post("unwritten", { why }),
@@ -217,7 +213,6 @@ export function followLive(input: {
         setTimeout(() => {
           if (refused) return;
           input.body.remove();
-          input.readOnly.destroy();
           next.hidden = false;
           input.onShown?.();
         }, 0),

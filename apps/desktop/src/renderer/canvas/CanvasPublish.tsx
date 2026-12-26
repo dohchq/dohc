@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ArrowRight, Globe, LockKeyhole } from "lucide-react";
 import type { IntakeResult } from "../../ipc/bridgeContract";
-import { appLinkUrl } from "../appReviewCollectionContext";
+import { APP_LINK_SECRET, appLinkUrl } from "../appReviewCollectionContext";
 import { bridge } from "../bridge";
 import { CloudLogin } from "../CloudLogin";
 import { ipcErrorMessage } from "../ipcError";
@@ -368,10 +368,7 @@ export function CanvasPublish({
                       label="Copy app link"
                       getText={copy}
                       primary={!hasChanges}
-                      sensitive={{
-                        what: "the app link",
-                        again: "Open Published apps to copy it again.",
-                      }}
+                      sensitive={APP_LINK_SECRET}
                     />
                   )}
                   {hasChanges && !review.error && !failure && draft && (

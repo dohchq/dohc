@@ -193,6 +193,26 @@ function daemonRefusal(
 }
 
 describe("EngineWorkspaceSessions", () => {
+  it("reopens for a waiting run even when the previous binding fails to close", async () => {
+    const workspace = await tempWorkspace();
+    const client = new MockClient("reopen");
+    const sessions = new EngineWorkspaceSessions({ currentClient: () => client });
+    const previous = await sessions.run(workspace, async (binding) => binding);
+    const failure = transportFailure();
+    vi.spyOn(client, "sendRequest").mockRejectedValueOnce(failure);
+    const closing = sessions.closeWorkspaceBinding(workspace);
+    const waiting = sessions.run(workspace, async (binding) => binding, {
+      retryTransportErrors: true,
+    });
+    await expect(closing).rejects.toBe(failure);
+    await expect(waiting).resolves.not.toBe(previous);
+    expect(client.requests.map((request) => request.method)).toEqual([
+      "workspace.open",
+      "workspace.open",
+    ]);
+    await sessions.closeAll();
+  });
+
   it("waits beyond transport recovery for initial capture without polling", async () => {
     const workspace = await tempWorkspace(),
       client = new MockClient("initial-capture");

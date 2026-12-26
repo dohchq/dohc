@@ -189,35 +189,16 @@ describe("chat", () => {
 });
 
 describe("show", () => {
-  function branchStore() {
+  function twoMessageStore() {
     const { store } = tripStore();
     const thread = store.addThread({ id: "thread-plan", title: "Plan", channelId: "channel-trip" });
-    store.addMessage({ id: "message-1", threadId: thread.id, createdAtMs: 100 });
-    store.addMessage({
-      id: "message-2",
-      threadId: thread.id,
-      createdAtMs: 110,
-      parentMessageId: "message-1",
-    });
-    store.addMessage({
-      id: "message-3",
-      threadId: thread.id,
-      createdAtMs: 120,
-      parentMessageId: "message-2",
-      author: { kind: "agent", displayName: "Nova" },
-    });
-    store.addMessage({
-      id: "message-4",
-      threadId: thread.id,
-      createdAtMs: 130,
-      parentMessageId: "message-1",
-    });
-    store.addDecision(thread.id, { messageId: "message-4", state: "open" });
+    store.addMessage({ id: "message-1", threadId: thread.id });
+    store.addMessage({ id: "message-2", threadId: thread.id });
     return store;
   }
 
   it("refuses a target that names no thread or message, or several", async () => {
-    const store = branchStore();
+    const store = twoMessageStore();
     const host = memoryHost(store, { writable: false });
     await expect(showChat(host, { target: "th_nothing", peek: true })).rejects.toThrow(
       "dohc: no such thread or message: th_nothing",
@@ -228,7 +209,7 @@ describe("show", () => {
   });
 
   it("never reads by id on a host that hides threads from its lists", async () => {
-    const store = branchStore();
+    const store = twoMessageStore();
     const host = memoryHost(store, { writable: false });
     await showChat(host, { target: "th_plan", peek: true });
     await showChat(host, { target: "msg_2", peek: true });

@@ -442,11 +442,7 @@ export function createTelemetry(deps: {
 
   function dropExpiredUsage(atMs = now()): void {
     const cutoff = atMs - REPORT_LIMITS.usageRetryMaxAgeMs;
-    let keep = 0;
-    for (let i = 0; i < usage.queue.length; i += 1) {
-      if (usage.queue[i]!.queuedAtMs >= cutoff) usage.queue[keep++] = usage.queue[i]!;
-    }
-    usage.queue.length = keep;
+    usage.queue = usage.queue.filter((item) => item.queuedAtMs >= cutoff);
   }
 
   function pauseUsageBackoff(): void {

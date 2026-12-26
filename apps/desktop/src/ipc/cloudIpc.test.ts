@@ -70,12 +70,11 @@ it("binds workspace cloud status before reading workspace secrets", async () => 
   await expect(h.invoke(CHANNELS.cloudStatus, { workspaceId: "existing" })).resolves.toMatchObject({
     connected: true,
   });
-  const services = [h.readSecrets];
-  services.forEach((service) => service.mockClear());
+  h.readSecrets.mockClear();
   await expect(h.invoke(CHANNELS.cloudStatus, { workspaceId: "other" })).rejects.toThrow(
     "no longer active",
   );
-  services.forEach((service) => expect(service).not.toHaveBeenCalled());
+  expect(h.readSecrets).not.toHaveBeenCalled();
   await expect(h.invoke(CHANNELS.cloudStatus, {})).resolves.toMatchObject({ connected: true });
 });
 
@@ -264,11 +263,6 @@ async function harness() {
     unkeptTyping: async () => [],
     logError: vi.fn(),
   });
-  const stopWorkspaceSync = vi.fn<Dependencies["stopWorkspaceSync"]>(async (operation) => ({
-    workspaceId: operation.workspace.workspaceId,
-    workspaceSynced: false,
-    status,
-  }));
   const preparePause = vi.fn(async () => () => {});
   const pauseStatus = (
     pause: import("@dohc/workspace-contracts/workspace-sync").WorkspaceSyncPause,
@@ -299,7 +293,7 @@ async function harness() {
     cleanupFailed: vi.fn(),
     reopenFailed: vi.fn(),
   });
-  stopWorkspaceSync.mockImplementation(stopOperation);
+  const stopWorkspaceSync = vi.fn<Dependencies["stopWorkspaceSync"]>(stopOperation);
   const openActivity = vi.fn<Dependencies["openWorkspaceActivity"]>(async (_entry, options) => {
     steps.push("open");
     await options.afterActivityOpen();
@@ -428,9 +422,7 @@ async function harness() {
     invoke,
     removeJoinedWorkspace,
     stopWorkspaceSync,
-    stopOperation,
     preparePause,
-    openActivity,
     confirmAccountSwitch,
     downloadKeyEnvelope,
     uploadKeyEnvelope,
@@ -441,42 +433,28 @@ async function harness() {
     syncHistory,
     workspace,
     registry,
-    authorities,
     cache,
     login,
     stop,
-    closeRelay,
     claim,
     readSecrets,
-    readDataKey,
     enroll,
-    bootstrap,
     installDataKey,
     probe,
     fetchKeyEnvelope,
     confirmFolder,
-    readdir,
     mkdir,
-    bindRelay,
     setRemote,
     enable,
-    isCloudActive,
     setCloudActive: (active: boolean) => {
       cloudActive = active;
     },
     unlocked,
     assertCanStartSync,
     sendUp,
-    sendUpLater,
-    notify,
-    changing,
-    ready,
     endSession,
     createFolder,
-    cleanup,
     steps,
-    daemonStartup,
-    disposed,
     retireRenderer: () => {
       rendererCurrent = false;
     },
@@ -719,6 +697,12 @@ describe("registered cloud handlers", () => {
     await h.invoke(CHANNELS.cloudEnableSync, { workspaceId: "existing" });
     expect(h.enroll).toHaveBeenLastCalledWith(expect.objectContaining({ resume: true }));
     h.setCloudActive(false);
+    await h.invoke(CHANNELS.cloudEnableSync, { workspaceId: "existing", passphrase: "a new one" });
+    expect(h.enroll).toHaveBeenLastCalledWith(
+      expect.objectContaining({ resume: false, passphrase: "a new one" }),
+    );
+    h.workspace.pausedRemote = h.workspace.remote!;
+    delete h.workspace.remote;
     await h.invoke(CHANNELS.cloudEnableSync, { workspaceId: "existing", passphrase: "a new one" });
     expect(h.enroll).toHaveBeenLastCalledWith(
       expect.objectContaining({ resume: false, passphrase: "a new one" }),
@@ -1223,7 +1207,7 @@ describe("registered cloud handlers", () => {
       h.cache.clear();
     });
     await expect(h.invoke(CHANNELS.cloudJoinWorkspace, h.joinPayload)).rejects.toThrow(
-      /Files stay in/,
+      /session changed\. Choose the home again\. Files stay in/,
     );
     expect(h.steps).not.toContain("complete");
     expect(h.registry.has("joined")).toBe(false);

@@ -1,13 +1,12 @@
-import { expect, test } from "@playwright/test";
+import { LINE_END } from "./helpers/keys";
+import { expect, test, type Page } from "@playwright/test";
 import type { CliResultByVerb } from "@dohc/cli/protocol";
 import { randomBytes } from "node:crypto";
 import { copyFile, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { Layout } from "../src/canvasLayout";
-import type { DohcDesktopBridge } from "../src/ipc/bridgeContract";
 import { launchDesktopApp, type LaunchedDesktopApp } from "./helpers/desktopApp";
 import { runDohcCli, waitForCliEndpoint } from "./helpers/dohcCli";
-import { claimRelayWorkspace } from "./helpers/relayPeer";
 import { startServerProxy } from "./helpers/selfHostOnboarding";
 import { spawnSyncRelay, type SyncRelayHandle } from "./helpers/syncRelay";
 import {
@@ -16,16 +15,31 @@ import {
   closeHomeFile,
   closeSettingsIfOpen,
   createTempWorkspace,
+  openShareFromFirstRun,
   createCanvas,
   openCanvasSyncSettings,
   openHomeFile,
   openHomeHistory,
   openWorkspaceFromFirstRun,
   seedCloudCredentials,
-  seedWorkspaceManifest,
-  seedWorkspaceRegistry,
+  seedSyncedOwner,
   writeWorkspaceFiles,
+  placeCanvasFile,
+  widgetMenu,
 } from "./helpers/workspace";
+
+async function waitForSynced(page: Page, workspaceId: string) {
+  await expect
+    .poll(
+      () =>
+        page.evaluate(async (workspaceId) => {
+          const status = await window.dohcDesktop!.getSyncStatus({ workspaceId });
+          return status.state === "synced" && status.lastSyncedAtMs != null;
+        }, workspaceId),
+      { timeout: 60_000 },
+    )
+    .toBe(true);
+}
 
 test("@canvas-cutover Markdown opens ready to type and reopens as an ordinary file", async () => {
   const workspace = await createTempWorkspace();
@@ -113,8 +127,7 @@ test("@canvas-cutover Markdown opens ready to type and reopens as an ordinary fi
     ).toContainText("https://example.com");
     await expect(desktop.page.locator("[data-cv-id]")).toHaveCount(known + 1);
     const note = desktop.page.locator('[data-cv-kind="file"]', { hasText: "Bring envelopes" });
-    await note.getByRole("button", { name: "Widget settings" }).click();
-    await desktop.page.getByRole("menuitem", { name: "Remove from canvas" }).click();
+    await widgetMenu(note, "Remove from canvas");
     await expect(desktop.page.locator("[data-cv-id]")).toHaveCount(known);
     await expect
       .poll(async () => JSON.parse(await readFile(path("canvas.dohc.json"), "utf8")).cards)
@@ -132,21 +145,6 @@ test("@canvas-cutover Markdown opens ready to type and reopens as an ordinary fi
     await cleanupDesktopWorkspace(desktop, workspace);
   }
 });
-
-type Bridge = Pick<
-  DohcDesktopBridge,
-  | "createRelayShare"
-  | "listChatChannels"
-  | "listShareProposals"
-  | "readShareProposalChanges"
-  | "readShareProposalFileContent"
-  | "settleShareProposal"
-  | "openSharedView"
-  | "refreshSharedView"
-  | "mountShare"
-  | "getSyncStatus"
-  | "getWorkspaceRegistry"
->;
 
 // A rename can preserve the file's identity. Copying and deleting leaves a new file to choose.
 async function replaceWithCopy(root: string, from: string, to: string) {
@@ -330,7 +328,6 @@ test("@canvas-cutover @canvas-cutover-home existing home with zero canvases open
     desktop = await launchDesktopApp({ workspace: temp });
     const { page } = desktop;
 
-    // Fresh profile with no preview flag renders CanvasFirstRun with share & join entry points.
     await expect(
       page.getByRole("button", { name: "Open an existing folder", exact: true }),
     ).toBeVisible({
@@ -355,7 +352,7 @@ test("@canvas-cutover @canvas-cutover-home existing home with zero canvases open
     await expect(editor).toBeVisible({ timeout: 15_000 });
     await expect(fileModal.getByTestId("markdown-edit-toggle")).toHaveCount(0, { timeout: 15_000 });
     await editor.getByText("Original paragraph.").click();
-    await page.keyboard.press(process.platform === "darwin" ? "Meta+ArrowRight" : "End");
+    await page.keyboard.press(LINE_END);
     await page.keyboard.type(" Updated in canvas.");
     await expect
       .poll(() => readFile(join(temp.rootPath, "notes/legacy.md"), "utf8").catch(() => ""), {
@@ -440,18 +437,10 @@ test("@canvas-cutover @canvas-cutover-home existing home with zero canvases open
     await reopened.keyboard.press("Escape");
     await expect(scoped).toHaveCount(0);
 
-    await addButton.click();
-    await reopened.getByLabel("Search library").fill("notes/legacy.md");
-    await reopened
-      .getByRole("button", { name: /^Add legacy\.md, file/u })
-      .first()
-      .click();
-    const fileCard = reopened.locator('[data-cv-kind="file"]').first();
-    await expect(fileCard).toBeVisible({ timeout: 15_000 });
+    const fileCard = await placeCanvasFile(reopened, "notes/legacy.md");
 
     // Removing a card triggers the Notices bell; it must sit in the top toolbar and never cover Add.
-    await fileCard.getByRole("button", { name: "Widget settings" }).click();
-    await reopened.getByRole("menuitem", { name: "Remove from canvas" }).click();
+    await widgetMenu(fileCard, "Remove from canvas");
     const noticesBell = reopened.getByTestId("workspace-notices");
     await expect(noticesBell).toBeVisible({ timeout: 15_000 });
     const bellBox = await noticesBell.boundingBox();
@@ -479,7 +468,6 @@ test("@canvas-cutover @canvas-cutover-shares received View and Edit shares open 
   const RECIPIENT = "e2e-cutover-recipient";
   const OWNER_WS = "cutover-share-owner";
   try {
-    await seedWorkspaceManifest(ownerTemp, OWNER_WS);
     await writeWorkspaceFiles(ownerTemp, [
       { path: "notes/shared.md", contents: "# Shared note\n\nOwner draft.\n" },
       { path: "notes/plan.txt", contents: "Initial plan line.\n" },
@@ -499,44 +487,20 @@ test("@canvas-cutover @canvas-cutover-shares received View and Edit shares open 
         publicViewerOrigin: "http://127.0.0.1:4199",
       },
     });
-    await claimRelayWorkspace({
+    await seedSyncedOwner(ownerTemp, {
       baseUrl: relay.baseUrl,
-      token: `test:${OWNER}`,
       workspaceId: OWNER_WS,
-    });
-    await seedWorkspaceRegistry(ownerTemp, [
-      {
-        workspaceId: OWNER_WS,
-        rootPath: ownerTemp.rootPath,
-        remote: { serverUrl: relay.baseUrl, ownerUserId: OWNER },
-      },
-    ]);
-    await seedCloudCredentials(ownerTemp, {
-      serverUrl: relay.baseUrl,
-      relayUrl: relay.baseUrl,
-      email: `${OWNER}@dohc.test`,
       userId: OWNER,
-      token: `test:${OWNER}`,
+      email: `${OWNER}@dohc.test`,
     });
 
     owner = await launchDesktopApp({ workspace: ownerTemp });
     await openWorkspaceFromFirstRun(owner.page, ownerTemp);
-    await expect
-      .poll(
-        () =>
-          owner!.page.evaluate(async (workspaceId) => {
-            const status = await (
-              window as unknown as { dohcDesktop: Bridge }
-            ).dohcDesktop.getSyncStatus({ workspaceId });
-            return status.state === "synced" && status.lastSyncedAtMs != null;
-          }, OWNER_WS),
-        { timeout: 60_000 },
-      )
-      .toBe(true);
+    await waitForSynced(owner.page, OWNER_WS);
 
     const viewLink = await owner.page.evaluate(
       async ({ workspaceId, recipientEmail }) =>
-        (window as unknown as { dohcDesktop: Bridge }).dohcDesktop.createRelayShare({
+        window.dohcDesktop!.createRelayShare({
           workspaceId,
           recipientEmail,
           paths: ["notes/shared.md"],
@@ -546,7 +510,7 @@ test("@canvas-cutover @canvas-cutover-shares received View and Edit shares open 
     );
     const editLink = await owner.page.evaluate(
       async ({ workspaceId, recipientEmail }) =>
-        (window as unknown as { dohcDesktop: Bridge }).dohcDesktop.createRelayShare({
+        window.dohcDesktop!.createRelayShare({
           workspaceId,
           recipientEmail,
           paths: ["notes/shared.md", "notes/plan.txt", "notes/supplies.txt", "tasks"],
@@ -565,15 +529,7 @@ test("@canvas-cutover @canvas-cutover-shares received View and Edit shares open 
     });
     recipient = await launchDesktopApp({ workspace: recipientTemp });
     const viewPage = recipient.page;
-    await viewPage.getByTestId("first-run-open-share").click();
-    await expect(viewPage.getByTestId("open-shared-view")).toBeVisible();
-    await viewPage.getByTestId("open-share-code").fill(viewLink.shareCode);
-    await expect(viewPage.getByTestId("open-share-start")).toBeEnabled({ timeout: 30_000 });
-    await viewPage.getByTestId("open-share-start").click();
-
-    const sharedView = viewPage.getByTestId("shared-workspace-view");
-    await expect(sharedView).toBeVisible({ timeout: 60_000 });
-    await expect(sharedView).toHaveAttribute("data-ready", "true", { timeout: 60_000 });
+    await openShareFromFirstRun(viewPage, viewLink.shareCode);
     await expect(viewPage.locator(".cv-shell")).toHaveCount(0);
     await expect(viewPage.getByTestId("shared-view-banner")).toHaveAttribute("data-access", "view");
     await expect(viewPage.getByTestId("shared-view-send-changes")).toHaveCount(0);
@@ -598,17 +554,7 @@ test("@canvas-cutover @canvas-cutover-shares received View and Edit shares open 
       });
       editDesktop = await launchDesktopApp({ workspace: editTemp });
       const editPage = editDesktop.page;
-      await editPage.getByTestId("first-run-open-share").click();
-      await expect(editPage.getByTestId("open-shared-view")).toBeVisible();
-      await editPage.getByTestId("open-share-code").fill(editLink.shareCode);
-      await expect(editPage.getByTestId("open-share-start")).toBeEnabled({ timeout: 30_000 });
-      await editPage.getByTestId("open-share-start").click();
-
-      await expect(editPage.getByTestId("shared-workspace-view")).toHaveAttribute(
-        "data-ready",
-        "true",
-        { timeout: 60_000 },
-      );
+      await openShareFromFirstRun(editPage, editLink.shareCode);
       await expect(editPage.locator(".cv-shell")).toHaveCount(0);
       await expect(editPage.getByTestId("shared-view-banner")).toHaveAttribute(
         "data-access",
@@ -616,9 +562,7 @@ test("@canvas-cutover @canvas-cutover-shares received View and Edit shares open 
       );
       await expect(editPage.getByTestId("shared-view-send-changes")).toBeVisible();
       const editShareRoot = await editPage.evaluate(async () => {
-        const listed = await (
-          window as unknown as { dohcDesktop: Bridge }
-        ).dohcDesktop.getWorkspaceRegistry();
+        const listed = await window.dohcDesktop!.getWorkspaceRegistry();
         return listed.workspaces.find((ws) => ws.shareView)?.rootPath ?? "";
       });
       expect(editShareRoot).toBeTruthy();
@@ -628,7 +572,7 @@ test("@canvas-cutover @canvas-cutover-shares received View and Edit shares open 
         .click();
       await editPage.getByRole("textbox").first().click();
       await editPage.keyboard.type("Blue ");
-      await editPage.keyboard.press(process.platform === "darwin" ? "Meta+s" : "Control+s");
+      await editPage.keyboard.press("ControlOrMeta+s");
       await expect
         .poll(() => readFile(join(editShareRoot, "notes/supplies.txt"), "utf8"))
         .toContain("Blue ");
@@ -639,9 +583,9 @@ test("@canvas-cutover @canvas-cutover-shares received View and Edit shares open 
       const textEditor = editPage.getByRole("textbox").first();
       await expect(textEditor).toBeVisible({ timeout: 15_000 });
       await textEditor.click();
-      await editPage.keyboard.press(process.platform === "darwin" ? "Meta+ArrowRight" : "End");
+      await editPage.keyboard.press(LINE_END);
       await editPage.keyboard.type(" Recipient edit.");
-      await editPage.keyboard.press(process.platform === "darwin" ? "Meta+s" : "Control+s");
+      await editPage.keyboard.press("ControlOrMeta+s");
       await expect
         .poll(() => readFile(join(editShareRoot, "notes/plan.txt"), "utf8").catch(() => ""), {
           timeout: 20_000,
@@ -667,7 +611,7 @@ test("@canvas-cutover @canvas-cutover-shares received View and Edit shares open 
       });
       const reopenedText = reopenedEdit.getByRole("textbox").first();
       await reopenedText.click();
-      await reopenedEdit.keyboard.press(process.platform === "darwin" ? "Meta+ArrowRight" : "End");
+      await reopenedEdit.keyboard.press(LINE_END);
       await reopenedEdit.keyboard.type(" Last detail.");
       await reopenedEdit.getByRole("button", { name: "Send changes", exact: true }).click();
       await expect
@@ -683,7 +627,7 @@ test("@canvas-cutover @canvas-cutover-shares received View and Edit shares open 
         .poll(
           () =>
             owner!.page.evaluate(async (workspaceId) => {
-              const api = (window as unknown as { dohcDesktop: Bridge }).dohcDesktop;
+              const api = window.dohcDesktop!;
               const listed = await api.listShareProposals({ workspaceId });
               const proposal = listed.proposals[0];
               if (!proposal) return null;
@@ -702,7 +646,7 @@ test("@canvas-cutover @canvas-cutover-shares received View and Edit shares open 
       await editDesktop.close();
       editDesktop = null;
       const answer = await owner.page.evaluate(async (workspaceId) => {
-        const api = (window as unknown as { dohcDesktop: Bridge }).dohcDesktop;
+        const api = window.dohcDesktop!;
         const { proposals } = await api.listShareProposals({ workspaceId });
         if (proposals.length !== 1) throw Error("Expected one proposal after one Send");
         const request = { workspaceId, proposalId: proposals[0]!.proposalId };
@@ -754,7 +698,7 @@ test("@canvas-cutover @canvas-cutover-shares received View and Edit shares open 
     await closeCanvasSyncSettings(mounter.page);
     const mounted = await mounter.page.evaluate(
       async ({ workspaceId, shareCode }) =>
-        (window as unknown as { dohcDesktop: Bridge }).dohcDesktop.mountShare({
+        window.dohcDesktop!.mountShare({
           workspaceId,
           shareCode,
         }),
@@ -870,7 +814,6 @@ test("@canvas-cutover @canvas-cutover-shares a received Edit share is read-only 
   const OTHER = "e2e-lockout-other";
   const OWNER_WS = "cutover-lockout-owner";
   try {
-    await seedWorkspaceManifest(ownerTemp, OWNER_WS);
     await writeWorkspaceFiles(ownerTemp, [
       { path: "notes/team.txt", contents: "Team baseline.\n" },
     ]);
@@ -883,44 +826,21 @@ test("@canvas-cutover @canvas-cutover-shares a received Edit share is read-only 
       },
     });
     server.routeRelayTo(relay.baseUrl);
-    await claimRelayWorkspace({
+    await seedSyncedOwner(ownerTemp, {
       baseUrl: relay.baseUrl,
-      token: `test:${OWNER}`,
       workspaceId: OWNER_WS,
-    });
-    await seedWorkspaceRegistry(ownerTemp, [
-      {
-        workspaceId: OWNER_WS,
-        rootPath: ownerTemp.rootPath,
-        remote: { serverUrl: server.origin, ownerUserId: OWNER },
-      },
-    ]);
-    await seedCloudCredentials(ownerTemp, {
-      serverUrl: server.origin,
-      relayUrl: server.origin,
-      email: `${OWNER}@dohc.test`,
       userId: OWNER,
-      token: `test:${OWNER}`,
+      serverUrl: server.origin,
+      email: `${OWNER}@dohc.test`,
     });
 
     owner = await launchDesktopApp({ workspace: ownerTemp });
     await openWorkspaceFromFirstRun(owner.page, ownerTemp);
-    await expect
-      .poll(
-        () =>
-          owner!.page.evaluate(async (workspaceId) => {
-            const status = await (
-              window as unknown as { dohcDesktop: Bridge }
-            ).dohcDesktop.getSyncStatus({ workspaceId });
-            return status.state === "synced" && status.lastSyncedAtMs != null;
-          }, OWNER_WS),
-        { timeout: 60_000 },
-      )
-      .toBe(true);
+    await waitForSynced(owner.page, OWNER_WS);
 
     const { shareCode } = await owner.page.evaluate(
       async ({ workspaceId, recipientEmail }) =>
-        (window as unknown as { dohcDesktop: Bridge }).dohcDesktop.createRelayShare({
+        window.dohcDesktop!.createRelayShare({
           workspaceId,
           recipientEmail,
           paths: ["notes/team.txt"],
@@ -938,16 +858,7 @@ test("@canvas-cutover @canvas-cutover-shares a received Edit share is read-only 
       token: `test:${RECIPIENT}`,
     });
     recipient = await launchDesktopApp({ workspace: recipientTemp });
-    await recipient.page.getByTestId("first-run-open-share").click();
-    await recipient.page.getByTestId("open-share-code").fill(shareCode);
-    await expect(recipient.page.getByTestId("open-share-start")).toBeEnabled({ timeout: 30_000 });
-    await recipient.page.getByTestId("open-share-start").click();
-
-    await expect(recipient.page.getByTestId("shared-workspace-view")).toHaveAttribute(
-      "data-ready",
-      "true",
-      { timeout: 60_000 },
-    );
+    await openShareFromFirstRun(recipient.page, shareCode);
     await expect(recipient.page.locator(".cv-shell")).toHaveCount(0);
     await expect(recipient.page.getByTestId("shared-view-banner")).toHaveAttribute(
       "data-access",
@@ -965,7 +876,7 @@ test("@canvas-cutover @canvas-cutover-shares a received Edit share is read-only 
     await openTeam();
     await expect(editor()).toBeEditable({ timeout: 15_000 });
     const copy = await page.evaluate(async () => {
-      const { dohcDesktop } = window as unknown as { dohcDesktop: Bridge };
+      const dohcDesktop = window.dohcDesktop!;
       const listed = await dohcDesktop.getWorkspaceRegistry();
       return listed.workspaces.find((workspace) => workspace.shareView)!;
     });
@@ -979,7 +890,7 @@ test("@canvas-cutover @canvas-cutover-shares a received Edit share is read-only 
     const signIn = async (userId: string) => {
       signingIn = userId;
       await page.evaluate(async (serverUrl) => {
-        const { dohcDesktop } = window as unknown as { dohcDesktop: DohcDesktopBridge };
+        const dohcDesktop = window.dohcDesktop!;
         const { attempt } = await dohcDesktop.cloudLoginStart({ serverUrl });
         const { status } = await dohcDesktop.cloudLoginPoll({ attempt });
         if (status !== "complete") throw new Error(`The sign-in is ${status}.`);
@@ -989,7 +900,7 @@ test("@canvas-cutover @canvas-cutover-shares a received Edit share is read-only 
       (
         await owner!.page.evaluate(
           (workspaceId) =>
-            (window as unknown as { dohcDesktop: Bridge }).dohcDesktop.listShareProposals({
+            window.dohcDesktop!.listShareProposals({
               workspaceId,
             }),
           OWNER_WS,
@@ -1007,7 +918,7 @@ test("@canvas-cutover @canvas-cutover-shares a received Edit share is read-only 
         0,
       );
       const refusals = await page.evaluate(async (workspaceId) => {
-        const { dohcDesktop } = window as unknown as { dohcDesktop: DohcDesktopBridge };
+        const dohcDesktop = window.dohcDesktop!;
         const answer = (work: Promise<unknown>) =>
           work.then(JSON.stringify, (error: Error) => error.message);
         return [
@@ -1048,7 +959,7 @@ test("@canvas-cutover @canvas-cutover-shares a received Edit share is read-only 
     expect(
       await page.evaluate(
         (workspaceId) =>
-          (window as unknown as { dohcDesktop: Bridge }).dohcDesktop.refreshSharedView({
+          window.dohcDesktop!.refreshSharedView({
             workspaceId,
             trigger: "manual",
           }),
@@ -1071,10 +982,7 @@ test("@canvas-cutover @canvas-cutover-shares a received Edit share is read-only 
     expect(proposal).toMatchObject({ proposedByEmail: `${RECIPIENT}@dohc.test`, ops: 1 });
     const sent = JSON.stringify(
       await owner.page.evaluate(
-        (input) =>
-          (window as unknown as { dohcDesktop: Bridge }).dohcDesktop.readShareProposalFileContent(
-            input,
-          ),
+        (input) => window.dohcDesktop!.readShareProposalFileContent(input),
         { workspaceId: OWNER_WS, proposalId: proposal!.proposalId, opIndex: 0 },
       ),
     );
@@ -1096,7 +1004,6 @@ test("@canvas-cutover @canvas-cutover-shares asks before pasting into an open ca
   const OWNER = "e2e-synced-save-owner";
   const WS = "synced-save-owner";
   try {
-    await seedWorkspaceManifest(temp, WS);
     relay = await spawnSyncRelay({
       dbPath: join(temp.baseDir, "relay", "relay.sqlite"),
       linkBoundary: {
@@ -1105,36 +1012,17 @@ test("@canvas-cutover @canvas-cutover-shares asks before pasting into an open ca
         publicViewerOrigin: "http://127.0.0.1:4199",
       },
     });
-    await claimRelayWorkspace({ baseUrl: relay.baseUrl, token: `test:${OWNER}`, workspaceId: WS });
-    await seedWorkspaceRegistry(temp, [
-      {
-        workspaceId: WS,
-        rootPath: temp.rootPath,
-        remote: { serverUrl: relay.baseUrl, ownerUserId: OWNER },
-      },
-    ]);
-    await seedCloudCredentials(temp, {
-      serverUrl: relay.baseUrl,
-      relayUrl: relay.baseUrl,
-      email: `${OWNER}@dohc.test`,
+    await seedSyncedOwner(temp, {
+      baseUrl: relay.baseUrl,
+      workspaceId: WS,
       userId: OWNER,
-      token: `test:${OWNER}`,
+      email: `${OWNER}@dohc.test`,
     });
+
     desktop = await launchDesktopApp({ workspace: temp });
     const { page } = desktop;
     await openWorkspaceFromFirstRun(page, temp);
-    await expect
-      .poll(
-        () =>
-          page.evaluate(async (workspaceId) => {
-            const status = await (
-              window as unknown as { dohcDesktop: Bridge }
-            ).dohcDesktop.getSyncStatus({ workspaceId });
-            return status.state === "synced" && status.lastSyncedAtMs != null;
-          }, WS),
-        { timeout: 60_000 },
-      )
-      .toBe(true);
+    await waitForSynced(page, WS);
     const title = await createCanvas(page);
     const canvas = page.locator("[data-current-canvas]");
     const paste = () =>
@@ -1163,9 +1051,7 @@ test("@canvas-cutover @canvas-cutover-shares asks before pasting into an open ca
       .poll(() =>
         page.evaluate(
           async ({ workspaceId, folder }) => {
-            const { channels } = await (
-              window as unknown as { dohcDesktop: Bridge }
-            ).dohcDesktop.listChatChannels({
+            const { channels } = await window.dohcDesktop!.listChatChannels({
               workspaceId,
               localOnly: true,
               omitFileThreads: true,

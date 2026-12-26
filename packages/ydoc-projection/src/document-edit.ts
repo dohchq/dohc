@@ -9,8 +9,9 @@ import {
   declareBodySequence,
   readsBodySequence,
 } from "./bodySequenceStore.js";
-import { LONE_HALF, writeNewBody } from "./bodySequenceWriter.js";
+import { LONE_HALF, splitsALetter, writeNewBody } from "./bodySequenceWriter.js";
 import {
+  diffEnds,
   giveBoundaries,
   howToWriteOrWhy,
   sizeLimitPast,
@@ -19,7 +20,7 @@ import {
 } from "./bodySequenceWriting.js";
 import { readBodySequence } from "./bodySequenceYjs.js";
 import { escapeHighlightMarkdown, LITERAL_PUNCTUATION } from "./dohc-markdown-extensions.js";
-import { frontmatterYaml } from "./frontmatter.js";
+import { frontmatterBlockFor } from "./frontmatter.js";
 import {
   CURRENT_READING,
   getDohcProseMirrorSchema,
@@ -164,11 +165,7 @@ export function documentEditUpdate(
       update = update === null ? next : Y.mergeUpdates([update, next]);
     };
     doc.on("update", record);
-    try {
-      change();
-    } finally {
-      doc.off("update", record);
-    }
+    change();
     if (update) refuseWhatTheRoomRefuses(state, update);
     return update;
   });
@@ -205,8 +202,7 @@ function withDoc<T>(state: Uint8Array, read: (doc: Y.Doc) => T): T {
 
 function layoutOf(doc: Y.Doc, root: ProseMirrorNode): Layout {
   const values = getDohcYDocFrontmatter(doc);
-  const frontmatter =
-    Object.keys(values).length > 0 ? `---\n${frontmatterYaml(values)}---\n\n` : "";
+  const frontmatter = frontmatterBlockFor(values, undefined, "", "\n");
   const blocks: ProseMirrorNode[] = [];
   root.forEach((block) => {
     blocks.push(block);
@@ -277,9 +273,6 @@ function uniqueMatch(markdown: string, find: string): number {
   return first;
 }
 
-const splitsPair = (text: string, at: number) =>
-  (text.charCodeAt(at - 1) & 0xfc00) === 0xd800 && (text.charCodeAt(at) & 0xfc00) === 0xdc00;
-
 // Rewrites the blocks that the body range [start, end) touches, counting a
 // block that only meets the range at one edge. A match in a nonempty body
 // always has a block at or beside it.
@@ -290,7 +283,8 @@ function planBlockEdit(
   end: number,
   replacement: string,
 ): () => void {
-  if (splitsPair(layout.body, start) || splitsPair(layout.body, end)) throw new Error(HALF_REFUSAL);
+  if (splitsALetter(layout.body, start) || splitsALetter(layout.body, end))
+    throw new Error(HALF_REFUSAL);
   const matched = layout.chunks.findIndex((chunk) => chunk.end >= start);
   let last = matched;
   while (last + 1 < layout.chunks.length && layout.chunks[last + 1]!.start <= end) last += 1;
@@ -729,9 +723,7 @@ function stepsTo(
   if (!rebuilt) return null;
   const start = transform.doc.content.findDiffStart(rebuilt.content);
   if (start !== null) {
-    let { a, b } = transform.doc.content.findDiffEnd(rebuilt.content)!;
-    const overlap = start - Math.min(a, b);
-    if (overlap > 0) [a, b] = [a + overlap, b + overlap];
+    const { a, b } = diffEnds(transform.doc, rebuilt, start);
     if (!tried(transform, new ReplaceStep(start, a, rebuilt.slice(start, b)))) return null;
   }
   kinds();

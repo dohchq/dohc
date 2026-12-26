@@ -143,9 +143,7 @@ describe("a pull that waits at the relay", () => {
     h.probeLog.mockImplementation(({ shareId, hold, signal }) => {
       if (!hold) return Promise.resolve({ unchanged: true });
       parked.push({ shareId, hold, signal: signal! });
-      return new Promise((_, reject) =>
-        signal!.addEventListener("abort", () => reject(signal!.reason), { once: true }),
-      );
+      return parkedUntil(signal);
     });
     return { h, parked };
   }
@@ -173,9 +171,7 @@ describe("a pull that waits at the relay", () => {
       from.push(since);
       // A Room message moved the log to 44, and none of it is in this share.
       if (since < 44) return { unchanged: true, nextCursor: 44 };
-      return await new Promise((_, reject) =>
-        signal!.addEventListener("abort", () => reject(signal!.reason), { once: true }),
-      );
+      return parkedUntil(signal);
     });
     for (const expected of [
       [42, 44],
@@ -219,7 +215,7 @@ describe("a pull that waits at the relay", () => {
     const { read } = room(h);
     h.probeLog.mockImplementation(async ({ shareId, hold, signal }) => {
       if (shareId === "share") return hold ? await parkedUntil(signal) : { unchanged: true };
-      if (hold) throw Object.assign(new Error("Share request failed (429)"), { status: 429 });
+      if (hold) throw full429();
       return { unchanged: false, hasOps: true };
     });
     const answer = await pull(h);
@@ -429,6 +425,11 @@ it("sends a move of this canvas's widgets and says when one changed", async () =
 
 describe("metadata-only access checks", () => {
   const payload = { workspaceId: "existing" };
+  const check = (h: Awaited<ReturnType<typeof harness>>) =>
+    h.invoke(sharedViewAccessOperations.checkSharedViewAccess.channel, payload);
+  const refresh = (h: Awaited<ReturnType<typeof harness>>, trigger: "background" | "manual") =>
+    h.invoke(sharedViewAccessOperations.refreshSharedView.channel, { ...payload, trigger });
+
   it("narrows Edit to View without expanding the pinned paths or version", async () => {
     const h = await harness();
     h.workspace.shareView!.grantedSelector.versionId = "saved-version";
@@ -450,10 +451,6 @@ describe("metadata-only access checks", () => {
   });
 
   describe("when a name ends or starts and the link gives the same level", () => {
-    const check = (h: Awaited<ReturnType<typeof harness>>) =>
-      h.invoke(sharedViewAccessOperations.checkSharedViewAccess.channel, payload);
-    const refresh = (h: Awaited<ReturnType<typeof harness>>, trigger: "background" | "manual") =>
-      h.invoke(sharedViewAccessOperations.refreshSharedView.channel, { ...payload, trigger });
     async function openedAs(fromLink: boolean) {
       const h = await harness();
       h.fetchInfo.mockResolvedValue({ ...info, fromLink });
@@ -581,10 +578,6 @@ describe("metadata-only access checks", () => {
   });
 
   describe("when the owner raised this person's level", () => {
-    const check = (h: Awaited<ReturnType<typeof harness>>) =>
-      h.invoke(sharedViewAccessOperations.checkSharedViewAccess.channel, payload);
-    const refresh = (h: Awaited<ReturnType<typeof harness>>, trigger: "background" | "manual") =>
-      h.invoke(sharedViewAccessOperations.refreshSharedView.channel, { ...payload, trigger });
     const view = { paths: ["docs"], versionId: null, access: "view" as const };
     async function openAtView() {
       const h = await harness();
@@ -983,16 +976,10 @@ describe("registered received-view handlers", () => {
   });
 
   describe("a refresh after the owner changed this person's level", () => {
-    const refresh = (h: Awaited<ReturnType<typeof harness>>, trigger?: "background" | "manual") =>
-      h.invoke(sharedViewAccessOperations.refreshSharedView.channel, {
-        workspaceId: "existing",
-        ...(trigger ? { trigger } : {}),
-      });
     const view = { paths: ["docs"], versionId: null, access: "view" as const };
 
-    async function pinnedAt(access: "view" | "edit") {
+    it("stops offering edits after a downgrade: the pin and the pull take View, and what was not sent is kept", async () => {
       const h = await harness();
-      h.workspace.shareView!.grantedSelector = { ...view, access };
       const pinnedAtPull: unknown[] = [];
       h.reconcile.mockImplementation(async (_lease, _target, _request, onCursorCommitted) => {
         h.steps.push("reconcile");
@@ -1000,18 +987,16 @@ describe("registered received-view handlers", () => {
         onCursorCommitted?.({ cursor: 42, changes: [] });
         return { kind: "refresh", outcome };
       });
-      return { h, pinnedAtPull };
-    }
 
-    it("stops offering edits after a downgrade: the pin and the pull take View, and what was not sent is kept", async () => {
-      const { h, pinnedAtPull } = await pinnedAt("edit");
       h.fetchInfo.mockResolvedValue({ ...info, selector: view });
       h.narrow.mockImplementationOnce(async (_lease, _target, assertCurrent, commit) => {
         assertCurrent();
         await commit(["docs/draft.md"], { paths: ["docs/sent.md"], unchecked: false, checked: 1 });
       });
       expect(() => requireShareViewProposalScope(h.workspace.shareView)).not.toThrow();
-      await expect(refresh(h)).resolves.toMatchObject({ ok: true });
+      await expect(
+        h.invoke(sharedViewAccessOperations.refreshSharedView.channel, { workspaceId: "existing" }),
+      ).resolves.toMatchObject({ ok: true });
       expect(h.narrow).toHaveBeenCalledOnce();
       expect(h.workspace.shareView).toMatchObject({
         grantedSelector: view,

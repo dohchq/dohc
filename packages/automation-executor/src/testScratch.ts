@@ -20,11 +20,9 @@ export async function createTestScratch(prefix: string): Promise<string> {
   return path;
 }
 
-/**
- * A store folder at `path`, which a write finds made, as a host prepares it
- * before its first write, and a read finds only once something made it.
- */
-export function storeFolderAt(path: string): AutomationStoreFolder {
+/** `<rootPath>/.dohc/local`, where the desktop keeps a workspace's run store. */
+export function testStoreFolder(rootPath: string): AutomationStoreFolder {
+  const path = join(rootPath, ".dohc", "local");
   return {
     async forWrite() {
       await mkdir(path, { recursive: true });
@@ -34,9 +32,4 @@ export function storeFolderAt(path: string): AutomationStoreFolder {
       return work((await lstat(path).catch(() => null)) === null ? null : path);
     },
   };
-}
-
-/** `<rootPath>/.dohc/local`, where the desktop keeps a workspace's run store. */
-export function testStoreFolder(rootPath: string): AutomationStoreFolder {
-  return storeFolderAt(join(rootPath, ".dohc", "local"));
 }

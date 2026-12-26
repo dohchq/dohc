@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { Arch } from "electron-builder";
 import { statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -11,10 +12,6 @@ import { requireEngineReader } from "./stage-engine-reader.mjs";
 const scriptPath = fileURLToPath(import.meta.url);
 const desktopDir = resolve(dirname(scriptPath), "..");
 
-function engineBinaryName(platform) {
-  return `dohc-workspace-engine${platform === "win32" ? ".exe" : ""}`;
-}
-
 function isFile(path) {
   try {
     return statSync(path).isFile();
@@ -23,21 +20,21 @@ function isFile(path) {
   }
 }
 
-export function requireWorkspaceEngine(
-  resourceDir = join(desktopDir, "resources", "workspace-engine"),
-  platform = process.platform,
-) {
-  const binary = join(resourceDir, engineBinaryName(platform));
+export function requireWorkspaceEngine() {
+  const binary = join(
+    desktopDir,
+    "resources",
+    "workspace-engine",
+    process.platform === "win32" ? "dohc-workspace-engine.exe" : "dohc-workspace-engine",
+  );
   if (!isFile(binary)) {
     throw new Error(`Refusing to package without the Rust workspace engine binary: ${binary}`);
   }
 }
 
 // The shipped example used by `dohc app updateIsland`.
-export function requireWorkshopIsland(
-  exampleDir = join(desktopDir, "..", "..", "examples", "workshop-island"),
-) {
-  const manifest = join(exampleDir, "app.publish.json");
+export function requireWorkshopIsland() {
+  const manifest = join(desktopDir, "..", "..", "examples", "workshop-island", "app.publish.json");
   if (!isFile(manifest)) {
     throw new Error(`Refusing to package without the Workshop Island example: ${manifest}`);
   }
@@ -62,24 +59,8 @@ export default async function requireWorkspaceEngineBeforePack(context) {
   // electron-builder's architecture enum: x64=1, arm64=3. Reject mismatched
   // cross-packaging instead of shipping a compiler or probe owner that cannot start.
   const platform = context?.electronPlatformName ?? process.platform;
-  const arch =
-    context?.arch === undefined
-      ? process.arch
-      : context.arch === 1
-        ? "x64"
-        : context.arch === 3
-          ? "arm64"
-          : "unsupported";
+  const arch = context?.arch === undefined ? process.arch : (Arch[context.arch] ?? "unsupported");
   await requireAppCompiler(undefined, platform, arch);
   await requireEngineReader(undefined, platform, arch);
   await requireAgentProbe(undefined, undefined, platform, arch);
-}
-
-if (process.argv[1] && resolve(process.argv[1]) === scriptPath) {
-  try {
-    requireWorkspaceEngine(process.argv[2]);
-  } catch (error) {
-    console.error(error instanceof Error ? error.message : String(error));
-    process.exitCode = 1;
-  }
 }

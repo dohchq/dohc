@@ -12,7 +12,7 @@ import { each, isFields, okAnswer, parse, segment, text } from "./api";
 import type { ServerClient } from "./client";
 import { FILE_WRITE_TIMEOUT_MS } from "./fileWrites";
 import type { RecordValue } from "./phoneCollections";
-import { earlierCursor, isCursor, type Read } from "./workspaceReads";
+import { earlierCursor, operation, type Read } from "./workspaceReads";
 
 export const DocumentCollectionSummary = Summary;
 // Readonly only at the top: its fields go to readers of FieldDefinition, whose options are mutable.
@@ -40,13 +40,7 @@ export type DocumentCollectionRecordsPage =
     }
   | { readonly kind: "missing" };
 
-export type DocumentCollectionWriteRefusal =
-  | "folder-occupied"
-  | "path-exists"
-  | "not-found"
-  | "stale-object"
-  | "live-active"
-  | "edit-refused";
+export type DocumentCollectionWriteRefusal = (typeof REFUSALS)[number];
 
 export type DocumentCollectionWriteResult =
   | {
@@ -61,14 +55,16 @@ export type DocumentCollectionWriteResult =
       readonly reason: string;
     };
 
-const REFUSALS = new Set([
+const REFUSALS = [
   "folder-occupied",
   "path-exists",
   "not-found",
   "stale-object",
   "live-active",
   "edit-refused",
-]);
+] as const;
+const isRefusal = (value: unknown): value is DocumentCollectionWriteRefusal =>
+  REFUSALS.some((reason) => reason === value);
 
 function readRecord(item: unknown): DocumentCollectionRecord | null {
   if (
@@ -89,27 +85,6 @@ function readRecord(item: unknown): DocumentCollectionRecord | null {
   };
 }
 
-const opRead = <T>(
-  client: ServerClient,
-  workspaceId: string,
-  operation: string,
-  args: object,
-  parse: (result: unknown) => T | null,
-  signal: AbortSignal,
-): Promise<Read<T>> =>
-  client.send(
-    "POST",
-    `/sync/${segment(workspaceId)}/ops/${operation}`,
-    (body) => {
-      const answer = okAnswer(body);
-      if (!answer || !isCursor(answer.cursor)) return null;
-      const value = parse(answer.result);
-      return value === null ? null : { value, cursor: answer.cursor };
-    },
-    args,
-    { signal },
-  );
-
 export async function readDocumentCollections(
   client: ServerClient,
   workspaceId: string,
@@ -117,25 +92,20 @@ export async function readDocumentCollections(
 ): Promise<Read<readonly DocumentCollectionSummary[]>> {
   const all: DocumentCollectionSummary[] = [];
   const seen = new Set<string>();
+  // SQLite orders paths by UTF-8 bytes. JavaScript compares UTF-16 code units instead.
   const seenCursors = new Set<string>();
   let cursor = "";
   let afterPath: string | undefined;
   while (true) {
-    const prev = afterPath;
-    const next = await opRead(
+    const next = await operation(
       client,
       workspaceId,
       "documentCollections",
-      prev ? { afterPath: prev } : {},
+      afterPath ? { afterPath } : {},
       (result) => {
         const answer = parse(PHONE_READS.documentCollections, result);
         const nextPath = answer?.nextPath ?? null;
-        if (
-          !answer ||
-          (nextPath !== null &&
-            (seenCursors.has(nextPath) || (prev !== undefined && nextPath <= prev)))
-        )
-          return null;
+        if (!answer || (nextPath !== null && seenCursors.has(nextPath))) return null;
         return { collections: answer.collections, nextPath };
       },
       signal,
@@ -169,7 +139,7 @@ export function readDocumentCollectionRecords(
   if (input.afterPath !== undefined) args.afterPath = input.afterPath;
   if (input.limit !== undefined) args.limit = input.limit;
   if (input.search) args.search = input.search;
-  return opRead(
+  return operation(
     client,
     workspaceId,
     "documentCollectionRecords",
@@ -210,20 +180,28 @@ export function readDocumentCollectionRecords(
 }
 
 /** Where each record ID's record is, by ID, with its title; an ID with no record the server shows is left out. */
-export function readDocumentRecordLinks(
+export async function readDocumentRecordLinks(
   client: ServerClient,
   workspaceId: string,
   ids: readonly string[],
   signal: AbortSignal,
-): Promise<Read<Readonly<Record<string, { readonly path: string; readonly title: string }>>>> {
-  return opRead(
-    client,
-    workspaceId,
-    "documentRecordLinks",
-    { ids },
-    (result) => parse(PHONE_READS.documentRecordLinks, result)?.links ?? null,
-    signal,
-  );
+) {
+  const links: Record<string, { readonly path: string; readonly title: string }> =
+    Object.create(null);
+  // The relay accepts at most 100 IDs per lookup. Keep only one request in flight.
+  const limit = 100;
+  for (let offset = 0; offset < ids.length; offset += limit) {
+    const { value } = await operation(
+      client,
+      workspaceId,
+      "documentRecordLinks",
+      { ids: ids.slice(offset, offset + limit) },
+      (result) => parse(PHONE_READS.documentRecordLinks, result)?.links ?? null,
+      signal,
+    );
+    Object.assign(links, value);
+  }
+  return links;
 }
 
 function readWriteResult(body: unknown): DocumentCollectionWriteResult | null {
@@ -244,12 +222,11 @@ function readWriteResult(body: unknown): DocumentCollectionWriteResult | null {
       ...(result.recordId !== undefined ? { recordId: result.recordId } : {}),
     };
   }
-  return typeof result.refusal === "string" &&
-    REFUSALS.has(result.refusal) &&
-    text(result.reason, 512)
+  // A refusal can include the entire path as well as the explanation.
+  return isRefusal(result.refusal) && text(result.reason)
     ? {
         ok: false,
-        refusal: result.refusal as DocumentCollectionWriteRefusal,
+        refusal: result.refusal,
         reason: result.reason,
       }
     : null;
@@ -287,12 +264,7 @@ export function validateCollectionFolderName(
 ): { readonly ok: true; readonly folder: string } | { readonly ok: false; readonly error: string } {
   const folder = entered.trim();
   if (!folder) return { ok: false, error: collectionWords.collectionNameRequired };
-  if (
-    folder.includes("/") ||
-    folder.includes("\\") ||
-    folder.startsWith(".") ||
-    workspaceNameError(folder, "win32") !== null
-  )
+  if (folder.startsWith(".") || workspaceNameError(folder, "win32") !== null)
     return { ok: false, error: collectionWords.invalidCollectionName };
   return { ok: true, folder };
 }

@@ -61,20 +61,29 @@ function thread(
     getThreadDispatchPauseState: async () => null,
     latestRunForThread: async () => null,
   } as unknown as AwaitableAgentDispatchStore;
-  const read = (readEarlier?: string) =>
+  const read = async (readEarlier?: string) =>
     buildRunnerThreadContext({
       ...(readEarlier ? { readEarlier } : {}),
       store: store as never,
+      source: (await store.getThread()) as never,
       dispatchStore,
       workspaceId: "w" as never,
       threadId: "t" as never,
       askingMessageId: `m${count - 1 - ((count - 1) % 2)}`,
       keep: (message) => message.authorUserId === "owner",
     });
-  return { pages, read };
+  return { pages, read, messages };
 }
 
 describe("a run that may read only some of a thread", () => {
+  it("keeps earlier readable context when a reply belongs to an omitted parent", async () => {
+    const { messages, read } = thread(3);
+    messages[2]!.parentMessageId = messages[1]!.id;
+    const text = await read();
+    expect(text).toContain("Sam's note 0");
+    expect(text).toContain("Sam's note 2");
+    expect(text).not.toContain("m1");
+  });
   it("reads a 4,000-message thread in full pages", async () => {
     const { pages, read } = thread(4_000);
     const markdown = await read();

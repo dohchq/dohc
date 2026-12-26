@@ -525,10 +525,14 @@ const humanAuthor = (author: AuthorSnapshot) => ({
   authorActorKey: author.actorKey,
 });
 
-const contentOf = (content: ChatMessageContent & Attached) => ({
+const messageContent = (content: ChatMessageContent) => ({
   body: content.body,
   ...(content.needsDecision ? { needsDecision: true } : {}),
   ...(content.options ? { options: content.options } : {}),
+});
+
+const contentOf = (content: ChatMessageContent & Attached) => ({
+  ...messageContent(content),
   ...(content.attachments?.length ? { attachments: content.attachments } : {}),
 });
 
@@ -636,6 +640,13 @@ function writeReaction(
   });
 }
 
+function readThreadIfPresent(adapter: ChatsLiveAdapter, workspaceId: string, threadId: string) {
+  return adapter.getThread({ workspaceId, threadId }).catch((error: unknown) => {
+    if (isThreadNotFound(error)) return null;
+    throw error;
+  });
+}
+
 /**
  * The targets the account may see in the copy, by the reads' own rules: a
  * thread is one the secret-file-filtered store lists, and a message one in
@@ -654,11 +665,7 @@ function visibleTargets(storage: SyncRelayStorage, copy: AutomationReplica) {
       throw error;
     }
   };
-  const rawThread = (threadId: string) =>
-    adapter.getThread({ workspaceId, threadId }).catch((error: unknown) => {
-      if (isThreadNotFound(error)) return null;
-      throw error;
-    });
+  const rawThread = (threadId: string) => readThreadIfPresent(adapter, workspaceId, threadId);
   const rawMessage = (messageId: string) =>
     adapter.getMessage({ workspaceId, messageId }).catch((error: unknown) => {
       if (messageNotFound(error)) return null;
@@ -1259,11 +1266,6 @@ async function runCommand(
   stored: StoredWrite,
 ): Promise<void> {
   const { write } = stored;
-  const message = (content: ChatMessageContent) => ({
-    body: content.body,
-    ...(content.needsDecision ? { needsDecision: true } : {}),
-    ...(content.options ? { options: content.options } : {}),
-  });
   switch (write.kind) {
     case "start": {
       const input = {
@@ -1272,7 +1274,7 @@ async function runCommand(
         messageId: write.messageId,
         idempotencyKey: stageKey(stored, "post"),
         ...(write.title ? { title: write.title } : {}),
-        ...message(write),
+        ...messageContent(write),
       };
       await (write.lane === "posts" ? postToGroup(host, input) : sendToStream(host, input));
       return;
@@ -1286,7 +1288,7 @@ async function runCommand(
         ...(write.parentMessageId ? { parentMessageId: write.parentMessageId } : {}),
         messageId: write.messageId,
         idempotencyKey: stageKey(stored, "reply"),
-        ...message(write),
+        ...messageContent(write),
       });
       return;
     case "answer":
@@ -1295,7 +1297,7 @@ async function runCommand(
         ...(write.parentMessageId ? { parentMessageId: write.parentMessageId } : {}),
         messageId: write.messageId,
         idempotencyKey: stageKey(stored, "reply"),
-        ...message(write),
+        ...messageContent(write),
         resolves: {
           messageId: write.questionId,
           idempotencyKey: stageKey(stored, "decision"),
@@ -1357,14 +1359,7 @@ async function replayStages(
       return;
     case "comment":
       if (absent("post")) {
-        const exists = await adapter.getThread({ workspaceId, threadId: write.threadId }).then(
-          () => true,
-          (error: unknown) => {
-            if (isThreadNotFound(error)) return false;
-            throw error;
-          },
-        );
-        if (!exists) {
+        if (!(await readThreadIfPresent(adapter, workspaceId, write.threadId))) {
           try {
             await targets.file(write.path, write.objectId);
           } catch (error) {
@@ -1451,11 +1446,12 @@ async function withOperationLock<T>(
 }
 
 const missing = (reason: string): MissingResult => ({ ok: false, reason, refusal: "missing" });
-const refused = (reason: RefusalReason): PhoneWriteAnswer => ({
-  ok: false,
-  refusal: "refused",
-  reason,
-});
+const refused = (reason: RefusalReason) =>
+  ({
+    ok: false,
+    refusal: "refused",
+    reason,
+  }) as const;
 
 // A write that failed before its row was made wrote nothing. A hidden or
 // missing target answers as reads do; the shared rules' refusal is a bad
@@ -1858,12 +1854,8 @@ export async function runAccountRetryWake(
   const { workspaceId, accountId } = input;
   const { operationId, wakeId } = input.retry;
   const { signal } = input.visitor;
-  const missingWake: RetryWakeAnswer = {
-    ok: false,
-    reason: `no such wake: ${wakeId}`,
-    refusal: "missing",
-  };
-  const notSent: RetryWakeAnswer = { ok: false, refusal: "refused", reason: COULD_NOT_SEND };
+  const missingWake = missing(`no such wake: ${wakeId}`);
+  const notSent = refused(COULD_NOT_SEND);
   const logHead = () => storage.accountFeedStanding(workspaceId)?.log ?? null;
   return await server.copies.withServerCopy(accountId, workspaceId, input.visitor, async (copy) => {
     await input.authorize();

@@ -432,15 +432,6 @@ pub fn check_for_delete(
     database: &Path,
     row: &RetainedDisplacement,
 ) -> Result<DeleteCheck, MaterializeError> {
-    check_for_delete_with_reader(root, database, row, read_source)
-}
-
-fn check_for_delete_with_reader(
-    root: &Path,
-    database: &Path,
-    row: &RetainedDisplacement,
-    read: impl FnOnce(&std::fs::File, &Path) -> Result<Vec<u8>, MaterializeError>,
-) -> Result<DeleteCheck, MaterializeError> {
     let (root, path, file, meta) = match open_source(root, database, row) {
         Ok(Some(source)) => source,
         Ok(None) => return Ok(DeleteCheck::Missing),
@@ -455,7 +446,7 @@ fn check_for_delete_with_reader(
         return Ok(DeleteCheck::Skip);
     }
     let initial = stamp(&meta);
-    let Ok(bytes) = read(&file, &path) else {
+    let Ok(bytes) = read_source(&file, &path) else {
         return Ok(DeleteCheck::Skip);
     };
     if bytes.len() > MAX_MATERIALIZE_BYTES {

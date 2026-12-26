@@ -1,5 +1,5 @@
+import { sha256Hex } from "@dohc/workspace-core/hash";
 import type { LiveAuthorContext } from "@dohc/live-session-contract/live-authorship";
-import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import {
   connectOwnerLiveTransport,
@@ -82,7 +82,6 @@ export interface OwnerYDocFrameDeliveryOptions {
   connect?: typeof connectOwnerLiveTransport;
 }
 
-const digest = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
 function deferred<T>() {
   let resolve!: (value: T) => void;
   const promise = new Promise<T>((done) => {
@@ -336,7 +335,7 @@ export class OwnerYDocFrameDelivery implements OwnerYDocDelivery {
       return { kind: "retry" };
     if (
       envelopeValue.update.length > this.options.frames.receive.maxUpdateBytes ||
-      digest(envelopeValue.update) !== envelopeValue.updateDigest
+      sha256Hex(envelopeValue.update) !== envelopeValue.updateDigest
     ) {
       this.stop(attempt);
       return { kind: "retry" };
@@ -411,7 +410,7 @@ export class OwnerYDocFrameDelivery implements OwnerYDocDelivery {
                 purpose: "client-vector",
                 transferId: attempt.nextTransfer++,
                 totalBytes: attempt.vector.length,
-                digest: digest(attempt.vector),
+                digest: sha256Hex(attempt.vector),
               },
               bytes: attempt.vector,
               begun: false,
@@ -568,7 +567,8 @@ export class OwnerYDocFrameDelivery implements OwnerYDocDelivery {
           }
           if (transfer && this.current(attempt)) {
             const { begin, bytes: update } = transfer.value;
-            if (digest(update) !== begin.digest) throw new Error("Owner transfer digest mismatch.");
+            if (sha256Hex(update) !== begin.digest)
+              throw new Error("Owner transfer digest mismatch.");
             if (begin.purpose === "initial-sync") {
               const sync = decodeLiveFrameSync(update, this.options.frames.receive);
               if (!isDeepStrictEqual(sync.binding, attempt.binding)) {

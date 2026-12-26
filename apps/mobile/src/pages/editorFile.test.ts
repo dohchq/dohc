@@ -2,6 +2,13 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const disk = vi.hoisted(() => ({
   paths: new Set<string>(),
+  editorAssets: [
+    { target: "page.html", module: 201 },
+    { target: "page.js", module: 202 },
+    { target: "inter-latin-wght-normal.woff2", module: 203 },
+    { target: "inter-latin-ext-wght-normal.woff2", module: 204 },
+    { target: "inter-vietnamese-wght-normal.woff2", module: 205 },
+  ],
   failing: false,
   assets: new Map<
     number,
@@ -16,13 +23,7 @@ const disk = vi.hoisted(() => ({
 
 vi.mock("./editorAssets.generated", () => ({
   pageVersion: "testver",
-  editorAssets: [
-    { target: "page.html", module: 201 },
-    { target: "page.js", module: 202 },
-    { target: "inter-latin-wght-normal.woff2", module: 203 },
-    { target: "inter-latin-ext-wght-normal.woff2", module: 204 },
-    { target: "inter-vietnamese-wght-normal.woff2", module: 205 },
-  ],
+  editorAssets: disk.editorAssets,
 }));
 
 vi.mock("expo-asset", () => ({
@@ -76,6 +77,9 @@ vi.mock("expo-file-system", () => {
     get exists() {
       return disk.paths.has(this.uri);
     }
+    async write() {
+      disk.paths.add(this.uri);
+    }
     async copy(destination: File) {
       if (!disk.paths.has(this.uri)) throw new Error(`Missing source ${this.uri}`);
       if (disk.failing) {
@@ -96,6 +100,17 @@ beforeEach(() => {
 });
 
 describe("the editor files", () => {
+  it("never opens files left by a copy that did not finish", async () => {
+    const { cachedEditorHtmlUri, editorHtmlUri } = await import("./editorFile");
+    const { editorAssets } = disk;
+    disk.paths.add("cache/editor-testver");
+    for (const entry of editorAssets) disk.paths.add("cache/editor-testver/" + entry.target);
+    expect(cachedEditorHtmlUri()).toBeNull();
+    await editorHtmlUri();
+    expect(disk.assets.size).toBe(editorAssets.length);
+    expect(cachedEditorHtmlUri()).toBe("cache/editor-testver/page.html");
+  });
+
   it("are written again after a write fails, and nothing half-written is kept", async () => {
     const { editorHtmlUri } = await import("./editorFile");
     disk.failing = true;

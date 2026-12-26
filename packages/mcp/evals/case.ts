@@ -8,8 +8,6 @@ import type { DatasetBoundApp } from "@dohc/cli/dataset";
  */
 export type DesktopAnswer = unknown | ((args: Record<string, unknown>, root: string) => unknown);
 
-export type EvalSuite = "tool-use" | "everyday";
-
 export interface DatasetSnapshot {
   revision: number;
   revisionSha256: string;
@@ -18,26 +16,15 @@ export interface DatasetSnapshot {
 }
 
 export interface FrontendVerificationRecord {
-  mode: "observed" | "stand-in";
   sourceRevision?: string;
   ok: boolean;
   stage: "compile" | "runtime" | "steps" | "complete";
   expectStartupBackend?: unknown[];
   requestedSteps?: unknown[];
-  steps?: Array<{ index: number; kind: string; ok: boolean }>;
-  brokerCalls: Array<{
-    op: string;
-    operation?: string;
-    status: number | null;
-    ok: boolean;
-    refusalCode?: string;
-  }>;
 }
 
 export interface EvalCase {
   id: string;
-  /** `tool-use` is focused single-flow tool selection; `everyday` is multi-step user jobs. */
-  suite?: EvalSuite;
   /** `bad` reproduces a mistake, `guard` protects correct behavior, `control` is ordinary work, `everyday` is a full user job. */
   kind: "bad" | "guard" | "control" | "everyday";
   /** The real experience, in a sentence. */
@@ -64,18 +51,6 @@ export interface EvalCase {
   expect: Expectation;
   /** Optional deterministic checks on the finished workspace, calls, and final answer. */
   gradeRun?: (run: RunRecord) => Check[] | Promise<Check[]>;
-  /**
-   * Calls that meet `expect`, and the answer that goes with them. cases.test.ts replays them
-   * against the real server with no model, so a case that cannot pass fails in CI.
-   * Multi-step stateful cases can provide `run` to chain dynamic IDs from earlier calls.
-   */
-  solution: {
-    calls?: { tool: string; args: Record<string, unknown> }[];
-    run?: (
-      callTool: (tool: string, args: Record<string, unknown>) => Promise<Record<string, unknown>>,
-    ) => Promise<string | void>;
-    text?: string;
-  };
 }
 
 /** One tool call to look for. `args` match partially; see `matchesArgs` in grade.ts. */
@@ -101,8 +76,6 @@ export interface Expectation {
   maxCalls?: Record<string, number>;
   /** Regular expressions the final answer matches. */
   text?: string[];
-  /** Regular expressions the final answer does not match. */
-  notText?: string[];
   /** The workspace's files after the run. */
   files?: Record<
     string,

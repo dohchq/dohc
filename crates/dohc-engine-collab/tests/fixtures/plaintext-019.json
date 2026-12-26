@@ -7,8 +7,6 @@
   "AQHK2KSMBAjEytikjAQDytikjAQEA2HMgQA=",
   "AQHK2KSMBArEytikjAQAytikjAQBCtmF2LHYrdio2KcA"
  ],
- "mergedUpdateB64": "AQTK2KSMBAAEAQlwbGFpblRleHQK2YXYsdit2KjYp4TK2KSMBAQJ5pel5pys6KqexMrYpIwEA8rYpIwEBANhzIHEytikjAQAytikjAQBCtmF2LHYrdio2KcA",
- "stateVectorB64": "AcrYpIwEDw==",
  "expected": {
   "text": "ممرحبارحبáا日本語"
  }

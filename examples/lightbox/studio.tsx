@@ -1,7 +1,18 @@
 import { useEffect, useMemo, useRef, useState, type DragEvent } from "react";
 import { createRoot } from "react-dom/client";
 import { AppProvider, useApp, type AppClient } from "dohc/app";
-import { CircleHelp, Image, Info, Menu, Upload } from "dohc/icons";
+import {
+  Aperture,
+  Columns2,
+  LayoutGrid,
+  Square,
+  PanelRight,
+  CircleHelp,
+  Image,
+  Info,
+  Menu,
+  Upload,
+} from "dohc/icons";
 import {
   errorMessage,
   refusalCode,
@@ -19,8 +30,8 @@ import {
   type PhotoSource,
   type Shoot,
   type StudioAsset,
+  fileName,
 } from "./portal/api";
-import { ApertureGlyph, CompareGlyph, GridGlyph, LoupeGlyph, PanelGlyph } from "./portal/glyphs";
 import { useNotes, type NoteRules } from "./portal/notes";
 import { samplePhoto } from "./portal/scenes";
 import { ToastProvider, ToastStack, useToast } from "./portal/toast";
@@ -35,7 +46,6 @@ import {
   STUDIO_FILES,
   StarInput,
   UNDO_KEY,
-  fileName,
   names,
   useWide,
   wideScreen,
@@ -148,10 +158,12 @@ function Workspace({
     if (mode !== "grid") setChosen([]);
   }, [mode]);
 
-  const inLibrary = all.filter((asset) => matches(asset, library));
-  const shown = inLibrary.filter(
-    (asset) => asset.rating >= minRating && (!labelFilter || asset.colorLabel === labelFilter),
-  );
+  const visible = (asset: StudioAsset) =>
+    matches(asset, library) &&
+    asset.rating >= minRating &&
+    (!labelFilter || asset.colorLabel === labelFilter);
+
+  const shown = all.filter(visible);
   const shownKey = shown.map((asset) => asset.id).join(" ");
   const shownBefore = useRef<string[]>([]);
   const chosenNow = useRef(chosen);
@@ -200,6 +212,7 @@ function Workspace({
         ? [target]
         : [];
   const pinMode = mode === "loupe" && pinFor !== null && pinFor === current?.id;
+  if (pinFor !== null && !pinMode) setPinFor(null);
   const setPinMode = (on: boolean) => setPinFor(on && current ? current.id : null);
   const drafts = all.filter((asset) => !asset.published);
   const counts: Record<Library, number> = {
@@ -290,11 +303,6 @@ function Workspace({
     const timer = setTimeout(() => setHud(null), hud.undo ? 3200 : 1200);
     return () => clearTimeout(timer);
   }, [hud]);
-
-  const visible = (asset: StudioAsset) =>
-    matches(asset, library) &&
-    asset.rating >= minRating &&
-    (!labelFilter || asset.colorLabel === labelFilter);
 
   const stepAway = (list: readonly StudioAsset[], next: Partial<StudioAsset>) => {
     if (
@@ -458,11 +466,8 @@ function Workspace({
   };
   const toggleZoom = () => {
     const apply = (value: Zoom) => (value.level === "fit" ? { ...value, level: zoomTo } : FIT);
-    if (comparing) {
-      const next = apply(active === "select" ? zoom : candidateZoom);
-      if (linked || active === "select") setZoom(next);
-      if (linked || active === "candidate") setCandidateZoom(next);
-    } else setZoom(apply(zoom));
+    if (comparing) sideZoom(active, apply(active === "select" ? zoom : candidateZoom));
+    else setZoom(apply(zoom));
   };
   const zoomLevel = (level: ZoomLevel) => {
     if (level !== "fit") setZoomTo(level);
@@ -565,13 +570,13 @@ function Workspace({
   }, []);
 
   const drop = (event: DragEvent) => {
+    if (!event.dataTransfer.types.includes("Files")) return;
     event.preventDefault();
     setDragging(false);
     void addFiles([...event.dataTransfer.files]);
   };
 
   const filtersOn = minRating > 0 || labelFilter !== null;
-  const loading = !assets.data && !assets.error;
   const narrowPanels = (side: "left" | "right") =>
     setPanels((value) =>
       wide
@@ -582,10 +587,10 @@ function Workspace({
           },
     );
 
-  const modes: Array<[Mode, string, string, typeof GridGlyph]> = [
-    ["grid", "Grid", "G", GridGlyph],
-    ["loupe", "Loupe", "E", LoupeGlyph],
-    ["compare", "Compare", "C", CompareGlyph],
+  const modes: Array<[Mode, string, string, typeof LayoutGrid]> = [
+    ["grid", "Grid", "G", LayoutGrid],
+    ["loupe", "Loupe", "E", Square],
+    ["compare", "Compare", "C", Columns2],
   ];
 
   let stage;
@@ -599,7 +604,7 @@ function Workspace({
         </button>
       </div>
     );
-  } else if (loading) {
+  } else if (assets.loading) {
     stage = (
       <div className="st-grid-scroll" aria-hidden="true">
         <div
@@ -759,7 +764,7 @@ function Workspace({
           document.activeElement.blur();
       }}
       onDragOver={(event) => {
-        if (![...event.dataTransfer.types].includes("Files")) return;
+        if (!event.dataTransfer.types.includes("Files")) return;
         event.preventDefault();
         setDragging(true);
       }}
@@ -781,7 +786,7 @@ function Workspace({
           <Menu size={17} />
         </button>
         <span className="st-brand">
-          <ApertureGlyph size={16} strokeWidth={1.5} />
+          <Aperture size={16} strokeWidth={1.5} aria-hidden="true" />
           <span>Lightbox</span>
         </span>
         <span className="st-crumb">
@@ -807,7 +812,7 @@ function Workspace({
                 id === "compare" ? startCompare() : id === "loupe" ? openLoupe() : setMode("grid")
               }
             >
-              <Glyph size={15} />
+              <Glyph size={15} strokeWidth={1.75} aria-hidden="true" />
               <span className="st-mode-text">{text}</span>
               <kbd className="st-mode-key">{key}</kbd>
             </button>
@@ -872,7 +877,7 @@ function Workspace({
             onClick={() => narrowPanels("right")}
           >
             <span className="st-hide-narrow">
-              <PanelGlyph size={16} />
+              <PanelRight size={16} strokeWidth={1.75} aria-hidden="true" />
             </span>
             <span className="st-only-narrow">
               <Info size={17} />
@@ -1125,7 +1130,7 @@ function Studio() {
     <div className="st-app st-app-blank">
       <header className="st-top">
         <span className="st-brand">
-          <ApertureGlyph size={16} strokeWidth={1.5} />
+          <Aperture size={16} strokeWidth={1.5} aria-hidden="true" />
           <span>Lightbox</span>
         </span>
       </header>

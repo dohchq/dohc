@@ -207,6 +207,7 @@ describe("workspace manager with registered workspaces", () => {
       "Sync turns off. Turn it on again in Settings › Sync and sharing.",
     );
     expect(dialog.textContent).toContain("2 shared chats leave this workspace.");
+    expect(dialog.textContent).toContain("open the invitations in your browser or on your phone");
     const confirm = screen.getByTestId("workspace-remove-confirm-button");
     expect(confirm.textContent).toBe("Remove from list");
     expect(confirm.className).not.toContain("danger");

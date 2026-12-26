@@ -77,7 +77,6 @@ function fixture(configure?: (dependencies: Dependencies) => void) {
         isCurrent: () => current === window,
       }),
       current: () => current,
-      hasWorkspace: () => current !== undefined,
       hasAny: () => current !== undefined,
       showOrCreate: vi.fn(async () => current ?? { id: 2, zoom }),
       activate: vi.fn((_window, workspace) => {
@@ -262,7 +261,7 @@ describe("desktop bootstrap", () => {
     expect(f.app.quit).toHaveBeenCalledOnce();
     expect(f.dependencies.launch.finished).not.toHaveBeenCalled();
     expect(f.app.whenReady).not.toHaveBeenCalled();
-    expect(f.slot.pending()).toBeNull();
+    expect(f.slot.snapshot().intent).toBeNull();
     expect(f.app.listenerCount("open-url")).toBe(0);
     expect(f.app.listenerCount("before-quit")).toBe(0);
     expect(f.app.listenerCount("will-quit")).toBe(1);

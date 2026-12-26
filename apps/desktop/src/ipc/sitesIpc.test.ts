@@ -1,5 +1,4 @@
 import { describe, expect, it, vi } from "vitest";
-import type { SitePackageInfo } from "../workspaces/sitePackage";
 import { createSitesIpcHandlers, type SitesIpcDependencies } from "./sitesIpc";
 
 interface TestEvent {
@@ -13,27 +12,16 @@ interface TestSender {
 
 interface TestWorkspace {
   workspaceId: string;
-  ownerMarker: "canonical";
 }
 
 function harness() {
   const trace: string[] = [];
-  const subjects: string[] = [];
   const workspace: TestWorkspace = {
     workspaceId: "workspace-1",
-    ownerMarker: "canonical",
   };
   let activeWorkspaceId: string | undefined = workspace.workspaceId;
-  const list = vi.fn(async (authorized: TestWorkspace) => {
-    trace.push(`list:${authorized.ownerMarker}`);
-    return [] as SitePackageInfo[];
-  });
-  const get = vi.fn(
-    async (authorized: TestWorkspace, path: string): Promise<SitePackageInfo | null> => {
-      trace.push(`get:${authorized.ownerMarker}:${path}`);
-      return null;
-    },
-  );
+  const list = vi.fn();
+  const get = vi.fn();
   const dependencies: SitesIpcDependencies<TestEvent, TestSender, TestWorkspace> = {
     authority: {
       requireTrustedSender(event) {
@@ -41,9 +29,8 @@ function harness() {
         if (!event.trusted) throw new Error("Untrusted renderer.");
         return { senderId: event.senderId };
       },
-      withActiveWorkspace(sender, workspaceId, subject, work) {
+      withActiveWorkspace(sender, workspaceId, _subject, work) {
         trace.push(`authorize:${sender.senderId}:${workspaceId}`);
-        subjects.push(subject);
         if (workspaceId !== workspace.workspaceId) {
           throw new Error("This workspace is not open. Open it again.");
         }
@@ -57,8 +44,6 @@ function harness() {
   };
   return {
     trace,
-    subjects,
-    workspace,
     list,
     get,
     handlers: createSitesIpcHandlers(dependencies),

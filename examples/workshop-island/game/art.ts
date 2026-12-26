@@ -1,11 +1,11 @@
 // The island's pixel art, drawn from code: palettes for each light, word sprites, the actors, terrain, and water.
 // Nothing touches the DOM until a function is called, and every result is cached.
 
-import { GATE_TILE, HEIGHT, SPOT_TILES, TILE, WIDTH, at, type Tile } from "./map.ts";
+import { GATE_TILE, HEIGHT, SPOT_TILES, TILE, WIDTH, at, type Facing, type Tile } from "./map.ts";
 import type { Light } from "./progress.ts";
-import { PALETTE_LETTERS, type Art, type ArtName } from "./world.ts";
+import type { Art, ArtName } from "./world.ts";
 
-export type Facing = "up" | "down" | "left" | "right";
+export type { Facing } from "./map.ts";
 
 export interface TerrainState {
   readonly gateOpen: boolean;
@@ -116,11 +116,6 @@ function hexRgb(hex: string): Rgb {
   return [n >> 16, (n >> 8) & 255, n & 255];
 }
 
-function rgbHex(rgb: Rgb): string {
-  const c = (v: number) => Math.max(0, Math.min(255, Math.round(v)));
-  return `#${((1 << 24) | (c(rgb[0]) << 16) | (c(rgb[1]) << 8) | c(rgb[2])).toString(16).slice(1)}`;
-}
-
 function mix(a: Rgb, b: Rgb, t: number): Rgb {
   return [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
 }
@@ -163,19 +158,6 @@ function lightRgb(key: string, light: Light): Rgb {
   if (!EMISSIVE.has(key)) return out;
   const keep = light === "night" ? 0.78 : light === "lit" ? 0.88 : light === "grey" ? 0.55 : 1;
   return mix(out, base, keep);
-}
-
-const paletteCache = new Map<Light, Readonly<Record<string, string>>>();
-
-export function palette(light: Light): Readonly<Record<string, string>> {
-  let found = paletteCache.get(light);
-  if (!found) {
-    const out: Record<string, string> = {};
-    for (const letter of PALETTE_LETTERS) out[letter] = rgbHex(lightRgb(letter, light));
-    found = Object.freeze(out);
-    paletteCache.set(light, found);
-  }
-  return found;
 }
 
 // Every key as [r, g, b, a] for one light, indexed like KEYS.
@@ -1112,12 +1094,6 @@ const KEEPER_BODY: Readonly<
   },
 };
 
-const KEEPER_WAVE_HAND: Readonly<Record<"down" | "up" | "right", readonly [number, number]>> = {
-  down: [13, 5],
-  up: [13, 5],
-  right: [13, 5],
-};
-
 const KEEPER_LEGS: Readonly<Record<"down" | "up" | "right", readonly [string[], string[]]>> = {
   down: [
     ["....uuuuuuuu....", ".....dd..dd.....", ".....bb..bb....."],
@@ -1139,7 +1115,8 @@ function keeperRows(facing: Facing, step: 0 | 1, pose: Pose): string[] {
   const body = KEEPER_BODY[side][pose === "look-up" || pose === "stand" ? "stand" : pose];
   const rows = fromRows([...head, ...body, ...KEEPER_LEGS[side][step]]);
   if (pose === "wave") {
-    const [x, y] = KEEPER_WAVE_HAND[side];
+    const x = 13,
+      y = 5;
     rows.set(x, y, "p");
     rows.set(x, y + 1, "p");
     rows.set(x, y + 2, "u");
@@ -1363,8 +1340,6 @@ export function sprite(art: Art, light: Light): HTMLCanvasElement {
 
 const PW = WIDTH * TILE;
 const PH = HEIGHT * TILE;
-const WATER_TILES = "~btsW^";
-const isWaterTile = (ch: string) => WATER_TILES.includes(ch);
 const STRUCTURE = "|wG";
 
 interface Layer {
@@ -1503,7 +1478,7 @@ function ground(): Ground {
   const grassF = new Float32Array(N);
   const structure = tileValues((ch) => (STRUCTURE.includes(ch) ? 1 : 0));
   const grassValue = tileValues((ch) => ("':LB|wG=O*".includes(ch) ? 1 : ch === "#" ? 0.55 : 0));
-  const landValue = tileValues((ch) => (isWaterTile(ch) ? 0 : 1));
+  const landValue = tileValues((ch) => (BODY_OF[ch] ? 0 : 1));
   const rockValue = tileValues((ch) => (ch === "#" ? 1 : 0));
   const { path, edge } = pathMask();
   // A tile with water all round stays water whatever the noise: skip it.
@@ -1532,7 +1507,6 @@ function ground(): Ground {
   const toWater = distanceTo(land, 0);
   const idx = new Uint8Array(N);
   const shade = new Uint8Array(N);
-  const K = (key: string) => keyIndex(key);
   const rock = (x: number, y: number) =>
     x >= 0 && y >= 0 && x < PW && y < PH && rockM[y * PW + x] === 1;
 
@@ -1544,7 +1518,7 @@ function ground(): Ground {
       const dw = toWater[i]!;
       if (path[i]) {
         const n = noise(px, py, 6, 71) + (h - 0.5) * 0.2;
-        idx[i] = K(edge[i] ? "pathLo" : h < 0.04 ? "pathLo" : n > 0.68 ? "pathHi" : "path");
+        idx[i] = keyIndex(edge[i] ? "pathLo" : h < 0.04 ? "pathLo" : n > 0.68 ? "pathHi" : "path");
         continue;
       }
       if (rockM[i]) {
@@ -1554,15 +1528,15 @@ function ground(): Ground {
             face = k;
             break;
           }
-        if (dw <= 1.5) idx[i] = K("rockDeep");
+        if (dw <= 1.5) idx[i] = keyIndex("rockDeep");
         else if (face) {
           const stratum = (px + Math.floor(noise(px, py, 4, 25) * 5)) % 4 === 0;
-          idx[i] = K(face === 1 || stratum ? "rockDeep" : face <= 3 ? "rockFace" : "rockLo");
-        } else if (!rock(px, py - 1) || !rock(px - 1, py)) idx[i] = K("rockHi");
-        else if (Math.abs(noise(px, py, 7, 24) - 0.5) < 0.035) idx[i] = K("rockLo");
+          idx[i] = keyIndex(face === 1 || stratum ? "rockDeep" : face <= 3 ? "rockFace" : "rockLo");
+        } else if (!rock(px, py - 1) || !rock(px - 1, py)) idx[i] = keyIndex("rockHi");
+        else if (Math.abs(noise(px, py, 7, 24) - 0.5) < 0.035) idx[i] = keyIndex("rockLo");
         else {
           const n = noise(px, py, 5, 23) + (h - 0.5) * 0.18;
-          idx[i] = K(n > 0.64 ? "rockHi" : n < 0.36 ? "rockLo" : "rock");
+          idx[i] = keyIndex(n > 0.64 ? "rockHi" : n < 0.36 ? "rockLo" : "rock");
         }
         continue;
       }
@@ -1570,7 +1544,7 @@ function ground(): Ground {
       if (g > 0.5 && dw > 2.5) {
         const n = noise(px, py, 17, 41) * 0.75 + noise(px, py, 5, 43) * 0.25 + (h - 0.5) * 0.1;
         const blade = h < 0.05 && hash(px, py + 1, 5) > 0.3;
-        idx[i] = K(
+        idx[i] = keyIndex(
           g < 0.545
             ? "grassLo"
             : blade
@@ -1581,18 +1555,18 @@ function ground(): Ground {
                   ? "grassHi"
                   : "grass",
         );
-        if (h > 0.965) idx[i] = K("grassLo");
+        if (h > 0.965) idx[i] = keyIndex("grassLo");
         continue;
       }
       // Sand, wetter towards the water.
       const wn = (noise(px, py, 6, 51) - 0.5) * 2.4;
-      if (dw <= 1.4) idx[i] = K("wetDark");
-      else if (dw <= 3.6 + wn) idx[i] = K("wet");
-      else if (dw <= 7 + wn * 1.5) idx[i] = K(h < 0.55 ? "damp" : "sand");
+      if (dw <= 1.4) idx[i] = keyIndex("wetDark");
+      else if (dw <= 3.6 + wn) idx[i] = keyIndex("wet");
+      else if (dw <= 7 + wn * 1.5) idx[i] = keyIndex(h < 0.55 ? "damp" : "sand");
       else {
         const n = noise(px, py, 7, 52) + (h - 0.5) * 0.12;
         const ripple = (py + Math.sin(px / 6 + noise(px, py, 20, 53) * 6) * 2.2) % 7 < 1;
-        idx[i] = K(
+        idx[i] = keyIndex(
           h < 0.035
             ? "sandLo"
             : h > 0.975
@@ -1604,7 +1578,7 @@ function ground(): Ground {
                   : "sand",
         );
       }
-      if (g > 0.4 && h < 0.3) idx[i] = K("grassLo");
+      if (g > 0.4 && h < 0.3) idx[i] = keyIndex("grassLo");
     }
 
   // Shadow at the foot of every cliff.
@@ -1626,7 +1600,6 @@ function ground(): Ground {
 
 function decorate(layer: Ground, grassF: Float32Array, rockM: Uint8Array, path: Uint8Array): void {
   const { idx } = layer;
-  const K = (key: string) => keyIndex(key);
   const grassy = (x: number, y: number, margin: number) => {
     const i = y * PW + x;
     return (
@@ -1641,7 +1614,7 @@ function decorate(layer: Ground, grassF: Float32Array, rockM: Uint8Array, path: 
     );
   };
   const put = (x: number, y: number, key: string) => {
-    if (x >= 0 && y >= 0 && x < PW && y < PH) idx[y * PW + x] = K(key);
+    if (x >= 0 && y >= 0 && x < PW && y < PH) idx[y * PW + x] = keyIndex(key);
   };
   // Tufts of grass.
   for (let t = 0; t < 4200; t++) {
@@ -1699,10 +1672,9 @@ const WALL = { inX0: 33 * TILE, inX1: 39 * TILE, inY0: 14 * TILE, inY1: 18 * TIL
 
 function drawWorkshop(layer: Ground): void {
   const { idx, shade } = layer;
-  const K = (key: string) => keyIndex(key);
   const set = (x: number, y: number, key: string, s = 0) => {
     const i = y * PW + x;
-    idx[i] = K(key);
+    idx[i] = keyIndex(key);
     shade[i] = s;
   };
   // Floor planks, 4 px tall, staggered joints.
@@ -1849,8 +1821,7 @@ function lighthouseBody(): Pix {
       if (rel > 0.42) key = red ? "R" : "W";
       if (rel > 0.78) key = red ? "R" : "S";
       if (rel < -0.62) key = red ? "o" : "w";
-      if (rel < -0.62 && !red) key = "Y";
-      p.set(x, y, key === "Y" ? "w" : key);
+      p.set(x, y, key);
     }
   }
   // Door with a step.
@@ -1885,12 +1856,7 @@ function lighthouseLamp(lit: boolean): Pix {
     for (let x = 10; x < 22; x++) {
       const post = x === 10 || x === 21 || x === 14 || x === 17;
       if (post) p.set(x, y, "n");
-      else if (lit)
-        p.set(
-          x,
-          y,
-          y === 4 && x > 14 && x < 17 ? "Y" : y >= 4 && y <= 5 && x > 11 && x < 20 ? "Y" : "O",
-        );
+      else if (lit) p.set(x, y, y >= 4 && y <= 5 && x > 11 && x < 20 ? "Y" : "O");
       else p.set(x, y, x === 12 && y === 4 ? "C" : x === 19 && y === 5 ? "C" : "G");
     }
   for (const [x, y] of [
@@ -2048,8 +2014,8 @@ function wreck(): Pix {
     for (let x = 1; x < 55; x++) {
       const here = p.get(x, y);
       if (here !== "Q" && here !== "C") continue;
-      const dry = [p.get(x - 1, y), p.get(x + 1, y), p.get(x, y - 1), p.get(x, y + 1)].some(
-        (n) => "tTbB".includes(n) && n !== ".",
+      const dry = [p.get(x - 1, y), p.get(x + 1, y), p.get(x, y - 1), p.get(x, y + 1)].some((n) =>
+        "tTbB".includes(n),
       );
       if (dry && hash(x, y, 102) < 0.7) p.set(x, y, "F");
     }
@@ -2871,11 +2837,6 @@ function* waterSteps(light: Light, rows: number): Generator<void, WaterLight> {
 // The still water of one light, for fading from one light to the next.
 export function waterBase(light: Light): HTMLCanvasElement {
   return waterFor(light).base;
-}
-
-// The lights baked so far, for tests.
-export function bakedWaterLights(): readonly Light[] {
-  return [...waterCache.keys()];
 }
 
 // The foam and glitter over the view, composed into one layer. It is composed again only when a current moves on a

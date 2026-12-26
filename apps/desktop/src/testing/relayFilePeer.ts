@@ -1,8 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import type {
   ActorNeutralWriteMetadata,
-  ChatMessageAppendPayload,
-  ChatThreadCreatePayload,
   MomentAppendPayload,
   SyncReplicationOpKind,
 } from "@dohc/workspace-contracts/engine";
@@ -38,23 +36,6 @@ export interface RelayFileHead {
 export interface RelayTextWrite {
   path: string;
   text: string;
-  metadata?: ActorNeutralWriteMetadata;
-  /** Test seam for proving that a receiver rejects a false preimage. */
-  beforeOverride?: RelayFileHead | null;
-}
-
-export interface RelayLinkedChatInput {
-  linkedObjectId: string;
-  linkedPathHint: string;
-  title: string;
-  body: string;
-  authorDisplayName: string;
-  authorUserId: string;
-}
-
-export interface RelayLinkedChat {
-  threadId: string;
-  messageId: string;
 }
 
 export interface RelayFilePeerOptions {
@@ -63,9 +44,6 @@ export interface RelayFilePeerOptions {
   workspaceId: string;
   originId?: string;
   identity?: RelayWorkspaceIdentity;
-  fetch?: typeof fetch;
-  nowMs?: () => number;
-  newId?: (kind: "moment" | "object" | "thread" | "message") => string;
 }
 
 /**
@@ -78,9 +56,6 @@ export class RelayFilePeer {
   private readonly token: string;
   private readonly workspaceId: string;
   private readonly identity?: RelayWorkspaceIdentity;
-  private readonly fetchImpl: typeof fetch;
-  private readonly now: () => number;
-  private readonly mintId: NonNullable<RelayFilePeerOptions["newId"]>;
   private readonly heads = new Map<string, RelayFileHead>();
   private initialized = false;
   private nextOriginSeq = 0;
@@ -93,21 +68,10 @@ export class RelayFilePeer {
     this.workspaceId = options.workspaceId;
     this.originId = options.originId ?? `relay-file-peer-${randomUUID()}`;
     this.identity = options.identity;
-    this.fetchImpl = options.fetch ?? fetch;
-    this.now = options.nowMs ?? Date.now;
-    this.mintId = options.newId ?? ((kind) => `relay-file-peer-${kind}-${randomUUID()}`);
   }
 
-  async initialize(): Promise<void> {
-    await this.exclusive(async () => await this.initializeUnlocked());
-  }
-
-  async writeText(path: string, text: string): Promise<RelayFileHead>;
-  async writeText(input: RelayTextWrite): Promise<RelayFileHead>;
-  async writeText(pathOrInput: string | RelayTextWrite, text?: string): Promise<RelayFileHead> {
-    const input =
-      typeof pathOrInput === "string" ? { path: pathOrInput, text: text ?? "" } : pathOrInput;
-    const [head] = await this.writeTextFiles([input]);
+  async writeText(path: string, text: string): Promise<RelayFileHead> {
+    const [head] = await this.writeTextFiles([{ path, text }]);
     return head!;
   }
 
@@ -135,39 +99,6 @@ export class RelayFilePeer {
     });
   }
 
-  async createLinkedChat(input: RelayLinkedChatInput): Promise<RelayLinkedChat> {
-    return await this.exclusive(async () => {
-      await this.initializeUnlocked();
-      const threadId = this.mintId("thread");
-      const messageId = this.mintId("message");
-      const createdAtMs = this.recordedAtMs();
-      const thread: ChatThreadCreatePayload = {
-        threadId,
-        title: input.title,
-        createdAtMs,
-        linkedObjectId: input.linkedObjectId,
-        linkedPathHint: input.linkedPathHint,
-        linkedAtMs: createdAtMs,
-      };
-      const message: ChatMessageAppendPayload = {
-        messageId,
-        threadId,
-        authorKind: "human",
-        authorDisplayName: input.authorDisplayName,
-        authorUserId: input.authorUserId,
-        body: input.body,
-        createdAtMs: this.recordedAtMs(),
-      };
-      const operations: RelayOperation[] = [
-        this.operation("chat.thread.create", thread, this.nextOriginSeq),
-        this.operation("chat.message.append", message, this.nextOriginSeq + 1),
-      ];
-      await this.append(operations);
-      this.nextOriginSeq += operations.length;
-      return { threadId, messageId };
-    });
-  }
-
   private async initializeUnlocked(): Promise<void> {
     if (this.initialized) return;
     const operation = this.operation("workspace.init", {}, this.nextOriginSeq);
@@ -188,16 +119,12 @@ export class RelayFilePeer {
     const bytes = Buffer.from(input.text, "utf8");
     const blobSha256 = createHash("sha256").update(bytes).digest("hex");
     const blobBytes = Uint8Array.from(bytes).buffer;
-    const trackedBefore = knownHeads.get(input.path);
-    const before = Object.prototype.hasOwnProperty.call(input, "beforeOverride")
-      ? input.beforeOverride
-      : trackedBefore;
+    const before = knownHeads.get(input.path);
     const recordedAtMs = this.recordedAtMs();
-    const metadata = input.metadata ?? { origin: "local-file" };
-    const objectId = before?.objectId ?? trackedBefore?.objectId ?? this.mintId("object");
-    const objectCreatedAtMs =
-      before?.objectCreatedAtMs ?? trackedBefore?.objectCreatedAtMs ?? recordedAtMs;
-    const momentId = this.mintId("moment");
+    const metadata: ActorNeutralWriteMetadata = { origin: "local-file" };
+    const objectId = before?.objectId ?? `relay-file-peer-object-${randomUUID()}`;
+    const objectCreatedAtMs = before?.objectCreatedAtMs ?? recordedAtMs;
+    const momentId = `relay-file-peer-moment-${randomUUID()}`;
     const payload: MomentAppendPayload = {
       momentId,
       versionId: "main",
@@ -254,7 +181,7 @@ export class RelayFilePeer {
   }
 
   private recordedAtMs(): number {
-    this.lastRecordedAtMs = Math.max(this.now(), this.lastRecordedAtMs + 1);
+    this.lastRecordedAtMs = Math.max(Date.now(), this.lastRecordedAtMs + 1);
     return this.lastRecordedAtMs;
   }
 
@@ -312,7 +239,7 @@ export class RelayFilePeer {
       requestPath,
       timeoutSignal,
       async () =>
-        await this.fetchImpl(`${this.baseUrl}${requestPath}`, {
+        await fetch(`${this.baseUrl}${requestPath}`, {
           ...init,
           headers,
           signal: timeoutSignal,

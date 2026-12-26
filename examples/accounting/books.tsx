@@ -87,29 +87,25 @@ function Books() {
     if (next.view !== view.current) main.current?.focus({ preventScroll: true });
   }, []);
   const compose = useCallback(() => setComposing(true), []);
-  useKeys(
-    (event) => {
-      if (Date.now() - chord.current < 1200) {
-        chord.current = 0;
-        const item = NAV.find((entry) => entry.key === event.key);
-        if (item) {
-          event.preventDefault();
-          go({ view: item.view });
-        }
-        return;
-      }
-      if (event.key === "g") chord.current = Date.now();
-      else if (event.key === "n") {
+  useKeys((event) => {
+    if (Date.now() - chord.current < 1200) {
+      chord.current = 0;
+      const item = NAV.find((entry) => entry.key === event.key);
+      if (item) {
         event.preventDefault();
-        setComposing(true);
-      } else if (event.key === "?") {
-        event.preventDefault();
-        setHelp(true);
+        go({ view: item.view });
       }
-    },
-    true,
-    true,
-  );
+      return;
+    }
+    if (event.key === "g") chord.current = Date.now();
+    else if (event.key === "n") {
+      event.preventDefault();
+      setComposing(true);
+    } else if (event.key === "?") {
+      event.preventDefault();
+      setHelp(true);
+    }
+  }, true);
   const data = overview.data;
   const value = useMemo(
     () => ({
@@ -276,10 +272,7 @@ function Page({ route }: { route: Route }) {
         <>
           <Topbar title="Reports" />
           <div className="b-page b-page-reports">
-            <Reports
-              initial={route.show === "accountLedger" ? "accountLedger" : undefined}
-              initialAccount={route.account}
-            />
+            <Reports />
           </div>
         </>
       );

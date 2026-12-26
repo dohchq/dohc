@@ -1,3 +1,6 @@
+import { deferred } from "../testing/deferred";
+import type { CloudSyncEngine, CloudSyncSnapshot } from "./relaySyncEngine";
+import type { WorkspaceEngineCapture } from "./workspaceEngineCapture";
 import { RelayLimitReachedError } from "./engineRelayClient";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -56,6 +59,46 @@ function workspace(): ActivityWorkspace {
   };
 }
 
+function idleSnapshot(overrides: Partial<CloudSyncSnapshot> = {}): CloudSyncSnapshot {
+  return {
+    syncFailure: null,
+    retrying: false,
+    syncing: false,
+    lastSyncedAtMs: null,
+    pendingChangeCount: 0,
+    conflictCount: 0,
+    authExpired: false,
+    sharingDeclined: [],
+    ...overrides,
+  };
+}
+
+function fakeSyncEngine(overrides: Partial<CloudSyncEngine> = {}): CloudSyncEngine {
+  return {
+    start: vi.fn(async () => {}),
+    stop: vi.fn(async () => {}),
+    queueSync: () => {},
+    queueWatchedUpload: () => {},
+    queuePull: () => {},
+    retryNow: async () => {},
+    reconnect: async () => {},
+    pushRecorded: async () => {},
+    drainRecorded: async () => {},
+    catchUp: async () => {},
+    snapshot: () => idleSnapshot(),
+    ...overrides,
+  };
+}
+
+function fakeCapture(overrides: Partial<WorkspaceEngineCapture> = {}): WorkspaceEngineCapture {
+  return {
+    start: vi.fn(),
+    stop: vi.fn(async () => {}),
+    settleAndCloseAllLiveSessions: vi.fn(async () => {}),
+    ...overrides,
+  } as WorkspaceEngineCapture;
+}
+
 describe("workspaceActivity capture hooks", () => {
   it("reports locked and unprotected files until an unlock restores them and syncs", async () => {
     let hooks!: WorkspaceCaptureHooks;
@@ -67,18 +110,13 @@ describe("workspaceActivity capture hooks", () => {
         hooks = value;
         return {
           shareView: false,
-          capture: {
-            start: vi.fn(),
-            stop: vi.fn(async () => {}),
-            settleAndCloseAllLiveSessions: vi.fn(async () => {}),
-            restoreLockedProtectedFiles: restore,
-          } as never,
+          capture: fakeCapture({ restoreLockedProtectedFiles: restore }),
         };
       },
     });
     const state = new WorkspaceActivityState();
     await service.open(workspace(), state);
-    state.entry!.engine = { retryNow, snapshot: () => ({}), stop: async () => {} } as never;
+    state.entry!.engine = fakeSyncEngine({ retryNow });
     const protectedFiles = () => service.getStatus(workspace(), state).protectedFiles;
 
     hooks.onProtectedFilesLocked?.(false);
@@ -129,23 +167,14 @@ describe("workspaceActivity capture hooks", () => {
       observationFor: idleObservation,
       captureFor: () => ({
         shareView: false,
-        capture: {
-          start: vi.fn(),
-          stop: vi.fn(async () => {}),
-          settleAndCloseAllLiveSessions: vi.fn(async () => {}),
-        } as never,
+        capture: fakeCapture(),
       }),
     });
     const state = new WorkspaceActivityState();
     await service.open(workspace(), state);
     const retryNow = vi.fn(async (_options: { countsAsAttempt: boolean }) => undefined);
     const reconnect = vi.fn(async () => undefined);
-    state.entry!.engine = {
-      retryNow,
-      reconnect,
-      snapshot: () => ({}),
-      stop: async () => {},
-    } as never;
+    state.entry!.engine = fakeSyncEngine({ retryNow, reconnect });
 
     await service.retryCloudSync(state, "reconnect");
     expect(reconnect).toHaveBeenCalledOnce();
@@ -173,8 +202,7 @@ describe("workspaceActivity capture hooks", () => {
         }),
         captureFor: () => ({
           shareView: false,
-          capture: {
-            start: () => {},
+          capture: fakeCapture({
             observationDrainFailed: drainFailed,
             resyncFileObservation: async () => {
               steps.push("resync");
@@ -185,7 +213,7 @@ describe("workspaceActivity capture hooks", () => {
             stop: async () => {
               steps.push("capture");
             },
-          } as never,
+          }),
         }),
       });
       await activity.open(workspace());
@@ -208,11 +236,9 @@ describe("workspaceActivity capture hooks", () => {
       observationFor: idleObservation,
       captureFor: (candidate) => ({
         shareView: false,
-        capture: {
-          start: vi.fn(),
-          settleAndCloseAllLiveSessions: vi.fn(async () => undefined),
+        capture: fakeCapture({
           stop: candidate.rootPath === root ? oldCaptureStop : successorCaptureStop,
-        } as never,
+        }),
       }),
     });
     const oldState = new WorkspaceActivityState();
@@ -265,12 +291,7 @@ describe("workspaceActivity capture hooks", () => {
         onWatcherBatch,
         captureFor: () => ({
           shareView: false,
-          capture: {
-            start() {},
-            observeFileEvents,
-            settleAndCloseAllLiveSessions: async () => {},
-            stop: async () => {},
-          } as never,
+          capture: fakeCapture({ observeFileEvents }),
         }),
       });
       const w = workspace();
@@ -321,12 +342,7 @@ describe("workspaceActivity capture hooks", () => {
     const activity = createWorkspaceActivity(() => {}, {
       captureFor: () => ({
         shareView: false,
-        capture: {
-          start: vi.fn(),
-          setActiveAgentRun,
-          settleAndCloseAllLiveSessions: vi.fn(async () => undefined),
-          stop: vi.fn(async () => undefined),
-        } as never,
+        capture: fakeCapture({ setActiveAgentRun }),
       }),
     });
     await activity.open(workspace());
@@ -372,12 +388,7 @@ describe("workspaceActivity agent run state", () => {
       release: () => held.shift()?.(),
       decision: () => ({
         shareView: false,
-        capture: {
-          start: vi.fn(),
-          setActiveAgentRun,
-          settleAndCloseAllLiveSessions: vi.fn(async () => undefined),
-          stop: vi.fn(async () => undefined),
-        } as never,
+        capture: fakeCapture({ setActiveAgentRun }),
       }),
     };
   }
@@ -411,13 +422,7 @@ describe("workspaceActivity agent run state", () => {
       },
       captureFor: () => ({
         shareView: false,
-        capture: {
-          start,
-          stop,
-          observeFileEvents,
-          setActiveAgentRun,
-          settleAndCloseAllLiveSessions: async () => {},
-        } as never,
+        capture: fakeCapture({ start, stop, observeFileEvents, setActiveAgentRun }),
       }),
     });
     const w = workspace();
@@ -498,41 +503,26 @@ describe("workspaceActivity history-off status", () => {
 describe("workspaceActivity cloud sync nudge", () => {
   it("queueCloudSync reaches the open workspace's engine", async () => {
     let queued = 0;
-    const engine = {
-      start: async () => {},
+    const engine = fakeSyncEngine({
       queueSync: () => {
         queued += 1;
       },
-      queueWatchedUpload: () => {},
-      queuePull: () => {},
-      retryNow: async () => undefined,
-      reconnect: async () => undefined,
-      pushRecorded: async () => undefined,
-      drainRecorded: async () => undefined,
-      catchUp: async () => undefined,
-      snapshot: () => ({
-        syncFailure: null,
-        retrying: false,
-        syncing: false,
-        lastSyncedAtMs: null,
-        pendingChangeCount: 0,
-        conflictCount: 0,
-        authExpired: false,
-        sharingDeclined: [
-          {
-            path: "notes/large.md",
-            objectId: "notes/large.md",
-            versionId: "main",
-            lineagePruned: false,
-            headBlobSha256: null,
-            constraint: "MAX_YDOC_UPDATE_BYTES",
-            limitBytes: 262_144,
-            observedBytes: 280_001,
-          },
-        ],
-      }),
-      stop: async () => {},
-    };
+      snapshot: () =>
+        idleSnapshot({
+          sharingDeclined: [
+            {
+              path: "notes/large.md",
+              objectId: "notes/large.md",
+              versionId: "main",
+              lineagePruned: false,
+              headBlobSha256: null,
+              constraint: "MAX_YDOC_UPDATE_BYTES",
+              limitBytes: 262_144,
+              observedBytes: 280_001,
+            },
+          ],
+        }),
+    });
     const activity = createWorkspaceActivity(() => {}, {
       engineFor: () => engine,
       cloudStateFor: () => ({}),
@@ -574,28 +564,7 @@ describe("workspaceActivity cloud sync nudge", () => {
 
   it("refuses to drain what the workspace recorded when no sync engine runs", async () => {
     const drainRecorded = vi.fn(async () => undefined);
-    const engine = {
-      start: async () => {},
-      queueSync: () => {},
-      queueWatchedUpload: () => {},
-      queuePull: () => {},
-      retryNow: async () => undefined,
-      reconnect: async () => undefined,
-      pushRecorded: async () => undefined,
-      drainRecorded,
-      catchUp: async () => undefined,
-      snapshot: () => ({
-        syncFailure: null,
-        retrying: false,
-        syncing: false,
-        lastSyncedAtMs: null,
-        pendingChangeCount: 0,
-        conflictCount: 0,
-        authExpired: false,
-        sharingDeclined: [],
-      }),
-      stop: async () => {},
-    };
+    const engine = fakeSyncEngine({ drainRecorded });
     let signedIn = false;
     const activity = createWorkspaceActivity(() => {}, {
       engineFor: () => (signedIn ? engine : null),
@@ -630,28 +599,7 @@ describe("workspaceActivity cloud sync nudge", () => {
             authExpired = true;
           },
         });
-        return {
-          start,
-          queueSync: () => {},
-          queueWatchedUpload: () => {},
-          queuePull: () => {},
-          retryNow: async () => undefined,
-          reconnect: async () => undefined,
-          pushRecorded: async () => undefined,
-          drainRecorded: async () => undefined,
-          catchUp: async () => undefined,
-          snapshot: () => ({
-            syncFailure: null,
-            retrying: false,
-            syncing: false,
-            lastSyncedAtMs: null,
-            pendingChangeCount: 0,
-            conflictCount: 0,
-            authExpired,
-            sharingDeclined: [],
-          }),
-          stop: async () => {},
-        };
+        return fakeSyncEngine({ start, snapshot: () => idleSnapshot({ authExpired }) });
       };
       return { build, built };
     }
@@ -681,32 +629,10 @@ describe("workspaceActivity cloud sync nudge", () => {
 
   describe("the workspace name the server shows the owner", () => {
     type SendWorkspaceName = NonNullable<WorkspaceActivityOptions["sendWorkspaceName"]>;
-    const syncEngine = () => ({
-      start: vi.fn(async () => {}),
-      queueSync: () => {},
-      queueWatchedUpload: () => {},
-      queuePull: () => {},
-      retryNow: async () => undefined,
-      reconnect: async () => undefined,
-      pushRecorded: async () => undefined,
-      drainRecorded: async () => undefined,
-      catchUp: async () => undefined,
-      snapshot: () => ({
-        syncFailure: null,
-        retrying: false,
-        syncing: false,
-        lastSyncedAtMs: null,
-        pendingChangeCount: 0,
-        conflictCount: 0,
-        authExpired: false,
-        sharingDeclined: [],
-      }),
-      stop: async () => {},
-    });
 
     it("sends the name once each time a sync engine attaches, and not without one", async () => {
       let signedIn = true;
-      const build = () => (signedIn ? syncEngine() : null);
+      const build = () => (signedIn ? fakeSyncEngine() : null);
       const sendWorkspaceName = vi.fn<SendWorkspaceName>(async () => {});
       const service = createPhysicalWorkspaceActivity(() => {}, {
         observationFor: idleObservation,
@@ -740,22 +666,16 @@ describe("workspaceActivity cloud sync nudge", () => {
   });
 
   describe("a home that turns sync on again", () => {
-    const engine = (over: { claimRefused?: boolean; authExpired?: boolean } = {}) => ({
-      start: vi.fn(async () => {}),
-      stop: vi.fn(async () => {}),
-      snapshot: () => ({
-        syncFailure: over.claimRefused
-          ? { cause: "claim-refused", detail: "", sinceMs: 1, attempts: 1 }
-          : null,
-        retrying: false,
-        syncing: false,
-        lastSyncedAtMs: null,
-        pendingChangeCount: 0,
-        conflictCount: 0,
-        authExpired: over.authExpired === true,
-        sharingDeclined: [],
-      }),
-    });
+    const engine = (over: { claimRefused?: boolean; authExpired?: boolean } = {}) =>
+      fakeSyncEngine({
+        snapshot: () =>
+          idleSnapshot({
+            authExpired: over.authExpired === true,
+            syncFailure: over.claimRefused
+              ? { cause: "claim-refused", detail: "", sinceMs: 1, attempts: 1 }
+              : null,
+          }),
+      });
 
     async function opened(first: ReturnType<typeof engine>) {
       const next = engine();
@@ -763,7 +683,7 @@ describe("workspaceActivity cloud sync nudge", () => {
       const service = createPhysicalWorkspaceActivity(() => {}, {
         observationFor: idleObservation,
         cloudStateFor: () => ({}),
-        engineFor: () => built.shift() as never,
+        engineFor: () => built.shift() ?? null,
       });
       const state = new WorkspaceActivityState();
       await service.open(workspace(), state);
@@ -785,15 +705,14 @@ describe("workspaceActivity cloud sync nudge", () => {
     );
 
     it("runs one engine when a sign-in finishes while the home opens", async () => {
-      let ready!: () => void;
-      const watching = new Promise<void>((resolve) => (ready = resolve));
+      const watching = deferred();
       const observing = vi.fn((...input: Parameters<typeof idleObservation>) => ({
         ...idleObservation(...input),
-        ready: watching,
+        ready: watching.promise,
       }));
       const [first, second] = [engine(), engine()];
       const built = [first, second];
-      const build = () => built.shift() as never;
+      const build = () => built.shift() ?? null;
       const service = createPhysicalWorkspaceActivity(() => {}, {
         observationFor: observing,
         cloudStateFor: () => ({}),
@@ -804,7 +723,7 @@ describe("workspaceActivity cloud sync nudge", () => {
       await vi.waitFor(() => expect(observing).toHaveBeenCalled());
       service.reconcileCloud(state, build, false);
       expect(first.start).toHaveBeenCalledOnce();
-      ready();
+      watching.resolve();
       await opening;
       expect(second.start).not.toHaveBeenCalled();
       await service.stop(state);
@@ -840,13 +759,12 @@ describe("workspaceActivity cloud sync nudge", () => {
       async (change) => {
         const first = engine({ claimRefused: true });
         const { service, state, next } = await opened(first);
-        let stopped!: () => void;
-        const stopping = new Promise<void>((resolve) => (stopped = resolve));
-        first.stop.mockReturnValue(stopping);
+        const stopping = deferred();
+        vi.mocked(first.stop).mockReturnValue(stopping.promise);
         const enabling = service.enableCloud(workspace(), state);
         const ended =
           change === "closes" ? service.close(workspace(), state) : service.stopEngine(state);
-        stopped();
+        stopping.resolve();
         await Promise.all([enabling, ended]);
         expect(next.start).not.toHaveBeenCalled();
         expect(service.isCloudActive(state)).toBe(false);
@@ -857,27 +775,21 @@ describe("workspaceActivity cloud sync nudge", () => {
 
   it("keeps the engine when the first upload fails after sync is saved", async () => {
     const message = "relay-server-internal";
-    const failing = {
+    const failing = fakeSyncEngine({
       start: vi.fn(async () => {
         throw new Error(message);
       }),
-      stop: vi.fn(async () => {}),
-      snapshot: () => ({
-        syncFailure: { cause: "unknown", detail: message, sinceMs: 1, attempts: 1 },
-        retrying: false,
-        syncing: false,
-        lastSyncedAtMs: null,
-        pendingChangeCount: 1,
-        conflictCount: 0,
-        authExpired: false,
-        sharingDeclined: [],
-      }),
-    };
+      snapshot: () =>
+        idleSnapshot({
+          syncFailure: { cause: "unknown", detail: message, sinceMs: 1, attempts: 1 },
+          pendingChangeCount: 1,
+        }),
+    });
     let saved = false;
     const service = createPhysicalWorkspaceActivity(() => {}, {
       observationFor: idleObservation,
       cloudStateFor: () => ({}),
-      engineFor: () => (saved ? (failing as never) : null),
+      engineFor: () => (saved ? failing : null),
     });
     const state = new WorkspaceActivityState();
     await service.open(workspace(), state);
@@ -891,27 +803,21 @@ describe("workspaceActivity cloud sync nudge", () => {
 
   it("keeps the engine when a home turned on at a limit is refused, but not a failed join", async () => {
     const stop = vi.fn(async () => undefined);
-    const refused = {
+    const refused = fakeSyncEngine({
       start: vi.fn(async () => {
         throw new RelayLimitReachedError();
       }),
       stop,
-      snapshot: () => ({
-        syncFailure: { cause: "limit-reached", detail: "", sinceMs: 1, attempts: 1 },
-        retrying: false,
-        syncing: false,
-        lastSyncedAtMs: null,
-        pendingChangeCount: 0,
-        conflictCount: 0,
-        authExpired: false,
-        sharingDeclined: [],
-      }),
-    };
+      snapshot: () =>
+        idleSnapshot({
+          syncFailure: { cause: "limit-reached", detail: "", sinceMs: 1, attempts: 1 },
+        }),
+    });
     let signedIn = false;
     const service = createPhysicalWorkspaceActivity(() => {}, {
       observationFor: idleObservation,
       cloudStateFor: () => ({}),
-      engineFor: () => (signedIn ? (refused as never) : null),
+      engineFor: () => (signedIn ? refused : null),
     });
     const state = new WorkspaceActivityState();
     await service.open(workspace(), state);
@@ -940,41 +846,20 @@ describe("workspaceActivity cloud sync nudge", () => {
       captureFor: () => {
         captureBuilds += 1;
         return {
-          capture: {
-            start: vi.fn(),
+          capture: fakeCapture({
             observeFileEvents: vi.fn(),
-            settleAndCloseAllLiveSessions: vi.fn(async () => undefined),
             stop: captureBuilds === 1 ? firstCaptureStop : secondCaptureStop,
-          } as never,
+          }),
           shareView: false,
         };
       },
       engineFor: () => {
         engineBuilds += 1;
-        return {
-          start: async () => undefined,
-          queueSync: () => undefined,
-          queueWatchedUpload: () => {},
-          queuePull: () => undefined,
-          retryNow: async () => undefined,
-          reconnect: async () => undefined,
-          pushRecorded: async () => undefined,
-          drainRecorded: async () => undefined,
-          catchUp: async () => undefined,
-          snapshot: () => ({
-            syncFailure: null,
-            retrying: false,
-            syncing: false,
-            lastSyncedAtMs: null,
-            pendingChangeCount: 0,
-            conflictCount: 0,
-            authExpired: false,
-            sharingDeclined: [],
-          }),
+        return fakeSyncEngine({
           stop: async () => {
             if (engineBuilds === 1) throw stopError;
           },
-        };
+        });
       },
       cloudStateFor: () => ({}),
     });
@@ -1010,30 +895,23 @@ describe("workspaceActivity cloud sync nudge", () => {
 
   it("reports a folder dohc can't open as the one problem, and restarts History before clearing it", async () => {
     let hooks!: WorkspaceCaptureHooks;
-    let finishRetry!: () => void;
-    const retryHistoryCapture = vi.fn(
-      () =>
-        new Promise<void>((resolve) => {
-          finishRetry = resolve;
-        }),
-    );
+    const retry = deferred();
+    const retryHistoryCapture = vi.fn(() => retry.promise);
     const activity = createWorkspaceActivity(vi.fn(), {
       folderCheckMs: 20,
       captureFor: (_workspace, captureHooks) => {
         hooks = captureHooks;
         return {
           shareView: false,
-          capture: {
-            start: vi.fn(),
+          capture: fakeCapture({
             observeFileEvents: vi.fn(),
-            settleAndCloseAllLiveSessions: vi.fn(async () => undefined),
-            stop: vi.fn(async () => undefined),
             retryHistoryCapture,
             listKeptCopies: vi.fn(async () => {
               hooks.onOutsideWriteCopies?.([], null);
               hooks.onProtectedCopies?.([], null);
+              return { keptCopies: [], more: false };
             }),
-          } as never,
+          }),
         };
       },
     });
@@ -1058,7 +936,7 @@ describe("workspaceActivity cloud sync nudge", () => {
     // The first new note after the cover lifts needs History running again.
     expect(activity.getStatus("activity-test").workspaceFolderUnreadable).toBe(true);
     hooks.onCaptureOutcome(null);
-    finishRetry();
+    retry.resolve();
     await vi.waitFor(() =>
       expect(activity.getStatus("activity-test").workspaceFolderUnreadable).toBeUndefined(),
     );
@@ -1078,14 +956,11 @@ describe("workspaceActivity cloud sync nudge", () => {
       folderCheckMs: 20,
       captureFor: () => ({
         shareView: false,
-        capture: {
-          start: vi.fn(),
+        capture: fakeCapture({
           observeFileEvents: vi.fn(),
-          settleAndCloseAllLiveSessions: vi.fn(async () => undefined),
-          stop: vi.fn(async () => undefined),
           retryHistoryCapture,
-          listKeptCopies: vi.fn(async () => undefined),
-        } as never,
+          listKeptCopies: vi.fn(async () => ({ keptCopies: [], more: false })),
+        }),
       }),
     });
     await activity.open(workspace());
@@ -1112,12 +987,7 @@ describe("workspaceActivity cloud sync nudge", () => {
         hooks = captureHooks;
         return {
           shareView: false,
-          capture: {
-            start: vi.fn(),
-            observeFileEvents: vi.fn(),
-            settleAndCloseAllLiveSessions: vi.fn(async () => undefined),
-            stop: vi.fn(async () => undefined),
-          } as never,
+          capture: fakeCapture({ observeFileEvents: vi.fn() }),
         };
       },
     });
@@ -1137,14 +1007,11 @@ describe("workspaceActivity cloud sync nudge", () => {
   it("keeps the cover while History has not restarted, and lifts it once it records again", async () => {
     let hooks!: WorkspaceCaptureHooks;
     let attempts = 0;
-    let recordAgain!: () => void;
-    const recording = new Promise<void>((resolve) => {
-      recordAgain = resolve;
-    });
+    const recording = deferred();
     const retryHistoryCapture = vi.fn(async () => {
       attempts += 1;
       if (attempts < 3) throw new HistoryStillPausedError([]);
-      await recording;
+      await recording.promise;
       hooks.onCaptureOutcome(null);
     });
     const activity = createWorkspaceActivity(vi.fn(), {
@@ -1153,14 +1020,11 @@ describe("workspaceActivity cloud sync nudge", () => {
         hooks = captureHooks;
         return {
           shareView: false,
-          capture: {
-            start: vi.fn(),
+          capture: fakeCapture({
             observeFileEvents: vi.fn(),
-            settleAndCloseAllLiveSessions: vi.fn(async () => undefined),
-            stop: vi.fn(async () => undefined),
             retryHistoryCapture,
-            listKeptCopies: vi.fn(async () => undefined),
-          } as never,
+            listKeptCopies: vi.fn(async () => ({ keptCopies: [], more: false })),
+          }),
         };
       },
     });
@@ -1173,7 +1037,7 @@ describe("workspaceActivity cloud sync nudge", () => {
     // Two restarts failed while the folder could be read: the cover stays.
     await vi.waitFor(() => expect(attempts).toBe(3));
     expect(activity.getStatus("activity-test").workspaceFolderUnreadable).toBe(true);
-    recordAgain();
+    recording.resolve();
     await vi.waitFor(() =>
       expect(activity.getStatus("activity-test").workspaceFolderUnreadable).toBeUndefined(),
     );
@@ -1190,6 +1054,7 @@ describe("workspaceActivity cloud sync nudge", () => {
     const listKeptCopies = vi.fn(async () => {
       hooks.onOutsideWriteCopies?.([], null);
       hooks.onProtectedCopies?.([], null);
+      return { keptCopies: [], more: false };
     });
     const retryWatching = vi.fn(async () => observation.degraded(null));
     const activity = createWorkspaceActivity(vi.fn(), {
@@ -1202,14 +1067,11 @@ describe("workspaceActivity cloud sync nudge", () => {
         hooks = captureHooks;
         return {
           shareView: false,
-          capture: {
-            start: vi.fn(),
+          capture: fakeCapture({
             observeFileEvents: vi.fn(),
-            settleAndCloseAllLiveSessions: vi.fn(async () => undefined),
-            stop: vi.fn(async () => undefined),
             retryHistoryCapture: vi.fn(retryHistoryCapture),
             listKeptCopies,
-          } as never,
+          }),
         };
       },
     });
@@ -1243,13 +1105,8 @@ describe("workspaceActivity cloud sync nudge", () => {
   }
 
   it("lets a missing folder's cover reload once the folder is back, without the outage's rows", async () => {
-    let restarted!: () => void;
-    const restart = vi.fn(
-      () =>
-        new Promise<void>((resolve) => {
-          restarted = resolve;
-        }),
-    );
+    const history = deferred();
+    const restart = vi.fn(() => history.promise);
     const folder = returningFolder(restart);
     await folder.activity.open(workspace());
     await folder.loseFolder();
@@ -1267,7 +1124,7 @@ describe("workspaceActivity cloud sync nudge", () => {
     folder.expectQuiet();
 
     folder.hooks().onCaptureOutcome(null);
-    restarted();
+    history.resolve();
     await folder.expectCaughtUp(1);
     expect(restart).toHaveBeenCalledOnce();
     await folder.activity.stopAll();
@@ -1275,12 +1132,9 @@ describe("workspaceActivity cloud sync nudge", () => {
 
   it("shows what is still wrong once the returned folder's catch-up runs out of tries", async () => {
     let tries = 0;
-    let tryAgain!: () => void;
-    const secondTry = new Promise<void>((resolve) => {
-      tryAgain = resolve;
-    });
+    const secondTry = deferred();
     const restart = vi.fn(async () => {
-      if (++tries === 2) await secondTry;
+      if (++tries === 2) await secondTry.promise;
       throw new HistoryStillPausedError([]);
     });
     const folder = returningFolder(restart);
@@ -1290,7 +1144,7 @@ describe("workspaceActivity cloud sync nudge", () => {
     await mkdir(root);
     await vi.waitFor(() => expect(restart).toHaveBeenCalledTimes(2));
     folder.expectQuiet();
-    tryAgain();
+    secondTry.resolve();
     await vi.waitFor(
       () => expect(folder.activity.getStatus("activity-test").historyCaptureFailed).toBe(true),
       { timeout: 5_000 },
@@ -1340,12 +1194,7 @@ describe("workspaceActivity cloud sync nudge", () => {
         hooks = captureHooks;
         return {
           shareView: false,
-          capture: {
-            start: vi.fn(),
-            observeFileEvents: vi.fn(),
-            settleAndCloseAllLiveSessions: vi.fn(async () => undefined),
-            stop: vi.fn(async () => undefined),
-          } as never,
+          capture: fakeCapture({ observeFileEvents: vi.fn() }),
         };
       },
     });
@@ -1409,23 +1258,20 @@ describe("workspaceActivity cloud sync nudge", () => {
   });
 
   it("reports placeholder handle unhealthy while captureFor is still in flight", async () => {
-    let releaseCapture!: () => void;
-    const captureGate = new Promise<void>((resolve) => {
-      releaseCapture = resolve;
-    });
+    const captureGate = deferred();
     let healthyDuringCapture: boolean | undefined;
     const state = new WorkspaceActivityState();
     const activity = createPhysicalWorkspaceActivity(() => {}, {
       observationFor: idleObservation,
       captureFor: async () => {
         healthyDuringCapture = state.entry?.handle.isHealthy?.();
-        await captureGate;
+        await captureGate.promise;
         return { shareView: false, capture: null };
       },
     });
     const opening = activity.open(workspace(), state);
     await vi.waitFor(() => expect(healthyDuringCapture).toBe(false));
-    releaseCapture();
+    captureGate.resolve();
     await opening;
     await activity.close(workspace(), state);
   });

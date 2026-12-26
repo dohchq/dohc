@@ -1,5 +1,6 @@
+import { sha256Hex } from "@dohc/workspace-core/hash";
 import { isUtf8 } from "node:buffer";
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { lstat, readFile, readdir } from "node:fs/promises";
 import { join } from "node:path";
 import { isShareablePath } from "@dohc/security-contract/share-selector";
@@ -26,7 +27,6 @@ export interface DevSources {
 }
 
 const MAX_FILES = 5_000;
-const sha256 = (value: string | Uint8Array) => createHash("sha256").update(value).digest("hex");
 const missing = (error: unknown) =>
   ["ENOENT", "ENOTDIR"].includes((error as NodeJS.ErrnoException)?.code ?? "");
 const MISSING = "missing",
@@ -83,7 +83,7 @@ export function createDevSources(input: {
     if (!file) {
       file = look(path).then(async () => {
         const bytes = await readFile(at(path));
-        return { bytes, sha256: sha256(bytes) };
+        return { bytes, sha256: sha256Hex(bytes) };
       });
       files.set(path, file);
     }
@@ -193,7 +193,7 @@ export function createDevSources(input: {
         return {
           workspaceId,
           versionId,
-          sourceDigest: sha256(
+          sourceDigest: sha256Hex(
             JSON.stringify(captured.map((file) => [file.path, file.sha256, file.byteLength])),
           ),
           totalBytes: captured.reduce((sum, file) => sum + file.byteLength, 0),
@@ -216,7 +216,7 @@ export function createDevSources(input: {
     },
     async digest(paths) {
       const found = await Promise.all(paths.map(async (path) => [path, (await read(path)).sha256]));
-      return sha256(JSON.stringify(found));
+      return sha256Hex(JSON.stringify(found));
     },
     async stale() {
       for (const [path, stamp] of seen) if ((await stampOf(path)).stamp !== stamp) return true;

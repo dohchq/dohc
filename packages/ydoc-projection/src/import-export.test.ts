@@ -5,6 +5,8 @@ import frontmatterFixtureJson from "../../../crates/dohc-engine-domain/tests/fix
 import rawHtml from "./fixtures/raw-html.json";
 import * as Y from "yjs";
 import {
+  CURRENT_READING,
+  keepsFileSpelling,
   getDohcProseMirrorSchema,
   getDohcYDocFrontmatter,
   getDohcYDocMeta,
@@ -14,6 +16,7 @@ import {
   plainTextToYDoc,
   serializeRichdocBody,
 } from "./import-export.js";
+import { DeletedText, findUnsentText } from "./removedText.js";
 import { writeNewBody } from "./bodySequenceWriter.js";
 import { placedBoundaries, readBodySequence } from "./bodySequenceYjs.js";
 import { FRONTMATTER_EDIT_REFUSED_MESSAGE, loadMarkdownFrontmatter } from "./frontmatter.js";
@@ -645,6 +648,72 @@ describe("Y.Doc markdown import/export", () => {
 
   // The image is inline. Tiptap's paragraph hands back a lone image bare, which
   // left an invalid document that an editor rewrote when it bound the body.
+  it("keeps inline content in image descriptions", () => {
+    const image = parseRichdocMarkdown("![Math $x$ and ==hello== {{atom:time now}}](a.png)")
+      .content?.[0]?.content?.[0];
+    expect(image?.attrs?.alt).toBe("Math x and hello {{atom:time now}}");
+  });
+
+  it("keeps a literal backslash at the end of a highlight in an image description", () => {
+    const doc = markdownToYDoc("![==a\\\\==](a.png)", CURRENT_READING);
+    try {
+      const body = readBodySequence(getDohcProseMirrorSchema(), doc);
+      expect(body.firstChild?.firstChild?.attrs.alt).toBe("a\\");
+    } finally {
+      doc.destroy();
+    }
+  });
+
+  it("uses the reshaped seed for new image descriptions without changing existing reshaped seeds", () => {
+    const source = "![a $x$ b](a.png)\n";
+    expect(keepsFileSpelling(source)).toBe(true);
+    expect(keepsFileSpelling("![a x b](a.png)\n")).toBe(false);
+    const current = markdownToYDoc(source, { clientID: 17, ...CURRENT_READING });
+    const withLink = source + "\nhttps://example.com\n";
+    const previous = markdownToYDoc(withLink.replace("$x$", ""), {
+      clientID: 17,
+      ...CURRENT_READING,
+    });
+    const seeded = markdownToYDoc(withLink, { clientID: 17, ...CURRENT_READING });
+    try {
+      expect(yDocToMarkdown(current)).toBe("![a x b](a.png)\n");
+      expect(keepsFileSpelling(withLink)).toBe(true);
+      expect(Y.encodeStateAsUpdate(seeded)).toEqual(Y.encodeStateAsUpdate(previous));
+    } finally {
+      current.destroy();
+      previous.destroy();
+      seeded.destroy();
+    }
+  });
+
+  it("writes unsent images with the note's escaping and title", () => {
+    const markdown = '![a\\]b](<my file.png> "title")';
+    const doc = markdownToYDoc(markdown);
+    try {
+      expect(findUnsentText(doc, Y.encodeStateAsUpdate(doc), new DeletedText()).text).toBe(
+        markdown,
+      );
+    } finally {
+      doc.destroy();
+    }
+  });
+
+  it("keeps bold on just the first adjacent inline code run", () => {
+    const body = serializeRichdocBody({
+      type: "doc",
+      content: [
+        {
+          type: "paragraph",
+          content: [
+            { type: "text", text: "a", marks: [{ type: "bold" }, { type: "code" }] },
+            { type: "text", text: "b", marks: [{ type: "code" }] },
+          ],
+        },
+      ],
+    });
+    expect(body.trim()).toBe("**`a`**`b`");
+  });
+
   it("keeps a standalone image in a paragraph", () => {
     const markdown = '![alt text](assets/pic.png "Title")\n';
     const doc = markdownToYDoc(markdown);

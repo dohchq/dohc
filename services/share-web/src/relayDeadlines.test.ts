@@ -1,3 +1,4 @@
+import { bootstrapApp } from "./testing/appBootstrap";
 import { createHash } from "node:crypto";
 import { createServer, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -200,17 +201,12 @@ async function openApp() {
     JSON.stringify({ publicationId, discriminator: "abcdefghijkl" }),
     { origin, "content-type": "application/json", cookie },
   );
-  const { action, handoff } = await issued.json();
-  const page = await post(action, new URLSearchParams({ handoff }).toString(), {
-    origin,
-    "content-type": "application/x-www-form-urlencoded",
-  });
-  expect(page.status).toBe(200);
+  const page = await bootstrapApp(handler, origin, issued);
   const app = {
-    origin: new URL(action).origin,
-    cookie: page.headers.get("set-cookie")!.split(";")[0]!,
+    origin: page.origin,
+    cookie: page.cookie,
     "content-type": "application/json",
-    "x-dohc-app-proof": /const proof="([A-Za-z0-9_-]{43})"/.exec(await page.text())![1]!,
+    "x-dohc-app-proof": page.proof,
   };
   let call = 0;
   return {

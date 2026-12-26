@@ -1,6 +1,6 @@
 import { agentKeyForGroup, agentColorChanges } from "../workspaces/actorPresentation";
 import type { AgentColorChangedEvent } from "./bridgeContract";
-import { DesktopUserSettingsResult, WorkspaceSettingsResult } from "./bridgeContract";
+import { DesktopUserSettingsResult } from "./bridgeContract";
 import type { settingsOperations } from "./settingsOperations";
 import type { OperationHandlers } from "./operationTable";
 import {
@@ -348,15 +348,13 @@ export function createSettingsIpc<
     },
 
     getWorkspaceSettings: async (_input, { operation }) =>
-      WorkspaceSettingsResult.parse(await readWorkspaceSettingsFile(operation.workspace)),
+      await readWorkspaceSettingsFile(operation.workspace),
 
     setWorkspaceSettings: async (input, { operation }) => {
       if (shareViewIsPresent(operation.workspace.shareView)) {
         throw new Error("Workspace settings cannot be changed in a shared view.");
       }
-      return WorkspaceSettingsResult.parse(
-        await saveWorkspaceSettingsFile(operation.workspace, input.patch),
-      );
+      return await saveWorkspaceSettingsFile(operation.workspace, input.patch);
     },
   } satisfies OperationHandlers<typeof settingsOperations, Event, Operation>;
 

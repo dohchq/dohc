@@ -3,6 +3,7 @@ import { afterEach, expect, it, vi } from "vitest";
 vi.mock("electron", () => ({}));
 import { collectBlockedDohcOrigins } from "../security/dohcOrigins";
 import { createBrowserAutomation } from "./browserAutomation";
+import { keyEvents } from "./browserPage";
 import { SessionControl } from "./browserSessionControl";
 import type { BrowserViewEntry } from "./browserViews";
 
@@ -358,6 +359,46 @@ it("acts through one shared DevTools session, as no one's input, until the perso
   vi.advanceTimersByTime(10_000);
   expect(guest.debugger.detach).toHaveBeenCalledOnce();
 });
+
+it.each([
+  [".", 190],
+  ["-", 189],
+  ["'", 222],
+  ["!", 49],
+  ["(", 57],
+  ["中", 0],
+] as const)(
+  "sends %s as text without triggering a navigation or editing key",
+  (key, windowsVirtualKeyCode) => {
+    const events = keyEvents(key)!;
+    expect(events.down).toMatchObject({ key, windowsVirtualKeyCode, text: key });
+    expect(events.up).toMatchObject({ key, windowsVirtualKeyCode });
+  },
+);
+
+it.each(["click", "press"] as const)(
+  "finishes a %s when its down event navigates",
+  async (kind) => {
+    const f = fixture();
+    const guest = page();
+    const entry = f.add(guest);
+    await f.automation.snapshot(target);
+    const responses = snapshotResponses(() => guest);
+    guest.debugger.sendCommand.mockImplementation(async (method, params = {}) => {
+      if (params.type === "keyDown" || params.type === "mousePressed")
+        entry.control.bumpNavigation(true);
+      return responses[method]?.(params) ?? {};
+    });
+    const action = kind === "press" ? { kind, key: "Enter" } : { kind };
+    await f.automation.act({ ...target, ref: "g0s1:e2", ...action });
+    expect(f.inputs(guest).at(-1)?.[1]).toMatchObject({
+      type: kind === "press" ? "keyUp" : "mouseReleased",
+    });
+    await expect(f.automation.act({ ...target, kind: "click", ref: "g0s1:e2" })).rejects.toThrow(
+      STALE,
+    );
+  },
+);
 
 it("types and presses only once the page has the keyboard, and refuses a page the person can't see", async () => {
   const f = fixture();

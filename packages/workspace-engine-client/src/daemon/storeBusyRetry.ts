@@ -31,21 +31,14 @@ export async function retryWhileEngineBusy<T>(
       deadline ??= Date.now() + STORE_BUSY_RETRY_BUDGET_MS;
       const remaining = deadline - Date.now();
       if (remaining <= 0) throw error;
-      await new Promise<void>((resolve, reject) => {
-        const abort = () => {
+      await new Promise<void>((resolve) => {
+        const wake = () => {
           clearTimeout(timer);
-          signal.removeEventListener("abort", abort);
-          reject(error);
+          signal.removeEventListener("abort", wake);
+          resolve();
         };
-        const timer = setTimeout(
-          () => {
-            signal.removeEventListener("abort", abort);
-            resolve();
-          },
-          Math.min(storeBusyBackoffMs(attempt), remaining),
-        );
-        signal.addEventListener("abort", abort, { once: true });
-        if (signal.aborted) abort();
+        const timer = setTimeout(wake, Math.min(storeBusyBackoffMs(attempt), remaining));
+        signal.addEventListener("abort", wake, { once: true });
       });
       if (signal.aborted || Date.now() >= deadline) throw error;
     }

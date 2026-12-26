@@ -5,83 +5,6 @@ const BEST_OF = [1, 3, 5];
 const SEEDING = ["rating", "order"];
 const VISIBILITY = ["shared", "private"];
 const MAX_PARAMS_PER_STATEMENT = 128;
-const TABLE_COLUMNS = {
-  tournaments: [
-    "id",
-    "name",
-    "sport",
-    "format",
-    "best_of",
-    "visibility",
-    "status",
-    "bracket_size",
-    "points_to_win",
-    "win_by",
-    "k_factor",
-    "champion_id",
-    "created_at",
-    "updated_at",
-  ],
-  players: [
-    "id",
-    "tournament_id",
-    "name",
-    "club",
-    "seed",
-    "rating",
-    "start_rating",
-    "wins",
-    "losses",
-    "points_for",
-    "points_against",
-    "eliminated_round",
-  ],
-  courts: ["id", "tournament_id", "name", "position"],
-  matches: [
-    "id",
-    "tournament_id",
-    "number",
-    "bracket",
-    "round",
-    "slot",
-    "player_a_id",
-    "player_b_id",
-    "next_match_id",
-    "next_slot",
-    "loser_next_match_id",
-    "loser_next_slot",
-    "court_id",
-    "status",
-    "score_a",
-    "score_b",
-    "games_a",
-    "games_b",
-    "game_scores",
-    "server",
-    "outcome",
-    "winner_id",
-    "started_at",
-    "finished_at",
-    "rating_change",
-    "version",
-  ],
-  match_events: [
-    "id",
-    "tournament_id",
-    "match_id",
-    "seq",
-    "game",
-    "kind",
-    "side",
-    "player_a",
-    "player_b",
-    "score_a",
-    "score_b",
-    "court_id",
-    "actor",
-    "at",
-  ],
-};
 const MATCH_COLUMNS =
   "id, number, bracket, round, slot, player_a_id AS playerA, player_b_id AS playerB, next_match_id AS nextMatchId, next_slot AS nextSlot, loser_next_match_id AS loserNextMatchId, loser_next_slot AS loserNextSlot, court_id AS courtId, status, score_a AS scoreA, score_b AS scoreB, games_a AS gamesA, games_b AS gamesB, game_scores AS gameScores, server, outcome, winner_id AS winnerId, started_at AS startedAt, finished_at AS finishedAt, rating_change AS ratingChange, version";
 
@@ -96,7 +19,6 @@ function requireScorekeeper(ctx) {
 
 function actorOf(ctx) {
   if (ctx.caller.kind === "named") return `named:${ctx.caller.userId}`;
-  if (ctx.caller.kind === "automation") return `automation:${ctx.caller.automationId}`;
   return ctx.caller.kind;
 }
 
@@ -320,6 +242,17 @@ function send(state, match, winnerId, loserId, at, actor) {
   };
 }
 
+function retractDestinations(ctx, state, match, at, actor) {
+  for (const [id, slot] of [
+    [match.next_match_id, match.next_slot],
+    [match.loser_next_match_id, match.loser_next_slot],
+  ]) {
+    if (!id || !slot) continue;
+    const column = slot === "a" ? "player_a_id" : "player_b_id";
+    retract(ctx, state, state.matches.get(id), column, at, actor);
+  }
+}
+
 function retract(ctx, state, target, column, at, actor) {
   if (target.status === "done" || (target.status === "live" && hasPoints(target)))
     ctx.refuse(
@@ -332,19 +265,7 @@ function retract(ctx, state, target, column, at, actor) {
     target.started_at = null;
   }
   if (target.status === "bye") {
-    for (const [id, slot] of [
-      [target.next_match_id, target.next_slot],
-      [target.loser_next_match_id, target.loser_next_slot],
-    ])
-      if (id && slot)
-        retract(
-          ctx,
-          state,
-          state.matches.get(id),
-          slot === "a" ? "player_a_id" : "player_b_id",
-          at,
-          actor,
-        );
+    retractDestinations(ctx, state, target, at, actor);
     target.winner_id = null;
     target.finished_at = null;
   }
@@ -365,10 +286,9 @@ function playOrder(match) {
   return 1000 + match.round;
 }
 
-function buildBracket(ctx, plan) {
+function buildBracket(plan) {
   const count = plan.players.length;
   const size = BRACKET_SIZES.find((candidate) => candidate >= count);
-  if (count < 3 || !size) ctx.refuse("invalid_input", "A bracket needs 3 to 32 players.");
   const id = plan.id;
   const state = newState({
     id,
@@ -570,17 +490,18 @@ function scorePointIn(ctx, state, match, side, at, actor) {
   addEvent(state, match, "point", side, at, actor);
 }
 
-function gameTotals(match) {
+function gameScores(match) {
   return match.game_scores
     .split(" ")
     .filter(Boolean)
-    .reduce(
-      (sum, game) => {
-        const [a, b] = game.split("-").map(Number);
-        return { a: sum.a + a, b: sum.b + b };
-      },
-      { a: 0, b: 0 },
-    );
+    .map((game) => game.split("-").map(Number));
+}
+
+function gameTotals(match) {
+  return gameScores(match).reduce((sum, [a, b]) => ({ a: sum.a + a, b: sum.b + b }), {
+    a: 0,
+    b: 0,
+  });
 }
 
 function eliminationStage(state, match, loserWasA) {
@@ -690,19 +611,7 @@ function completeGameIn(ctx, state, match, at, actor) {
 function reopenMatchIn(ctx, state, match, at, actor) {
   if (match.status !== "done")
     ctx.refuse("not_done", `${matchLabel(state, match)} has no result to reopen.`);
-  for (const [id, slot] of [
-    [match.next_match_id, match.next_slot],
-    [match.loser_next_match_id, match.loser_next_slot],
-  ])
-    if (id && slot)
-      retract(
-        ctx,
-        state,
-        state.matches.get(id),
-        slot === "a" ? "player_a_id" : "player_b_id",
-        at,
-        actor,
-      );
+  retractDestinations(ctx, state, match, at, actor);
   if (match.bracket === "final" && match.round === 1)
     retract(ctx, state, state.matches.get(match.next_match_id), null, at, actor);
   const walkover = match.outcome === "walkover";
@@ -780,7 +689,8 @@ function reopenMatchIn(ctx, state, match, at, actor) {
 }
 
 function insertRows(ctx, table, rows) {
-  const columns = TABLE_COLUMNS[table];
+  if (!rows.length) return;
+  const columns = Object.keys(rows[0]);
   const perStatement = Math.floor(MAX_PARAMS_PER_STATEMENT / columns.length);
   for (let start = 0; start < rows.length; start += perStatement) {
     const chunk = rows.slice(start, start + perStatement);
@@ -793,8 +703,6 @@ function insertRows(ctx, table, rows) {
 }
 
 function insertState(ctx, state) {
-  if (ctx.db.query("SELECT 1 FROM tournaments WHERE id = ?", [state.tournament.id]).length)
-    ctx.refuse("conflict", "That tournament already exists.");
   insertRows(ctx, "tournaments", [state.tournament]);
   insertRows(ctx, "players", [...state.players.values()]);
   insertRows(ctx, "courts", [...state.courts.values()]);
@@ -807,7 +715,7 @@ function insertState(ctx, state) {
 }
 
 function updateRow(ctx, table, row) {
-  const columns = TABLE_COLUMNS[table].filter((column) => column !== "id");
+  const columns = Object.keys(row).filter((column) => column !== "id");
   ctx.db.execute(
     `UPDATE ${table} SET ${columns.map((column) => `${column} = ?`).join(", ")} WHERE id = ?`,
     [...columns.map((column) => row[column] ?? null), row.id],
@@ -962,7 +870,7 @@ const DEMO_PLAYERS = [
 function buildDemo(ctx) {
   const now = ctx.nowMs;
   const actor = actorOf(ctx);
-  const state = buildBracket(ctx, {
+  const state = buildBracket({
     id: `demo-${ctx.requestId}`,
     name: "Harbor City Winter Open",
     sport: "Pickleball",
@@ -1179,7 +1087,7 @@ globalThis.operations = {
     if (!SEEDING.includes(seeding))
       ctx.refuse("invalid_input", "Seed by rating or by the order given.");
     const courtCount = wholeNumber(ctx, input?.courts, 4, 1, 16, "Courts");
-    const state = buildBracket(ctx, {
+    const state = buildBracket({
       id: `t-${ctx.requestId}`,
       name: cleanText(ctx, input?.name, "a tournament name", 80, false),
       sport,
@@ -1289,11 +1197,11 @@ globalThis.operations = {
           [match.id, gameNumber(match), sum],
         )[0];
       if (total === 0) {
-        const games = match.game_scores.split(" ").filter(Boolean);
+        const games = gameScores(match);
         if (!games.length)
           ctx.refuse("nothing_to_undo", "There is no point to undo in this match.");
-        const [a, b] = games[games.length - 1].split("-").map(Number);
-        match.game_scores = games.slice(0, -1).join(" ");
+        const [a, b] = games.pop();
+        match.game_scores = games.map((game) => game.join("-")).join(" ");
         if (a > b) match.games_a -= 1;
         else match.games_b -= 1;
         match.score_a = a;
@@ -1309,14 +1217,8 @@ globalThis.operations = {
       if (last.side === "a") match.score_a -= 1;
       else match.score_b -= 1;
       const previous = total > 1 ? pointAt(total - 1) : null;
-      const lastGame = match.game_scores.split(" ").filter(Boolean).pop();
-      match.server = previous
-        ? previous.side
-        : lastGame
-          ? Number(lastGame.split("-")[0]) > Number(lastGame.split("-")[1])
-            ? "b"
-            : "a"
-          : "a";
+      const lastGame = gameScores(match).at(-1);
+      match.server = previous?.side ?? (lastGame && lastGame[0] > lastGame[1] ? "b" : "a");
       touchMatch(state, match);
       touchTournament(state, at);
       addEvent(state, match, "undo", last.side, at, actor);
@@ -1343,9 +1245,7 @@ globalThis.operations = {
       if (match.status === "live" && isDecided(state.tournament, match.score_a, match.score_b))
         ctx.refuse(
           "match_decided",
-          `Game ${match.games_a + match.games_b + 1} of ${matchLabel(state, match)} is won. Record game ${
-            match.games_a + match.games_b + 1
-          } first.`,
+          `Game ${gameNumber(match)} of ${matchLabel(state, match)} is won. Record game ${gameNumber(match)} first.`,
         );
       return finishMatch(state, match, winner === "a", ctx.nowMs, actorOf(ctx), "walkover");
     });

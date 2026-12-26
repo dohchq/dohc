@@ -3,9 +3,8 @@ import { chatWords } from "@dohc/interface-words/notices";
 import { accountDisplayNameOf } from "@dohc/security-contract/share-discussion";
 import { useRouter } from "expo-router";
 import { Bell, BellOff, Bot, Globe, Inbox, Smartphone } from "../src/icons";
-import { useCallback, useMemo, useState, useSyncExternalStore } from "react";
-import { Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
-import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { useMemo, useState, useSyncExternalStore } from "react";
+import { Pressable, StyleSheet, Text, View } from "react-native";
 import { useAccount, useSignIn } from "../src/account/AccountProvider";
 import { Mark } from "../src/account/SettingsButton";
 import { useAccountName } from "../src/account/useAccountName";
@@ -28,6 +27,7 @@ import {
   SettingsLinkRow,
   SettingsProblem,
   SettingsRow,
+  SettingsPage,
   settingsStyles,
   SettingsSwitch,
   SettingsWorkspaceMark,
@@ -58,7 +58,6 @@ const LAUNCH_STEPS: readonly (readonly [LaunchStep, string])[] = [
 
 function SettingsScreen() {
   const theme = useTheme();
-  const insets = useSafeAreaInsets();
   const signIn = useSignIn();
   const {
     account,
@@ -89,16 +88,13 @@ function SettingsScreen() {
     });
     return rows.length + unreadable.length;
   }, [outboxState, signIn]);
-  const ownedShownIds = useMemo(
-    () =>
-      workspaces.status === "ready"
-        ? workspaces.workspaces.filter((w) => w.showOnPhone).map((w) => w.workspaceId)
-        : [],
-    [workspaces],
-  );
+  const ownedShownIds =
+    workspaces.status === "ready"
+      ? workspaces.workspaces.filter((w) => w.showOnPhone).map((w) => w.workspaceId)
+      : [];
 
   const [signOutFailed, setSignOutFailed] = useState<string | null>(null);
-  const leave = useCallback(() => {
+  const leave = () => {
     setSignOutFailed(null);
     account.signOut().catch((error: unknown) => {
       if (signIn.isCurrent())
@@ -108,8 +104,8 @@ function SettingsScreen() {
             : accountWords.signOutNotStarted,
         );
     });
-  }, [account, signIn]);
-  const signOut = useCallback(async () => {
+  };
+  const signOut = async () => {
     // Asked again after, as one can reach its draft, or be tapped, while the drafts are counted.
     const unplaced = tappedReplies.unplaced();
     const [sketches, unsent, pages, listChanges] = await Promise.all([
@@ -142,28 +138,12 @@ function SettingsScreen() {
       if (damaged) outbox.agreeToDestroy();
       leave();
     }
-  }, [
-    captureQueue,
-    drafts,
-    keptChanges,
-    leave,
-    outbox,
-    pageDrafts,
-    server,
-    signIn,
-    sketchDrafts,
-    tappedReplies,
-    unsentCaptures,
-  ]);
+  };
   // kept.db can be found damaged since the person agreed, and it goes whole, so they are told so first.
   const retrySignOut = () => (outbox.state().status === "damaged" ? void signOut() : leave());
 
   return (
-    <ScrollView
-      contentInsetAdjustmentBehavior="automatic"
-      style={{ backgroundColor: theme.bg }}
-      contentContainerStyle={[settingsStyles.page, { paddingBottom: 48 + insets.bottom }]}
-    >
+    <SettingsPage>
       <SettingsGroup>
         <View style={styles.profileRow}>
           <Mark color={theme.accent} ink={theme.bg} initial={initial} size={52} />
@@ -243,13 +223,7 @@ function SettingsScreen() {
         <SettingsGroup title="Launch">
           {LAUNCH_STEPS.map(([step, title]) => {
             const mark = launchTimings?.marks().get(step);
-            return (
-              <SettingsRow
-                key={step}
-                title={mark?.from ? `${title} (${mark.from})` : title}
-                detail={`${mark?.ms ?? "-"} ms`}
-              />
-            );
+            return <SettingsRow key={step} title={title} detail={`${mark ?? "-"} ms`} />;
           })}
         </SettingsGroup>
       ) : null}
@@ -264,7 +238,7 @@ function SettingsScreen() {
           ))}
         </SettingsGroup>
       ) : null}
-    </ScrollView>
+    </SettingsPage>
   );
 }
 

@@ -1,3 +1,4 @@
+import { boundedLinkPage } from "./links";
 import { z } from "zod";
 import { ACTOR_HUES } from "./actorPresentation";
 
@@ -46,14 +47,7 @@ const entry = z
   })
   .strict();
 
-function bounded(page: { entries: unknown[]; unchecked: string[] }, ctx: z.RefinementCtx) {
-  if (page.entries.length + page.unchecked.length > 100) {
-    ctx.addIssue({ code: "custom", message: "Chat Links page exceeds 100 records." });
-  }
-  if (new TextEncoder().encode(JSON.stringify(page)).byteLength > 64 * 1024) {
-    ctx.addIssue({ code: "custom", message: "Chat Links page exceeds 64 KiB." });
-  }
-}
+const bounded = boundedLinkPage("Chat Links");
 export const ChatLinksPage = z
   .object({
     ...envelope,

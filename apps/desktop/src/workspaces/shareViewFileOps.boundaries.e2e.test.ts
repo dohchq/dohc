@@ -17,7 +17,7 @@ describe("share-view file operations through the real store", () => {
   it.skipIf(engine.missing)(
     "refuses to delete a folder that holds files no moment describes",
     async () => {
-      const view = await harness("dohc-share-delete-dir-local-", "edit");
+      const view = await harness("dohc-share-delete-dir-local-");
       await seedSharedFiles(view, [
         { path: "docs/plans/one.md", text: "one\n" },
         { path: "docs/plans/two.md", text: "two\n" },
@@ -45,7 +45,7 @@ describe("share-view file operations through the real store", () => {
   it.skipIf(engine.missing)(
     "refuses to rename a tracked folder something outside dohc replaced with a symlink to another directory",
     async () => {
-      const view = await harness("dohc-share-rename-folder-symlink-", "edit");
+      const view = await harness("dohc-share-rename-folder-symlink-");
       await seedSharedFiles(view, [
         { path: "docs/plans/one.md", text: "one\n" },
         { path: "docs/plans/two.md", text: "two\n" },

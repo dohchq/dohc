@@ -86,9 +86,6 @@ async function setup(options?: { nowMs?: () => number; automationServerEnabled?:
     advanceMs: (delta: number) => {
       clock += delta;
     },
-    setNowMs: (value: number) => {
-      clock = value;
-    },
   };
 }
 

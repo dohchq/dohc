@@ -1,3 +1,4 @@
+import { bootstrapApp } from "./testing/appBootstrap";
 import { createHash } from "node:crypto";
 import { expect, it, vi } from "vitest";
 import { createAppLaunchHandler } from "./appLaunch";
@@ -77,22 +78,11 @@ function fixture() {
     },
     invoking: (count: number) => vi.waitFor(() => expect(invokes).toBe(count)),
     async open(profile: string) {
-      const handoff = await (await issue(profile)).json();
-      const origin = new URL(handoff.action).origin;
-      const bootstrap = await handler.handle(
-        new Request(handoff.action, {
-          method: "POST",
-          body: new URLSearchParams({ handoff: handoff.handoff }).toString(),
-          headers: {
-            host: new URL(origin).host,
-            origin: config.viewerOrigin,
-            "content-type": "application/x-www-form-urlencoded",
-          },
-        }),
+      const { html, origin, proof, cookie } = await bootstrapApp(
+        handler,
+        config.viewerOrigin,
+        await issue(profile),
       );
-      const html = await bootstrap.text();
-      const proof = /const proof="([A-Za-z0-9_-]{43})"/.exec(html)![1]!;
-      const cookie = bootstrap.headers.get("set-cookie")!.split(";")[0]!;
       const call = (path: string, body?: unknown) =>
         handler.handle(
           new Request(origin + path, {

@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { useId, useMemo, useRef, useState } from "react";
 import { AXIS_COLORS, MIN_PAIRS, type LagPoint, type Series } from "./report/model";
 import {
   axisFormat,
@@ -9,7 +9,7 @@ import {
   niceDomain,
   unitSuffix,
 } from "./report/format";
-import { useSize } from "./report/use-size";
+import { useOutsidePress, useSize } from "./report/use-size";
 import { dayT, lagText, peakLag, supported } from "./stats";
 import type { Line, Pair, Point } from "./types";
 
@@ -159,16 +159,7 @@ export function Scatter({
   const [frame, { width }] = useSize<HTMLElement>();
   const [active, setActive] = useState<string | null>(null);
   const surface = useRef<SVGSVGElement>(null);
-  const engaged = active !== null;
-  useEffect(() => {
-    if (!engaged) return;
-    const dismiss = (event: globalThis.PointerEvent) => {
-      if (event.target instanceof Node && surface.current?.contains(event.target)) return;
-      setActive(null);
-    };
-    document.addEventListener("pointerdown", dismiss);
-    return () => document.removeEventListener("pointerdown", dismiss);
-  }, [engaged]);
+  useOutsidePress(active !== null, surface, () => setActive(null));
   const axis = useMemo(() => {
     const yd = niceDomain(
       points.map((point) => point.y),
@@ -178,7 +169,7 @@ export function Scatter({
     const widest = Math.max(...yd.ticks.map((tick) => yFormat.tick(tick).length));
     return { yd, yFormat, left: Math.max(56, Math.ceil(widest * 6.5 + 18)) };
   }, [points]);
-  const margin = { top: SCATTER_TOP, right: 12, bottom: 46, left: axis.left };
+  const margin = { top: SCATTER_TOP, right: 12, left: axis.left };
   const plotHeight = SCATTER_PLOT_HEIGHT;
   const plotWidth = Math.max(0, width - margin.left - margin.right);
   const model = useMemo(() => {
@@ -330,7 +321,7 @@ export function Scatter({
           </span>
         </div>
       )}
-      {sampled && <figcaption className="scatter-caption num">Showing {plotted}</figcaption>}
+      {sampled && <figcaption className="scatter-caption">Showing {plotted}</figcaption>}
     </figure>
   );
 }

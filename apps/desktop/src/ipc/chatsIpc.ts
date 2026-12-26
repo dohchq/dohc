@@ -1,3 +1,4 @@
+import { rendererOperationBoundary } from "./rendererWorkspaceHandler";
 import type { AgentModel } from "../agents/agentToolCatalog";
 import type { RecentThreadWork } from "../agents/recentAgentWork";
 import { othersAuthorName } from "../workspaces/shareAuthorName";
@@ -16,33 +17,19 @@ import type { RoomPostDelivery } from "../workspaces/linkedRoomPosts";
 import { type EngineFileResolver } from "../workspaces/resolveEngineFiles";
 import { createGroup } from "../workspaces/groupCreate";
 import {
-  CreateFileChatResult,
-  ListChatMessagesResult,
-  GetChatThreadRevisionResult,
-  SendChatMessageResult,
-  ResolveChatDecisionResult,
-  ListChatThreadDecisionsResult,
-  ListOpenQuestionsResult,
-  ListChatThreadAttachmentsResult,
-  ListChatChannelsResult,
-  ListChatUnreadResult,
-  type ChatUnreadRow,
-  ListChatFollowsResult,
-  SetChatFollowResult,
-  ListPersonalChatFeedResult,
-  CreateChatChannelResult,
-  ListChannelThreadsResult,
-  StartChannelThreadResult,
-  MarkChatThreadReadResult,
-  ListChatReactionsResult,
-  ListFileChatsResponse,
-  ListFileCommentsResponse,
-  SetChatReactionResult,
-  ChatThreadRecord,
-  ChatMessageRecord,
   ListChatBookmarksResult,
   SaveChatBookmarkResult,
   ArchiveChatBookmarkResult,
+  ListChatUnreadResult,
+  ListChannelThreadsResult,
+  type ChatUnreadRow,
+  CreateChatChannelResult,
+  SendChatMessageResult,
+  StartChannelThreadResult,
+  ListFileChatsResponse,
+  ListFileCommentsResponse,
+  ChatThreadRecord,
+  ChatMessageRecord,
 } from "./bridgeContract";
 import { chatFileLinkScope } from "../workspaces/chatFileLinkScope";
 import { roomChannel, roomOf, roomSharing, type RoomWorkspace } from "../workspaces/room";
@@ -84,7 +71,7 @@ import type {
 import type { WorkspaceEngineCapture } from "../workspaces/workspaceEngineCapture";
 import type { EngineWorkspace } from "@dohc/workspace-engine-client/daemon";
 import type { DesktopLinkedChatStore } from "../workspaces/liveLinkedChatStore";
-import { createChatFileMentionsReader } from "../workspaces/chatFileMentions";
+import type { createChatFileMentionsReader } from "../workspaces/chatFileMentions";
 import { chatBookmarkDestination, isMissingChatError } from "../workspaces/desktopChatBookmarks";
 import type { CloudCredentials } from "../workspaces/cloudCredentialStore";
 import type { ChatScope, createChatScopeCapability } from "./chatScope";
@@ -210,9 +197,8 @@ async function askedDecision(
   message: ChatMessage,
 ): Promise<{ decision?: ChatDecisionRecord }> {
   if (!asked.needsDecision && (asked.options?.length ?? 0) === 0) return {};
-  const decision = (await store.listThreadDecisions(workspaceId, message.threadId)).find(
-    (entry) => entry.messageId === message.id,
-  );
+  const decisions = await store.listThreadDecisions(workspaceId, message.threadId).catch(() => []);
+  const decision = decisions.find((entry) => entry.messageId === message.id);
   return decision ? { decision: chatDecisionForIpc(decision) } : {};
 }
 
@@ -244,7 +230,7 @@ export function registerChatsIpcHandlers<
   roomDeliveryChanges?(workspaceId: string): number;
   ownerOnlyThreads?(workspaceId: string, objectId: string): Promise<ReadonlySet<string> | null>;
   currentCredentials(): CloudCredentials | null;
-  currentCredentialGeneration(): number;
+  readFileMentions: ReturnType<typeof createChatFileMentionsReader>;
   chatRelayIdentityFor(
     workspaceId: string,
     target: ChatRelayIdentityTarget,
@@ -361,12 +347,7 @@ export function registerChatsIpcHandlers<
         : mine,
     };
   }
-  const readFileMentions = createChatFileMentionsReader({
-    requireChatScope,
-    syncWorkspaceSharedChannels,
-    readWorkspace: dependencies.readWorkspace,
-    principalGeneration: dependencies.currentCredentialGeneration,
-  });
+
   type ChatHandler<Name extends keyof typeof chatOperations> = OperationHandlers<
     typeof chatOperations,
     Event,
@@ -390,6 +371,20 @@ export function registerChatsIpcHandlers<
       installationId: localInstallationId(),
       credentials: currentCredentials(),
     });
+  }
+  async function messageForViewer(
+    scope: ChatScope,
+    message: ChatMessage,
+    presentation: Awaited<ReturnType<typeof presentationRequest>>,
+  ) {
+    return namedForViewer(
+      scope,
+      chatMessageForIpc(
+        message,
+        automationCollectionOf(scope.workspace.workspaceId),
+        await presentation(message, message.threadId),
+      ),
+    );
   }
   function chatThreadForIpc(thread: ChatThread): ChatThreadRecord {
     return {
@@ -474,19 +469,10 @@ export function registerChatsIpcHandlers<
                 ...(thread.quote ? { quote: thread.quote } : {}),
               },
               messages: await Promise.all(
-                messages.map(async (message) =>
-                  namedForViewer(
-                    scope,
-                    chatMessageForIpc(
-                      message,
-                      automationCollectionOf(workspace.workspaceId),
-                      await presentation(message, message.threadId),
-                    ),
-                  ),
-                ),
+                messages.map((message) => messageForViewer(scope, message, presentation)),
               ),
               resolvedMarks: reactionsForViewer(
-                resolvedMarks.map((mark) => chatReactionForIpc(mark)),
+                resolvedMarks.map((mark) => chatReactionForIpc(mark, scope, viewerAuthorId)),
                 {
                   viewerAuthorId,
                   localFallbackAuthorId: localInstallationId(),
@@ -509,7 +495,7 @@ export function registerChatsIpcHandlers<
   const chatFileMentionsPage: ChatHandler<"chatFileMentionsPage"> = async (
     { workspaceId, ...input },
     { operation },
-  ) => readFileMentions(workspaceId, input, operation.assertCurrent);
+  ) => dependencies.readFileMentions(workspaceId, input, operation.assertCurrent);
   const listChatBookmarks: ChatHandler<"listChatBookmarks"> = async (input) => {
     const { workspace } = await requireEngineCapture(input.workspaceId, "Chats");
     await warmCredentialCache();
@@ -606,10 +592,10 @@ export function registerChatsIpcHandlers<
         return { objectId, pathHint: input.path };
       },
     });
-    return CreateFileChatResult.parse({ thread: chatThreadForIpc(thread) });
+    return { thread: chatThreadForIpc(thread) };
   };
 
-  const listChatMessages: ChatHandler<"listChatMessages"> = async (input, { event, operation }) => {
+  const listChatMessages: ChatHandler<"listChatMessages"> = async (input, { operation }) => {
     // Reachable from a share view at every level, for a thread on
     // a file the share already served.
     const scope = await requireChatScope(input.workspaceId);
@@ -619,20 +605,11 @@ export function registerChatsIpcHandlers<
       threadId: input.threadId,
     });
     const presentation = await presentationRequest(workspace, store, operation.assertCurrent);
-    return ListChatMessagesResult.parse({
+    return {
       messages: await Promise.all(
-        messages.map(async (message) =>
-          namedForViewer(
-            scope,
-            chatMessageForIpc(
-              message,
-              automationCollectionOf(workspace.workspaceId),
-              await presentation(message, message.threadId),
-            ),
-          ),
-        ),
+        messages.map((message) => messageForViewer(scope, message, presentation)),
       ),
-    });
+    };
   };
   const getChatThreadRevision: ChatHandler<"getChatThreadRevision"> = async (input) => {
     const { kind, workspace, store } = await requireChatScope(input.workspaceId);
@@ -644,7 +621,7 @@ export function registerChatsIpcHandlers<
     // the sum moves whenever either does.
     const delivered =
       kind === "share" ? (dependencies.roomDeliveryChanges?.(workspace.workspaceId) ?? 0) : 0;
-    return GetChatThreadRevisionResult.parse({ revision: stored + delivered });
+    return { revision: stored + delivered };
   };
 
   // A send holds the sending window's workspace operation itself. Once
@@ -758,14 +735,7 @@ export function registerChatsIpcHandlers<
         operation.assertCurrent,
       );
       return SendChatMessageResult.parse({
-        message: namedForViewer(
-          scope,
-          chatMessageForIpc(
-            message,
-            automationCollectionOf(scope.workspace.workspaceId),
-            await presentation(message, message.threadId),
-          ),
-        ),
+        message: await messageForViewer(scope, message, presentation),
         ...(await askedDecision(scope.store, scope.workspace.workspaceId, input, message)),
         // A question another reply answered first comes back as it left it.
         ...(resolved.length > 0 ? { resolved } : {}),
@@ -789,12 +759,12 @@ export function registerChatsIpcHandlers<
       // The question stays as the reply that answered it first left it.
       if (answered.state === "lost")
         throw new Error("Another reply already answered this question.");
-      return ResolveChatDecisionResult.parse({ resolved: chatDecisionForIpc(answered.decision) });
+      return { resolved: chatDecisionForIpc(answered.decision) };
     });
   const listChatThreadDecisions: ChatHandler<"listChatThreadDecisions"> = async (input) => {
     const { workspace, store } = await requireChatScope(input.workspaceId);
     const decisions = await store.listThreadDecisions(workspace.workspaceId, input.threadId);
-    return ListChatThreadDecisionsResult.parse({ decisions: decisions.map(chatDecisionForIpc) });
+    return { decisions: decisions.map(chatDecisionForIpc) };
   };
 
   const listOpenQuestions: ChatHandler<"listOpenQuestions"> = async (input) => {
@@ -802,18 +772,16 @@ export function registerChatsIpcHandlers<
     // Another person's relay vouches for the authors in what they shared, and
     // an empty list would claim nothing waits there.
     if (kind === "share") throw new Error("Open questions are listed only in your own workspaces.");
-    return ListOpenQuestionsResult.parse(
-      await store.listOpenQuestions({
-        workspaceId: workspace.workspaceId,
-        ownerUserId: (workspace.remote ?? workspace.pausedRemote)?.ownerUserId ?? null,
-      }),
-    );
+    return store.listOpenQuestions({
+      workspaceId: workspace.workspaceId,
+      ownerUserId: (workspace.remote ?? workspace.pausedRemote)?.ownerUserId ?? null,
+    });
   };
 
   const listChatThreadAttachments: ChatHandler<"listChatThreadAttachments"> = async (input) => {
     const { workspace, store } = await requireChatScope(input.workspaceId);
     const attachments = await store.listThreadAttachments(workspace.workspaceId, input.threadId);
-    return ListChatThreadAttachmentsResult.parse({ attachments });
+    return { attachments };
   };
 
   // --- Chats channels -------------------------------------------------------
@@ -1066,7 +1034,7 @@ export function registerChatsIpcHandlers<
         ? { sharedChannels: workspace.sharedChannels, shareRoster: workspace.shareRoster }
         : null;
     const roomHome = shares && dependencies.roomHome(workspace.workspaceId);
-    return ListChatChannelsResult.parse({
+    return {
       ...(rowsUncovered > 0 ? { sharedChannelRowsUncovered: rowsUncovered } : {}),
       channels: channels.map((channel) => ({
         ...chatChannelForIpc(channel),
@@ -1089,7 +1057,7 @@ export function registerChatsIpcHandlers<
                 : undefined))
             : undefined) ?? null,
       })),
-    });
+    };
   };
 
   // Local rows only, without the shared-channel pass or General's creation:
@@ -1176,7 +1144,7 @@ export function registerChatsIpcHandlers<
       workspaceId: workspace.workspaceId,
       ownerUserId,
     });
-    return ListChatFollowsResult.parse({ follows: follows.map(chatFollowForIpc) });
+    return { follows: follows.map(chatFollowForIpc) };
   };
 
   const setChatFollow: ChatHandler<"setChatFollow"> = async (input) => {
@@ -1228,12 +1196,12 @@ export function registerChatsIpcHandlers<
     });
     if (replicationOwnerUserId) activity.queueCloudSync(workspace.workspaceId);
     notifyRenderer({ workspaceId: workspace.workspaceId });
-    return SetChatFollowResult.parse({ follow: chatFollowForIpc(follow) });
+    return { follow: chatFollowForIpc(follow) };
   };
 
   const listPersonalChatFeed: ChatHandler<"listPersonalChatFeed"> = async (
     input,
-    { event, operation },
+    { operation },
   ) => {
     // A joined workspace reads its feed from the view's own store.
     const scope = await requireChatScope(input.workspaceId);
@@ -1289,18 +1257,11 @@ export function registerChatsIpcHandlers<
         ),
       ),
     );
-    return ListPersonalChatFeedResult.parse({
+    return {
       ...(rowsUncovered > 0 ? { sharedChannelRowsUncovered: rowsUncovered } : {}),
       items: await Promise.all(
         page.items.map(async (item) => ({
-          message: namedForViewer(
-            scope,
-            chatMessageForIpc(
-              item.message,
-              automationCollectionOf(workspace.workspaceId),
-              await presentation(item.message, item.message.threadId),
-            ),
-          ),
+          message: await messageForViewer(scope, item.message, presentation),
           thread: chatThreadForIpc(item.thread),
           viewerAuthorId: viewerByThread.get(item.thread.id) ?? localFallbackAuthorId,
           // An automation is neither a person nor an agent to follow.
@@ -1328,26 +1289,12 @@ export function registerChatsIpcHandlers<
             : {}),
           ...(item.parentMessage
             ? {
-                parentMessage: namedForViewer(
-                  scope,
-                  chatMessageForIpc(
-                    item.parentMessage,
-                    automationCollectionOf(workspace.workspaceId),
-                    await presentation(item.parentMessage, item.parentMessage.threadId),
-                  ),
-                ),
+                parentMessage: await messageForViewer(scope, item.parentMessage, presentation),
               }
             : {}),
           ...(item.openingMessage
             ? {
-                openingMessage: namedForViewer(
-                  scope,
-                  chatMessageForIpc(
-                    item.openingMessage,
-                    automationCollectionOf(workspace.workspaceId),
-                    await presentation(item.openingMessage, item.openingMessage.threadId),
-                  ),
-                ),
+                openingMessage: await messageForViewer(scope, item.openingMessage, presentation),
               }
             : {}),
           reactions: reactionsForViewer(
@@ -1364,7 +1311,7 @@ export function registerChatsIpcHandlers<
       ),
       ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}),
       ...(page.headCursor ? { headCursor: page.headCursor } : {}),
-    });
+    };
   };
   const markPersonalChatFeedSeen: ChatHandler<"markPersonalChatFeedSeen"> = async (input) => {
     const scope = await requireChatScope(input.workspaceId);
@@ -1410,10 +1357,7 @@ export function registerChatsIpcHandlers<
     return result;
   };
 
-  const listChannelThreads: ChatHandler<"listChannelThreads"> = async (
-    input,
-    { event, operation },
-  ) => {
+  const listChannelThreads: ChatHandler<"listChannelThreads"> = async (input, { operation }) => {
     // A joined workspace reads its Groups from the view's own store.
     const scope = await requireChatScope(input.workspaceId);
     const { workspace, store } = scope;
@@ -1512,14 +1456,7 @@ export function registerChatsIpcHandlers<
           undefined,
           null,
         ),
-        message: namedForViewer(
-          scope,
-          chatMessageForIpc(
-            started.message,
-            automationCollectionOf(workspace.workspaceId),
-            await presentation(started.message, started.message.threadId),
-          ),
-        ),
+        message: await messageForViewer(scope, started.message, presentation),
         viewerAuthorId: started.message.authorUserId ?? localInstallationId(),
         ...(await askedDecision(store, workspace.workspaceId, input, started.message)),
       });
@@ -1545,10 +1482,10 @@ export function registerChatsIpcHandlers<
       ...(replicationOwnerUserId ? { replicationOwnerUserId } : {}),
     });
     if (replicationOwnerUserId) activity.queueCloudSync(workspace.workspaceId);
-    return MarkChatThreadReadResult.parse({
+    return {
       lastReadSequence: state.lastReadSequence,
       revision: state.revision,
-    });
+    };
   };
 
   // --- Reactions ------------------------------------------------------------
@@ -1609,13 +1546,13 @@ export function registerChatsIpcHandlers<
       workspaceId: workspace.workspaceId,
       threadId: input.threadId,
     });
-    return ListChatReactionsResult.parse({
+    return {
       reactions: reactionsForViewer(
         reactions.map((reaction) => chatReactionForIpc(reaction, scope, viewerAuthorId)),
         { viewerAuthorId, localFallbackAuthorId: localInstallationId() },
       ),
       viewerAuthorId,
-    });
+    };
   };
 
   const setChatReaction: ChatHandler<"setChatReaction"> = async (input) => {
@@ -1630,19 +1567,18 @@ export function registerChatsIpcHandlers<
         state: input.state,
       },
     );
-    return SetChatReactionResult.parse({
+    return {
       reaction: { ...chatReactionForIpc(reaction), state: reaction.state },
       viewerAuthorId: reaction.author.authorId,
-    });
+    };
   };
 
   registerOperations<typeof chatOperations, Event, Operation>(
-    {
-      handle: registerHandler,
+    rendererOperationBoundary({
+      registerHandler,
       assertTrustedSender,
-      withActiveWorkspace: (event, workspaceId, inactiveMessage, work) =>
-        withRendererWorkspaceOperation(event.sender, workspaceId, inactiveMessage, work),
-    },
+      withRendererWorkspaceOperation,
+    }),
     chatOperations,
     {
       listFileChats,

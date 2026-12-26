@@ -1,24 +1,15 @@
+import { listen, html } from "./helpers/htmlServer";
+import { setupShop, connectShop } from "./helpers/shopThreads";
 import { expect, test, type Dialog, type Locator, type Page } from "@playwright/test";
-import { sendCliRequest } from "@dohc/cli/client";
-import {
-  CLI_PROTOCOL_VERSION,
-  type CliRequestWithoutToken,
-  type CliResultByVerb,
-  type CliVerb,
-} from "@dohc/cli/protocol";
+
 import { createHash, randomUUID } from "node:crypto";
-import { once } from "node:events";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
-import { createServer } from "node:http";
-import type { AddressInfo } from "node:net";
-import { join, resolve } from "node:path";
-import { DEFAULT_USER_SETTINGS, type DesktopUserSettings } from "../src/settings/userSettings";
-import { USER_SETTINGS_FILE } from "../src/settings/userSettingsStore";
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
 import { startFakeT3Code } from "../src/testing/fakeT3Code";
-import { askInRoom, openAgentRoom } from "./helpers/agentTools";
+import { seedRunnerSettings, askInRoom, openAgentRoom } from "./helpers/agentTools";
 import { createRecord } from "./helpers/dataCollection";
-import { desktopRoot, launchDesktopApp, type LaunchedDesktopApp } from "./helpers/desktopApp";
-import { waitForCliEndpoint } from "./helpers/dohcCli";
+import { launchDesktopApp, type LaunchedDesktopApp } from "./helpers/desktopApp";
+import { requestCli as cli, waitForCliEndpoint } from "./helpers/dohcCli";
 import {
   cameraStill,
   cleanupDesktopWorkspace,
@@ -31,7 +22,6 @@ import {
   seedWorkspaceManifest,
   waitForWorkspaceReady,
   writeWorkspaceFiles,
-  type TempWorkspace,
 } from "./helpers/workspace";
 
 // Each test tries to make the light around a widget miss an agent's work, or
@@ -107,38 +97,6 @@ const turnOf = (light: Locator) =>
       opacity: getComputedStyle(ring).opacity,
     };
   });
-
-/** Asks as an agent's dohc tool does. */
-async function cli<Verb extends CliVerb>(
-  temp: TempWorkspace,
-  verb: Verb,
-  args: Record<string, unknown>,
-): Promise<CliResultByVerb[Verb]> {
-  const request = {
-    protocolVersion: CLI_PROTOCOL_VERSION,
-    verb,
-    args: { cwd: temp.rootPath, actor: "agent", ...args },
-  } as unknown as Extract<CliRequestWithoutToken, { verb: Verb }>;
-  return await sendCliRequest<Verb>(request, { stateDir: temp.homeDir });
-}
-
-async function seedRunner(temp: TempWorkspace, mode: string, ...args: string[]): Promise<void> {
-  const runner = resolve(desktopRoot, "e2e/fixtures/fakeChatRunner.mjs");
-  const settings: DesktopUserSettings = {
-    ...DEFAULT_USER_SETTINGS,
-    agents: {
-      default: {
-        name: "Nova",
-        hue: "olive",
-        launch: { command: [`node "${runner}" ${mode}`, ...args.map((a) => `"${a}"`)].join(" ") },
-        changesFiles: true,
-        enabled: true,
-        timeoutMinutes: 5,
-      },
-    },
-  };
-  await writeFile(join(temp.homeDir, USER_SETTINGS_FILE), JSON.stringify(settings));
-}
 
 const otherTab = (page: Page) => page.locator(".cv-tabs button:not([aria-current])").first();
 
@@ -249,7 +207,11 @@ test("a Room is lit for as long as its agent's run lives, whatever the window do
   try {
     await seedWorkspaceManifest(temp, "agent-light-room-e2e");
     const held = join(temp.baseDir, "held-run.json");
-    await seedRunner(temp, "hold", held);
+    await seedRunnerSettings(temp, "hold", {
+      timeoutMinutes: 5,
+      preferredName: null,
+      args: [held],
+    });
     desktop = await launchDesktopApp({ workspace: temp });
     const { app, page } = desktop;
     await openWorkspaceFromFirstRun(page, temp);
@@ -327,14 +289,14 @@ test("a Room is lit for as long as its agent's run lives, whatever the window do
 for (const { mode, name } of [
   { mode: "report", name: "answers at once" },
   { mode: "silent-fail", name: "fails at once" },
-])
+] as const)
   test(`a Room whose agent ${name} is still lit, once`, async () => {
     test.setTimeout(180_000);
     const temp = await createTempWorkspace();
     let desktop: LaunchedDesktopApp | null = null;
     try {
       await seedWorkspaceManifest(temp, `agent-light-${mode}-e2e`);
-      await seedRunner(temp, mode);
+      await seedRunnerSettings(temp, mode, { timeoutMinutes: 5, preferredName: null });
       desktop = await launchDesktopApp({ workspace: temp });
       const { page } = desktop;
       await openWorkspaceFromFirstRun(page, temp);
@@ -359,9 +321,7 @@ test("a thread is lit while it or its subagent works, and goes dark when T3 Code
   const t3 = await startFakeT3Code();
   let desktop: LaunchedDesktopApp | null = null;
   try {
-    const folder = join(temp.homeDir, ".t3", "userdata");
-    await mkdir(folder, { recursive: true });
-    await writeFile(join(folder, "server-runtime.json"), JSON.stringify({ origin: t3.origin }));
+    await setupShop(temp, t3);
     const row = (threadId: string, more: object = {}) => ({
       threadId,
       title: "Review the launch",
@@ -396,10 +356,6 @@ test("a thread is lit while it or its subagent works, and goes dark when T3 Code
               completedAt: status === "running" ? null : updatedAt,
             },
           ];
-    t3.tools.t3_project_list = () => ({
-      projects: [{ id: "shop", title: "Shop" }],
-      nextCursor: null,
-    });
     t3.tools.orchestrator_capabilities = () => ({
       providers: [
         {
@@ -429,19 +385,7 @@ test("a thread is lit while it or its subagent works, and goes dark when T3 Code
     await page.getByRole("button", { name: "New canvas", exact: true }).first().click();
     const welcome = page.locator("[data-current-canvas] .cv-welcome");
     await expect(welcome.getByRole("button", { name: "New thread" })).toBeVisible();
-    const token = await app.evaluate(({ safeStorage }) =>
-      safeStorage.encryptString("token-1").toString("base64"),
-    );
-    await writeFile(
-      join(temp.homeDir, "dohc-t3-code.json"),
-      JSON.stringify({
-        version: 2,
-        origin: t3.origin,
-        expiresAtMs: Date.now() + 3_600_000,
-        token,
-        access: null,
-      }),
-    );
+    await connectShop(temp, t3, app);
     await welcome.getByRole("button", { name: "New thread" }).click();
     await page.getByTestId("t3-code-model").selectOption({ label: "Test model" });
     await page.getByLabel("First message").fill(thread.title);
@@ -504,12 +448,7 @@ test("a thread is lit while it or its subagent works, and goes dark when T3 Code
 
 test("a web page is lit from an agent opening it until the person takes it back", async () => {
   test.setTimeout(180_000);
-  const site = createServer((_request, response) => {
-    response.writeHead(200, { "content-type": "text/html; charset=utf-8" });
-    response.end("<!doctype html><title>Shop</title><button>Buy</button>");
-  });
-  site.listen(0, "127.0.0.1");
-  await once(site, "listening");
+  const { server: site, base } = await listen(html("<title>Shop</title><button>Buy</button>"));
   const temp = await createTempWorkspace();
   let desktop: LaunchedDesktopApp | null = null;
   try {
@@ -522,7 +461,7 @@ test("a web page is lit from an agent opening it until the person takes it back"
     const canvasId = await page
       .locator("[data-current-canvas]")
       .getAttribute("data-current-canvas");
-    const url = `http://127.0.0.1:${(site.address() as AddressInfo).port}/`;
+    const url = base + "/";
     const placementId = await app.evaluate(
       async (_electron, input) => {
         const { dohcBrowserAutomation: driver } = globalThis as unknown as {

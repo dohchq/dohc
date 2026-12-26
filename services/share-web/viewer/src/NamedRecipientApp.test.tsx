@@ -1,17 +1,18 @@
 // @vitest-environment jsdom
+import { testBrowserLimits } from "../../src/testing/liveLimits";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { markdownToYDoc } from "@dohc/ydoc-projection";
 import { type NamedLiveBrowserState } from "@dohc/ydoc-projection/named-live-browser-transport";
 import NamedRecipientApp from "./NamedRecipientApp";
-import { jsonResponse, settle, setControlValue } from "./testing";
+import { initialLiveState } from "./liveTesting";
+import { jsonResponse, settle, setControlValue, stubDialogs } from "./testing";
 
 const sessions: {
   state: NamedLiveBrowserState;
-  close: ReturnType<typeof vi.fn>;
+  close(): void;
   notify(): void;
-  path: string;
 }[] = [];
 vi.mock("@dohc/ydoc-projection/named-live-browser-transport", async (importOriginal) => {
   const actual =
@@ -26,20 +27,8 @@ vi.mock("@dohc/ydoc-projection/named-live-browser-transport", async (importOrigi
           close();
           const doc = markdownToYDoc(`Draft ${selection.objectId}`),
             listeners = new Set<(state: NamedLiveBrowserState) => void>();
-          const row = {
-            path: selection.objectId,
-            state: {
-              status: "syncing",
-              reason: null,
-              binding: null,
-              hostEpoch: null,
-              pendingUpdates: 0,
-              unsent: false,
-              pendingBytes: 0,
-              lastApplied: null,
-              typingAhead: false,
-              typingStopped: false,
-            } as NamedLiveBrowserState,
+          const row: (typeof sessions)[number] = {
+            state: { ...initialLiveState, status: "syncing" },
             close: vi.fn(),
             notify() {
               for (const listener of listeners) listener(current());
@@ -76,31 +65,7 @@ vi.mock("@dohc/ydoc-projection/named-live-browser-transport", async (importOrigi
     }),
   };
 });
-const limits = {
-  provider: {
-    frames: {
-      receive: {
-        maxFrameBytes: 1024,
-        maxStateVectorBytes: 4096,
-        maxUpdateBytes: 8192,
-        maxSyncBytes: 16384,
-      },
-      maxQueuedBytes: 16384,
-      maxQueuedFrames: 64,
-      maxControlBytes: 4096,
-      maxControlFrames: 8,
-      maxAssemblyBytes: 16384,
-    },
-    maxPendingUpdateBytes: 16384,
-    maxPendingUpdates: 8,
-    maxDeliveryAttempts: 4,
-  },
-  maxHttpResponseBytes: 16384,
-  maxSocketBufferedBytes: 16384,
-  connectTimeoutMs: 2000,
-  sendTimeoutMs: 500,
-  drainPollMs: 10,
-};
+const limits = testBrowserLimits();
 const files = (grantId = "grant", userId = "alice") => ({
   subjectName: "Trip",
   sharerName: "Ana (ana@example.test)",
@@ -116,34 +81,19 @@ const files = (grantId = "grant", userId = "alice") => ({
   ],
 });
 let container: HTMLDivElement, root: Root;
+beforeEach(stubDialogs);
 beforeEach(() => {
   sessions.length = 0;
   container = document.createElement("div");
   document.body.append(container);
   root = createRoot(container);
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
-  Object.defineProperties(HTMLDialogElement.prototype, {
-    showModal: {
-      configurable: true,
-      value: function (this: HTMLDialogElement) {
-        this.open = true;
-      },
-    },
-    close: {
-      configurable: true,
-      value: function (this: HTMLDialogElement) {
-        this.open = false;
-      },
-    },
-  });
 });
 afterEach(async () => {
   await act(async () => root.unmount());
   container.remove();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
-  Reflect.deleteProperty(HTMLDialogElement.prototype, "showModal");
-  Reflect.deleteProperty(HTMLDialogElement.prototype, "close");
 });
 const ready = () =>
   !container.textContent?.includes("Checking your account") &&

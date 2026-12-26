@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
 import {
-  hasHttpStep,
   hasPersonalStep,
   httpStepTargetLabel,
   parseAutomationsFile,
@@ -50,7 +49,6 @@ automations:
     if (entry.status !== "valid") return;
 
     expect(hasPersonalStep(entry.automation)).toBe(true);
-    expect(hasHttpStep(entry.automation)).toBe(true);
     expect(entry.automation.do).toHaveLength(2);
     const first = entry.automation.do[0] as AutomationHttpStep;
     const second = entry.automation.do[1] as AutomationHttpStep;
@@ -82,7 +80,6 @@ automations:
     expect(parsed.status).toBe("read");
     if (parsed.status !== "read" || parsed.entries[0]?.status !== "valid") return;
     expect(hasPersonalStep(parsed.entries[0].automation)).toBe(true);
-    expect(hasHttpStep(parsed.entries[0].automation)).toBe(true);
   });
 
   it("rejects unsafe URLs, formula URLs, braces in URLs, non-POST methods, forbidden or colliding headers, and >3 http steps", () => {

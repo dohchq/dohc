@@ -22,7 +22,7 @@
 //!   framed IPC client is TypeScript (`EngineClient` in
 //!   `packages/workspace-engine-client`), so it does not implement this trait.
 //! - **Supervision**: [`supervisor::Supervisor`] (feature `supervisor`) is a
-//!   tokio-based bounded dispatch skeleton: bounded queue + bounded
+//!   Tokio dispatcher with a bounded queue, bounded
 //!   in-flight concurrency, deadlines, cooperative cancellation, and typed
 //!   `OVERLOADED` backpressure errors.
 

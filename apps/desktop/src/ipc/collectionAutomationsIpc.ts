@@ -1,3 +1,4 @@
+import { rendererOperationBoundary } from "./rendererWorkspaceHandler";
 import { createHash } from "node:crypto";
 import { isSharedWithMePath } from "@dohc/workspace-core";
 import { writeAutomationsFile } from "@dohc/workspace-contracts/automations";
@@ -17,10 +18,8 @@ import {
   ListAutomationPeoplePayload,
   ListAutomationTargetsPayload,
   ListAutomationHoldsPayload,
-  ListServerAutomationHoldsPayload,
+  WorkspaceIdPayload,
   ListServerAutomationRunsPayload,
-  ResetAutomationHoldsPayload,
-  RevealAutomationHoldsPayload,
   GetCollectionAutomationRunPayload,
   ListCollectionAutomationRunsPayload,
   ListCollectionAutomationsPayload,
@@ -114,10 +113,10 @@ export function registerCollectionAutomationsIpc<
   /** Who can edit the workspace, listed again for a share's automation check. */
   rosterForShare(workspaceId: string): Promise<ReachRoster>;
   /** Active incoming webhooks that creating this share would automatically pause. */
-  incomingWebhookShareStops?(
+  incomingWebhookShareStops(
     workspaceId: string,
     paths: readonly string[],
-    options: { pushed: true; collections?: readonly string[] },
+    collections?: readonly string[],
   ): Promise<IncomingWebhookSharePause[] | "unknown">;
 }): void {
   const { serverRuns } = dependencies;
@@ -291,12 +290,11 @@ export function registerCollectionAutomationsIpc<
   });
 
   registerOperations<typeof automationChangeOperations, Event, Operation>(
-    {
-      handle: registerHandler,
+    rendererOperationBoundary({
+      registerHandler,
       assertTrustedSender,
-      withActiveWorkspace: (event, workspaceId, inactiveMessage, work) =>
-        withRendererWorkspaceOperation(event.sender, workspaceId, inactiveMessage, work),
-    },
+      withRendererWorkspaceOperation,
+    }),
     automationChangeOperations,
     {
       applyAutomationChange: async ({ workspaceId, ...change }) =>
@@ -436,7 +434,7 @@ export function registerCollectionAutomationsIpc<
 
   registerHandler(CHANNELS.listServerAutomationHolds, async (event, payload) => {
     assertTrustedSender(event);
-    const input = ListServerAutomationHoldsPayload.parse(payload);
+    const input = WorkspaceIdPayload.parse(payload);
     return withRendererWorkspaceOperation(
       event.sender,
       input.workspaceId,
@@ -453,7 +451,7 @@ export function registerCollectionAutomationsIpc<
   // allows now, so each asks for Allow again.
   registerHandler(CHANNELS.resetAutomationHolds, async (event, payload) => {
     assertTrustedSender(event);
-    const input = ResetAutomationHoldsPayload.parse(payload);
+    const input = WorkspaceIdPayload.parse(payload);
     return withRendererWorkspaceOperation(
       event.sender,
       input.workspaceId,
@@ -466,7 +464,7 @@ export function registerCollectionAutomationsIpc<
 
   registerHandler(CHANNELS.revealAutomationHolds, async (event, payload) => {
     assertTrustedSender(event);
-    const input = RevealAutomationHoldsPayload.parse(payload);
+    const input = WorkspaceIdPayload.parse(payload);
     await withRendererWorkspaceOperation(
       event.sender,
       input.workspaceId,
@@ -523,14 +521,9 @@ export function registerCollectionAutomationsIpc<
                 ),
               )
             : Promise.resolve([]),
-          dependencies.incomingWebhookShareStops
-            ? dependencies
-                .incomingWebhookShareStops(input.workspaceId, input.paths, {
-                  pushed: true,
-                  ...(input.collections ? { collections: input.collections } : {}),
-                })
-                .catch(unlessOffline([]))
-            : Promise.resolve([]),
+          dependencies
+            .incomingWebhookShareStops(input.workspaceId, input.paths, input.collections)
+            .catch(unlessOffline([])),
         ]);
         return {
           stops: stops === "unknown" ? [] : stops,
@@ -587,12 +580,11 @@ export function registerCollectionAutomationsIpc<
   });
 
   registerOperations<typeof automationPlaceOperations, Event, Operation>(
-    {
-      handle: registerHandler,
+    rendererOperationBoundary({
+      registerHandler,
       assertTrustedSender,
-      withActiveWorkspace: (event, workspaceId, inactiveMessage, work) =>
-        withRendererWorkspaceOperation(event.sender, workspaceId, inactiveMessage, work),
-    },
+      withRendererWorkspaceOperation,
+    }),
     automationPlaceOperations,
     {
       findAutomationCollection: async ({ workspaceId, automationId }, { operation }) => {
@@ -637,8 +629,6 @@ export function registerCollectionAutomationsIpc<
         if (dependencies.sharedViewOf(input.workspaceId)) return { status: "unavailable" };
         const relativePath = `${input.collectionPath}/${AUTOMATIONS_FILE_NAME}`;
         const current = await dependencies.readText(operation.workspace.rootPath, relativePath);
-        if ((current?.contentHash ?? null) !== input.expectedContentHash)
-          return { status: "conflict" };
         const written = await serializeAutomationSave({
           current,
           expectedContentHash: input.expectedContentHash,

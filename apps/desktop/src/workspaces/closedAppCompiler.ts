@@ -1,5 +1,5 @@
+import { sha256Hex } from "@dohc/workspace-core/hash";
 import { isAppSourcePath } from "@dohc/workspace-contracts/names";
-import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { posix } from "node:path";
@@ -83,12 +83,11 @@ const passiveMimeTypes = new Set([
   "image/avif",
   "font/woff2",
 ]);
-const sha256 = (bytes: Uint8Array | string) => createHash("sha256").update(bytes).digest("hex");
 let tailwindModule: Promise<typeof import("./closedAppTailwind.ts")> | undefined;
 function loadTailwind() {
   return (tailwindModule ??= import("./closedAppTailwind.ts"));
 }
-const recordDigest = (domain: string, value: unknown) => sha256(JSON.stringify([domain, value]));
+const recordDigest = (domain: string, value: unknown) => sha256Hex(JSON.stringify([domain, value]));
 const extension = (path: string) => posix.extname(path).toLowerCase();
 const text = (bytes: Uint8Array) => new TextDecoder("utf-8", { fatal: true }).decode(bytes);
 
@@ -243,7 +242,7 @@ async function verifiedEsbuildBinarySha256(): Promise<string> {
   const binary = compilerRequire.resolve(
     `@esbuild/${process.platform}-${process.arch}/${process.platform === "win32" ? "esbuild.exe" : "bin/esbuild"}`,
   );
-  return sha256(await readFile(binary));
+  return sha256Hex(await readFile(binary));
 }
 
 /** Compile captured bytes only. The caller owns source authority and process resource enforcement. */
@@ -317,7 +316,7 @@ export async function compileClosedApp(request: ClosedAppBuildRequest): Promise<
     inputBytes += file.bytes.byteLength + Buffer.byteLength(path);
     if (inputBytes > maxInputBytes) throw new Error("App input byte bound exceeded.");
     const bytes = Uint8Array.from(file.bytes);
-    if (sha256(bytes) !== file.sha256) throw new Error("App input digest mismatch.");
+    if (sha256Hex(bytes) !== file.sha256) throw new Error("App input digest mismatch.");
     inputs.set(path, { path, bytes, sha256: file.sha256 });
   }
   if (!inputs.has(entry)) throw new Error("App entry is outside its declared inputs.");
@@ -684,7 +683,7 @@ export async function compileClosedApp(request: ClosedAppBuildRequest): Promise<
         return {
           path,
           bytes,
-          sha256: sha256(bytes),
+          sha256: sha256Hex(bytes),
           byteLength: bytes.byteLength,
           contentType: APP_BUNDLE_CONTENT_TYPES[path]!,
         };
@@ -704,7 +703,7 @@ export async function compileClosedApp(request: ClosedAppBuildRequest): Promise<
         const bytes = embedded[2]
           ? Buffer.from(embedded[3]!, "base64")
           : Buffer.from(decodeURIComponent(embedded[3]!), "utf8");
-        if (!passiveDigests.has(sha256(bytes)))
+        if (!passiveDigests.has(sha256Hex(bytes)))
           throw new Error("App compiler emitted an undeclared passive asset.");
       }
     }

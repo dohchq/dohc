@@ -1,5 +1,9 @@
 import type { CliAuthor, CliGroup, CliShowMessage } from "@dohc/cli/protocol";
-import { formatMessageHandle } from "@dohc/cli/thread-markdown";
+import {
+  formatMessageHandle as cliMessageId,
+  formatThreadHandle as cliThreadId,
+  swapEnginePrefix,
+} from "@dohc/cli/thread-markdown";
 import type {
   ChatChannelSummary,
   ChatMessage,
@@ -8,24 +12,10 @@ import type {
   ChatThread,
 } from "@dohc/workspace-contracts/engine";
 
-function shortenedEngineId(id: string, enginePrefix: string, cliPrefix: string): string {
-  return id.startsWith(enginePrefix) ? `${cliPrefix}${id.slice(enginePrefix.length)}` : id;
-}
+export { cliMessageId, cliThreadId, swapEnginePrefix as engineIdForHandle };
 
 function cliChannelId(id: string): string {
-  return shortenedEngineId(id, "channel-", "ch_");
-}
-
-export function cliThreadId(id: string): string {
-  return shortenedEngineId(id, "thread-", "th_");
-}
-
-export function cliMessageId(id: string): string {
-  return formatMessageHandle(id);
-}
-
-export function engineIdForHandle(id: string, handlePrefix: string, enginePrefix: string): string {
-  return id.startsWith(handlePrefix) ? `${enginePrefix}${id.slice(handlePrefix.length)}` : id;
+  return swapEnginePrefix(id, "channel-", "ch_");
 }
 
 // The engine's `channel` kind is a Group everywhere a reader sees it.

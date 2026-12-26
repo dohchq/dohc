@@ -3,11 +3,12 @@
 import { classifyEngineFilePath } from "@dohc/security-contract/engine-path-floor";
 import { validateUserWritePath } from "@dohc/workspace-core/paths";
 
-export const LIVE_OBJECT_BINDING_IDENTIFIER_MAX_BYTES = 512;
+import { exactRecord, parseLiveUpdateIdentifier } from "./liveFields.js";
+export { LIVE_UPDATE_IDENTIFIER_MAX_BYTES as LIVE_OBJECT_BINDING_IDENTIFIER_MAX_BYTES } from "./liveFields.js";
 export const LIVE_OBJECT_BINDING_PATH_MAX_BYTES = 1_024;
 export const LIVE_OBJECT_BINDING_SELECTOR_PATH_MAX_COUNT = 100;
 
-const LIVE_OBJECT_BINDING_FIELDS = [
+export const LIVE_OBJECT_BINDING_FIELDS = Object.freeze([
   "workspaceId",
   "mainVersionId",
   "objectId",
@@ -15,7 +16,7 @@ const LIVE_OBJECT_BINDING_FIELDS = [
   "currentPath",
   "selectorPaths",
   "restoreFenceGeneration",
-] as const;
+] as const);
 
 export interface LiveObjectBinding {
   readonly workspaceId: string;
@@ -27,21 +28,6 @@ export interface LiveObjectBinding {
   readonly restoreFenceGeneration: number;
 }
 
-function record(value: unknown): Record<string, unknown> {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) {
-    throw new TypeError("LiveObjectBinding must be an object.");
-  }
-  const candidate = value as Record<string, unknown>;
-  const keys = Object.keys(candidate);
-  if (
-    keys.length !== LIVE_OBJECT_BINDING_FIELDS.length ||
-    keys.some((key) => !(LIVE_OBJECT_BINDING_FIELDS as readonly string[]).includes(key))
-  ) {
-    throw new TypeError("LiveObjectBinding must contain exactly its seven fields.");
-  }
-  return candidate;
-}
-
 function utf8Bytes(value: string): Uint8Array {
   return new TextEncoder().encode(value);
 }
@@ -50,43 +36,11 @@ function hasAsciiControlByte(value: string): boolean {
   return /[\u0000-\u001f\u007f]/.test(value);
 }
 
-function isWellFormedUtf16(value: string): boolean {
-  for (let index = 0; index < value.length; index += 1) {
-    const codeUnit = value.charCodeAt(index);
-    if (codeUnit >= 0xd800 && codeUnit <= 0xdbff) {
-      if (index + 1 >= value.length) return false;
-      const trailing = value.charCodeAt(index + 1);
-      if (trailing < 0xdc00 || trailing > 0xdfff) return false;
-      index += 1;
-    } else if (codeUnit >= 0xdc00 && codeUnit <= 0xdfff) {
-      return false;
-    }
-  }
-  return true;
-}
-
-function identifier(
-  value: Record<string, unknown>,
-  field: (typeof LIVE_OBJECT_BINDING_FIELDS)[number],
-): string {
-  const candidate = value[field];
-  if (
-    typeof candidate !== "string" ||
-    candidate.length === 0 ||
-    !isWellFormedUtf16(candidate) ||
-    utf8Bytes(candidate).byteLength > LIVE_OBJECT_BINDING_IDENTIFIER_MAX_BYTES ||
-    hasAsciiControlByte(candidate)
-  ) {
-    throw new TypeError(`${field} is not a valid live-object identifier.`);
-  }
-  return candidate;
-}
-
 function normalizedPath(value: unknown, field: string): string {
   if (typeof value !== "string") {
     throw new TypeError(`${field} must be a string.`);
   }
-  if (!isWellFormedUtf16(value)) {
+  if (/[\ud800-\udfff]/u.test(value)) {
     throw new TypeError(`${field} is not a tracked workspace path.`);
   }
   const validated = validateUserWritePath(value);
@@ -117,7 +71,7 @@ function compareUtf8(left: string, right: string): number {
 }
 
 export function parseLiveObjectBinding(value: unknown): LiveObjectBinding {
-  const candidate = record(value);
+  const candidate = exactRecord(value, "LiveObjectBinding", LIVE_OBJECT_BINDING_FIELDS);
   const rawSelectorPaths = candidate.selectorPaths;
   if (
     !Array.isArray(rawSelectorPaths) ||
@@ -146,10 +100,10 @@ export function parseLiveObjectBinding(value: unknown): LiveObjectBinding {
   }
 
   return {
-    workspaceId: identifier(candidate, "workspaceId"),
-    mainVersionId: identifier(candidate, "mainVersionId"),
-    objectId: identifier(candidate, "objectId"),
-    lineageClaimId: identifier(candidate, "lineageClaimId"),
+    workspaceId: parseLiveUpdateIdentifier(candidate.workspaceId, "workspaceId"),
+    mainVersionId: parseLiveUpdateIdentifier(candidate.mainVersionId, "mainVersionId"),
+    objectId: parseLiveUpdateIdentifier(candidate.objectId, "objectId"),
+    lineageClaimId: parseLiveUpdateIdentifier(candidate.lineageClaimId, "lineageClaimId"),
     currentPath: normalizedPath(candidate.currentPath, "currentPath"),
     selectorPaths,
     restoreFenceGeneration,

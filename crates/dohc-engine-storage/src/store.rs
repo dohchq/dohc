@@ -3,7 +3,7 @@
 //! write seam every domain composes through.
 
 use crate::error::StorageError;
-use crate::faults::{FaultInjector, FaultPoint};
+use crate::faults::{FaultInjector, FaultPoint, should_crash};
 use crate::materialize::{
     Displacement, DisplacementResolution, DisplacementSpec, JobStatus, MaterializationJob,
     StagedDacl,
@@ -79,26 +79,6 @@ pub enum TxnOutcome<T> {
     Crashed { committed: bool },
 }
 
-/// Consult a named fault point. **cfg-gated**: only the `fault-injection`
-/// feature compiles the actual `poll` call. In a release build without the
-/// feature this is a `const false`, so the optimizer removes the unreachable
-/// crash branch — provably zero release overhead on the write lane
-/// (the injection seam is dev/test-only). The
-/// [`FaultInjector`] trait and [`crate::NoFaults`] stay in the public API for
-/// callers (`dohc-engine-runtime` threads an `Arc<dyn FaultInjector>`), but
-/// their `poll` is never invoked in production.
-#[cfg(feature = "fault-injection")]
-#[inline]
-fn should_crash(faults: &dyn FaultInjector, point: FaultPoint) -> bool {
-    faults.poll(point) == crate::faults::FaultAction::Crash
-}
-
-#[cfg(not(feature = "fault-injection"))]
-#[inline(always)]
-fn should_crash(_faults: &dyn FaultInjector, _point: FaultPoint) -> bool {
-    false
-}
-
 pub(crate) fn install_passive_guards(conn: &Connection) -> Result<(), StorageError> {
     // Keep replica change keys within the child's address-space limit, without temporary disk files.
     conn.pragma_update(None, "temp_store", "MEMORY")
@@ -138,23 +118,7 @@ impl EngineStore {
     ) -> Result<Self, StorageError> {
         let opened =
             crate::schema::open_engine_db_with_store_role(path, now_ms, root_token, work, true)?;
-        let flushes = crate::flush::Flushes::for_database(&opened.conn);
-        Ok(Self {
-            conn: opened.conn,
-            checkpoints: None,
-            checkpoint_changes: 0,
-            #[cfg(feature = "fault-injection")]
-            harness_commits: 0,
-            freshly_created: opened.freshly_created,
-            database_path: path.to_path_buf(),
-            passive: true,
-            completed_batch: Arc::default(),
-            flushes,
-            opening: next_opening(),
-            wal_pressure: Arc::default(),
-            pages_checked: Some(Arc::new(AtomicBool::new(true))),
-            page_check: None,
-        })
+        Ok(Self::from_writer(opened, path, true))
     }
 
     pub fn is_passive(&self) -> bool {
@@ -178,23 +142,7 @@ impl EngineStore {
         work: Option<Arc<AtomicU64>>,
     ) -> Result<Self, StorageError> {
         let opened = open_engine_db(path, now_ms, work)?;
-        let flushes = crate::flush::Flushes::for_database(&opened.conn);
-        Ok(EngineStore {
-            conn: opened.conn,
-            checkpoints: None,
-            checkpoint_changes: 0,
-            freshly_created: opened.freshly_created,
-            database_path: path.to_path_buf(),
-            passive: false,
-            #[cfg(feature = "fault-injection")]
-            harness_commits: 0,
-            completed_batch: Arc::default(),
-            flushes,
-            opening: next_opening(),
-            wal_pressure: Arc::default(),
-            pages_checked: Some(Arc::new(AtomicBool::new(true))),
-            page_check: None,
-        })
+        Ok(Self::from_writer(opened, path, false))
     }
 
     /// Open the actor's writer with automatic checkpoints disabled before migrations.
@@ -206,23 +154,7 @@ impl EngineStore {
         work: Option<Arc<AtomicU64>>,
     ) -> Result<Self, StorageError> {
         let opened = crate::schema::open_engine_db_for_actor(path, now_ms, root_token, work)?;
-        let flushes = crate::flush::Flushes::for_database(&opened.conn);
-        Ok(EngineStore {
-            checkpoint_changes: opened.conn.total_changes(),
-            conn: opened.conn,
-            checkpoints: opened.checkpoints,
-            freshly_created: opened.freshly_created,
-            database_path: path.to_path_buf(),
-            #[cfg(feature = "fault-injection")]
-            harness_commits: 0,
-            passive: false,
-            completed_batch: Arc::default(),
-            flushes,
-            opening: next_opening(),
-            wal_pressure: Arc::default(),
-            pages_checked: Some(Arc::new(AtomicBool::new(true))),
-            page_check: None,
-        })
+        Ok(Self::from_writer(opened, path, false))
     }
 
     /// An actor's open of an owner store, or a passive one, that serves
@@ -244,19 +176,22 @@ impl EngineStore {
     ) -> Result<Self, StorageError> {
         let opened =
             crate::schema::open_engine_db_serving_first(path, now_ms, root_token, work, passive)?;
-        let flushes = crate::flush::Flushes::for_database(&opened.conn);
-        let wal_pressure = Arc::<crate::checkpoint::WalPressure>::default();
-        let page_check = if opened.pages_unchecked {
-            Some(crate::page_check::PageCheck::start(
+        let pages_unchecked = opened.pages_unchecked;
+        let mut store = Self::from_writer(opened, path, passive);
+        if pages_unchecked {
+            store.page_check = Some(crate::page_check::PageCheck::start(
                 path,
-                Arc::clone(&wal_pressure),
+                Arc::clone(&store.wal_pressure),
                 damaged,
-            )?)
-        } else {
-            None
-        };
-        Ok(EngineStore {
-            checkpoint_changes: if passive {
+            )?);
+        }
+        Ok(store)
+    }
+
+    fn from_writer(opened: crate::schema::OpenedEngineDb, path: &Path, passive: bool) -> Self {
+        let flushes = crate::flush::Flushes::for_database(&opened.conn);
+        Self {
+            checkpoint_changes: if passive || opened.checkpoints.is_none() {
                 0
             } else {
                 opened.conn.total_changes()
@@ -271,10 +206,10 @@ impl EngineStore {
             completed_batch: Arc::default(),
             flushes,
             opening: next_opening(),
-            wal_pressure,
+            wal_pressure: Arc::default(),
             pages_checked: Some(Arc::new(AtomicBool::new(true))),
-            page_check,
-        })
+            page_check: None,
+        }
     }
 
     /// Open a store, recording a fresh root binding in its initial schema transaction.
@@ -288,23 +223,7 @@ impl EngineStore {
     ) -> Result<Self, StorageError> {
         let opened =
             crate::schema::open_engine_db_with_root_token(path, now_ms, Some(token), work)?;
-        let flushes = crate::flush::Flushes::for_database(&opened.conn);
-        Ok(EngineStore {
-            conn: opened.conn,
-            checkpoints: None,
-            checkpoint_changes: 0,
-            freshly_created: opened.freshly_created,
-            database_path: path.to_path_buf(),
-            #[cfg(feature = "fault-injection")]
-            harness_commits: 0,
-            passive: false,
-            completed_batch: Arc::default(),
-            flushes,
-            opening: next_opening(),
-            wal_pressure: Arc::default(),
-            pages_checked: Some(Arc::new(AtomicBool::new(true))),
-            page_check: None,
-        })
+        Ok(Self::from_writer(opened, path, false))
     }
 
     /// Open an existing, current store for queries only. Unlike [`Self::open`],
@@ -1220,8 +1139,7 @@ impl EngineStore {
             .map_err(StorageError::corrupt)
     }
 
-    /// The engine ownership UUID, if the store is readable (best-effort; used by
-    /// diagnostics on a failed open).
+    /// The UUID recorded when this store was created.
     pub fn engine_uuid(&self) -> Result<String, StorageError> {
         self.conn
             .query_row(
@@ -1343,7 +1261,6 @@ impl EngineStore {
         })
     }
     pub fn staging_location(&self, job_id: &str) -> Result<Option<String>, StorageError> {
-        use rusqlite::OptionalExtension;
         self.conn
             .query_row(
                 "SELECT directory FROM materialization_staging_locations WHERE job_id=?1",
@@ -1355,7 +1272,6 @@ impl EngineStore {
     }
     /// What dohc saved for the staged file with this identity.
     pub fn staged_dacl(&self, file_identity: &str) -> Result<Option<StagedDacl>, StorageError> {
-        use rusqlite::OptionalExtension;
         self.conn
             .query_row(
                 "SELECT dacl, left_reason FROM materialization_staged_dacls WHERE file_identity=?1",

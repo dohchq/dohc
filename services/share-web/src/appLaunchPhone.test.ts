@@ -19,27 +19,19 @@ const file = {
 };
 
 function fixture() {
-  let now = 1_000;
-  const relayed: Request[] = [],
-    redeemed: unknown[] = [],
-    // Each phone launch's launch-ID hash, in the order the launches were redeemed.
-    launches: string[] = [];
-  // The relay behind a phone launch's material: it answers until the launch is ended there.
+  const redeemed: unknown[] = [];
   const material = (
     userId: string,
     phone = true,
   ): Extract<AppNamedBrowserMaterial, { ok: true }> => {
-    const launchHash = String(launches.length).padStart(64, "0");
-    if (phone) launches.push(launchHash);
     return {
       ok: true,
       kind: "named",
       userId,
       admissionKey: `phone-${userId}`,
       setCookie: null,
-      ...(phone ? { phone: { launchHash } } : {}),
+      ...(phone ? { phone: { launchHash: "0".repeat(64) } } : {}),
       fetchRelay: async (request) => {
-        relayed.push(request);
         // Like the relay for an app that requests nothing in the workspace: it has no backend.
         if (new URL(request.url).pathname.includes("/backend/"))
           return new Response(null, { status: 404 });
@@ -52,7 +44,7 @@ function fixture() {
   const handler = createAppLaunchHandler({
     config,
     relayUrl,
-    nowMs: () => now,
+    nowMs: () => 1_000,
     fetchRelay: async () => {
       throw Error("A phone launch must use its bound transport.");
     },
@@ -94,24 +86,14 @@ function fixture() {
     const cookie = page.headers.get("set-cookie")!.split(";")[0]!;
     const call = (path: string) =>
       post(origin + path, "", { origin, cookie, "x-dohc-app-proof": proof });
-    const backend = (body: unknown) =>
-      post(origin + "/backend", JSON.stringify(body), {
-        origin,
-        cookie,
-        "x-dohc-app-proof": proof,
-        "content-type": "application/json",
-      });
-    return { action, html, call, backend };
+    return { action, html, call };
   };
   return {
     handler,
     issue,
     bootstrap,
     open,
-    relayed,
     redeemed,
-    launches,
-    tick: (ms: number) => (now += ms),
   };
 }
 

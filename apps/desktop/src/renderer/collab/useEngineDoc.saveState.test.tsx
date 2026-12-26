@@ -234,9 +234,9 @@ it("tells a save that got no answer from one that was refused", async () => {
   render(<Harness workspaceId="ws-1" path="notes/a.md" />);
   await waitFor(() => expect(screen.getByTestId("available").textContent).toBe("true"));
   const unanswered = () => screen.getByTestId("save-unanswered").textContent;
-  harness.emit("error", 1, undefined, false, { reason: null, unanswered: true });
+  harness.emit("error", 1, false, { reason: null, unanswered: true });
   expect(unanswered()).toBe("true");
-  harness.emit("error", 1, undefined, false, { reason: "read-only" });
+  harness.emit("error", 1, false, { reason: "read-only" });
   expect(unanswered()).toBe("false");
 });
 
@@ -246,7 +246,7 @@ it("reports a capacity refusal once with a guarded retry and keeps the edit", as
   await waitFor(() => expect(screen.getByTestId("available").textContent).toBe("true"));
   act(() => screen.getByTestId("type").click());
   await flushLocalBatch();
-  harness.emit("error", 1, undefined, true);
+  harness.emit("error", 1, true);
   expect(screen.getByTestId("save-error").textContent).toContain(
     "too many authors have unsaved edits",
   );
@@ -255,7 +255,7 @@ it("reports a capacity refusal once with a guarded retry and keeps the edit", as
   expect(message).toContain("notes/a.md");
   expect(error).toBeInstanceOf(Error);
   expect(retry).toBeTypeOf("function");
-  harness.emit("error", 1, undefined, true);
+  harness.emit("error", 1, true);
   expect(reportError).toHaveBeenCalledTimes(1);
   const before = lastBoundDoc!.getText("plainText").toString();
   await act(async () => retry());

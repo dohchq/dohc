@@ -5,8 +5,7 @@
 //! design:
 //!
 //! - **Framed IPC** (desktop sidecar): envelopes ride length-framed JSON
-//!   control frames (see [`crate::frame`]). Built out in the supervisor/host
-//!   shards.
+//!   control frames (see [`crate::frame`]).
 //! - **In-process direct call** ([`InProcessTransport`]): an embedded engine
 //!   (future mobile FFI / WASM host, and unit tests) invokes the service
 //!   with the typed structs directly. No serde in the call path — a
@@ -322,7 +321,7 @@ impl RequestContext {
             cancel: CancelSignal::new(),
             deadline: None,
             capabilities: Arc::from([]),
-            max_frame_bytes: crate::limits::WireLimits::SPIKE_DEFAULTS.max_frame_bytes,
+            max_frame_bytes: crate::limits::WireLimits::default().max_frame_bytes,
             connection: None,
             progress: ProgressSink::default(),
         }

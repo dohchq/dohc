@@ -374,6 +374,14 @@ it("keeps canvas links local, rechecks membership and answers only the selected 
     waiting: true,
     children: [{ id: "worker" }],
   });
+  const listed = t3.tools.t3_thread_list;
+  t3.tools.t3_thread_list = () => ({ threads: [parent], nextCursor: 100 });
+  expect(await handlers.readCanvasThread({ ...target, childId: "worker" }, ctx)).toMatchObject({
+    title: "Shipping",
+    questionId: "q",
+    more: true,
+  });
+  t3.tools.t3_thread_list = listed;
   expect(await handlers.answerCanvasThreadQuestion(request, ctx)).toEqual({ status: "answered" });
   child.pendingRequestCount = 2;
   expect(await handlers.answerCanvasThreadQuestion(request, ctx)).toEqual({ status: "closed" });

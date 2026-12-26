@@ -30,8 +30,6 @@ export interface AgentCard {
   readonly kindLine?: string;
   /** Line 3 without its mark, absent when the client reported nothing. The mark follows it and never breaks. */
   readonly reported?: string;
-  /** What VoiceOver hears on the mark. */
-  readonly markLabel: "connected agent" | "agent";
 }
 
 export const agentCardWords = {
@@ -71,7 +69,6 @@ export function agentCard(input: AgentCardInput): AgentCard {
             ? agentCardWords.ownedBy(input.owner)
             : agentCardWords.ownerUnavailable,
     reported,
-    markLabel: input.kind === "connected" ? "connected agent" : "agent",
   };
 }
 

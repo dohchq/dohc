@@ -1,3 +1,4 @@
+import { relayJson } from "./helpers/relayPeer";
 import type { RelayWorkspaceIdentity } from "@dohc/workspace-contracts/relay";
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { randomBytes } from "node:crypto";
@@ -10,7 +11,6 @@ import {
   stopAgentCallback,
   type AgentCallback,
 } from "./helpers/linkAgent";
-import { claimRelayWorkspace } from "./helpers/relayPeer";
 import {
   sharedDatasetViewerOrigin,
   startSharedDatasetBrowser,
@@ -23,9 +23,7 @@ import {
   createTempWorkspace,
   openHomeFile,
   openWorkspaceFromFirstRun,
-  seedCloudCredentials,
-  seedWorkspaceManifest,
-  seedWorkspaceRegistry,
+  seedSyncedOwner,
   writeWorkspaceFiles,
 } from "./helpers/workspace";
 
@@ -105,7 +103,6 @@ test("@share-link-agent-sign-in an agent signs in to a share link, keeps working
   let callback: AgentCallback | null = null;
   try {
     callback = await startAgentCallback();
-    await seedWorkspaceManifest(temp, WORKSPACE_ID);
     await writeWorkspaceFiles(temp, [
       { path: PATH, contents: PLAN },
       { path: OTHER_PATH, contents: "# Budget\n\nCabin, 400.\n" },
@@ -118,21 +115,13 @@ test("@share-link-agent-sign-in an agent signs in to a share link, keeps working
         publicViewerOrigin: sharedDatasetViewerOrigin,
       },
     });
-    await claimRelayWorkspace({ baseUrl: relay.baseUrl, token: TOKEN, workspaceId: WORKSPACE_ID });
-    await seedWorkspaceRegistry(temp, [
-      {
-        workspaceId: WORKSPACE_ID,
-        rootPath: temp.rootPath,
-        remote: { serverUrl: relay.baseUrl, ownerUserId: OWNER },
-      },
-    ]);
-    await seedCloudCredentials(temp, {
-      serverUrl: relay.baseUrl,
-      relayUrl: relay.baseUrl,
-      email: `${OWNER}@dohc.test`,
+    await seedSyncedOwner(temp, {
+      baseUrl: relay.baseUrl,
+      workspaceId: WORKSPACE_ID,
       userId: OWNER,
-      token: TOKEN,
+      email: `${OWNER}@dohc.test`,
     });
+
     shared = await startSharedDatasetBrowser({
       relayUrl: relay.baseUrl,
       exchangeKey: relayExchangeKey,
@@ -158,13 +147,14 @@ test("@share-link-agent-sign-in an agent signs in to a share link, keeps working
             replicationEpoch: identity.replicationEpoch,
             streamIdentity: identity.streamIdentity,
           });
-          const response = await fetch(
-            `${relay!.baseUrl}/sync/${encodeURIComponent(WORKSPACE_ID)}/log?${query.toString()}`,
-            { headers: { authorization: `Bearer ${TOKEN}` } },
+          const response = await relayJson(
+            relay!.baseUrl,
+            TOKEN,
+            `/sync/${encodeURIComponent(WORKSPACE_ID)}/log?${query}`,
           );
           if (response.status === 409) identity = null;
-          if (!response.ok) return false;
-          const body = (await response.json()) as { ops: Array<{ payload?: { path?: string } }> };
+          if (response.status !== 200) return false;
+          const body = JSON.parse(response.body) as { ops: Array<{ payload?: { path?: string } }> };
           return [PATH, OTHER_PATH].every((path) =>
             body.ops.some((op) => op.payload?.path === path),
           );

@@ -42,10 +42,10 @@ import {
 } from "./workspaceEngineCapture";
 import {
   historyExcludesSubtree,
+  historyAdmission,
   historyPathAdmission,
   policyAdmitsNewPath,
   readWorkspaceEnginePolicy,
-  type WorkspaceEnginePolicySnapshot,
 } from "./workspaceEnginePolicyFile";
 import {
   assertMoveParentCase,
@@ -356,15 +356,6 @@ async function historyFilesUnder(
   };
   await walk(entry);
   return files;
-}
-
-// The policy the capture seam read for this change, once it left the queue.
-function historyAdmission(policy: WorkspaceEnginePolicySnapshot): (path: string) => boolean {
-  if (policy.errors.length)
-    throw new Error(
-      `dohc could not read the workspace file policy: ${policy.errors.join("; ")}. Fix the reported policy errors.`,
-    );
-  return historyPathAdmission(policy);
 }
 
 // An agent's change refuses a file the rules leave out, unless History has it.
@@ -704,6 +695,7 @@ export async function moveWorkspacePathByHand(
           prepared.physicalToPath,
         );
         markChanged();
+        options.markDeleted(prepared.physicalFromPath);
         await finishRename(true);
         void followShare?.();
         return {
@@ -1025,6 +1017,7 @@ async function prepareMoveWorkspacePath(
           if (stopped)
             await removeRecoveryRecord(workspace, operationId, "replace").catch(() => undefined);
           gone = [...undone.destDeleted, ...undone.sourceDeleted];
+          for (const path of gone) options.markDeleted(path);
           const rowless = undone.rowlessSource.map(({ path, atTarget }) =>
             atTarget ? shownTo(rebase(path)) : from.path + path.slice(from.relative.length),
           );
@@ -1058,7 +1051,10 @@ async function prepareMoveWorkspacePath(
             },
           };
         }
+        // The watcher ignores removals while the move holds these paths. A
+        // replaced destination still exists on disk but its old document is gone.
         gone = [from.relative, ...(dest ? [destBase] : [])];
+        for (const path of gone) options.markDeleted(path);
         return {
           done: {
             fromPath: from.path,

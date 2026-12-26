@@ -40,7 +40,6 @@ export function codexConfigFiles(
   env: NodeJS.ProcessEnv,
   platform: NodeJS.Platform,
   home = homedir(),
-  user?: string,
 ): CodexConfigFiles | null {
   const path = platform === "win32" ? win32 : posix;
   if (env.CODEX_HOME && !path.isAbsolute(env.CODEX_HOME)) return null;
@@ -58,7 +57,7 @@ export function codexConfigFiles(
     ],
     managedPreferences:
       platform === "darwin"
-        ? ["", user ?? shortName()].flatMap((folder) =>
+        ? ["", shortName()].flatMap((folder) =>
             folder === undefined
               ? []
               : [path.join("/Library/Managed Preferences", folder, "com.openai.codex.plist")],
@@ -198,10 +197,9 @@ export function codexRequirementsRefuseReadOnly(
     )
       return true;
     if (platform !== "win32" || !isTable(table.windows)) return false;
-    const allowed = table.windows.allowed_sandbox_implementations;
     return (
       table.windows.require_mxc === true ||
-      (allowed !== undefined && !(Array.isArray(allowed) && allowed.includes("unelevated")))
+      lacks(table.windows.allowed_sandbox_implementations, "unelevated")
     );
   });
 }
@@ -229,8 +227,8 @@ function workspaceWrite(
 export function codexMayRunWithoutLogin(
   env: NodeJS.ProcessEnv,
   files: CodexConfigFiles | null,
-  read: (path: string) => string = (path) => readFileSync(path, "utf8"),
 ): boolean {
+  const read = (path: string) => readFileSync(path, "utf8");
   if (env.CODEX_API_KEY) return true;
   const present = (file: string) => {
     try {
@@ -478,7 +476,6 @@ export function codexRunConfig(input: {
   platform: NodeJS.Platform;
   files: CodexConfigFiles | null;
   readOnly?: boolean;
-  replyOnly?: boolean;
   // A Room's own run (ToolRun.room).
   room?: boolean;
   // The profile the person's flags pick (codexProfileName).
@@ -586,7 +583,7 @@ export function codexRunConfig(input: {
           : []),
     ].flatMap((entry) => ["--config", entry]),
     ...(input.readOnly
-      ? [...READ_ONLY_DISABLED_FEATURES, ...(input.replyOnly ? REPLY_ONLY_DISABLED_FEATURES : [])]
+      ? [...READ_ONLY_DISABLED_FEATURES, ...REPLY_ONLY_DISABLED_FEATURES]
       : []
     ).flatMap((feature) => ["--disable", feature]),
   ];

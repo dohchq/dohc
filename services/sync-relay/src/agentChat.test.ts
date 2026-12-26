@@ -21,6 +21,7 @@ import {
   testStorage,
   type ChatOp,
   type HandlerOverrides,
+  TEST_BROWSER_SESSION_LIMITS,
 } from "./testing";
 import { becomeFileChange } from "./testing/chatHistory";
 
@@ -33,14 +34,7 @@ const VERIFIER = "agent-pkce-verifier-0123456789-abcdefghijklmnopqrstuvwxyz";
 const released: HandlerOverrides = {
   publicEditRelease: { version: 1 },
   relayExchangeKey: RELAY_EXCHANGE_KEY,
-  namedBrowserSessionLimits: {
-    maxSessions: 8,
-    retentionMs: 60_000,
-    maxPendingRequests: 4,
-    maxRequestBytes: 8192,
-    maxResponseBytes: 16384,
-    timeoutMs: 1000,
-  },
+  namedBrowserSessionLimits: TEST_BROWSER_SESSION_LIMITS,
 };
 
 afterEach(() => {
@@ -53,7 +47,6 @@ type Fixture = {
   h: SyncRelayHandler;
   activity: DiscussionActivityHub;
   shareId: string;
-  clock: { value: number };
 };
 type Link = { grantId: string; shareId: string; secret: string };
 type Agent = Link & { accessToken: string; resource: string; connectionId: string };
@@ -82,7 +75,6 @@ function appendOwnerOps(storage: SyncRelayStorage, ops: ChatOp[]) {
 async function fixture(folder = "team"): Promise<Fixture> {
   ownerSeq = 0;
   const storage = await testStorage();
-  const clock = { value: 2_000 };
   const activity = new DiscussionActivityHub();
   storage.workspaces.claim({ workspaceId, ownerUserId: OWNER, createdAtMs: 1 });
   appendOwnerOps(storage, [
@@ -99,7 +91,7 @@ async function fixture(folder = "team"): Promise<Fixture> {
   const h = testHandler(storage, {
     ...released,
     discussionActivity: activity,
-    nowMs: () => clock.value,
+    nowMs: () => 2_000,
   });
   const created = await h(
     request(
@@ -115,7 +107,7 @@ async function fixture(folder = "team"): Promise<Fixture> {
     ),
   );
   expect(created.status, await created.clone().text()).toBe(200);
-  return { storage, h, activity, shareId: String((await json(created)).shareId), clock };
+  return { storage, h, activity, shareId: String((await json(created)).shareId) };
 }
 
 async function ok(response: Response): Promise<Record<string, unknown>> {
@@ -131,16 +123,10 @@ async function expectRefused(response: Response): Promise<void> {
   });
 }
 
-function internal(
-  f: Fixture,
-  path: string,
-  body: unknown,
-  init: RequestInit = {},
-): Promise<Response> {
+function internal(f: Fixture, path: string, body: unknown): Promise<Response> {
   return f.h(
     request(null, `/sync/link/${path}`, {
       method: "POST",
-      ...init,
       headers: {
         "content-type": "application/json",
         "x-dohc-relay-exchange-key": RELAY_EXCHANGE_KEY,
@@ -215,18 +201,12 @@ function post(f: Fixture, agent: Agent, fields: Record<string, unknown> = {}): P
   });
 }
 
-function wait(
-  f: Fixture,
-  agent: Agent,
-  fields: Record<string, unknown> = {},
-  signal?: AbortSignal,
-): Promise<Response> {
-  return internal(
-    f,
-    "agent-chat/wait",
-    { accessToken: agent.accessToken, resource: agent.resource, ...fields },
-    signal ? { signal } : {},
-  );
+function wait(f: Fixture, agent: Agent, fields: Record<string, unknown> = {}): Promise<Response> {
+  return internal(f, "agent-chat/wait", {
+    accessToken: agent.accessToken,
+    resource: agent.resource,
+    ...fields,
+  });
 }
 
 function watchParks(f: Fixture) {

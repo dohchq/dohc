@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { join } from "node:path";
 import { defaultWorkspaceMode } from "@dohc/workspace-core";
 import { CHANNELS } from "./channels";
@@ -14,18 +14,12 @@ import { createTestScratch } from "../workspaces/testTemp";
 
 type Event = { trusted: boolean };
 
-afterEach(() => {
-  vi.unstubAllEnvs();
-  vi.restoreAllMocks();
-});
-
-async function registryHarness() {
+async function registryHarness(confirmNewWorkspaceFolder?: () => Promise<boolean>) {
   const home = await createTestScratch("registry-ipc-");
   const roots = createWorkspaceRootApproval(() => home);
   const handlers = new Map<string, (event: Event, payload: unknown) => unknown>();
   const summaries: WorkspaceSummary[] = [];
   const steps: string[] = [];
-  const emptyFolders = new Set<string>();
   const createFolder = vi.fn(
     async ({
       homeDir,
@@ -48,11 +42,7 @@ async function registryHarness() {
         installId: "install-here",
         label: "This Mac",
       });
-      const fresh = emptyFolders.has(input.rootPath) ? { folder: "7:42" } : null;
-      return {
-        workspace: { workspaceId: "workspace", ...input, mode: defaultWorkspaceMode(input.kind) },
-        fresh,
-      };
+      return { workspaceId: "workspace", ...input, mode: defaultWorkspaceMode(input.kind) };
     },
   );
   const register = vi.fn((summary: WorkspaceSummary) => {
@@ -82,6 +72,7 @@ async function registryHarness() {
     },
     app: { isPackaged: false },
     dialog: { showOpenDialog: pick },
+    ...(confirmNewWorkspaceFolder ? { confirmNewWorkspaceFolder } : {}),
     roots,
     effectiveHome: () => home,
     stateDir: () => "dohc-state",
@@ -117,21 +108,7 @@ async function registryHarness() {
     if (!handler) throw new Error(`missing ${channel}`);
     return handler({ trusted }, payload);
   };
-  return {
-    home,
-    roots,
-    createFolder,
-    register,
-    refresh,
-    pick,
-    forget,
-    reveal,
-    forgetAccessSaved,
-    steps,
-    summaries,
-    invoke,
-    emptyFolders,
-  };
+  return { home, roots, createFolder, pick, steps, invoke };
 }
 
 describe("registered workspace registry handlers", () => {
@@ -181,49 +158,19 @@ describe("registered workspace registry handlers", () => {
 
 describe("pickWorkspaceRoot confirmation", () => {
   it("checks the final destination before createLocalWorkspace writes anything", async () => {
-    const home = await createTestScratch("create-confirm-");
-    const handlers = new Map<string, (event: Event, payload: unknown) => unknown>();
-    const roots = createWorkspaceRootApproval(() => home);
-    const defaultRoot = join(home, "dohc");
-    roots.approveRoot(defaultRoot);
-    const createWorkspaceFolder = vi.fn();
     const confirmNewWorkspaceFolder = vi.fn(async () => false);
-    registerWorkspaceRegistryIpcHandlers<Event>({
-      registerHandler: (channel, handler) => {
-        handlers.set(channel, handler);
-      },
-      assertTrustedSender: () => {},
-      app: { isPackaged: false },
-      dialog: { showOpenDialog: vi.fn(async () => ({ canceled: true, filePaths: [] })) },
-      confirmNewWorkspaceFolder,
-      roots,
-      effectiveHome: () => home,
-      stateDir: () => "dohc-state",
-      workspaceSummaries: () => [],
-      prioritizePreferredWorkspace: (rows) => rows,
-      createWorkspaceFolder,
-      registerPhysicalWorkspace: vi.fn(),
-      thisComputer: () => ({ installId: "install-here", label: "This PC" }),
-      forgetWorkspace: vi.fn(async () => undefined),
-      showItemInFolder: vi.fn(),
-      forgetAccessSaved: vi.fn(async () => undefined),
-      openWorkspaceWindow: vi.fn(async () => undefined),
-      openWorkspaceManager: vi.fn(),
-      closeWindowOf: vi.fn(),
-      forgottenShareViews: { reopen: async (w) => w },
-      refreshNativeWorkspaceSurfaces: vi.fn(),
-      desktopMarks: { mark: vi.fn(), measureSince: vi.fn() },
-    });
-    const create = handlers.get(CHANNELS.createLocalWorkspace)!;
+    const h = await registryHarness(confirmNewWorkspaceFolder);
+    const defaultRoot = join(h.home, "dohc");
+    h.roots.approveRoot(defaultRoot);
     const target = join(defaultRoot, "Personal");
     let caught: unknown;
     try {
-      await create({ trusted: true }, { rootPath: target, kind: "personal" });
+      await h.invoke(CHANNELS.createLocalWorkspace, { rootPath: target, kind: "personal" });
     } catch (error) {
       caught = error;
     }
     expect(isCloudSyncFolderCancelled(caught)).toBe(true);
     expect(confirmNewWorkspaceFolder).toHaveBeenCalledTimes(1);
-    expect(createWorkspaceFolder).not.toHaveBeenCalled();
+    expect(h.createFolder).not.toHaveBeenCalled();
   });
 });

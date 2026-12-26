@@ -39,9 +39,6 @@ export type FilePreview =
   | { readonly kind: "csv"; readonly text: string; readonly delimiter: "," | "\t" }
   | { readonly kind: "other"; readonly reason?: "too-large" };
 
-export const isPdfMagic = (b: Uint8Array): boolean =>
-  b.byteLength >= 5 && appBackendFileSignatureMatches("application/pdf", b);
-
 const extensionOf = (name: string): string => {
   const dot = name.lastIndexOf(".");
   return dot > 0 && dot < name.length - 1 ? name.slice(dot + 1).toLowerCase() : "";
@@ -58,7 +55,10 @@ export function classifyFilePreview(
 ): FilePreview {
   const ext = extensionOf(name);
   if (isPictureName(name)) return { kind: "image" };
-  if (ext === "pdf") return isPdfMagic(bytes) ? { kind: "pdf" } : { kind: "other" };
+  if (ext === "pdf")
+    return appBackendFileSignatureMatches("application/pdf", bytes)
+      ? { kind: "pdf" }
+      : { kind: "other" };
   if (NON_TEXT_EXTS.has(ext)) return { kind: "other" };
   if (size > MAX_TEXT_PREVIEW_BYTES)
     return TEXT_EXTS.has(ext) ? { kind: "other", reason: "too-large" } : { kind: "other" };
@@ -73,13 +73,7 @@ export function classifyFilePreview(
   return { kind: "other" };
 }
 
-/** Bytes in hand as base64. A picked file reads as base64 natively instead; see `pickDocument`. */
-export function encodeBase64(bytes: Uint8Array): string {
-  const chunks: string[] = [];
-  for (let i = 0; i < bytes.byteLength; i += 0x8000)
-    chunks.push(String.fromCharCode(...bytes.subarray(i, i + 0x8000)));
-  return btoa(chunks.join(""));
-}
+export { toBase64 as encodeBase64 } from "../base64";
 
 export function safeUploadContentType(mimeType: string | undefined, bytes: Uint8Array): string {
   const raw = mimeType?.split(";", 1)[0]?.trim().toLowerCase() ?? "";
@@ -125,7 +119,6 @@ export function clearBinaryFileCache(): void {
  */
 export function clearBinaryCacheOnSignInChange(
   account: Pick<Account, "state" | "subscribe">,
-  clear: () => void = clearBinaryFileCache,
 ): () => void {
   const key = (s: AccountState) =>
     s.status === "signed-in" ? `${s.signIn.origin}\0${s.signIn.userId}` : null;
@@ -134,7 +127,7 @@ export function clearBinaryCacheOnSignInChange(
     const next = key(account.state());
     if (next !== last) {
       last = next;
-      clear();
+      clearBinaryFileCache();
     }
   });
 }
@@ -381,7 +374,6 @@ export async function pickDocument(maxBytes: number): Promise<PickedDocument> {
 export interface PickedChatFile {
   readonly name: string;
   readonly uri: string;
-  readonly size: number | null;
   readonly picture: boolean;
 }
 
@@ -405,7 +397,6 @@ export async function pickChatMedia(): Promise<readonly PickedChatFile[]> {
         asset.fileName ||
         `${picture ? "image" : "video"}-${newFileRequestId().slice(0, 12)}.${ext}`,
       uri: asset.uri,
-      size: typeof asset.fileSize === "number" ? asset.fileSize : null,
       picture,
     };
   });
@@ -421,7 +412,6 @@ export async function pickChatDocuments(): Promise<readonly PickedChatFile[]> {
   return result.assets.map((asset) => ({
     name: asset.name || "file",
     uri: asset.uri,
-    size: typeof asset.size === "number" ? asset.size : null,
     picture: IMAGE_EXTS.has(extensionOf(asset.name ?? "")),
   }));
 }

@@ -9,16 +9,11 @@ import { watchSettingsFile } from "./settingsFileWatcher";
 vi.mock("node:fs", { spy: true });
 
 function fakeSettingsWatch() {
-  let listener: ((fileName: string | null) => void) | null = null;
+  let listener: (() => void) | null = null;
   let fail: ((error: Error) => void) | null = null;
   const close = vi.fn();
   const watchSettings = vi.fn(
-    (
-      _directory: string,
-      _fileName: string,
-      next: (fileName: string | null) => void,
-      onError: (error: Error) => void,
-    ) => {
+    (_directory: string, _fileName: string, next: () => void, onError: (error: Error) => void) => {
       listener = next;
       fail = onError;
       return { close };
@@ -27,7 +22,7 @@ function fakeSettingsWatch() {
   return {
     close,
     watchSettings,
-    emit: (fileName: string | null) => listener?.(fileName),
+    emit: () => listener?.(),
     fail: (error: Error) => fail?.(error),
   };
 }
@@ -46,7 +41,6 @@ describe("settings file watcher", () => {
       directory: "/state",
       fileName: "dohc-settings.json",
       debounceMs: 150,
-      retryMs: 2000,
       onChange,
       onError,
       watchSettings: settingsWatch.watchSettings,
@@ -64,7 +58,7 @@ describe("settings file watcher", () => {
     vi.advanceTimersByTime(150);
     expect(onChange).toHaveBeenCalledOnce();
 
-    settingsWatch.emit("dohc-settings.json");
+    settingsWatch.emit();
     vi.runAllTimers();
     expect(onChange).toHaveBeenCalledTimes(2);
     stop();

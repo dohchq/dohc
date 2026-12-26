@@ -1,3 +1,4 @@
+import { sampleStats } from "./inputSample";
 import { expect, test, type Page } from "@playwright/test";
 import type { CDPSession, ElectronApplication } from "playwright";
 import { execFile } from "node:child_process";
@@ -210,12 +211,6 @@ async function settle(page: Page, quietMs: number): Promise<number> {
     quietMs,
   );
 }
-
-const stats = (samples: number[]) => {
-  const sorted = [...samples].sort((a, b) => a - b);
-  const at = (fraction: number) => sorted[Math.ceil(sorted.length * fraction) - 1];
-  return { count: sorted.length, p50: at(0.5), p95: at(0.95), max: sorted.at(-1) };
-};
 
 test("@large-note-typing times keystrokes in small, plain and block-heavy notes", async ({}, testInfo) => {
   test.setTimeout(30 * 60_000);
@@ -436,10 +431,10 @@ test("@large-note-typing times keystrokes in small, plain and block-heavy notes"
           return [
             kind,
             {
-              toSecondFrame: stats(samples.map((sample) => sample.totalMs)),
-              toFirstFrame: stats(samples.map((sample) => sample.frameMs)),
-              toInput: stats(samples.map((sample) => sample.inputMs)),
-              queued: stats(samples.map((sample) => sample.queuedMs)),
+              toSecondFrame: sampleStats(samples.map((sample) => sample.totalMs)),
+              toFirstFrame: sampleStats(samples.map((sample) => sample.frameMs)),
+              toInput: sampleStats(samples.map((sample) => sample.inputMs)),
+              queued: sampleStats(samples.map((sample) => sample.queuedMs)),
               openToEditableMs: mine.map((round) => round.openToEditableMs),
               lastKeyToSavedMs: mine.map((round) => round.lastKeyToSavedMs),
             },

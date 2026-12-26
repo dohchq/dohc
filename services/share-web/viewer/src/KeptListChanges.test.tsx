@@ -10,7 +10,7 @@ import WorkspaceApp from "./WorkspaceApp";
 import { liveSession } from "./liveTesting";
 import { memberDocument, openMemberPage } from "./memberLive";
 import { navigate } from "./navigate";
-import { jsonResponse, setControlValue, settle } from "./testing";
+import { jsonResponse, setControlValue, settle, stubDialogs, stubLayout } from "./testing";
 import { ownerCanvasPath, ownerPagePath, workspaceTarget } from "./workspaceTarget";
 
 // A list change in the owner's own home, from the moment it's submitted until the server confirms it: what the open
@@ -373,6 +373,7 @@ async function answer(input: RequestInfo | URL, init?: RequestInit): Promise<Res
   throw Error(`Unexpected ${url.pathname}`);
 }
 
+beforeEach(stubDialogs);
 beforeEach(() => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
   host = document.createElement("div");
@@ -399,34 +400,7 @@ beforeEach(() => {
   manyRelations = false;
   refreshedLabel = undefined;
   visible("visible");
-  vi.stubGlobal("matchMedia", (query: string) => ({
-    matches: query.includes("max-width") ? narrow : false,
-    media: query,
-    addEventListener() {},
-    removeEventListener() {},
-  }));
-  vi.stubGlobal(
-    "ResizeObserver",
-    class {
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-    },
-  );
-  Object.defineProperties(HTMLDialogElement.prototype, {
-    showModal: {
-      configurable: true,
-      value(this: HTMLDialogElement) {
-        this.open = true;
-      },
-    },
-    close: {
-      configurable: true,
-      value(this: HTMLDialogElement) {
-        this.open = false;
-      },
-    },
-  });
+  stubLayout(() => narrow);
   vi.stubGlobal("fetch", vi.fn(answer));
 });
 afterEach(async () => {
@@ -437,8 +411,6 @@ afterEach(async () => {
   history.replaceState(null, "", "/");
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
-  Reflect.deleteProperty(HTMLDialogElement.prototype, "showModal");
-  Reflect.deleteProperty(HTMLDialogElement.prototype, "close");
 });
 
 function visible(state: "visible" | "hidden") {
@@ -502,6 +474,13 @@ const leaving = () => {
   window.dispatchEvent(event);
   return event.defaultPrevented;
 };
+
+async function unconfirmedChange() {
+  await openTrip();
+  fates = ["lost-request"];
+  await edit("1010");
+  await shows("dohc could not confirm this change.");
+}
 
 describe("moving to another canvas and back", () => {
   it.each(["lost-request", "lost-answer"] as const)(
@@ -594,10 +573,7 @@ describe("moving to another canvas and back", () => {
   });
 
   it("asks only about typing that wasn't submitted", async () => {
-    await openTrip();
-    fates = ["lost-request"];
-    await edit("1010");
-    await shows("dohc could not confirm this change.");
+    await unconfirmedChange();
     await press("Edit Amount: 80");
     setControlValue(host.querySelector<HTMLInputElement>(".named-cell-editor input")!, "90");
     await press("Work", host.querySelector(".cv-tabs")!);
@@ -611,10 +587,7 @@ describe("moving to another canvas and back", () => {
 
   it("stays on the canvas page when the last canvas goes away elsewhere, until nothing is kept", async () => {
     const moved = vi.spyOn(navigate, "replace").mockReturnValue();
-    await openTrip();
-    fates = ["lost-request"];
-    await edit("1010");
-    await shows("dohc could not confirm this change.");
+    await unconfirmedChange();
     canvases = [];
     await act(async () => void window.dispatchEvent(new Event("online")));
     await settle(() => slot() !== null);
@@ -645,6 +618,14 @@ describe("moving to another canvas and back", () => {
 });
 
 describe("one record at a time", () => {
+  const pick = async (table: string) => {
+    const select = host.querySelector<HTMLSelectElement>('select[aria-label="Table"]')!;
+    await act(async () => {
+      select.value = table;
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+  };
+
   it("never opens a refused record in another table of the same list", async () => {
     twoTables = true;
     await open(ownerPagePath(HOME));
@@ -653,13 +634,6 @@ describe("one record at a time", () => {
     fates = ["held-refusal"];
     await add("Ferry");
     await settle(() => release !== null);
-    const pick = async (table: string) => {
-      const select = host.querySelector<HTMLSelectElement>('select[aria-label="Table"]')!;
-      await act(async () => {
-        select.value = table;
-        select.dispatchEvent(new Event("change", { bubbles: true }));
-      });
-    };
     await pick("plans");
     await settle(() => button("Edit Plan: Hotel") !== undefined);
     await act(async () => release!());
@@ -678,13 +652,6 @@ describe("one record at a time", () => {
     fates = ["held-refusal"];
     await add("Ferry");
     await settle(() => release !== null);
-    const pick = async (table: string) => {
-      const select = host.querySelector<HTMLSelectElement>('select[aria-label="Table"]')!;
-      await act(async () => {
-        select.value = table;
-        select.dispatchEvent(new Event("change", { bubbles: true }));
-      });
-    };
     await pick("plans");
     await settle(() => button("Edit Plan: Hotel") !== undefined);
     heldPath = "collectionRecords";
@@ -717,11 +684,7 @@ describe("one record at a time", () => {
     const row = letGo!;
     letGo = null;
     heldPath = "collectionRecords";
-    const select = host.querySelector<HTMLSelectElement>('select[aria-label="Table"]')!;
-    await act(async () => {
-      select.value = "plans";
-      select.dispatchEvent(new Event("change", { bubbles: true }));
-    });
+    await pick("plans");
     await settle(() => letGo !== null);
     await act(async () => row());
     await act(async () => letGo!());
@@ -785,10 +748,7 @@ describe("one record at a time", () => {
   });
 
   it("blocks another edit or a delete of a record whose change isn't settled, and no other record", async () => {
-    await openTrip();
-    fates = ["lost-request"];
-    await edit("1010");
-    await shows("dohc could not confirm this change.");
+    await unconfirmedChange();
     expect(button("Edit Item: Hotel")!.disabled).toBe(true);
     expect(button("Edit Item: Train")!.disabled).toBe(false);
     const deletes = [...host.querySelectorAll("button")].filter(
@@ -845,11 +805,8 @@ describe("one record at a time", () => {
 describe("the account", () => {
   const locked = () => host.querySelector("[inert] .cv-root") !== null;
 
-  async function kept(value = "1010") {
-    await openTrip();
-    fates = ["lost-request"];
-    await edit(value);
-    await shows("dohc could not confirm this change.");
+  async function kept() {
+    await unconfirmedChange();
     writes = [];
   }
 
@@ -1177,10 +1134,7 @@ describe("signing out", () => {
   });
 
   it("says what this tab holds, in one question with an open editor, and deletes only after it worked", async () => {
-    await openTrip();
-    fates = ["lost-request"];
-    await edit("1010");
-    await shows("dohc could not confirm this change.");
+    await unconfirmedChange();
     await press("Edit Amount: 80");
     setControlValue(host.querySelector<HTMLInputElement>(".named-cell-editor input")!, "90");
     await press("Sign out");
@@ -1251,10 +1205,7 @@ describe("leaving the page", () => {
 
   it("opens no question about a link once the page went out of view", async () => {
     const moved = vi.spyOn(navigate, "to").mockReturnValue();
-    await openTrip();
-    fates = ["lost-request"];
-    await edit("1010");
-    await shows("dohc could not confirm this change.");
+    await unconfirmedChange();
     heldPath = "/api/account/session";
     await focus();
     const files = [...host.querySelectorAll("a")].find((each) => each.textContent === "Files")!;
@@ -1270,10 +1221,7 @@ describe("leaving the page", () => {
 
   it("doesn't ask another account about what this one kept", async () => {
     const moved = vi.spyOn(navigate, "to").mockReturnValue();
-    await openTrip();
-    fates = ["lost-request"];
-    await edit("1010");
-    await shows("dohc could not confirm this change.");
+    await unconfirmedChange();
     user = { id: "lee", name: "Lee" };
     heldPath = "/api/account/session";
     await focus();
@@ -1319,10 +1267,7 @@ describe("a list restored meanwhile", () => {
   });
 
   it("has an edit load the restored row before it can be saved again", async () => {
-    await openTrip();
-    fates = ["lost-request"];
-    await edit("1010");
-    await shows("dohc could not confirm this change.");
+    await unconfirmedChange();
     restore();
     rows[0] = { id: "hotel", version: 4, values: { item: "Hotel", amount: 300 } };
     await press("Try again");
@@ -1393,10 +1338,7 @@ describe("a list restored meanwhile", () => {
   });
 
   it("sends nothing once the server stops naming histories", async () => {
-    await openTrip();
-    fates = ["lost-request"];
-    await edit("1010");
-    await shows("dohc could not confirm this change.");
+    await unconfirmedChange();
     history_ = undefined;
     await press("Try again");
     await shows("It may have saved.");
@@ -1404,10 +1346,7 @@ describe("a list restored meanwhile", () => {
   });
 
   it("sends nothing when the list's description can't be read", async () => {
-    await openTrip();
-    fates = ["lost-request"];
-    await edit("1010");
-    await shows("dohc could not confirm this change.");
+    await unconfirmedChange();
     await goTo("Work");
     listFails = true;
     await press("Try again", slot()!);

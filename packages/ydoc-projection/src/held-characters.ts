@@ -277,7 +277,7 @@ function backtickShape(cell: Opaque, escapes: boolean): BacktickShape {
 
 function escapesNext(cells: Cell[], escaped: Set<number>, index: number): boolean {
   if (endsUnderline(cells, index)) return false;
-  const next = charAfter(cells, escaped, index + 1, cells.length, "first");
+  const next = charAfter(cells, escaped, index + 1, cells.length);
   // Before a newline, a backslash would make a hard break.
   return (
     next === REFERENCE || next === "\n" || (next !== undefined && ASCII_PUNCTUATION.test(next))
@@ -311,10 +311,9 @@ function charAfter(
   escaped: Set<number>,
   from: number,
   to: number,
-  side: "first",
 ): string | undefined {
   for (let index = from; index < to; index += 1) {
-    const character = shown(cells[index]!, escaped, index, side);
+    const character = shown(cells[index]!, escaped, index, "first");
     if (character !== undefined) return character;
   }
   return undefined;
@@ -598,7 +597,7 @@ function escapePairs(cells: Cell[], escaped: Set<number>): boolean | undefined {
     while (end < to && delimits(end, character)) end += 1;
     spend(end - from);
     const length = end - from;
-    const after = charAfter(cells, escaped, end, to, "first");
+    const after = charAfter(cells, escaped, end, to);
     if (after === undefined || SPACE.test(after)) return undefined;
     const punctuationAfter = PUNCTUATION.test(after) && after !== "~";
     if (!star && !punctuationAfter && /[\p{L}\p{N}]/u.test(before)) return undefined;
@@ -629,7 +628,7 @@ function escapePairs(cells: Cell[], escaped: Set<number>): boolean | undefined {
       const kind = classify(
         star,
         charBefore(cells, escaped, start - 1),
-        charAfter(cells, escaped, index, to, "first"),
+        charAfter(cells, escaped, index, to),
       );
       if (kind === undefined) continue;
       if (kind === "open") {
@@ -663,9 +662,9 @@ function escapePairs(cells: Cell[], escaped: Set<number>): boolean | undefined {
   const strikeForms = (open: number, to: number, before: string, masked: Set<number>): boolean => {
     const { close } = cells[open] as { close: number };
     if (masked.has(close - 1)) return false;
-    const first = charAfter(cells, escaped, open + 2, close - 1, "first");
+    const first = charAfter(cells, escaped, open + 2, close - 1);
     const last = charBefore(cells, escaped, close - 2);
-    const next = charAfter(cells, escaped, close + 1, to, "first");
+    const next = charAfter(cells, escaped, close + 1, to);
     const opens =
       first !== undefined &&
       !SPACE.test(first) &&
@@ -690,7 +689,7 @@ function escapePairs(cells: Cell[], escaped: Set<number>): boolean | undefined {
     if (runs.length % 2 === 0 || !last) return;
     const end = last.backticks.at(-1)!.index;
     const atEnd =
-      charAfter(cells, escaped, end + 1, to, "first") === undefined &&
+      charAfter(cells, escaped, end + 1, to) === undefined &&
       shown(cells[end]!, escaped, end, "last") === "`";
     if (last.width >= 2 && atEnd) return;
     const held = runs.find((run) => run.backticks.every((backtick) => backtick.held));
@@ -847,7 +846,7 @@ function escapePairs(cells: Cell[], escaped: Set<number>): boolean | undefined {
         const kind = classify(
           cell.character === "*",
           charBefore(cells, escaped, index - 1),
-          charAfter(cells, escaped, index + 1, cells.length, "first"),
+          charAfter(cells, escaped, index + 1, cells.length),
         );
         return kind === undefined ? [] : [index];
       });

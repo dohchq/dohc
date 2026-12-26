@@ -1,3 +1,4 @@
+import { useMounted } from "../useMounted";
 import { chatWords } from "@dohc/interface-words/notices";
 import { haptics } from "../haptics";
 import { SymbolView, type SymbolViewProps } from "expo-symbols";
@@ -51,19 +52,12 @@ export function DecisionCard({
   const [otherText, setOtherText] = useState(() => initialDraft?.otherText ?? "");
   const [otherError, setOtherError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
-  const mountedRef = useRef(true);
+  const mountedRef = useMounted();
   const draftKeyRef = useRef(key);
   draftKeyRef.current = key;
   const shouldFocusOther = useRef(false);
   const reveal = useContext(RevealAboveComposer);
   const actionsRef = useRef<ViewInstance>(null);
-
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-    };
-  }, []);
 
   useEffect(() => {
     shouldFocusOther.current = false;
@@ -82,8 +76,6 @@ export function DecisionCard({
 
   const stagedOption = selection?.kind === "option" ? selection.option : null;
   const otherSelected = selection?.kind === "other";
-  const hasFreeForm = canAnswer && answers.answerFreeForm !== undefined;
-  const hasDecline = canAnswer && answers.decline !== undefined;
   useEffect(() => {
     if (!otherSelected || !reveal) return;
     const subscription = KeyboardEvents.addListener("keyboardDidShow", () => {
@@ -133,63 +125,30 @@ export function DecisionCard({
   };
   useBackCloses(canAnswer && selection !== null, cancelSelection);
 
-  const submitAnswer = async () => {
-    if (!canAnswer || submitting || selection === null) return;
+  const send = async (run: () => Promise<boolean> | void) => {
     const currentKey = key;
-    if (selection.kind === "option") {
-      setSubmitting(true);
-      try {
-        const sent = await answers.choose(message, selection.option);
-        if (!mountedRef.current || draftKeyRef.current !== currentKey) return;
-        if (sent !== false) {
-          void KeyboardController.dismiss();
-          drafts?.clear(currentKey);
-          setSelection(null);
-        }
-      } finally {
-        if (mountedRef.current && draftKeyRef.current === currentKey) setSubmitting(false);
-      }
-      return;
-    }
-    const trimmed = otherText.trim();
-    if (!trimmed) {
-      setOtherError(chatWords.writeAnswerFirst);
-      return;
-    }
-    if (!answers.answerFreeForm) return;
     setSubmitting(true);
     try {
-      const sent = await answers.answerFreeForm(message, trimmed);
-      if (!mountedRef.current || draftKeyRef.current !== currentKey) return;
-      if (sent !== false) {
-        void KeyboardController.dismiss();
-        drafts?.clear(currentKey);
-        setSelection(null);
-        setOtherText("");
-        setOtherError(null);
-      }
+      const sent = await run();
+      if (!mountedRef.current || draftKeyRef.current !== currentKey || sent === false) return;
+      void KeyboardController.dismiss();
+      drafts?.clear(currentKey);
+      setSelection(null);
+      setOtherText("");
+      setOtherError(null);
     } finally {
       if (mountedRef.current && draftKeyRef.current === currentKey) setSubmitting(false);
     }
   };
-
-  const declinePoll = async () => {
-    if (!canAnswer || submitting || !answers.decline) return;
-    const currentKey = key;
-    setSubmitting(true);
-    try {
-      const sent = await answers.decline(message);
-      if (!mountedRef.current || draftKeyRef.current !== currentKey) return;
-      if (sent !== false) {
-        void KeyboardController.dismiss();
-        drafts?.clear(currentKey);
-        setSelection(null);
-        setOtherText("");
-        setOtherError(null);
-      }
-    } finally {
-      if (mountedRef.current && draftKeyRef.current === currentKey) setSubmitting(false);
-    }
+  const submitAnswer = () => {
+    if (!canAnswer || submitting || selection === null) return;
+    if (selection.kind === "option") return send(() => answers.choose(message, selection.option));
+    const trimmed = otherText.trim();
+    if (!trimmed) return setOtherError(chatWords.writeAnswerFirst);
+    return send(() => answers.answerFreeForm(message, trimmed));
+  };
+  const declinePoll = () => {
+    if (canAnswer && !submitting) return send(() => answers.decline(message));
   };
 
   return (
@@ -287,7 +246,7 @@ export function DecisionCard({
               </RipplePressable>
             );
           })}
-          {hasFreeForm ? (
+          {canAnswer ? (
             <RipplePressable
               give={WIDE_GIVE}
               radius={14}
@@ -328,7 +287,7 @@ export function DecisionCard({
               </View>
             </RipplePressable>
           ) : null}
-          {hasFreeForm && otherSelected ? (
+          {canAnswer && otherSelected ? (
             <View style={styles.otherField}>
               <TextInput
                 value={otherText}
@@ -367,22 +326,20 @@ export function DecisionCard({
               }}
               style={styles.pollActions}
             >
-              {hasDecline ? (
-                <RipplePressable
-                  radius={12}
-                  disabled={submitting}
-                  onPress={() => void declinePoll()}
-                  android_ripple={!submitting ? ripple(theme) : undefined}
-                  accessibilityRole="button"
-                  accessibilityLabel={chatWords.decline}
-                  accessibilityState={{ disabled: submitting }}
-                  style={({ pressed }) => [styles.quietButton, pressFill(theme, pressed)]}
-                >
-                  <Text style={[styles.quietButtonText, { color: theme.muted }]}>
-                    {chatWords.decline}
-                  </Text>
-                </RipplePressable>
-              ) : null}
+              <RipplePressable
+                radius={12}
+                disabled={submitting}
+                onPress={() => void declinePoll()}
+                android_ripple={!submitting ? ripple(theme) : undefined}
+                accessibilityRole="button"
+                accessibilityLabel={chatWords.decline}
+                accessibilityState={{ disabled: submitting }}
+                style={({ pressed }) => [styles.quietButton, pressFill(theme, pressed)]}
+              >
+                <Text style={[styles.quietButtonText, { color: theme.muted }]}>
+                  {chatWords.decline}
+                </Text>
+              </RipplePressable>
               <View style={styles.pollActionsGap} />
               {selection !== null ? (
                 <RipplePressable

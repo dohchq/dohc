@@ -117,11 +117,9 @@ export function assertClientLogProvenance(
     if (!raw || typeof raw !== "object" || Array.isArray(raw)) continue;
     const op = raw as Record<string, unknown>;
     if (namesPersonalAgent(op, originId)) throw relayError("authorship_mismatch");
-    if (op.opKind !== "moment.append") continue;
+    if (op.opKind !== "moment.append" || deferMomentRefusal) continue;
     const payload = op.payload as Record<string, unknown> | null;
-    if (deferMomentRefusal && payload && Object.hasOwn(payload, "settlementReference")) continue;
-    if (clientMomentAuthorsRefused(payload?.authors) && !deferMomentRefusal)
-      throw relayError("authorship_mismatch");
+    if (clientMomentAuthorsRefused(payload?.authors)) throw relayError("authorship_mismatch");
   }
 }
 
@@ -154,6 +152,21 @@ export function isOwnerLogOrigin(originId: string): boolean {
   }
 }
 
+const RESERVED_ORIGINS = [
+  [SHARE_MEMBER_ORIGIN_PREFIX, "named share writes"],
+  [LINK_CHAT_ORIGIN_PREFIX, "link posts"],
+  [WORKSPACE_ADMIN_ORIGIN_PREFIX, "an admin's new Group"],
+  [OWNER_BROWSER_ORIGIN_PREFIX, "an owner's browser posts"],
+  [MESSAGE_DELETE_ORIGIN_PREFIX, "message deletes"],
+  [FOLDER_ACCESS_ORIGIN, "folder markers"],
+  [SHARED_REPLAY_ORIGIN_PREFIX, "replayed share ops"],
+  [COLLECTION_CREATE_ORIGIN_PREFIX, "relay collection creates"],
+  [COLLECTION_FILE_ORIGIN_PREFIX, "relay collection file writes"],
+  [CANVAS_MOVE_ORIGIN_PREFIX, "shared canvas moves"],
+  [PERSONAL_AGENT_ORIGIN_PREFIX, "personal agent writes"],
+  [PERSONAL_COLLECTION_ORIGIN_PREFIX, "personal agent writes"],
+] as const;
+
 function assertUnreservedLogOrigin(originId: string, serviceHost: boolean): void {
   if (originId.startsWith(SERVICE_HOST_ORIGIN_PREFIX) !== serviceHost) {
     throw badRequest(
@@ -162,41 +175,8 @@ function assertUnreservedLogOrigin(originId: string, serviceHost: boolean): void
         : "originId is reserved for service host writes",
     );
   }
-  if (originId.startsWith(SHARE_MEMBER_ORIGIN_PREFIX)) {
-    throw badRequest("originId is reserved for named share writes");
-  }
-  if (originId.startsWith(LINK_CHAT_ORIGIN_PREFIX)) {
-    throw badRequest("originId is reserved for link posts");
-  }
-  if (originId.startsWith(WORKSPACE_ADMIN_ORIGIN_PREFIX)) {
-    throw badRequest("originId is reserved for an admin's new Group");
-  }
-  if (originId.startsWith(OWNER_BROWSER_ORIGIN_PREFIX)) {
-    throw badRequest("originId is reserved for an owner's browser posts");
-  }
-  if (originId.startsWith(MESSAGE_DELETE_ORIGIN_PREFIX)) {
-    throw badRequest("originId is reserved for message deletes");
-  }
-  if (originId.startsWith(FOLDER_ACCESS_ORIGIN)) {
-    throw badRequest("originId is reserved for folder markers");
-  }
-  if (originId.startsWith(SHARED_REPLAY_ORIGIN_PREFIX)) {
-    throw badRequest("originId is reserved for replayed share ops");
-  }
-  if (originId.startsWith(COLLECTION_CREATE_ORIGIN_PREFIX)) {
-    throw badRequest("originId is reserved for relay collection creates");
-  }
-  if (originId.startsWith(COLLECTION_FILE_ORIGIN_PREFIX)) {
-    throw badRequest("originId is reserved for relay collection file writes");
-  }
-  if (originId.startsWith(CANVAS_MOVE_ORIGIN_PREFIX)) {
-    throw badRequest("originId is reserved for shared canvas moves");
-  }
-  if (
-    originId.startsWith(PERSONAL_AGENT_ORIGIN_PREFIX) ||
-    originId.startsWith(PERSONAL_COLLECTION_ORIGIN_PREFIX)
-  ) {
-    throw badRequest("originId is reserved for personal agent writes");
+  for (const [prefix, purpose] of RESERVED_ORIGINS) {
+    if (originId.startsWith(prefix)) throw badRequest(`originId is reserved for ${purpose}`);
   }
 }
 
@@ -255,14 +235,13 @@ export type LogAuthorNameLookup = (userId: string) => Promise<string | null> | s
 async function authenticatedDisplayName(
   actorUserId: string,
   lookupUserDisplayName?: LogAuthorNameLookup,
-  fallback = "Unnamed",
 ): Promise<string> {
-  const name = (await accountDisplayName(lookupUserDisplayName, actorUserId)) ?? fallback;
+  const name = (await accountDisplayName(lookupUserDisplayName, actorUserId)) ?? "Unnamed";
   try {
     parseLiveAuthorSnapshot([{ kind: "human", humanId: actorUserId, humanName: name }]);
     return name;
   } catch {
-    return fallback;
+    return "Unnamed";
   }
 }
 
@@ -420,7 +399,7 @@ const CHAT_OP_POLICY: Record<string, ChatOpPolicy> = {
   "chat.thread.create": { kind: "structural" },
   "chat.decision.set": { kind: "structural" },
   "chat.attachment.add": { kind: "structural" },
-  // Authored ops: a present author field must equal the authenticated pusher.
+  // Authored ops require an author field matching the authenticated pusher.
   "chat.message.append": {
     kind: "authored",
     field: "authorUserId",
@@ -437,8 +416,7 @@ const CHAT_OP_POLICY: Record<string, ChatOpPolicy> = {
 const OWNER_PRIVATE_MARKER = "ownerPrivateAccountId";
 
 function assertOwnerPrivateMarker(opKind: string, payload: unknown, actorUserId: string): void {
-  if (!payload || typeof payload !== "object" || Array.isArray(payload)) return;
-  const fields = payload as Record<string, unknown>;
+  const fields = objectOrEmpty(payload);
   if (!Object.hasOwn(fields, OWNER_PRIVATE_MARKER)) return;
   const policy = Object.hasOwn(CHAT_OP_POLICY, opKind) ? CHAT_OP_POLICY[opKind] : undefined;
   if (policy === undefined || policy.kind !== "authored" || policy.ownerPrivate !== true) {
@@ -499,11 +477,7 @@ export function assertChatAuthorship(rawOps: unknown[], actorUserId: string): vo
       throw relayError("authorship_mismatch");
     }
     const claimed = bag[policy.field];
-    if (claimed === undefined || claimed === null) {
+    if (typeof claimed !== "string" || claimed !== actorUserId)
       throw relayError("authorship_mismatch");
-    }
-    if (typeof claimed !== "string" || claimed !== actorUserId) {
-      throw relayError("authorship_mismatch");
-    }
   }
 }

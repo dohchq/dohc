@@ -559,12 +559,6 @@ export class FrameDecoder {
     this.assertValidLimit(maxBlobChunkBytes);
   }
 
-  setMaxFrameBytes(maxFrameBytes: number): void {
-    this.assertHealthy();
-    this.assertValidLimit(maxFrameBytes);
-    this.maxFrameBytes = maxFrameBytes;
-  }
-
   setLimits(maxFrameBytes: number, maxBlobChunkBytes: number): void {
     this.assertHealthy();
     this.assertValidLimit(maxFrameBytes);
@@ -626,14 +620,6 @@ export class FrameDecoder {
       }
     }
     return frames;
-  }
-
-  finish(): Frame[] {
-    this.assertHealthy();
-    if (this.headerBytes === 0 && this.payload === null) return [];
-    throw this.poison(
-      new FrameCodecError("truncated-frame", "Transport ended in the middle of a frame."),
-    );
   }
 
   private beginPayload(): void {
@@ -738,8 +724,6 @@ export class FrameDecoder {
     }
   }
 }
-
-export { FrameCodecError as EngineFrameError };
 
 export const ENGINE_CLIENT_ERROR_CODES = [
   "closed",
@@ -1093,11 +1077,9 @@ export class EngineClient implements EngineTransport {
       "ydoc.ownerDelivery.appendDraft",
       input.updateBytes.byteLength + 3 * 1024 * 1024,
       () => {
-        const bytes = Buffer.from(input.updateBytes),
-          streamId = this.nextLiveStreamId++;
-        if (!Number.isSafeInteger(streamId))
-          throw new TypeError("Owner stream identifiers exhausted.");
-        digest = createHash("sha256").update(bytes).digest("hex");
+        const stream = this.liveStream(Buffer.from(input.updateBytes));
+        const { streamId, bytes } = stream;
+        digest = stream.digest;
         return {
           params: {
             binding: { ...binding, selectorPaths: [...binding.selectorPaths] },
@@ -1107,7 +1089,7 @@ export class EngineClient implements EngineTransport {
             byteLength: bytes.length,
             digest,
           },
-          streams: [{ streamId, bytes, digest }],
+          streams: [stream],
         };
       },
       signal,
@@ -1301,11 +1283,8 @@ export class EngineClient implements EngineTransport {
       "ydoc.ownerDelivery.putCommittedRow",
       input.updateBytes.byteLength + 3 * 1024 * 1024,
       () => {
-        const bytes = Buffer.from(input.updateBytes),
-          streamId = this.nextLiveStreamId++;
-        if (!Number.isSafeInteger(streamId))
-          throw new TypeError("Owner stream identifiers exhausted.");
-        const digest = createHash("sha256").update(bytes).digest("hex");
+        const stream = this.liveStream(Buffer.from(input.updateBytes));
+        const { streamId, bytes, digest } = stream;
         return {
           params: {
             binding: { ...binding, selectorPaths: [...binding.selectorPaths] },
@@ -1314,7 +1293,7 @@ export class EngineClient implements EngineTransport {
             byteLength: bytes.length,
             digest,
           },
-          streams: [{ streamId, bytes, digest }],
+          streams: [stream],
         };
       },
       signal,
@@ -1598,11 +1577,10 @@ export class EngineClient implements EngineTransport {
       "ydoc.ownerDelivery.enroll",
       byteLength + 3 * 1024 * 1024,
       () => {
-        const bytes = Buffer.concat([input.hostVector, input.checkpoint], byteLength),
-          digest = createHash("sha256").update(bytes).digest("hex"),
-          streamId = this.nextLiveStreamId++;
-        if (!Number.isSafeInteger(streamId))
-          throw new TypeError("Owner stream identifiers exhausted.");
+        const stream = this.liveStream(
+          Buffer.concat([input.hostVector, input.checkpoint], byteLength),
+        );
+        const { streamId, digest } = stream;
         return {
           params: {
             ...target,
@@ -1614,7 +1592,7 @@ export class EngineClient implements EngineTransport {
             byteLength,
             digest,
           },
-          streams: [{ streamId, bytes, digest }],
+          streams: [stream],
         };
       },
       signal,
@@ -1747,13 +1725,11 @@ export class EngineClient implements EngineTransport {
         const bytes = vector
           ? Buffer.concat([vector, input.updateBytes], byteLength)
           : Buffer.from(input.updateBytes);
-        const digest = createHash("sha256").update(bytes).digest("hex"),
-          streamId = this.nextLiveStreamId++;
-        if (!Number.isSafeInteger(streamId))
-          throw new TypeError("Owner stream identifiers exhausted.");
+        const stream = this.liveStream(bytes);
+        const { streamId, digest } = stream;
         return {
           params: { ...params, streamId, byteLength, digest },
-          streams: [{ streamId, bytes, digest }],
+          streams: [stream],
         };
       },
       signal,
@@ -1870,11 +1846,8 @@ export class EngineClient implements EngineTransport {
       "liveApplication.syncOpen",
       clientVector.byteLength + maxOutputBytes + 3 * 1024 * 1024,
       () => {
-        const bytes = Buffer.from(clientVector),
-          digest = createHash("sha256").update(bytes).digest("hex"),
-          streamId = this.nextLiveStreamId++;
-        if (!Number.isSafeInteger(streamId))
-          throw new TypeError("Live stream identifiers exhausted.");
+        const stream = this.liveStream(Buffer.from(clientVector));
+        const { streamId, digest, bytes } = stream;
         return {
           params: {
             registrationId: request.registrationId,
@@ -1882,7 +1855,7 @@ export class EngineClient implements EngineTransport {
             byteLength: bytes.length,
             digest,
           },
-          streams: [{ streamId, bytes, digest }],
+          streams: [stream],
         };
       },
       signal,
@@ -2451,7 +2424,7 @@ export class EngineClient implements EngineTransport {
       charge,
       () => {
         // Capture bytes once. Caller mutations cannot change a queued upload.
-        const update = Buffer.from(event.updateBytes);
+        const update = this.liveStream(Buffer.from(event.updateBytes));
         let packed = Buffer.allocUnsafe(ranges.length * PACKED_LIVE_RANGE_BYTES);
         for (let index = 0; index < ranges.length; index++) {
           const range = ranges[index]!;
@@ -2460,16 +2433,11 @@ export class EngineClient implements EngineTransport {
           packed.writeUInt32LE(range.startClock, offset + 8);
           packed.writeUInt32LE(range.endClock, offset + 12);
         }
-        if (createHash("sha256").update(update).digest("hex") !== accepted.receipt.updateDigest) {
+        if (update.digest !== accepted.receipt.updateDigest) {
           throw new TypeError("Live application update digest mismatch.");
         }
         if (extensionBytes.length > 0) packed = Buffer.concat([packed, extensionBytes]);
-        const rangeDigest = createHash("sha256").update(packed).digest("hex");
-        const updateStreamId = this.nextLiveStreamId++;
-        const rangeStreamId = this.nextLiveStreamId++;
-        if (!Number.isSafeInteger(rangeStreamId))
-          throw new TypeError("Live stream identifiers exhausted.");
-
+        const rangeStream = this.liveStream(packed);
         return {
           params: JSON.parse(
             JSON.stringify({
@@ -2477,20 +2445,13 @@ export class EngineClient implements EngineTransport {
               ...(extensionBytes.length === 0 ? {} : { metadataByteLength: extensionBytes.length }),
               registrationId: request.registrationId,
               rangeCount: ranges.length,
-              rangeStreamId,
-              rangeDigest,
-              updateStreamId,
+              rangeStreamId: rangeStream.streamId,
+              rangeDigest: rangeStream.digest,
+              updateStreamId: update.streamId,
               updateByteLength: byteLength,
             }),
           ) as Request["params"],
-          streams: [
-            {
-              streamId: updateStreamId,
-              bytes: update,
-              digest: accepted.receipt.updateDigest,
-            },
-            { streamId: rangeStreamId, bytes: packed, digest: rangeDigest },
-          ],
+          streams: [update, rangeStream],
         };
       },
       signal,
@@ -2526,25 +2487,16 @@ export class EngineClient implements EngineTransport {
       "liveApplication.bootstrap",
       baselineByteLength + 3 * 1024 * 1024,
       () => {
-        const bytes = Buffer.from(input.baselineBytes);
-        if (createHash("sha256").update(bytes).digest("hex") !== baseline.baselineDigest)
+        const stream = this.liveStream(Buffer.from(input.baselineBytes));
+        if (stream.digest !== baseline.baselineDigest)
           throw new TypeError("Live bootstrap digest mismatch.");
-        const baselineStreamId = this.nextLiveStreamId++;
-        if (!Number.isSafeInteger(baselineStreamId))
-          throw new TypeError("Live stream identifiers exhausted.");
         return {
           params: {
             registrationId: request.registrationId,
-            baselineStreamId,
+            baselineStreamId: stream.streamId,
             baseline,
           },
-          streams: [
-            {
-              streamId: baselineStreamId,
-              bytes,
-              digest: baseline.baselineDigest,
-            },
-          ],
+          streams: [stream],
         };
       },
       signal,
@@ -2592,11 +2544,8 @@ export class EngineClient implements EngineTransport {
           field(Buffer.from(JSON.stringify(event.metadata)));
           field(event.updateBytes);
         }
-        const bytes = Buffer.concat(fields, length);
-        const digest = createHash("sha256").update(bytes).digest("hex");
-        const streamId = this.nextLiveStreamId++;
-        if (!Number.isSafeInteger(streamId))
-          throw new TypeError("Live stream identifiers exhausted.");
+        const stream = this.liveStream(Buffer.concat(fields, length));
+        const { streamId, bytes, digest } = stream;
         return {
           params: {
             registrationId: request.registrationId,
@@ -2605,7 +2554,7 @@ export class EngineClient implements EngineTransport {
             byteLength: bytes.length,
             digest,
           },
-          streams: [{ streamId, bytes, digest }],
+          streams: [stream],
         };
       },
       signal,
@@ -2633,11 +2582,8 @@ export class EngineClient implements EngineTransport {
       "liveApplication.adoptOwner",
       bytes.byteLength + 3 * 1024 * 1024,
       () => {
-        const captured = Buffer.from(bytes),
-          digest = createHash("sha256").update(captured).digest("hex"),
-          streamId = this.nextLiveStreamId++;
-        if (!Number.isSafeInteger(streamId))
-          throw new TypeError("Live stream identifiers exhausted.");
+        const stream = this.liveStream(Buffer.from(bytes));
+        const { streamId, digest, bytes: captured } = stream;
         return {
           params: {
             registrationId: request.registrationId,
@@ -2646,7 +2592,7 @@ export class EngineClient implements EngineTransport {
             byteLength: captured.length,
             digest,
           },
-          streams: [{ streamId, bytes: captured, digest }],
+          streams: [stream],
         };
       },
       signal,
@@ -2679,6 +2625,12 @@ export class EngineClient implements EngineTransport {
       signal,
     );
     return replicaPageResult(response.result);
+  }
+
+  private liveStream(bytes: Buffer) {
+    const streamId = this.nextLiveStreamId++;
+    if (!Number.isSafeInteger(streamId)) throw new TypeError("Live stream identifiers exhausted.");
+    return { streamId, bytes, digest: createHash("sha256").update(bytes).digest("hex") };
   }
 
   private async sendLiveUpload(
@@ -2818,12 +2770,10 @@ export class EngineClient implements EngineTransport {
   }
 
   close(): void {
-    if (this.closed) return;
     this.fail(new EngineClientError("closed", "The engine client was closed."));
   }
 
   closeUnresponsive(): void {
-    if (this.closed) return;
     // `force` because a wedged daemon must die now, not on a timer. The
     // ordinary close ends stdin and schedules the kill 2s later, and the
     // supervisor's next act is to report a terminal failure — which the
@@ -2839,16 +2789,11 @@ export class EngineClient implements EngineTransport {
     );
   }
 
-  dispose(): void {
-    this.close();
-  }
-
   waitForExit(): Promise<void> {
     return this.termination;
   }
 
   notifyProcessExit(code: number | null, signal: NodeJS.Signals | null): void {
-    if (this.closed) return;
     const detail = signal ? `signal ${signal}` : `code ${code ?? "unknown"}`;
     this.fail(
       new EngineClientError("transport-error", `The engine sidecar exited with ${detail}.`),
@@ -2880,9 +2825,7 @@ export class EngineClient implements EngineTransport {
   };
 
   private readonly handleStreamClose = (): void => {
-    if (!this.closed) {
-      this.fail(new EngineClientError("transport-error", "Engine transport closed."));
-    }
+    this.fail(new EngineClientError("transport-error", "Engine transport closed."));
   };
 
   // Every frame this client has decoded, of any kind. A liveness probe cannot
@@ -2911,20 +2854,8 @@ export class EngineClient implements EngineTransport {
         throw new EngineClientError("protocol-error", "Received BlobChunk before helloAck.");
       }
       this.assertBlobCapability();
-      if (frame.payload.length > this.maxBlobChunkBytes) {
-        throw new FrameCodecError(
-          "blob-chunk-too-large",
-          `Blob chunk is ${frame.payload.length} bytes; negotiated maximum is ${this.maxBlobChunkBytes}.`,
-        );
-      }
       this.receiveBlobChunk(frame);
       return;
-    }
-    if (this.readyState && frame.payload.length > this.maxFrameBytes) {
-      throw new EngineClientError(
-        "protocol-error",
-        `Control frame payload is ${frame.payload.length} bytes; negotiated maximum is ${this.maxFrameBytes}.`,
-      );
     }
     let parsed: unknown;
     try {
@@ -2950,7 +2881,6 @@ export class EngineClient implements EngineTransport {
   }
 
   private receiveEnvelope(envelope: Envelope): void {
-    if (this.closed) return;
     if (!this.readyState) {
       if (envelope.type === "error") {
         this.fail(
@@ -3022,7 +2952,6 @@ export class EngineClient implements EngineTransport {
   }
 
   private acceptHelloAck(envelope: HelloAckEnvelope): void {
-    if (this.closed) return;
     if (envelope.protocolVersion !== this.connectOptions.protocolVersion) {
       this.fail(
         new EngineClientError(
@@ -3566,6 +3495,7 @@ export async function createEngineClient(options: EngineClientSpawnOptions): Pro
       ...process.env,
       ...options.env,
       DOHC_ENGINE_LIVE_HOST_CONFIG: options.env?.DOHC_ENGINE_LIVE_HOST_CONFIG,
+      DOHC_ENGINE_OWNER_HOST_CONFIG: options.env?.DOHC_ENGINE_OWNER_HOST_CONFIG,
       DOHC_ENGINE_READER_CONFIG: options.env?.DOHC_ENGINE_READER_CONFIG,
       [ENGINE_AUTH_TOKEN_ENV]: options.authToken,
     },

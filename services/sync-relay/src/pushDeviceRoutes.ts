@@ -1,3 +1,4 @@
+import { isRecord } from "@dohc/workspace-core/records";
 import { readBoundedJson } from "@dohc/service-http";
 import { UnauthorizedError, type ResolveAccountSession } from "@dohc/workspace-auth/session";
 import {
@@ -44,9 +45,6 @@ const PREFERENCES_PATCH_KEYS: ReadonlySet<string> = new Set([
 ]);
 const CATEGORY_KEYS: ReadonlySet<string> = new Set(PUSH_NOTIFICATION_CATEGORIES);
 
-const isPlainObject = (value: unknown): value is Record<string, unknown> =>
-  value !== null && typeof value === "object" && !Array.isArray(value);
-
 type Mutable<T> = { -readonly [K in keyof T]: T[K] };
 
 function parsePreferencesPatch(body: Record<string, unknown>): PushNotificationPreferencesPatch {
@@ -55,7 +53,7 @@ function parsePreferencesPatch(body: Record<string, unknown>): PushNotificationP
     throw badRequest("invalid request");
   const patch: Mutable<PushNotificationPreferencesPatch> = {};
   if ("categories" in body) {
-    if (!isPlainObject(body.categories)) throw badRequest("categories is invalid");
+    if (!isRecord(body.categories)) throw badRequest("categories is invalid");
     const catKeys = Object.keys(body.categories);
     if (catKeys.length === 0 || catKeys.some((key) => !CATEGORY_KEYS.has(key)))
       throw badRequest("categories is invalid");
@@ -95,7 +93,7 @@ function parsePreferencesPatch(body: Record<string, unknown>): PushNotificationP
   if ("workspaceMute" in body) {
     const value = body.workspaceMute;
     if (
-      !isPlainObject(value) ||
+      !isRecord(value) ||
       Object.keys(value).sort().join() !== "muted,workspaceId" ||
       typeof value.workspaceId !== "string" ||
       value.workspaceId.length === 0 ||
@@ -138,7 +136,7 @@ export function createPushDeviceRoutes(options: {
         ? relayError("payload_too_large")
         : badRequest("invalid request");
     }
-    if (!isPlainObject(value)) throw badRequest("invalid request");
+    if (!isRecord(value)) throw badRequest("invalid request");
     return value;
   };
 
@@ -163,12 +161,16 @@ export function createPushDeviceRoutes(options: {
       : { ok: true, available: true, enabled: false, generation: null, vapidPublicKey };
   };
 
-  const preferencesFor = (userId: string, nowMs: number): PushDevicePreferencesStatus => {
+  const preferencesFor = (
+    userId: string,
+    nowMs: number,
+    updated?: ReturnType<typeof storage.updatePushNotificationPreferences>,
+  ): PushDevicePreferencesStatus => {
     if (!sendsPhoneAlerts) return { ok: true, available: false };
     return {
       ok: true,
       available: true,
-      preferences: storage.readPushNotificationPreferences(userId, nowMs),
+      preferences: updated ?? storage.readPushNotificationPreferences(userId, nowMs),
       serverNowMs: nowMs,
     };
   };
@@ -204,15 +206,9 @@ export function createPushDeviceRoutes(options: {
         patch: validatedPatch,
         nowMs,
       });
-      return Response.json(
-        {
-          ok: true,
-          available: true,
-          preferences,
-          serverNowMs: nowMs,
-        } satisfies PushDevicePreferencesStatus,
-        { headers: cacheHeaders },
-      );
+      return Response.json(preferencesFor(session.userId, nowMs, preferences), {
+        headers: cacheHeaders,
+      });
     }
     return Response.json(preferencesFor(session.userId, nowMs), { headers: cacheHeaders });
   };

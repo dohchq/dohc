@@ -1,7 +1,9 @@
+import { sampleFiles } from "./desktop";
+import { parseAppExternalDeclaration } from "@dohc/security-contract/app-external";
 import { createHash, randomUUID } from "node:crypto";
-import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join, posix, relative, sep } from "node:path";
+import { dirname, join, posix } from "node:path";
 import { parse as parseBabelScript, type ParserPlugin } from "@babel/parser";
 import {
   evaluateAppOperation,
@@ -39,6 +41,7 @@ import {
   dohcDatasetOperations,
   generateDatasetOperations,
 } from "@dohc/security-contract/dataset-operations";
+import { parseCollectionRecordFields } from "@dohc/workspace-contracts/collection-values";
 import { automationDefinitionList } from "@dohc/workspace-contracts/automation-controls";
 import {
   APP_PUBLISH_VERSION,
@@ -58,7 +61,6 @@ import type {
   AppFrontendDiagnostic,
   AppFrontendStepResult,
   OwnerAppPublicationRequest,
-  OwnerAppPublicationResult,
 } from "@dohc/cli/app-publication";
 import type { DatasetSnapshot, DesktopAnswer, FrontendVerificationRecord } from "./case";
 import { workspaceVerbs } from "./desktop";
@@ -149,11 +151,14 @@ async function readEvalAppSourceSnapshot(
   return { sourceRevision: hashEvalAppSources(manifest.appRoot, manifestRaw, inputs), files };
 }
 
-async function readEvalAppSourceRevision(
-  root: string,
-  manifest: { appRoot: string; inputs: readonly string[] },
-): Promise<string> {
-  return (await readEvalAppSourceSnapshot(root, manifest)).sourceRevision;
+export function inferredAppInputs(paths: Iterable<string>, root: string): string[] {
+  return [...paths]
+    .filter(
+      (path) =>
+        path.startsWith(`${root}/`) &&
+        !["app.publish.json", "dohc.json", "dataset.json"].includes(posix.basename(path)),
+    )
+    .sort();
 }
 
 /** Canonical app source revision covering app.publish.json and every listed input file. */
@@ -166,9 +171,15 @@ export function computeEvalAppSourceRevision(
   if (manifestRaw === undefined) return null;
   try {
     const parsed = JSON.parse(manifestRaw) as { inputs?: unknown };
-    if (!Array.isArray(parsed.inputs) || parsed.inputs.length === 0) return null;
+    const inputs =
+      parsed.inputs === undefined
+        ? inferredAppInputs(Object.keys(files), normalizedRoot).map((path) =>
+            path.slice(normalizedRoot.length + 1),
+          )
+        : parsed.inputs;
+    if (!Array.isArray(inputs) || inputs.length === 0) return null;
     const entries: Array<readonly [string, string]> = [];
-    for (const entry of parsed.inputs) {
+    for (const entry of inputs) {
       if (typeof entry !== "string") return null;
       const rel = posix.normalize(posix.join(normalizedRoot, entry));
       if (rel === ".." || rel.startsWith("../") || files[rel] === undefined) return null;
@@ -177,6 +188,17 @@ export function computeEvalAppSourceRevision(
     return hashEvalAppSources(normalizedRoot, manifestRaw, entries);
   } catch {
     return null;
+  }
+}
+
+function parseWorkspaceJson(raw: string, path: string): unknown {
+  try {
+    return JSON.parse(raw);
+  } catch (error) {
+    const location = describeJsonSyntaxLocation(error);
+    throw new Error(
+      `${path} is not valid JSON${location ? ` (${location})` : ""}. Check its syntax.`,
+    );
   }
 }
 
@@ -286,36 +308,29 @@ interface StoredDataset {
 }
 
 interface PendingPreparation {
-  preparationId: string;
   datasetPath: string;
   revision: DatasetRevision;
   schemaSql: string;
   operationSource: string;
   compiledSource: string;
   database: Uint8Array;
-  generated: boolean;
 }
 
 interface PendingMigration {
-  preparationId: string;
   datasetPath: string;
-  previousRevision: DatasetRevision;
+  expected: ReturnType<typeof makeCursor>;
   nextRevision: DatasetRevision;
   schemaSql: string;
   operationSource: string;
   compiledSource: string;
-  migrationSql: string;
   nextDatabase: Uint8Array;
-  generated: boolean;
   approvalDigest: string;
-  changeSha256: string;
   updatedFiles?: Record<string, string>;
 }
 
 type ParsedEvalManifest = Awaited<ReturnType<typeof parseAppManifestForEval>>;
 
 interface PendingAppApproval {
-  approvalId: string;
   candidateDigest: string;
   appRoot: string;
   local: boolean;
@@ -344,18 +359,13 @@ interface StoredAppPublication {
 
 export interface SeededDatasetSpec {
   datasetPath: string;
-  generated?: boolean;
   seedInvocations?: Array<{ operationId: string; input: JsonValue }>;
 }
 
+export const EVERYDAY_WORKSPACE_ID = "ws-everyday";
+
 export interface EverydayDesktopSeed {
-  workspaceId?: string;
-  groups?: Array<{ id: string; name: string; kind?: "group" | "dm" }>;
   datasets?: SeededDatasetSpec[];
-  collections?: Record<
-    string,
-    Array<{ id: string; path: string; values: Record<string, unknown> }>
-  >;
   links?: Array<{
     shareId: string;
     grantId: string;
@@ -378,7 +388,7 @@ export interface EverydayDesktopSeed {
   }>;
 }
 
-function buildDatasetRevision(input: {
+export function buildDatasetRevision(input: {
   definition: DatasetDefinition;
   schemaSql: string;
   operationSource: string;
@@ -493,15 +503,7 @@ async function parseAppManifestForEval(root: string, appRootInput: string) {
   if (Buffer.byteLength(raw, "utf8") > MANIFEST_LIMIT_BYTES) {
     throw new Error(`${manifestRel} is larger than 64 KB.`);
   }
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(raw);
-  } catch (error) {
-    const location = describeJsonSyntaxLocation(error);
-    throw new Error(
-      `${manifestRel} is not valid JSON${location ? ` (${location})` : ""}. Check its syntax.`,
-    );
-  }
+  const parsed = parseWorkspaceJson(raw, manifestRel);
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
     throw new Error(`${manifestRel} must be a JSON object.`);
   }
@@ -521,10 +523,19 @@ async function parseAppManifestForEval(root: string, appRootInput: string) {
         "collection",
         "dataset",
         "datasets",
+        "external",
+        "workSummary",
+        "agent",
+        "signIn",
       ].includes(key),
   );
   if (unknownKey) {
     throw new Error(`${manifestRel} has an unknown key: ${unknownKey}.`);
+  }
+  if (Object.hasOwn(row, "external")) parseAppExternalDeclaration(row.external);
+  for (const name of ["workSummary", "agent", "signIn"]) {
+    if (Object.hasOwn(row, name) && row[name] !== true)
+      throw new Error(`${manifestRel} ${name} must be true.`);
   }
   const bindingCount =
     Number(Object.hasOwn(row, "collection")) +
@@ -568,14 +579,7 @@ async function parseAppManifestForEval(root: string, appRootInput: string) {
     }
   } else {
     const allFiles = await listWorkspaceTextFiles(root);
-    const prefix = `${appRoot}/`;
-    for (const path of allFiles.keys()) {
-      if (!path.startsWith(prefix)) continue;
-      const base = posix.basename(path);
-      if (base === "app.publish.json" || base === "dohc.json" || base === "dataset.json") continue;
-      inputs.push(path);
-    }
-    inputs.sort();
+    inputs.push(...inferredAppInputs(allFiles.keys(), appRoot));
     if (!inputs.includes(entryPath)) {
       throw new Error(`${manifestRel} entryPath ${entryPath} does not exist.`);
     }
@@ -640,12 +644,7 @@ async function parseAppManifestForEval(root: string, appRootInput: string) {
 
 async function listWorkspaceTextFiles(root: string): Promise<Map<string, string>> {
   const files = new Map<string, string>();
-  const entries = await readdir(root, { recursive: true, withFileTypes: true }).catch(() => []);
-  for (const entry of entries) {
-    if (!entry.isFile()) continue;
-    const absolute = join(entry.parentPath, entry.name);
-    const rel = relative(root, absolute).split(sep).join("/");
-    if (rel === ".dohc" || rel.startsWith(".dohc/")) continue;
+  for (const { rel } of await sampleFiles(root).catch(() => [])) {
     const text = await readWorkspaceText(root, rel).catch(() => null);
     if (text !== null) files.set(rel, text);
   }
@@ -663,12 +662,9 @@ export async function createEverydayDesktop(
     onWrite?: (path: string, contentSha256: string) => void;
     onDatasetSnapshot?: (datasetPath: string, snapshot: DatasetSnapshot) => void;
     onFrontendVerified?: (appRoot: string, record: FrontendVerificationRecord) => void;
-    verifyFrontend?: (
-      req: Extract<OwnerAppPublicationRequest, { action: "verifyFrontend" }>,
-    ) => Promise<Extract<OwnerAppPublicationResult, { kind: "frontendVerified" }>>;
   } = {},
 ): Promise<Record<string, DesktopAnswer>> {
-  const workspaceId = seed.workspaceId ?? "ws-everyday";
+  const workspaceId = EVERYDAY_WORKSPACE_ID;
   const onWrite = options.onWrite;
   const onDatasetSnapshot = options.onDatasetSnapshot;
   const onFrontendVerified = options.onFrontendVerified;
@@ -706,17 +702,20 @@ export async function createEverydayDesktop(
   >();
   const appApprovals = new Map<string, PendingAppApproval>();
   const appPublications = new Map<string, StoredAppPublication>();
+  const recordText = (id: string | undefined, fields: Record<string, unknown>, body: string) =>
+    [
+      "---",
+      ...(id ? [`dohc_record_id: ${id}`] : []),
+      ...Object.entries(fields).map(([key, value]) => `${key}: ${JSON.stringify(value)}`),
+      "---",
+      "",
+      body,
+    ].join("\n");
   const collections = new Map<
     string,
     Array<{ id: string; path: string; values: Record<string, unknown> }>
   >();
 
-  for (const [colPath, rows] of Object.entries(seed.collections ?? {})) {
-    collections.set(
-      colPath,
-      rows.map((row) => ({ ...row, values: { ...row.values } })),
-    );
-  }
   for (const link of seed.links ?? []) {
     links.set(`${link.shareId}:${link.grantId}`, {
       shareId: link.shareId,
@@ -800,17 +799,15 @@ export async function createEverydayDesktop(
       );
   };
 
-  const groups = (
-    seed.groups ?? [
-      { id: "channel-general", name: "General", kind: "group" as const },
-      { id: "channel-planning", name: "Planning", kind: "group" as const },
-      { id: "channel-finance", name: "Finance", kind: "group" as const },
-    ]
-  ).map((g) => ({
+  const groups = [
+    { id: "channel-general", name: "General", kind: "group" as const },
+    { id: "channel-planning", name: "Planning", kind: "group" as const },
+    { id: "channel-finance", name: "Finance", kind: "group" as const },
+  ].map((g) => ({
     id: g.id,
     name: g.name,
     slug: slug(g.name),
-    kind: g.kind ?? ("group" as const),
+    kind: g.kind,
     threadCount: 0,
     threads: [] as {
       id: string;
@@ -897,7 +894,7 @@ export async function createEverydayDesktop(
       operationSource,
       compiledSource,
       database,
-      generated: spec.generated ?? false,
+      generated: true,
       dataRevision,
       idempotency: new Map(),
     };
@@ -1045,6 +1042,8 @@ export async function createEverydayDesktop(
       });
       for (const op of nextDefinition.operations) {
         if (
+          stored.generated &&
+          op.access === "owner" &&
           op.tableId === table.tableId &&
           (op.kind === "read" || op.kind === "create" || op.kind === "edit")
         ) {
@@ -1110,6 +1109,108 @@ export async function createEverydayDesktop(
     return { nextDefinition, schemaSql, operationSource, migrationSql };
   }
 
+  function storedAt(path: string) {
+    const stored = datasetsByPath.get(path);
+    if (!stored) throw new Error(`Collection reference broken: ${path}.`);
+    return stored;
+  }
+
+  function assertCurrentRevision(
+    stored: StoredDataset,
+    req: { revision: number; revisionSha256: string },
+  ) {
+    if (
+      stored.revision.revision !== req.revision ||
+      stored.revision.revisionSha256 !== req.revisionSha256
+    ) {
+      throw new Error(
+        `Stale revision: current revision is ${stored.revision.revision} (${stored.revision.revisionSha256}).`,
+      );
+    }
+  }
+
+  async function stageMigration(
+    stored: StoredDataset,
+    input: {
+      nextDefinition: DatasetDefinition;
+      schemaSql: string;
+      operationSource: string;
+      migrationSql: string;
+      prefix: "approve" | "relchoices" | "mig";
+      updatedFiles?: Record<string, string>;
+    },
+  ) {
+    const { nextDefinition, schemaSql, operationSource, migrationSql, prefix, updatedFiles } =
+      input;
+    const { datasetPath } = stored;
+    const compiledSource = await compileDatasetOperations(
+      operationSource,
+      nextDefinition.operationsPath,
+    );
+    const migrated =
+      prefix === "relchoices"
+        ? { nextDatabase: stored.database, previewTables: [] }
+        : await runAuthorizedMigration({
+            workspaceId,
+            stored,
+            nextSchemaSql: schemaSql,
+            nextTables: tableSqlNames(nextDefinition),
+            migrationSql,
+          });
+    const nextRevision = buildDatasetRevision({
+      definition: nextDefinition,
+      schemaSql,
+      operationSource,
+      revisionNumber: stored.revision.revision + 1,
+    });
+    const preparationId = randomUUID();
+    const approvalDigest = sha256(
+      prefix === "relchoices"
+        ? `relchoices:${nextRevision.revisionSha256}`
+        : `${prefix}:${nextRevision.revisionSha256}:${migrationSql}`,
+    );
+    const changeSha256 = sha256(migrationSql);
+    const expected = makeCursor(workspaceId, stored);
+    migrations.set(preparationId, {
+      datasetPath,
+      expected,
+      nextRevision,
+      schemaSql,
+      operationSource,
+      compiledSource,
+      nextDatabase: migrated.nextDatabase,
+      approvalDigest,
+      updatedFiles,
+    });
+    const { boundApps } = computeBoundApps(stored, nextRevision, stored.revision);
+    return {
+      kind: "migration-prepared",
+      preparationId,
+      previousRevision: stored.revision,
+      revision: nextRevision,
+      expected,
+      candidate: {
+        candidateId: randomUUID(),
+        expected,
+        approvedRevisionHash: nextRevision.revisionSha256,
+        checkpointSha256: sha256(`ckpt:${nextRevision.revisionSha256}`),
+        changeSha256,
+        expiresAtMs: Date.now() + 600_000,
+        preview: {
+          tables: migrated.previewTables,
+          firstPage: { changes: [], nextCursor: null },
+        },
+      },
+      sourceDigest: nextRevision.revisionSha256,
+      approvalDigest,
+      schemaSql,
+      operationSource,
+      migrationSql,
+      expiresAtMs: Date.now() + 600_000,
+      ...(boundApps.length > 0 ? { boundApps } : {}),
+    };
+  }
+
   async function handleDataset(req: DatasetRequest | DatasetCallRequest): Promise<unknown> {
     assertWorkspace(req.workspaceId);
     switch (req.action) {
@@ -1132,8 +1233,7 @@ export async function createEverydayDesktop(
       }
       case "permissions": {
         const datasetPath = (await resolveWorkspacePath(root, req.datasetPath, "read")).normalized;
-        const stored = datasetsByPath.get(datasetPath);
-        if (!stored) throw new Error(`Collection reference broken: ${datasetPath}.`);
+        const stored = storedAt(datasetPath);
         const { permissions, boundApps } = computeBoundApps(stored, stored.revision);
         return {
           kind: "permissions",
@@ -1181,8 +1281,8 @@ export async function createEverydayDesktop(
           JSON.stringify(normalizedDef, null, 2) + "\n",
           onWrite,
         );
-        await writeWorkspaceText(root, schemaPath, schemaSql + "\n", onWrite);
-        await writeWorkspaceText(root, operationsPath, operationSource + "\n", onWrite);
+        await writeWorkspaceText(root, schemaPath, schemaSql, onWrite);
+        await writeWorkspaceText(root, operationsPath, operationSource, onWrite);
         const stored: StoredDataset = {
           datasetPath,
           revision: rev,
@@ -1206,15 +1306,7 @@ export async function createEverydayDesktop(
         if (raw === null) {
           throw new Error(`Descriptor file not found: ${descriptorPath}.`);
         }
-        let parsedJson: unknown;
-        try {
-          parsedJson = JSON.parse(raw);
-        } catch (error) {
-          const location = describeJsonSyntaxLocation(error);
-          throw new Error(
-            `${descriptorPath} is not valid JSON${location ? ` (${location})` : ""}. Check its syntax.`,
-          );
-        }
+        const parsedJson = parseWorkspaceJson(raw, descriptorPath);
         const definition = parseDatasetDefinition(parsedJson);
         const schemaSql = await readWorkspaceText(root, definition.schemaPath);
         if (schemaSql === null) {
@@ -1237,23 +1329,20 @@ export async function createEverydayDesktop(
           schemaSql,
           tables: tableSqlNames(definition),
         });
-        const nextNumber = existing ? existing.revision.revision + 1 : 1;
         const rev = buildDatasetRevision({
           definition,
           schemaSql,
           operationSource,
-          revisionNumber: nextNumber,
+          revisionNumber: 1,
         });
         const preparationId = randomUUID();
         preparations.set(preparationId, {
-          preparationId,
           datasetPath: descriptorPath,
           revision: rev,
           schemaSql,
           operationSource,
           compiledSource,
           database,
-          generated: false,
         });
         return {
           kind: "prepared",
@@ -1272,7 +1361,12 @@ export async function createEverydayDesktop(
         }
         preparations.delete(req.preparationId);
         const existing = datasetsByPath.get(prep.datasetPath);
-        const history = existing ? new Map(existing.history) : new Map<string, DatasetRevision>();
+        if (existing) {
+          if (existing.revision.revisionSha256 !== prep.revision.revisionSha256)
+            throw new Error("This Collection is already approved. Prepare a migration instead.");
+          return { kind: "approved", revision: existing.revision };
+        }
+        const history = new Map<string, DatasetRevision>();
         history.set(prep.revision.revisionSha256, prep.revision);
         const stored: StoredDataset = {
           datasetPath: prep.datasetPath,
@@ -1282,7 +1376,7 @@ export async function createEverydayDesktop(
           operationSource: prep.operationSource,
           compiledSource: prep.compiledSource,
           database: prep.database,
-          generated: prep.generated,
+          generated: false,
           dataRevision: 1,
           idempotency: new Map(),
         };
@@ -1292,102 +1386,29 @@ export async function createEverydayDesktop(
       }
       case "prepareSchemaChange": {
         const datasetPath = (await resolveWorkspacePath(root, req.datasetPath, "read")).normalized;
-        const stored = datasetsByPath.get(datasetPath);
-        if (!stored) throw new Error(`Collection reference broken: ${datasetPath}.`);
-        if (
-          stored.revision.revision !== req.revision ||
-          stored.revision.revisionSha256 !== req.revisionSha256
-        ) {
-          throw new Error(
-            `Stale revision: current revision is ${stored.revision.revision} (${stored.revision.revisionSha256}).`,
-          );
-        }
+        const stored = storedAt(datasetPath);
+        assertCurrentRevision(stored, req);
         const { nextDefinition, schemaSql, operationSource, migrationSql } = applySchemaChange(
           stored,
           req.change,
         );
-        const compiledSource = await compileDatasetOperations(
-          operationSource,
-          nextDefinition.operationsPath,
-        );
-        const migrated = await runAuthorizedMigration({
-          workspaceId,
-          stored,
-          nextSchemaSql: schemaSql,
-          nextTables: tableSqlNames(nextDefinition),
-          migrationSql,
-        });
-        const nextRevision = buildDatasetRevision({
-          definition: nextDefinition,
+        return stageMigration(stored, {
+          nextDefinition,
           schemaSql,
           operationSource,
-          revisionNumber: stored.revision.revision + 1,
-        });
-        const preparationId = randomUUID();
-        const approvalDigest = sha256(`approve:${nextRevision.revisionSha256}:${migrationSql}`);
-        const changeSha256 = sha256(migrationSql);
-        const expected = makeCursor(workspaceId, stored);
-        migrations.set(preparationId, {
-          preparationId,
-          datasetPath,
-          previousRevision: stored.revision,
-          nextRevision,
-          schemaSql,
-          operationSource,
-          compiledSource,
-          migrationSql,
-          nextDatabase: migrated.nextDatabase,
-          generated: stored.generated,
-          approvalDigest,
-          changeSha256,
+          migrationSql: migrationSql,
+          prefix: "approve",
           updatedFiles: {
             [datasetPath]: JSON.stringify(nextDefinition, null, 2) + "\n",
-            [nextDefinition.schemaPath]: schemaSql + "\n",
-            ...(stored.generated
-              ? { [nextDefinition.operationsPath]: operationSource + "\n" }
-              : {}),
+            [nextDefinition.schemaPath]: schemaSql,
+            ...(stored.generated ? { [nextDefinition.operationsPath]: operationSource } : {}),
           },
         });
-        const { boundApps } = computeBoundApps(stored, nextRevision, stored.revision);
-        return {
-          kind: "migration-prepared",
-          preparationId,
-          previousRevision: stored.revision,
-          revision: nextRevision,
-          expected,
-          candidate: {
-            candidateId: randomUUID(),
-            expected,
-            approvedRevisionHash: nextRevision.revisionSha256,
-            checkpointSha256: sha256(`ckpt:${nextRevision.revisionSha256}`),
-            changeSha256,
-            expiresAtMs: Date.now() + 600_000,
-            preview: {
-              tables: migrated.previewTables,
-              firstPage: { changes: [], nextCursor: null },
-            },
-          },
-          sourceDigest: nextRevision.revisionSha256,
-          approvalDigest,
-          schemaSql,
-          operationSource,
-          migrationSql,
-          expiresAtMs: Date.now() + 600_000,
-          ...(boundApps.length > 0 ? { boundApps } : {}),
-        };
       }
       case "prepareRelationChoices": {
         const datasetPath = (await resolveWorkspacePath(root, req.datasetPath, "read")).normalized;
-        const stored = datasetsByPath.get(datasetPath);
-        if (!stored) throw new Error(`Collection reference broken: ${datasetPath}.`);
-        if (
-          stored.revision.revision !== req.revision ||
-          stored.revision.revisionSha256 !== req.revisionSha256
-        ) {
-          throw new Error(
-            `Stale revision: current revision is ${stored.revision.revision} (${stored.revision.revisionSha256}).`,
-          );
-        }
+        const stored = storedAt(datasetPath);
+        assertCurrentRevision(stored, req);
         const sourceTable = stored.revision.definition.tables.find(
           (t) => t.tableId === req.tableId,
         );
@@ -1423,82 +1444,27 @@ export async function createEverydayDesktop(
         const operationSource = stored.generated
           ? generateDatasetOperations(nextDefinition)
           : `${stored.operationSource}\nglobalThis.operations.${opName} = function(ctx) { return { rows: ctx.db.query("SELECT ${sqlIdent(targetPrimary.sqlColumn)} AS id, ${sqlIdent(labelField.sqlColumn)} AS label FROM ${sqlIdent(targetTable.sqlName)}") }; };\n`;
-        const compiledSource = await compileDatasetOperations(
-          operationSource,
-          nextDefinition.operationsPath,
-        );
-        const nextRevision = buildDatasetRevision({
-          definition: nextDefinition,
+        return stageMigration(stored, {
+          nextDefinition,
           schemaSql,
           operationSource,
-          revisionNumber: stored.revision.revision + 1,
-        });
-        const preparationId = randomUUID();
-        const migrationSql = `-- public relation choices ${opName}`;
-        const approvalDigest = sha256(`relchoices:${nextRevision.revisionSha256}`);
-        const changeSha256 = sha256(migrationSql);
-        const expected = makeCursor(workspaceId, stored);
-        migrations.set(preparationId, {
-          preparationId,
-          datasetPath,
-          previousRevision: stored.revision,
-          nextRevision,
-          schemaSql,
-          operationSource,
-          compiledSource,
-          migrationSql,
-          nextDatabase: stored.database,
-          generated: stored.generated,
-          approvalDigest,
-          changeSha256,
+          migrationSql: `-- public relation choices ${opName}`,
+          prefix: "relchoices",
           updatedFiles: {
             [datasetPath]: JSON.stringify(nextDefinition, null, 2) + "\n",
-            [nextDefinition.operationsPath]: operationSource + "\n",
+            [nextDefinition.operationsPath]: operationSource,
           },
         });
-        const { boundApps } = computeBoundApps(stored, nextRevision, stored.revision);
-        return {
-          kind: "migration-prepared",
-          preparationId,
-          previousRevision: stored.revision,
-          revision: nextRevision,
-          expected,
-          candidate: {
-            candidateId: randomUUID(),
-            expected,
-            approvedRevisionHash: nextRevision.revisionSha256,
-            checkpointSha256: sha256(`ckpt:${nextRevision.revisionSha256}`),
-            changeSha256,
-            expiresAtMs: Date.now() + 600_000,
-            preview: { tables: [], firstPage: { changes: [], nextCursor: null } },
-          },
-          sourceDigest: nextRevision.revisionSha256,
-          approvalDigest,
-          schemaSql,
-          operationSource,
-          migrationSql,
-          expiresAtMs: Date.now() + 600_000,
-          ...(boundApps.length > 0 ? { boundApps } : {}),
-        };
       }
       case "prepareMigration": {
         const datasetPath = (await resolveWorkspacePath(root, req.datasetPath, "read")).normalized;
         const migrationPath = req.migrationPath
           ? (await resolveWorkspacePath(root, req.migrationPath, "read")).normalized
           : null;
-        const stored = datasetsByPath.get(datasetPath);
-        if (!stored) throw new Error(`Collection reference broken: ${datasetPath}.`);
+        const stored = storedAt(datasetPath);
         const rawDef = await readWorkspaceText(root, datasetPath);
         if (rawDef === null) throw new Error(`Descriptor missing: ${datasetPath}.`);
-        let parsedDef: unknown;
-        try {
-          parsedDef = JSON.parse(rawDef);
-        } catch (error) {
-          const location = describeJsonSyntaxLocation(error);
-          throw new Error(
-            `${datasetPath} is not valid JSON${location ? ` (${location})` : ""}. Check its syntax.`,
-          );
-        }
+        const parsedDef = parseWorkspaceJson(rawDef, datasetPath);
         const nextDefinition = parseDatasetDefinition(parsedDef);
         const schemaSql =
           (await readWorkspaceText(root, nextDefinition.schemaPath)) ?? stored.schemaSql;
@@ -1522,68 +1488,13 @@ export async function createEverydayDesktop(
         } else if (sha256(schemaSql) !== stored.revision.schemaSha256) {
           throw new Error("The schema changed. Provide a migrationPath SQL file.");
         }
-        const compiledSource = await compileDatasetOperations(
-          operationSource,
-          nextDefinition.operationsPath,
-        );
-        const migrated = await runAuthorizedMigration({
-          workspaceId,
-          stored,
-          nextSchemaSql: schemaSql,
-          nextTables: tableSqlNames(nextDefinition),
-          migrationSql,
-        });
-        const nextRevision = buildDatasetRevision({
-          definition: nextDefinition,
+        return stageMigration(stored, {
+          nextDefinition,
           schemaSql,
           operationSource,
-          revisionNumber: stored.revision.revision + 1,
+          migrationSql: migrationSql,
+          prefix: "mig",
         });
-        const preparationId = randomUUID();
-        const approvalDigest = sha256(`mig:${nextRevision.revisionSha256}:${migrationSql}`);
-        const changeSha256 = sha256(migrationSql);
-        const expected = makeCursor(workspaceId, stored);
-        migrations.set(preparationId, {
-          preparationId,
-          datasetPath,
-          previousRevision: stored.revision,
-          nextRevision,
-          schemaSql,
-          operationSource,
-          compiledSource,
-          migrationSql,
-          nextDatabase: migrated.nextDatabase,
-          generated: stored.generated,
-          approvalDigest,
-          changeSha256,
-        });
-        const { boundApps } = computeBoundApps(stored, nextRevision, stored.revision);
-        return {
-          kind: "migration-prepared",
-          preparationId,
-          previousRevision: stored.revision,
-          revision: nextRevision,
-          expected,
-          candidate: {
-            candidateId: randomUUID(),
-            expected,
-            approvedRevisionHash: nextRevision.revisionSha256,
-            checkpointSha256: sha256(`ckpt:${nextRevision.revisionSha256}`),
-            changeSha256,
-            expiresAtMs: Date.now() + 600_000,
-            preview: {
-              tables: migrated.previewTables,
-              firstPage: { changes: [], nextCursor: null },
-            },
-          },
-          sourceDigest: nextRevision.revisionSha256,
-          approvalDigest,
-          schemaSql,
-          operationSource,
-          migrationSql,
-          expiresAtMs: Date.now() + 600_000,
-          ...(boundApps.length > 0 ? { boundApps } : {}),
-        };
       }
       case "approveMigration": {
         const pending = migrations.get(req.preparationId);
@@ -1595,8 +1506,12 @@ export async function createEverydayDesktop(
         if (pending.approvalDigest !== req.approvalDigest) {
           throw new Error("approvalDigest does not match prepared migration.");
         }
-        const stored = datasetsByPath.get(pending.datasetPath);
-        if (!stored) throw new Error(`Collection reference broken: ${pending.datasetPath}.`);
+        const stored = storedAt(pending.datasetPath);
+        if (
+          pending.expected.revision !== stored.dataRevision ||
+          pending.expected.approvedRevisionHash !== stored.revision.revisionSha256
+        )
+          throw new Error("This Collection changed. Prepare the migration again.");
         if (pending.updatedFiles) {
           for (const [relPath, content] of Object.entries(pending.updatedFiles)) {
             await writeWorkspaceText(root, relPath, content, onWrite);
@@ -1620,16 +1535,8 @@ export async function createEverydayDesktop(
       case "createForm": {
         const datasetPath = (await resolveWorkspacePath(root, req.datasetPath, "read")).normalized;
         const appRoot = (await resolveWorkspacePath(root, req.appRoot, "write")).normalized;
-        const stored = datasetsByPath.get(datasetPath);
-        if (!stored) throw new Error(`Collection reference broken: ${datasetPath}.`);
-        if (
-          stored.revision.revision !== req.revision ||
-          stored.revision.revisionSha256 !== req.revisionSha256
-        ) {
-          throw new Error(
-            `Stale revision: current revision is ${stored.revision.revision} (${stored.revision.revisionSha256}).`,
-          );
-        }
+        const stored = storedAt(datasetPath);
+        assertCurrentRevision(stored, req);
         const table = stored.revision.definition.tables.find((t) => t.tableId === req.tableId);
         const createOp = stored.revision.definition.operations.find(
           (o) =>
@@ -1697,8 +1604,7 @@ export async function createEverydayDesktop(
       }
       case "call": {
         const datasetPath = (await resolveWorkspacePath(root, req.datasetPath, "read")).normalized;
-        const stored = datasetsByPath.get(datasetPath);
-        if (!stored) throw new Error(`Collection reference broken: ${datasetPath}.`);
+        const stored = storedAt(datasetPath);
         const call = resolveNamedDatasetCall(stored.revision.definition, req, {
           generated: dohcDatasetOperations({
             definition: stored.revision.definition,
@@ -1731,8 +1637,7 @@ export async function createEverydayDesktop(
       }
       case "invoke": {
         const datasetPath = (await resolveWorkspacePath(root, req.datasetPath, "read")).normalized;
-        const stored = datasetsByPath.get(datasetPath);
-        if (!stored) throw new Error(`Collection reference broken: ${datasetPath}.`);
+        const stored = storedAt(datasetPath);
         if (
           stored.revision.revision !== req.revision ||
           stored.revision.revisionSha256 !== req.revisionSha256
@@ -1817,47 +1722,41 @@ export async function createEverydayDesktop(
         } else {
           targetAppRoot = (await resolveWorkspacePath(root, req.appRoot!, "read")).normalized;
         }
-        if (options.verifyFrontend) {
-          let beforeRevision: string | undefined;
-          if (pubMeta) {
-            beforeRevision = pubMeta.sourceRevision;
-          } else {
-            try {
-              const manifest = await parseAppManifestForEval(root, targetAppRoot);
-              beforeRevision = await readEvalAppSourceRevision(root, manifest);
-            } catch {
-              beforeRevision = undefined;
-            }
-          }
-          const result = await options.verifyFrontend(req);
-          let sourceRevision: string | undefined = beforeRevision;
-          if (!pubMeta && beforeRevision) {
-            try {
-              const afterManifest = await parseAppManifestForEval(root, result.target.appRoot);
-              const afterRevision = await readEvalAppSourceRevision(root, afterManifest);
-              if (afterRevision !== beforeRevision) sourceRevision = undefined;
-            } catch {
-              sourceRevision = undefined;
-            }
-          }
-          onFrontendVerified?.(result.target.appRoot, {
-            mode: "observed",
+        const finish = (diagnostics: AppFrontendDiagnostic[], sourceRevision?: string) => {
+          const ok = diagnostics.length === 0;
+          const stage = ok ? ("complete" as const) : ("compile" as const);
+          onFrontendVerified?.(targetAppRoot, {
             ...(sourceRevision ? { sourceRevision } : {}),
-            ok: result.ok,
-            stage: result.stage,
+            ok,
+            stage,
             ...(req.expectStartupBackend ? { expectStartupBackend: req.expectStartupBackend } : {}),
             ...(req.steps ? { requestedSteps: req.steps } : {}),
-            steps: result.steps.map((s) => ({ index: s.index, kind: s.kind, ok: s.ok })),
-            brokerCalls: result.brokerCalls.map((call) => ({
-              op: call.op,
-              ...(call.operation ? { operation: call.operation } : {}),
-              status: call.status,
-              ok: call.ok,
-              ...(call.refusalCode ? { refusalCode: call.refusalCode } : {}),
-            })),
           });
-          return result;
-        }
+          return {
+            kind: "frontendVerified" as const,
+            ok,
+            stage,
+            target: pubMeta
+              ? {
+                  kind: "publication" as const,
+                  publicationId: pubMeta.publicationId,
+                  appRoot: pubMeta.appRoot,
+                  authorityRevision: pubMeta.authorityRevision,
+                }
+              : {
+                  kind: "candidate" as const,
+                  appRoot: targetAppRoot,
+                  ...(sourceRevision ? { sourceRevision } : {}),
+                },
+            startupOk: false,
+            stepsOk: false,
+            handshake: { delivered: false, messageCount: 0 },
+            brokerCalls: [] as AppFrontendBrokerCall[],
+            steps: [] as AppFrontendStepResult[],
+            diagnostics,
+            externalRequestsBlocked: 0,
+          };
+        };
         let manifest: ParsedEvalManifest;
         let snapshotFiles: Record<string, string>;
         let sourceRevision: string;
@@ -1875,52 +1774,19 @@ export async function createEverydayDesktop(
             )
               ? "missing_input"
               : "manifest_error";
-            onFrontendVerified?.(targetAppRoot, {
-              mode: "stand-in",
-              ok: false,
-              stage: "compile",
-              brokerCalls: [],
-            });
-            return {
-              kind: "frontendVerified" as const,
-              ok: false,
-              stage: "compile" as const,
-              target: pubMeta
-                ? {
-                    kind: "publication" as const,
-                    publicationId: pubMeta.publicationId,
-                    appRoot: pubMeta.appRoot,
-                    authorityRevision: pubMeta.authorityRevision,
-                  }
-                : { kind: "candidate" as const, appRoot: targetAppRoot },
-              startupOk: false,
-              stepsOk: false,
-              handshake: { delivered: false, messageCount: 0 },
-              brokerCalls: [] as AppFrontendBrokerCall[],
-              steps: [] as AppFrontendStepResult[],
-              diagnostics: [
-                {
-                  code,
-                  severity: "error" as const,
-                  detail: detail.slice(0, 200),
-                  remedy: "Fix app.publish.json and ensure all listed inputs exist.",
-                },
-              ],
-              externalRequestsBlocked: 0,
-            };
+            return finish([
+              {
+                code,
+                severity: "error" as const,
+                detail: detail.slice(0, 200),
+                remedy: "Fix app.publish.json and ensure all listed inputs exist.",
+              },
+            ]);
           }
           const snap = await readEvalAppSourceSnapshot(root, manifest);
           snapshotFiles = snap.files;
           sourceRevision = pubMeta ? pubMeta.sourceRevision : snap.sourceRevision;
         }
-        const target = pubMeta
-          ? {
-              kind: "publication" as const,
-              publicationId: pubMeta.publicationId,
-              appRoot: pubMeta.appRoot,
-              authorityRevision: pubMeta.authorityRevision,
-            }
-          : { kind: "candidate" as const, appRoot: manifest.appRoot, sourceRevision };
         let approvedOpNames: Set<string> | undefined;
         if (manifest.datasets.length > 0) {
           try {
@@ -1929,8 +1795,7 @@ export async function createEverydayDesktop(
               const datasetPath = (
                 await resolveWorkspacePath(root, entry.reference.datasetPath ?? "", "read")
               ).normalized;
-              const stored = datasetsByPath.get(datasetPath);
-              if (!stored) throw new Error(`Collection reference broken: ${datasetPath}.`);
+              const stored = storedAt(datasetPath);
               const cap = resolveAppDatasetCapability(
                 resolveAppDatasetReferenceBinding(
                   entry.reference,
@@ -1944,24 +1809,8 @@ export async function createEverydayDesktop(
             }
           } catch (error) {
             const detail = error instanceof Error ? error.message : String(error);
-            onFrontendVerified?.(manifest.appRoot, {
-              mode: "stand-in",
-              sourceRevision,
-              ok: false,
-              stage: "compile",
-              brokerCalls: [],
-            });
-            return {
-              kind: "frontendVerified" as const,
-              ok: false,
-              stage: "compile" as const,
-              target,
-              startupOk: false,
-              stepsOk: false,
-              handshake: { delivered: false, messageCount: 0 },
-              brokerCalls: [],
-              steps: [],
-              diagnostics: [
+            return finish(
+              [
                 {
                   code: "dataset_binding_error" as const,
                   severity: "error" as const,
@@ -1969,8 +1818,8 @@ export async function createEverydayDesktop(
                   remedy: "Verify datasetPath, revision, revisionSha256, and operationIds.",
                 },
               ],
-              externalRequestsBlocked: 0,
-            };
+              sourceRevision,
+            );
           }
         }
         const entryHtml = snapshotFiles[manifest.entryPath] ?? "";
@@ -2057,30 +1906,7 @@ export async function createEverydayDesktop(
             }
           }
         }
-        const ok = diagnostics.length === 0;
-        const stage: "compile" | "complete" = ok ? "complete" : "compile";
-        onFrontendVerified?.(manifest.appRoot, {
-          mode: "stand-in",
-          sourceRevision,
-          ok,
-          stage,
-          ...(req.expectStartupBackend ? { expectStartupBackend: req.expectStartupBackend } : {}),
-          ...(req.steps ? { requestedSteps: req.steps } : {}),
-          brokerCalls: [],
-        });
-        return {
-          kind: "frontendVerified" as const,
-          ok,
-          stage,
-          target,
-          startupOk: false,
-          stepsOk: false,
-          handshake: { delivered: false, messageCount: 0 },
-          brokerCalls: [],
-          steps: [],
-          diagnostics,
-          externalRequestsBlocked: 0,
-        };
+        return finish(diagnostics, sourceRevision);
       }
       case "createLink": {
         const appRoot = (await resolveWorkspacePath(root, req.appRoot, "read")).normalized;
@@ -2179,7 +2005,7 @@ export async function createEverydayDesktop(
       }
       case "checkLocal": {
         const manifest = await parseAppManifestForEval(root, req.appRoot);
-        const sourceRevision = await readEvalAppSourceRevision(root, manifest);
+        const sourceRevision = (await readEvalAppSourceSnapshot(root, manifest)).sourceRevision;
         const approval =
           [...appPublications.values()]
             .filter((p) => p.local && p.active && p.appRoot === manifest.appRoot)
@@ -2257,7 +2083,6 @@ export async function createEverydayDesktop(
           };
         }
         appApprovals.set(approvalId, {
-          approvalId,
           candidateDigest,
           appRoot: manifest.appRoot,
           local: isLocal,
@@ -2513,15 +2338,12 @@ export async function createEverydayDesktop(
       const recordPath = (
         await resolveWorkspacePath(root, posix.join(colPath, `${name}.md`), "write")
       ).normalized;
-      const frontmatterLines = [
-        "---",
-        `dohc_record_id: ${recordId}`,
-        ...Object.entries(fields).map(([key, value]) => `${key}: ${JSON.stringify(value)}`),
-        "---",
-        "",
-        typeof args.body === "string" ? args.body : "",
-      ];
-      await writeWorkspaceText(root, recordPath, frontmatterLines.join("\n"), onWrite);
+      await writeWorkspaceText(
+        root,
+        recordPath,
+        recordText(recordId, fields, typeof args.body === "string" ? args.body : ""),
+        onWrite,
+      );
       const rows = collections.get(colPath) ?? [];
       rows.push({ id: recordId, path: recordPath, values: { ...fields } });
       collections.set(colPath, rows);
@@ -2530,10 +2352,19 @@ export async function createEverydayDesktop(
     collectionSetFields: async (args: Args) => {
       const path = (await resolveWorkspacePath(root, String(args.recordPath), "write")).normalized;
       const fields = (args.fields as Record<string, unknown>) ?? {};
-      for (const rows of collections.values()) {
-        const hit = rows.find((row) => row.path === path);
-        if (hit) Object.assign(hit.values, fields);
-      }
+      const current = await readWorkspaceText(root, path);
+      if (current === null || !/\.md$/i.test(path))
+        return { ok: false, reason: `Collection record not found: ${path}` };
+      const header = /^---\r?\n[\s\S]*?\r?\n---(?:\r?\n(?:\r?\n)?|$)/u.exec(current)?.[0];
+      const prior = header ? parseCollectionRecordFields(header) : {};
+      if (!prior || (!header && /^---\r?\n/u.test(current)))
+        return { ok: false, reason: `Cannot read frontmatter: ${path}` };
+      const hit = collections.get(posix.dirname(path))?.find((row) => row.path === path);
+      const { dohc_record_id: id, ...values } = { ...prior, ...fields };
+      const body = current.slice(header?.length ?? 0);
+      const text = recordText(hit?.id ?? (typeof id === "string" ? id : undefined), values, body);
+      await writeWorkspaceText(root, path, text, onWrite);
+      if (hit) hit.values = values;
       return { ok: true, recordPath: path };
     },
     versionList: () => ({ ok: true, versions: [main], activeVersionId: main.id }),
@@ -2644,7 +2475,7 @@ export async function createEverydayDesktop(
     groupsFull: () => ({ ok: true, groups }),
     workspaceStatus: () => ({
       ok: true,
-      workspaceId: "ws-eval",
+      workspaceId,
       role: "owner",
       synced: false,
       scope: "local",

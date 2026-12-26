@@ -5,15 +5,14 @@ import { CHATS_METHOD, type Request } from "@dohc/workspace-engine-client";
 import { ChatsLoopbackEngine, ScriptedTransport } from "@dohc/workspace-engine-client/testing";
 import { EngineWorkspaceSessions } from "@dohc/workspace-engine-client/daemon";
 import {
-  assertSharedChannelWritable,
+  assertJoinedChannelWritable,
+  joinedSharedChannelForTarget,
   relayFetchWithTimeout,
   syncJoinedSharedChannels,
 } from "./sharedChannels";
 import type { JoinedSharedChannel } from "./registryStore";
 import { createLiveLinkedChatStore } from "./liveLinkedChatStore";
 import { createTestScratch } from "./testTemp";
-
-const RELAY = { baseUrl: "http://relay.test", token: "token" };
 
 async function makeChats(workspaceId: string): Promise<{
   store: ReturnType<typeof createLiveLinkedChatStore>;
@@ -81,9 +80,6 @@ describe("syncJoinedSharedChannels", () => {
       return pullResult(1);
     });
     const result = await syncJoinedSharedChannels({
-      rootDir: "/tmp/ws",
-      workspaceId: "ws-1",
-      relay: RELAY,
       ...passOver([joined(), joined({ shareId: "share-ro", access: "read-only" })]),
       passRows: 2,
       pull,
@@ -109,9 +105,6 @@ describe("syncJoinedSharedChannels", () => {
       return pullResult(2);
     });
     const result = await syncJoinedSharedChannels({
-      rootDir: "/tmp/ws",
-      workspaceId: "ws-1",
-      relay: RELAY,
       ...passOver([joined({ shareId: "share-revoked" }), joined({ shareId: "share-live" })]),
       passRows: 2,
       pull,
@@ -145,7 +138,7 @@ describe("relayFetchWithTimeout", () => {
   }, 2000);
 });
 
-describe("assertSharedChannelWritable", () => {
+describe("joined channel writes", () => {
   it("rejects writes into a read-only joined channel and leaves other channels writable", async () => {
     const { store: chats, root, seed } = await makeChats("ws-1");
     try {
@@ -186,36 +179,34 @@ describe("assertSharedChannelWritable", () => {
         },
       });
 
+      const assertWritable = async (
+        sharedChannels: JoinedSharedChannel[],
+        target: { threadId: string } | { channelId: string },
+      ) =>
+        assertJoinedChannelWritable(
+          await joinedSharedChannelForTarget({
+            sharedChannels,
+            target,
+            workspaceId: "ws-1",
+            store: chats,
+          }),
+        );
       const readOnlyRows = [joined({ channelWireId: teamWire!, access: "read-only" })];
       await expect(
-        assertSharedChannelWritable({
-          workspaceId: "ws-1",
-          sharedChannels: readOnlyRows,
-          store: chats,
-          target: { threadId: "team-thread" },
-        }),
+        assertWritable(readOnlyRows, { threadId: "team-thread" }),
       ).rejects.toBeInstanceOf(SharedChannelReadOnlyError);
-      await expect(
-        assertSharedChannelWritable({
-          workspaceId: "ws-1",
-          sharedChannels: readOnlyRows,
-          store: chats,
-          target: { channelId: "team" },
-        }),
-      ).rejects.toBeInstanceOf(SharedChannelReadOnlyError);
+      await expect(assertWritable(readOnlyRows, { channelId: "team" })).rejects.toBeInstanceOf(
+        SharedChannelReadOnlyError,
+      );
 
       await expect(
-        assertSharedChannelWritable({
-          workspaceId: "ws-1",
-          sharedChannels: [joined({ channelWireId: teamWire!, access: "read-write" })],
-          store: chats,
-          target: { threadId: "team-thread" },
+        assertWritable([joined({ channelWireId: teamWire!, access: "read-write" })], {
+          threadId: "team-thread",
         }),
       ).resolves.toBeUndefined();
       await expect(
-        assertSharedChannelWritable({
-          workspaceId: "ws-1",
-          sharedChannels: [
+        assertWritable(
+          [
             joined({
               shareId: "share-active",
               channelWireId: teamWire!,
@@ -228,57 +219,31 @@ describe("assertSharedChannelWritable", () => {
               ended: true,
             }),
           ],
-          store: chats,
-          target: { threadId: "team-thread" },
-        }),
+          { threadId: "team-thread" },
+        ),
       ).rejects.toBeInstanceOf(SharedChannelReadOnlyError);
       await expect(
-        assertSharedChannelWritable({
-          workspaceId: "ws-1",
-          sharedChannels: readOnlyRows,
-          store: chats,
-          target: { channelId: "personal" },
-        }),
+        assertWritable(readOnlyRows, { channelId: "personal" }),
       ).resolves.toBeUndefined();
       await expect(
-        assertSharedChannelWritable({
-          workspaceId: "ws-1",
-          sharedChannels: readOnlyRows,
-          store: chats,
-          target: { threadId: "personal-thread" },
-        }),
+        assertWritable(readOnlyRows, { threadId: "personal-thread" }),
       ).resolves.toBeUndefined();
       // …and an unknown thread is not this gate's problem (the store's own
       // write path fails it honestly).
       await expect(
-        assertSharedChannelWritable({
-          workspaceId: "ws-1",
-          sharedChannels: readOnlyRows,
-          store: chats,
-          target: { threadId: "thread-missing" },
-        }),
+        assertWritable(readOnlyRows, { threadId: "thread-missing" }),
       ).resolves.toBeUndefined();
 
       // An ended grant rejects writes even when its recorded access is
       // read-write (revocation → "ended means read-only local copy"): the
       // renderer skipping ended composers is honesty, not authorization.
       const endedRows = [joined({ channelWireId: teamWire!, access: "read-write", ended: true })];
-      await expect(
-        assertSharedChannelWritable({
-          workspaceId: "ws-1",
-          sharedChannels: endedRows,
-          store: chats,
-          target: { threadId: "team-thread" },
-        }),
-      ).rejects.toBeInstanceOf(SharedChannelReadOnlyError);
-      await expect(
-        assertSharedChannelWritable({
-          workspaceId: "ws-1",
-          sharedChannels: endedRows,
-          store: chats,
-          target: { channelId: "team" },
-        }),
-      ).rejects.toBeInstanceOf(SharedChannelReadOnlyError);
+      await expect(assertWritable(endedRows, { threadId: "team-thread" })).rejects.toBeInstanceOf(
+        SharedChannelReadOnlyError,
+      );
+      await expect(assertWritable(endedRows, { channelId: "team" })).rejects.toBeInstanceOf(
+        SharedChannelReadOnlyError,
+      );
     } finally {
       await chats.close();
       await rm(root, { recursive: true, force: true });

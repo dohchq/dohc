@@ -1,10 +1,9 @@
 import { existsSync } from "node:fs";
 import { mkdir, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { exportPortableScene } from "@dohc/excalidraw-scene";
+import { draw, drawing } from "./workspaceEngineCaptureRust.drawing.fixture";
 import { expect, it, vi } from "vitest";
 import * as Y from "yjs";
-import { liveInk } from "../renderer/canvas/canvasInk";
 import { appendToLine } from "../testing/noteLines";
 import { listLiveDraftRecovery, workspaceDraftStore } from "./liveDraftRecovery";
 import { createTestScratch } from "./testTemp";
@@ -14,18 +13,6 @@ import { engine, openRealCapture } from "./workspaceEngineCaptureRust.fixture";
 // A version change never stops for a page whose file is gone: text no save
 // recorded is kept as a draft first, and the person is told once, by name.
 
-function draw(doc: Y.Doc, id: string): Y.Doc {
-  const line = { id, index: "a0", type: "line", x: 0, y: 0, width: 3, height: 4 };
-  const points = [
-    [0, 0],
-    [3, 4],
-  ];
-  liveInk(doc, "").write([
-    { ...line, points, version: 1, versionNonce: 1, isDeleted: false } as never,
-  ]);
-  return doc;
-}
-const drawing = (id: string) => exportPortableScene(draw(new Y.Doc(), id));
 const isDrawing = (path: string) => path.endsWith(".excalidraw");
 
 // A workspace on a version called Draft, made from Main while both hold

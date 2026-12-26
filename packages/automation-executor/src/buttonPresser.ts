@@ -1,10 +1,6 @@
 import { effectiveDatasetOperations } from "@dohc/security-contract/dataset-authorization";
 import { datasetPrincipalKey } from "@dohc/security-contract/dataset-artifacts";
-import {
-  describeApprovedDataset,
-  type DatasetDescription,
-  type DatasetRevision,
-} from "@dohc/security-contract/dataset";
+import { describeApprovedDataset, type DatasetDescription } from "@dohc/security-contract/dataset";
 import type { RelayButtonAuthority } from "@dohc/workspace-contracts/relay";
 import { DatasetHostError } from "@dohc/app-backend-runtime/dataset-host";
 import { AutomationRunWait } from "./automationRunWait";
@@ -21,13 +17,10 @@ export const SHARED_BUTTON_FAILED =
 export const SHARED_BUTTON_UNCHECKED =
   "dohc cannot check this button now. Try again when its host is available.";
 
-export interface PresserDatasetHost {
-  revision(datasetId: string): DatasetRevision;
-  dataGrants(datasetId: string): {
-    workspaceId: string;
-    grants: readonly { principalKey: string; operationIds: readonly string[] }[];
-  };
-}
+export type PresserDatasetHost = Pick<
+  import("./datasetAutomationRun").DatasetRunHost,
+  "revision" | "dataGrants"
+>;
 
 /** Intersect live named share authority with current permissions on the authoritative dataset host. */
 export function describeButtonPresser(

@@ -167,7 +167,7 @@ import {
   type LinkJsonResponse,
 } from "./linkAuthority";
 import { createShareSummaries } from "./shareSummaries";
-import { createShareGrantRoutes, type ShareGrantTransitionRoute } from "./shareGrantRoutes";
+import { createShareGrantRoutes } from "./shareGrantRoutes";
 import { canvasShareActivity, createCanvasShareRoutes } from "./canvasShareRoutes";
 import { canvasAppFor } from "./storage/canvasApps";
 import type { StorageContext } from "./storage/context";
@@ -207,7 +207,7 @@ import { PresenceHub } from "./presence";
 import { OwnerListeners } from "./ownerListeners";
 import { createPresenceRoutes } from "./presenceRoutes";
 import { createProposalRoutes } from "./proposalRoutes";
-import { parseShareId, parseWorkspaceId } from "./requestInputs";
+import { parseShareId, parseWorkspaceId, relayPathSegments } from "./requestInputs";
 import type { ShareSelector } from "./shareFilter";
 import { type SyncRelayStorage } from "./storage";
 import type { AutomationServer } from "./storage/automationHosts";
@@ -580,10 +580,10 @@ export function createSyncRelayHandler({
   const appEventWaits = datasetHost
     ? createAppEventWaits(storage, datasetHost.datasetRevision)
     : undefined;
-  const fromDesktop = (request: Request, userId: string) => async () => {
-    const sessionResolver = resolvePhoneCapableAccountSession ?? resolveAccountSession;
-    if (!sessionResolver) return false;
-    const session = await bearerAccountSession(storage, sessionResolver, request);
+  const accountSessionResolver = resolvePhoneCapableAccountSession ?? resolveAccountSession;
+  const fromDesktop = async (request: Request, userId: string) => {
+    if (!accountSessionResolver) return false;
+    const session = await bearerAccountSession(storage, accountSessionResolver, request);
     return session.clientKind === "desktop" && session.userId === userId;
   };
   const {
@@ -675,28 +675,22 @@ export function createSyncRelayHandler({
       return datasetHost.servedPublication(auth, publicationId, reviewing);
     },
   });
+  const isTrustedViewer = (request: Request) =>
+    !!shareWebOrigin &&
+    !!relayExchangeKeyHash &&
+    request.headers.get("origin") === shareWebOrigin &&
+    hasValidRelayExchangeKey(request);
   // Share-web, with the exchange key and no person's credential, redeeming a grant or acting under a launch ID.
   const fromShareWeb = (request: Request) =>
     !request.headers.has("cookie") &&
     !request.headers.has("authorization") &&
-    !!shareWebOrigin &&
-    !!relayExchangeKeyHash &&
-    request.headers.get("origin") === shareWebOrigin &&
-    hasValidRelayExchangeKey(request);
+    isTrustedViewer(request);
   // The same, carrying a visitor's link capability: the only way an app sign-in reaches the relay.
   const fromShareWebForLink = (request: Request) =>
-    !request.headers.has("cookie") &&
-    !!shareWebOrigin &&
-    !!relayExchangeKeyHash &&
-    request.headers.get("origin") === shareWebOrigin &&
-    hasValidRelayExchangeKey(request);
+    !request.headers.has("cookie") && isTrustedViewer(request);
   // Narrow cookie exception confined strictly to `/sync/link/app-publications/:id/sign-in/account`.
   const fromShareWebForAccountSignIn = (request: Request) =>
-    request.headers.has("cookie") &&
-    !!shareWebOrigin &&
-    !!relayExchangeKeyHash &&
-    request.headers.get("origin") === shareWebOrigin &&
-    hasValidRelayExchangeKey(request);
+    request.headers.has("cookie") && isTrustedViewer(request);
 
   const {
     chatResolverFor,
@@ -909,10 +903,7 @@ export function createSyncRelayHandler({
     const url = new URL(request.url);
     let response: Response;
     try {
-      const parts = url.pathname
-        .split("/")
-        .filter(Boolean)
-        .map((part) => decodeURIComponent(part));
+      const parts = relayPathSegments(url.pathname);
       const actor = { userId: ownerUserId };
       if (url.pathname === "/sync/shares") {
         response = await ownerShareReads.respondToShareInventory(
@@ -1052,7 +1043,6 @@ export function createSyncRelayHandler({
     chatWakeWaits.wakeAccount(userId);
     noticeWaits.wakeAccount(userId);
   };
-  const accountUsageSessions = resolvePhoneCapableAccountSession ?? resolveAccountSession;
   const accountSessionOptions =
     resolvePhoneCapableAccountSession && accountSessions
       ? {
@@ -1079,42 +1069,22 @@ export function createSyncRelayHandler({
           hasExchangeKey: hasValidRelayExchangeKey,
         })
       : undefined;
-  const namedCollections =
-    accountUsageSessions && shareWebOrigin && relayExchangeKeyHash
-      ? createNamedCollectionsRoute({
+  const namedRouteOptions =
+    accountSessionResolver && shareWebOrigin && relayExchangeKeyHash
+      ? {
           storage,
           collections: phoneCollections,
-          resolveAccountSession: accountUsageSessions,
+          resolveAccountSession: accountSessionResolver,
           publicOrigin: shareWebOrigin,
           hasExchangeKey: hasValidRelayExchangeKey,
           limiter: accountOperationRateLimiter,
           nowMs,
-        })
+        }
       : undefined;
+  const namedCollections = namedRouteOptions && createNamedCollectionsRoute(namedRouteOptions);
   const namedCollectionAttachments =
-    accountUsageSessions && shareWebOrigin && relayExchangeKeyHash
-      ? createNamedCollectionAttachmentsRoute({
-          storage,
-          collections: phoneCollections,
-          resolveAccountSession: accountUsageSessions,
-          publicOrigin: shareWebOrigin,
-          hasExchangeKey: hasValidRelayExchangeKey,
-          limiter: accountOperationRateLimiter,
-          nowMs,
-        })
-      : undefined;
-  const namedCanvases =
-    accountUsageSessions && shareWebOrigin && relayExchangeKeyHash
-      ? createNamedCanvasesRoute({
-          storage,
-          collections: phoneCollections,
-          resolveAccountSession: accountUsageSessions,
-          publicOrigin: shareWebOrigin,
-          hasExchangeKey: hasValidRelayExchangeKey,
-          limiter: accountOperationRateLimiter,
-          nowMs,
-        })
-      : undefined;
+    namedRouteOptions && createNamedCollectionAttachmentsRoute(namedRouteOptions);
+  const namedCanvases = namedRouteOptions && createNamedCanvasesRoute(namedRouteOptions);
   const respondToAccountOperation = resolvePhoneCapableAccountSession
     ? createAccountOperationRoute({
         storage,
@@ -1315,7 +1285,6 @@ export function createSyncRelayHandler({
       namedBrowserInvitation,
       publicEditRelease,
       shareSenderLabel,
-      undefined,
       lookupUserEmails,
       linkKey,
       shareWebOrigin,
@@ -1689,7 +1658,7 @@ export function createSyncRelayHandler({
     nowMs,
     fromShareWeb: fromShareWebForLink,
     fromShareWebForAccount: fromShareWebForAccountSignIn,
-    resolveAccountSession: resolvePhoneCapableAccountSession ?? resolveAccountSession,
+    resolveAccountSession: accountSessionResolver,
     lookupVerifiedUserEmail,
     requireLinkRead,
     capabilityLimiter: linkReadRateLimiter,
@@ -1698,7 +1667,7 @@ export function createSyncRelayHandler({
   const callers = createRelayCallers({
     storage,
     resolveActor,
-    resolveDesktopSession: resolvePhoneCapableAccountSession ?? resolveAccountSession,
+    resolveDesktopSession: accountSessionResolver,
     issuesLinks: !!linkKey && !!shareWebOrigin,
     ...(linkKey ? { linkKey } : {}),
   });
@@ -1740,9 +1709,9 @@ export function createSyncRelayHandler({
     return await respond(request, route, { kind: "user", userId: actor.userId });
   };
   const respondToCanvasApp: RelayRouteHandler<"canvas-app"> | undefined =
-    datasetHost && respondToDatasetApp && appPublicationLimits && accountUsageSessions
+    datasetHost && respondToDatasetApp && appPublicationLimits && accountSessionResolver
       ? async (request, route) => {
-          const session = () => bearerAccountSession(storage, accountUsageSessions, request);
+          const session = () => bearerAccountSession(storage, accountSessionResolver, request);
           const caller = await session();
           if (caller.clientKind !== "desktop") throw notFound();
           const { grant, share } = requireShareAction(route.shareId, caller.userId, "read");
@@ -1918,7 +1887,7 @@ export function createSyncRelayHandler({
               userId: actor.userId,
               ...(grant === null ? {} : { grantId: parseShareId(grant) }),
             },
-            fromDesktop(request, actor.userId),
+            () => fromDesktop(request, actor.userId),
             async () => {
               const again = await callers.bearer(request, route.workspaceId);
               if (again.workspaceId !== route.workspaceId || again.userId !== actor.userId)
@@ -1932,10 +1901,7 @@ export function createSyncRelayHandler({
   > = async (request, route, actor) => {
     if (route.route === "owner-app-responses")
       return readOwnerAppResponses(request, route, actor.userId, storage);
-    const answer = await respondToOwnerAppPublication(
-      request,
-      route,
-      actor.userId,
+    const answer = await respondToOwnerAppPublication(request, route, actor.userId, () =>
       fromDesktop(request, actor.userId),
     );
     // Withdrawing, reactivating, and changing Collection approval each move the authority revision.
@@ -1998,14 +1964,7 @@ export function createSyncRelayHandler({
         let actorRequest: Request;
         if (request.headers.has("cookie")) {
           // Browser account authority is accepted only through the trusted viewer.
-          if (
-            authorization ||
-            !shareWebOrigin ||
-            !relayExchangeKeyHash ||
-            request.headers.get("origin") !== shareWebOrigin ||
-            !hasValidRelayExchangeKey(request)
-          )
-            throw notFound();
+          if (authorization || !isTrustedViewer(request)) throw notFound();
           actorRequest = request;
         } else {
           if (!/^Bearer [^\s]+$/.test(authorization ?? "")) throw notFound();
@@ -2023,17 +1982,12 @@ export function createSyncRelayHandler({
           request.signal.throwIfAborted();
         }
         limitAppEvents(route, actor.userId);
-        const sessionResolver = resolvePhoneCapableAccountSession ?? resolveAccountSession;
         const desktop =
           route.action === "activate" &&
-          !!sessionResolver &&
-          (await bearerAccountSession(storage, sessionResolver, actorRequest).then(
-            (session) => session.clientKind === "desktop" && session.userId === actor.userId,
-            (error: unknown) => {
-              if (isServerBusy(error)) throw error;
-              return false;
-            },
-          ));
+          (await fromDesktop(actorRequest, actor.userId).catch((error: unknown) => {
+            if (isServerBusy(error)) throw error;
+            return false;
+          }));
         const auth = {
           kind: "named" as const,
           workspaceId: route.workspaceId,
@@ -2061,19 +2015,7 @@ export function createSyncRelayHandler({
     request,
     route,
   ) =>
-    await respondToNotices(request, route, async () => {
-      const authorization = request.headers.get("authorization");
-      if (request.headers.has("cookie") || !/^Bearer [^\s]+$/.test(authorization ?? ""))
-        throw notFound();
-      const actor = await resolveActor(
-        new Request(request.url, {
-          headers: { authorization: authorization! },
-          signal: request.signal,
-        }),
-        "",
-      );
-      return actor.userId;
-    });
+    await respondToNotices(request, route, async () => (await callers.bearer(request, "")).userId);
   // The account's own Bearer sign-in, from its computer or its phone, never ambient browser cookies.
   const respondToPersonalAgents:
     | RelayRouteHandler<"personal-agents" | "personal-agent">
@@ -2094,11 +2036,6 @@ export function createSyncRelayHandler({
     if (route.route === "share-move-path") terminateLinkStreamsForShare(route.shareId);
     return response;
   };
-  const respondToGrantTransition: RelayRouteHandler<ShareGrantTransitionRoute["route"]> = (
-    request,
-    route,
-    actor,
-  ) => respondToShareGrantTransition(request, route, actor);
   const respondToShareCreation: RelayRouteHandler<
     "share-link-create-atomic" | "share-link-create" | "shares-create"
   > = async (request, route, actor) => {
@@ -2117,6 +2054,28 @@ export function createSyncRelayHandler({
       if (current.userId !== actor.userId || current.signIn?.sessionId !== actor.signIn?.sessionId)
         throw notFound();
     });
+  const respondToSecretRoute: RelayRouteHandler<"workspace-secrets" | "workspace-secret"> = (
+    request,
+    route,
+    owner,
+  ) => respondToWorkspaceSecrets(request, route, owner.session.userId, owner.recheck);
+  const respondToWebhookManagement: RelayRouteHandler<
+    "workspace-webhooks" | "workspace-webhook" | "workspace-webhook-rotate"
+  > = (request, route, owner) =>
+    incomingWebhooks.respondToOwnerManagement(request, route, owner.session.userId, owner.recheck);
+  const respondToOutboundWebhookRoute: RelayRouteHandler<
+    "workspace-http-approvals" | "workspace-outbound-dispatch"
+  > = (request, route, owner) =>
+    respondToOutboundWebhooks(request, route, owner.session.userId, owner.recheck);
+  const respondToShareProposalRoute: RelayRouteHandler<
+    "share-proposals" | "share-proposal-withdraw"
+  > = (request, route, actor) => respondToShareProposals(request, route, actor.userId);
+  const respondToWorkspaceProposalRoute: RelayRouteHandler<
+    | "workspace-proposals"
+    | "workspace-proposal"
+    | "workspace-proposal-op"
+    | "workspace-proposal-settle"
+  > = (request, route, actor) => respondToWorkspaceProposals(request, route, actor.userId);
   const handlers: RelayRouteHandlers = {
     "incoming-webhook": (request, route) =>
       incomingWebhooks.respondToPublicIngress(request, route.token),
@@ -2192,7 +2151,6 @@ export function createSyncRelayHandler({
           recheckDesktopHttpApproval = owner.recheck;
         } catch (error) {
           if (isServerBusy(error)) throw error;
-          recheckDesktopHttpApproval = undefined;
         }
       }
       return await respondToAutomationServer(request, route, actor.userId, {
@@ -2210,10 +2168,10 @@ export function createSyncRelayHandler({
     "account-workspace-last-seen": respondToAccountWorkspaces,
     "account-sessions": respondToAccountSessions,
     "account-session-revoke": respondToAccountSessions,
-    "account-usage": accountUsageSessions
+    "account-usage": accountSessionResolver
       ? createAccountUsageRoute({
           storage,
-          resolveAccountSession: accountUsageSessions,
+          resolveAccountSession: accountSessionResolver,
           billingUrl,
         })
       : undefined,
@@ -2228,58 +2186,34 @@ export function createSyncRelayHandler({
     "personal-agent": respondToPersonalAgents,
     "workspace-name": (request, route, actor) =>
       respondToWorkspaceName(storage, request, route.workspaceId, actor.userId),
-    "workspace-secrets": (request, route, owner) =>
-      respondToWorkspaceSecrets(request, route, owner.session.userId, owner.recheck),
-    "workspace-secret": (request, route, owner) =>
-      respondToWorkspaceSecrets(request, route, owner.session.userId, owner.recheck),
-    "workspace-webhooks": (request, route, owner) =>
-      incomingWebhooks.respondToOwnerManagement(
-        request,
-        route,
-        owner.session.userId,
-        owner.recheck,
-      ),
-    "workspace-webhook": (request, route, owner) =>
-      incomingWebhooks.respondToOwnerManagement(
-        request,
-        route,
-        owner.session.userId,
-        owner.recheck,
-      ),
-    "workspace-webhook-rotate": (request, route, owner) =>
-      incomingWebhooks.respondToOwnerManagement(
-        request,
-        route,
-        owner.session.userId,
-        owner.recheck,
-      ),
-    "workspace-http-approvals": (request, route, owner) =>
-      respondToOutboundWebhooks(request, route, owner.session.userId, owner.recheck),
-    "workspace-outbound-dispatch": (request, route, owner) =>
-      respondToOutboundWebhooks(request, route, owner.session.userId, owner.recheck),
+    "workspace-secrets": respondToSecretRoute,
+    "workspace-secret": respondToSecretRoute,
+    "workspace-webhooks": respondToWebhookManagement,
+    "workspace-webhook": respondToWebhookManagement,
+    "workspace-webhook-rotate": respondToWebhookManagement,
+    "workspace-http-approvals": respondToOutboundWebhookRoute,
+    "workspace-outbound-dispatch": respondToOutboundWebhookRoute,
     workspaces: (request, _route, actor) => respondToWorkspaceRegistration(request, actor),
     "shares-list": respondToShareInventoryRoute,
     share: respondToShareInventoryRoute,
     "share-move-path": respondToShareInventoryRoute,
     "share-access": respondToShareInventoryRoute,
     "share-copy": respondToShareInventoryRoute,
-    "share-link-rotate": respondToGrantTransition,
-    "share-link-retune": respondToGrantTransition,
-    "share-grant-promote": respondToGrantTransition,
-    "share-grant-retune": respondToGrantTransition,
-    "share-grant-revoke": respondToGrantTransition,
-    "share-grant-invitation-email": respondToGrantTransition,
-    "share-undo": respondToGrantTransition,
-    "share-leave": respondToGrantTransition,
-    "share-revoke": respondToGrantTransition,
+    "share-link-rotate": respondToShareGrantTransition,
+    "share-link-retune": respondToShareGrantTransition,
+    "share-grant-promote": respondToShareGrantTransition,
+    "share-grant-retune": respondToShareGrantTransition,
+    "share-grant-revoke": respondToShareGrantTransition,
+    "share-grant-invitation-email": respondToShareGrantTransition,
+    "share-undo": respondToShareGrantTransition,
+    "share-leave": respondToShareGrantTransition,
+    "share-revoke": respondToShareGrantTransition,
     "share-link-agents": respondToLinkAgents,
     "share-link-agent-disconnect": respondToLinkAgents,
     "share-log": respondToNamedShareTransport,
     "share-blob": respondToNamedShareTransport,
-    "share-proposals": (request, route, actor) =>
-      respondToShareProposals(request, route, actor.userId),
-    "share-proposal-withdraw": (request, route, actor) =>
-      respondToShareProposals(request, route, actor.userId),
+    "share-proposals": respondToShareProposalRoute,
+    "share-proposal-withdraw": respondToShareProposalRoute,
     "share-collection-writes": (request, route, actor) =>
       respondToCollectionWrites(request, route, actor.userId),
     "share-canvas-moves": (request, route, actor) =>
@@ -2295,14 +2229,10 @@ export function createSyncRelayHandler({
     // The granter's half. Ownership is derived from the workspace, never from
     // the share, which is why accept and decline live in the workspace
     // namespace rather than the share's: a recipient can never accept its own changes.
-    "workspace-proposals": (request, route, actor) =>
-      respondToWorkspaceProposals(request, route, actor.userId),
-    "workspace-proposal": (request, route, actor) =>
-      respondToWorkspaceProposals(request, route, actor.userId),
-    "workspace-proposal-op": (request, route, actor) =>
-      respondToWorkspaceProposals(request, route, actor.userId),
-    "workspace-proposal-settle": (request, route, actor) =>
-      respondToWorkspaceProposals(request, route, actor.userId),
+    "workspace-proposals": respondToWorkspaceProposalRoute,
+    "workspace-proposal": respondToWorkspaceProposalRoute,
+    "workspace-proposal-op": respondToWorkspaceProposalRoute,
+    "workspace-proposal-settle": respondToWorkspaceProposalRoute,
     presence: (request, route, actor) =>
       respondToWorkspacePresence(request, route.workspaceId, actor.userId),
     "owner-only-threads": (request, { workspaceId }) => {
@@ -2449,8 +2379,7 @@ export function createSyncRelayHandler({
     /**
      * A GET of the owner's share listings, answered in process as the
      * routes answer the owner, so the server's automations find a
-     * workspace's editors the way the owner's computers do. Only
-     * `/sync/shares` and `/sync/:workspaceId/shares/links` are served.
+     * workspace's editors the way the owner's computers do.
      */
     readOwnerShares,
     executeOutboundWebhook: (input: {

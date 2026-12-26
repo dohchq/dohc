@@ -17,13 +17,13 @@ afterEach(() => void vi.useRealTimers());
 
 /** `sessions` maps a token to its account. Every check waits until the test finishes it. */
 function fixture(sessions: Record<string, string> = {}) {
-  const lookups: { tokens: string[]; answer(): void; fail(error: Error): void }[] = [];
-  const running: { name: string; finish(): void; fail(error: unknown): void }[] = [];
+  const lookups: { tokens: string[]; answer(): void }[] = [];
+  const running: { finish(): void; fail(error: unknown): void }[] = [];
   const order: string[] = [];
   let holdLookups = false;
   const query = vi.fn(
     ({ values }: { values: [string[]] }) =>
-      new Promise((resolve, reject) => {
+      new Promise((resolve) => {
         const [tokens] = values;
         const lookup = {
           tokens,
@@ -33,7 +33,6 @@ function fixture(sessions: Record<string, string> = {}) {
                 sessions[value] ? [{ token: value, userId: sessions[value] }] : [],
               ),
             }),
-          fail: reject,
         };
         lookups.push(lookup);
         if (!holdLookups) lookup.answer();
@@ -47,7 +46,7 @@ function fixture(sessions: Record<string, string> = {}) {
   const check = (name: string) => () => {
     order.push(name);
     return new Promise<string>((resolve, reject) =>
-      running.push({ name, finish: () => resolve(name), fail: reject }),
+      running.push({ finish: () => resolve(name), fail: reject }),
     );
   };
   const request = (headers: Record<string, string>, signal?: AbortSignal) =>
@@ -69,14 +68,9 @@ function fixture(sessions: Record<string, string> = {}) {
     return answer;
   };
   return {
-    turns,
     lookups,
     order,
     running,
-    query,
-    check,
-    request,
-    send,
     bearer: (name: string, value: string, signal?: AbortSignal) =>
       send(name, { authorization: `Bearer ${value}` }, signal, value),
     /** Fills every place, so what follows has to wait. */

@@ -24,7 +24,7 @@ import {
   prepareMoveWorkspacePathAs,
   type PathChangeOptions,
 } from "../workspaces/workspaceFileMoves";
-import { realpath } from "node:fs/promises";
+import { realpath, stat } from "node:fs/promises";
 import { join, relative, resolve, sep } from "node:path";
 import {
   SECRET_READ_DENIED_REASON,
@@ -118,7 +118,8 @@ import type {
 } from "../workspaces/engineYDocSessionIpc";
 import { createDrawing, editDrawing } from "../workspaces/drawingEdit";
 import { UNFINISHED_DOWNLOAD } from "../workspaces/unfinishedDownloadWords";
-import { readWorkspaceText } from "../workspaces/workspaceAssets";
+import { WORKSPACE_TEXT_EDITOR_MAX_BYTES } from "../workspaces/workspaceTextLimits";
+import { readWorkspaceText, resolveWorkspaceFile } from "../workspaces/workspaceAssets";
 import {
   historyExcludesSubtree,
   historyPathAdmission,
@@ -189,10 +190,29 @@ function refusedToAgent(error: unknown): never {
   throw error instanceof CanvasBuildRefusal ? new CliCommandError(error.message) : error;
 }
 
+async function noteTooLarge(rootPath: string, path: string) {
+  const size = await resolveWorkspaceFile(rootPath, path, "read")
+    .then(({ realTarget }) => stat(realTarget))
+    .then(({ size }) => size)
+    .catch(() => undefined);
+  const observed =
+    size !== undefined && size > WORKSPACE_TEXT_EDITOR_MAX_BYTES
+      ? size + " bytes"
+      : "more than the limit";
+  return new Error(
+    path +
+      " is too large to open as a live document. Limit " +
+      WORKSPACE_TEXT_EDITOR_MAX_BYTES +
+      " bytes, observed " +
+      observed +
+      ".",
+  );
+}
+
 // With no editor open, the file holds the document's settled text.
 async function settledMarkdown(rootPath: string, path: string): Promise<string> {
   const read = await readWorkspaceText(rootPath, path);
-  if (read.truncated) throw new Error(`${path} is too large to open as a live document.`);
+  if (read.truncated) throw await noteTooLarge(rootPath, path);
   return read.text;
 }
 
@@ -530,7 +550,7 @@ export function createDesktopCliServer<State>(dependencies: DesktopCliServerDepe
       if ((error as NodeJS.ErrnoException | null)?.code === "ENOENT") return null;
       throw new Error(unreadNoteRefusal(path), { cause: error });
     }
-    if (read.truncated) throw new Error(unreadNoteRefusal(path));
+    if (read.truncated) throw await noteTooLarge(rootPath, path);
     const digest = createHash("sha256").update(read.text).digest("hex");
     return (await documentProjection.run({ kind: "lossy", markdown: read.text, digest }))
       ? read.text
@@ -580,8 +600,7 @@ export function createDesktopCliServer<State>(dependencies: DesktopCliServerDepe
       work: (context: CollectionRecordEditContext) => Promise<T>,
     ): Promise<T> => {
       const person = await localPerson();
-      return await withPhysicalWorkspaceOperation(
-        workspace.workspaceId,
+      return await withAttachment(
         async (operation) =>
           await work(
             await collectionEditContextFor(
@@ -670,7 +689,7 @@ export function createDesktopCliServer<State>(dependencies: DesktopCliServerDepe
       origin: LiveDocumentEditOrigin,
       noun: "documents" | "drawings",
     ) =>
-      withPhysicalWorkspaceOperation(workspace.workspaceId, async (operation) => {
+      withAttachment(async (operation) => {
         operation.assertCurrent();
         if (sharedViewOf(workspace.workspaceId)) {
           throw new Error(`A shared view cannot create ${noun}.`);
@@ -734,7 +753,6 @@ export function createDesktopCliServer<State>(dependencies: DesktopCliServerDepe
             : {}),
           recordShareMove: dependencies.recordShareMove,
           linkRewrites: {
-            workspaceId: workspace.workspaceId,
             signal: operation.signal,
             history: {
               rewriteHistoryLinks: (input) => operationHistory.rewriteHistoryLinks!(input),
@@ -1005,15 +1023,7 @@ export function createDesktopCliServer<State>(dependencies: DesktopCliServerDepe
         getRecord: async (params) => {
           const result = await withEngineAdapter(
             workspace,
-            async (adapter) =>
-              await adapter.getCollectionRecord({
-                collectionPath: params.collectionPath,
-                recordId: params.recordId,
-                historyLimit: params.historyLimit,
-                ...(params.beforeHistoryId !== undefined
-                  ? { beforeHistoryId: params.beforeHistoryId }
-                  : {}),
-              }),
+            async (adapter) => await adapter.getCollectionRecord({ ...params }),
           );
           if (!result) throw new Error("The workspace engine is not running.");
           return result;
@@ -1327,7 +1337,7 @@ export function createDesktopCliServer<State>(dependencies: DesktopCliServerDepe
               ? {
                   inbox: {
                     add: (input, source, origin) =>
-                      withPhysicalWorkspaceOperation(workspace.workspaceId, async (operation) => {
+                      withAttachment(async (operation) => {
                         const person = await dependencies.localPerson();
                         const author = origin ? agentWriteAuthor(origin) : person;
                         return addInboxItem(
@@ -1339,7 +1349,7 @@ export function createDesktopCliServer<State>(dependencies: DesktopCliServerDepe
                         );
                       }),
                     archive: (input, origin) =>
-                      withPhysicalWorkspaceOperation(workspace.workspaceId, async (operation) => {
+                      withAttachment(async (operation) => {
                         const person = await dependencies.localPerson();
                         const author = origin ? agentWriteAuthor(origin) : person;
                         return archiveInboxItem(
@@ -1351,7 +1361,7 @@ export function createDesktopCliServer<State>(dependencies: DesktopCliServerDepe
                         );
                       }),
                     move: (input, origin) =>
-                      withPhysicalWorkspaceOperation(workspace.workspaceId, async (operation) => {
+                      withAttachment(async (operation) => {
                         const person = await dependencies.localPerson();
                         const author = origin ? agentWriteAuthor(origin) : person;
                         return moveInboxItem(
@@ -1497,7 +1507,6 @@ export function createDesktopCliServer<State>(dependencies: DesktopCliServerDepe
           },
           {
             ...input,
-            workspaceId: workspace.workspaceId,
             admitted: policy ? historyPathAdmission(policy) : () => true,
           },
         );

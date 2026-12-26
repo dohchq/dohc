@@ -19,6 +19,7 @@ try {
       "organization",
       "deviceCode",
       "user",
+      account_deletion_jobs,
       app_auth_users,
       app_auth_sessions,
       app_auth_codes,

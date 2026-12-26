@@ -261,7 +261,7 @@ const RESPELLED_RETIRE_WAITS: CaptureError = CaptureError {
 };
 
 /// Bounded receipt from the apply phase.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct CaptureApplyResult {
     /// Paths safe for the controller to acknowledge as applied (captured
     /// ingests and completed retires).
@@ -379,7 +379,11 @@ pub fn apply_reconcile_plan_cancellable(
     cancel: &CancellationToken,
     priority: Option<&ImportPriority>,
 ) -> CaptureApplyResult {
-    let mut receipt = Receipt::with_capacity(plan.ops.len());
+    let mut receipt = CaptureApplyResult {
+        applied_paths: Vec::with_capacity(plan.ops.len()),
+        captured: Vec::with_capacity(plan.ops.len()),
+        ..Default::default()
+    };
     let reorderable = priority.is_some()
         && !plan.ops.iter().any(|op| crate::is_access_marker(op.path()))
         && plan.ops.iter().all(|op| {
@@ -571,7 +575,8 @@ pub fn apply_reconcile_plan_cancellable(
         }
         cursor += 1;
     }
-    receipt.finish(plan.degraded)
+    receipt.degraded = plan.degraded || !receipt.failed_applies.is_empty();
+    receipt
 }
 
 /// The move the plan pairs at `cursor`: an added path's ingest that the
@@ -646,31 +651,7 @@ impl From<IngestOutcome> for Applied {
     }
 }
 
-struct Receipt {
-    applied_paths: Vec<String>,
-    captured: Vec<CapturedIngest>,
-    not_owned_paths: Vec<String>,
-    failed_applies: Vec<String>,
-    deferred_paths: Vec<String>,
-    deferred_retires: Vec<String>,
-    deferred_writes: Vec<String>,
-    held_observations: Vec<HeldObservation>,
-}
-
-impl Receipt {
-    fn with_capacity(capacity: usize) -> Self {
-        Self {
-            applied_paths: Vec::with_capacity(capacity),
-            captured: Vec::with_capacity(capacity),
-            not_owned_paths: Vec::new(),
-            failed_applies: Vec::new(),
-            deferred_paths: Vec::new(),
-            deferred_retires: Vec::new(),
-            deferred_writes: Vec::new(),
-            held_observations: Vec::new(),
-        }
-    }
-
+impl CaptureApplyResult {
     fn fold(&mut self, op: &CaptureOp, outcome: Result<Applied, CaptureError>) {
         match outcome {
             Ok(Applied::Ingested { size, sha256 }) => {
@@ -711,35 +692,10 @@ impl Receipt {
             .extend(ops.iter().map(|op| op.path().to_owned()));
     }
 
-    fn crashed(self, boundary_path: &str) -> CaptureApplyResult {
-        CaptureApplyResult {
-            applied_paths: self.applied_paths,
-            captured: self.captured,
-            not_owned_paths: self.not_owned_paths,
-            failed_applies: self.failed_applies,
-            deferred_paths: self.deferred_paths,
-            deferred_retires: self.deferred_retires,
-            deferred_writes: self.deferred_writes,
-            held_observations: self.held_observations,
-            crashed_after_durable_boundary: Some(boundary_path.to_owned()),
-            degraded: true,
-        }
-    }
-
-    fn finish(self, scan_degraded: bool) -> CaptureApplyResult {
-        let degraded = scan_degraded || !self.failed_applies.is_empty();
-        CaptureApplyResult {
-            applied_paths: self.applied_paths,
-            captured: self.captured,
-            not_owned_paths: self.not_owned_paths,
-            failed_applies: self.failed_applies,
-            deferred_paths: self.deferred_paths,
-            deferred_retires: self.deferred_retires,
-            deferred_writes: self.deferred_writes,
-            held_observations: self.held_observations,
-            crashed_after_durable_boundary: None,
-            degraded,
-        }
+    fn crashed(mut self, boundary_path: &str) -> Self {
+        self.crashed_after_durable_boundary = Some(boundary_path.to_owned());
+        self.degraded = true;
+        self
     }
 }
 

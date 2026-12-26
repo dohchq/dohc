@@ -1,7 +1,7 @@
 import { X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { Overlay } from "../Overlay";
-import { AUTOMATIONS_FILE } from "./AutomationsPanel";
+import { AUTOMATIONS_FILE } from "./AutomationParts";
 import { CopyField } from "../ui/CopyButton";
 import { IconButton, SecondaryButton } from "../ui/controls";
 

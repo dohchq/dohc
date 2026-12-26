@@ -293,7 +293,6 @@ function App() {
   const overlayCanvas = useRef<HTMLCanvasElement>(null);
   const game = useRef<Game | null>(null);
   const audio = useRef<IslandAudio | null>(null);
-  const hintLater = useRef(() => {});
   // Apps run in an opaque origin with no storage, so everything here is derived from the ledger on each load.
   // A page turn waits for its press before the island exists; a first visit shows the island, with you in the barrel.
   const [pageTurn, setPageTurn] = useState(false);
@@ -359,7 +358,7 @@ function App() {
   const [bridge, setBridge] = useState(false);
   const [listJob, setListJob] = useState("");
   const [shine, setShine] = useState(false);
-  const [problems] = useState(() => WORLD.problems);
+  const problems = WORLD.problems;
   const [problemsDismissed, setProblemsDismissed] = useState(false);
   // Words Tock passed to the agent this session, so their parcel says so and offers to ask again.
   const [askedWords, setAskedWords] = useState<ReadonlySet<string>>(new Set());
@@ -606,13 +605,13 @@ function App() {
     },
     [client, hear],
   );
-  const turnOn = useCallback(() => {
+  const turnOn = () => {
     void (client.openAccess?.() ?? Promise.resolve(false)).then((opened) => {
       if (!opened) return say(WORK_ELSEWHERE, true);
       // The switch is in dohc's review card, out of the island's sight: look again while it's turned on.
       for (const ms of LOOK_AFTER_SWITCH) window.setTimeout(() => look(false), ms);
     });
-  }, [client, look, say]);
+  };
 
   // The morning card, once dawn has risen or at a press on its line. A morning undone since lets the island go on.
   const endingTimer = useRef(0);
@@ -651,7 +650,7 @@ function App() {
     };
   }, [loaded, look]);
 
-  const copy = useCallback(async (text: string) => {
+  const copy = async (text: string) => {
     try {
       await copyText(text);
       setCopied(true);
@@ -661,54 +660,48 @@ function App() {
       setCopied(false);
       return false;
     }
-  }, []);
+  };
 
   // Tock passes a job to the owner's agent. With no job, it wakes when there's an agent to run on. Out of reach of
   // one, a job is copied for the owner to paste instead.
-  const askTock = useCallback(
-    async (text?: string, options: TockOptions = {}) => {
-      const { force, teach, said = TOCK_SENT } = options;
-      const answer = await askAgent(client, text, { force });
-      const state = ui.current;
-      if (answer === "ready" || answer === "sent") {
-        setTockCard(null);
-        if (!state.tockAwake) {
-          state.tockAwake = true;
-          audio.current?.sfx("beacon-lit");
-          const now = game.current?.now ?? 0;
-          const at = { x: TOCK_TILE.x * TILE + 8, y: TOCK_TILE.y * TILE - 2 };
-          state.effects.push({ kind: "sparkle", ...at, start: now, end: now + 600 });
-          if (answer === "ready") say(TOCK_AWAKE, true);
-        }
-        if (answer === "sent" && teach) {
-          setAskedWords((words) => new Set(words).add(teach));
-          setParcel((open) => (open && plainWord(open.word) === teach ? null : open));
-          say(state.beat < 5 ? TEACH_SENT : TOCK_SENT, true);
-        } else if (answer === "sent") {
-          setBridge(false);
-          say(said, true);
-        }
-      } else if (answer === "setup")
-        setTockCard(
-          text === undefined ? { shows: "setup" } : { shows: "setup", ask: text, options },
-        );
-      else if (answer === "busy") say(TOCK_BUSY, true);
-      else {
-        setTockCard(null);
-        setBridge(false);
-        say(text !== undefined && (await copy(text)) ? TOCK_COPIED : TOCK_AWAY, true);
+  const askTock = async (text?: string, options: TockOptions = {}) => {
+    const { force, teach, said = TOCK_SENT } = options;
+    const answer = await askAgent(client, text, { force });
+    const state = ui.current;
+    if (answer === "ready" || answer === "sent") {
+      setTockCard(null);
+      if (!state.tockAwake) {
+        state.tockAwake = true;
+        audio.current?.sfx("beacon-lit");
+        const now = game.current?.now ?? 0;
+        const at = { x: TOCK_TILE.x * TILE + 8, y: TOCK_TILE.y * TILE - 2 };
+        state.effects.push({ kind: "sparkle", ...at, start: now, end: now + 600 });
+        if (answer === "ready") say(TOCK_AWAKE, true);
       }
-      return answer;
-    },
-    [client, copy, say],
-  );
+      if (answer === "sent" && teach) {
+        setAskedWords((words) => new Set(words).add(teach));
+        setParcel((open) => (open && plainWord(open.word) === teach ? null : open));
+        say(state.beat < 5 ? TEACH_SENT : TOCK_SENT, true);
+      } else if (answer === "sent") {
+        setBridge(false);
+        say(said, true);
+      }
+    } else if (answer === "setup")
+      setTockCard(text === undefined ? { shows: "setup" } : { shows: "setup", ask: text, options });
+    else if (answer === "busy") say(TOCK_BUSY, true);
+    else {
+      setTockCard(null);
+      setBridge(false);
+      say(text !== undefined && (await copy(text)) ? TOCK_COPIED : TOCK_AWAY, true);
+    }
+  };
   // A press on Tock, or E facing it: asleep, the keeper names it and its card says what waking it does.
-  const meetTock = useCallback(() => {
+  const meetTock = () => {
     if (ui.current.tockAwake) return say(TOCK_AWAKE[1]!, true);
     say(TOCK_MEET, true);
     // A phone has no agent to wake: the keeper's line says Tock wakes on the computer.
     if (!AWAY) setTockCard({ shows: "meet" });
-  }, [say]);
+  };
   // Show the exact request even when Tock is awake.
   const requestTock = (ask: string, options?: TockOptions) => {
     setTockCard({ shows: "meet", ask, options });
@@ -952,13 +945,9 @@ function App() {
       case "sfx":
         audio.current?.sfx(event.name as Sfx);
         break;
-      case "region":
-        break;
       case "refused":
         audio.current?.sfx("refused");
         say(reaction("refused"), true);
-        break;
-      case "rewrite-asked":
         break;
       case "parcel":
         audio.current?.sfx("parcel");
@@ -1264,7 +1253,6 @@ function App() {
     // oxlint-disable-next-line react-hooks/exhaustive-deps -- the loop reads everything it needs through refs
   }, []);
 
-  // Once the island settles, the keeper and the beat catch up with it.
   function watch(g: Game, now: number) {
     const state = ui.current;
     const settled = g.settledIsland;
@@ -1426,7 +1414,7 @@ function App() {
     // After the beat, so a beat's intro on a reload queues ahead of the bottle instead of replacing it.
     watchBottles(settled);
     watchCrates(settled, now);
-    if (state.hintWanted) hintLater.current();
+    if (state.hintWanted) hint();
   }
 
   function moveKeeper(g: Game, now: number, dt: number) {
@@ -1555,13 +1543,7 @@ function App() {
     const bottlesRead = state.bottles?.read === MESSAGES.length;
     if (!state.crateLog || !bottlesRead) return;
     const last = state.crates;
-    const now = crates(
-      settled,
-      state.crateLog,
-      bottlesRead,
-      LAWS_DIGEST,
-      AWAY ? ON_COMPUTER.stale : null,
-    );
+    const now = crates(settled, state.crateLog, LAWS_DIGEST, AWAY ? ON_COMPUTER.stale : null);
     state.crates = now;
     const key = `${now.out?.crate} ${now.open} ${now.carried} ${now.out?.fair} ${now.kept.length} ${now.blocked} ${now.next?.op}`;
     if (key !== state.crateKey) {
@@ -1868,9 +1850,6 @@ function App() {
     state.hint = Math.min(state.hint + 1, beat.hints.length);
     say(text ?? null, true, g.island.current);
   }, [say]);
-  useEffect(() => {
-    hintLater.current = hint;
-  }, [hint]);
 
   // Put the chart's card away. A read at the board comes back at the board; the list of every crate kept, once put
   // away, doesn't come back by itself. A read during the last beat is a read at the board: the list still comes.
@@ -1956,8 +1935,7 @@ function App() {
           hint();
           break;
         case "KeyM":
-          audio.current.muted = !audio.current.muted;
-          setMuted(audio.current.muted);
+          toggleSound();
           break;
       }
     };

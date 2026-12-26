@@ -1,10 +1,30 @@
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { expect, it } from "vitest";
-import { openEngineYdocProviderSession } from "@dohc/workspace-engine-client";
+import {
+  openEngineYdocProviderSession,
+  type VersionedLiveAdapter,
+} from "@dohc/workspace-engine-client";
 import { deferred } from "../testing/deferred";
 import { engine, openRealCapture } from "./workspaceEngineCaptureRust.fixture";
 import { WYSIWYG_MARKDOWN_THRESHOLD_BYTES } from "./workspaceTextLimits";
+
+function publish(
+  adapter: VersionedLiveAdapter,
+  workspaceId: string,
+  path: string,
+  text: string,
+  versionId = "main",
+) {
+  return adapter.writeTextFile({
+    workspaceId,
+    versionId,
+    path,
+    text,
+    publish: true,
+    metadata: { origin: "api" },
+  });
+}
 
 it.skipIf(engine.missing).each(["app quit", "version switch"] as const)(
   "imports a folder without holding up a selected record or losing pending IDs (%s)",
@@ -40,14 +60,13 @@ it.skipIf(engine.missing).each(["app quit", "version switch"] as const)(
       await withEngine(async (adapter) => {
         await adapter.ensureMainVersion({ workspaceId });
         for (const file of [...files, "tasks/collection.yaml"]) {
-          await adapter.writeTextFile({
+          await publish(
+            adapter,
             workspaceId,
+            file,
+            file.endsWith(".yaml") ? "fields: {}\n" : body,
             versionId,
-            path: file,
-            publish: true,
-            text: file.endsWith(".yaml") ? "fields: {}\n" : body,
-            metadata: { origin: "api" },
-          });
+          );
         }
       });
       await expect
@@ -131,14 +150,7 @@ it.skipIf(engine.missing)(
           ["Tasks/collection.yaml", "fields: {}\n"],
           [path, text],
         ] as const) {
-          await adapter.writeTextFile({
-            workspaceId,
-            versionId: "main",
-            path: file,
-            text: body,
-            publish: true,
-            metadata: { origin: "api" },
-          });
+          await publish(adapter, workspaceId, file, body);
         }
       });
       await expect.poll(rows, { timeout: 30000 }).toHaveLength(1);
@@ -174,16 +186,7 @@ it.skipIf(engine.missing)(
       const merge = () => capture.updateVersionFromMain(draft);
       await capture.switchVersion("main");
       const write = (path: string, text: string) =>
-        withEngine((adapter) =>
-          adapter.writeTextFile({
-            workspaceId,
-            versionId: "main",
-            path,
-            text,
-            publish: true,
-            metadata: { origin: "api" },
-          }),
-        );
+        withEngine((adapter) => publish(adapter, workspaceId, path, text));
       const rows = () =>
         withEngine(
           async (adapter) =>
@@ -256,16 +259,7 @@ it.skipIf(engine.missing)(
     try {
       await withEngine((adapter) => adapter.ensureMainVersion({ workspaceId }));
       const write = (path: string, text: string) =>
-        withEngine((adapter) =>
-          adapter.writeTextFile({
-            workspaceId,
-            versionId: "main",
-            path,
-            text,
-            publish: true,
-            metadata: { origin: "api" },
-          }),
-        );
+        withEngine((adapter) => publish(adapter, workspaceId, path, text));
       const pending = () =>
         withEngine(async (adapter) => (await adapter.listPendingCollectionAdoptions()).adoptions);
       await write("tasks/record.md", original);

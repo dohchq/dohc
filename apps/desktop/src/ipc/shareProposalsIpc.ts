@@ -1,17 +1,13 @@
+import { isRecord } from "@dohc/workspace-core/records";
 import { randomUUID } from "node:crypto";
 import type { shareProposalOperations } from "./shareOperations";
 import type { OperationHandlers } from "./operationTable";
 import {
-  ListShareProposalsResult,
-  ReadShareProposalChangesResult,
-  ReadShareProposalFileContentResult,
   SettleShareProposalResult,
   resolveSubmitShareChangesResult,
   PushShareDirectWritesResult,
   MAX_DIRECT_WRITE_ROWS,
   type DirectWriteRow,
-  ListMyShareChangesResult,
-  WithdrawShareChangesResult,
 } from "./bridgeContract";
 import {
   assertShareProposalGranter,
@@ -24,7 +20,7 @@ import {
 import { parseDatasetDefinition } from "@dohc/security-contract/dataset";
 import { pathCollisionKey } from "@dohc/workspace-contracts/path-floor";
 import { requireCredentials } from "../workspaces/credentialScopedOperation";
-import { workspaceRemoteMatchesCredentials } from "../workspaces/chatRelayIdentity";
+import { assertSyncEnrollmentCredentials } from "../workspaces/chatRelayIdentity";
 import { ReceivedByAnotherAccountError, receivedShareSignIn } from "../workspaces/shareWriteGate";
 import { assertShareChangesJournalable } from "../workspaces/shareViewRecords";
 import { relayFetchWithTimeout, RELAY_FETCH_TIMEOUT_MS } from "../workspaces/sharedChannels";
@@ -105,7 +101,6 @@ export function createShareProposalsIpc<Operation extends WorkspaceOperation>(de
   currentCredentials(): CloudCredentials | null;
   currentCredentialGeneration(): number;
   normalizeServerUrl(url: string): string;
-  isRecordValue(value: unknown): value is Record<string, unknown>;
   readOwnedWorkspaceTextFor(
     workspace: Operation["workspace"],
     path: string,
@@ -131,7 +126,6 @@ export function createShareProposalsIpc<Operation extends WorkspaceOperation>(de
     currentCredentials,
     currentCredentialGeneration,
     normalizeServerUrl,
-    isRecordValue,
     readOwnedWorkspaceTextFor,
     activity,
     listShareProposals,
@@ -198,12 +192,7 @@ export function createShareProposalsIpc<Operation extends WorkspaceOperation>(de
       const remote = workspace.remote;
       if (!remote) throw new Error("Sync this workspace before sharing.");
       const credentials = requireCredentials(currentCredentials());
-      if (!workspaceRemoteMatchesCredentials(remote, credentials)) {
-        if (normalizeServerUrl(credentials.serverUrl) !== normalizeServerUrl(remote.serverUrl)) {
-          throw new Error("Sign in to the server this workspace uses.");
-        }
-        throw new Error("Sign in to the account that synced this workspace.");
-      }
+      assertSyncEnrollmentCredentials({ remote }, credentials);
       if (!credentials.relayUrl) {
         throw new Error(
           "Reconnect your server to refresh its connection settings, then try again.",
@@ -256,17 +245,6 @@ export function createShareProposalsIpc<Operation extends WorkspaceOperation>(de
     credentialGeneration: number;
   }
 
-  function withShareProposalRecipientOperation<Result>(
-    operation: Operation,
-    resolveScope: (shareView: unknown) => ShareViewProposalScope,
-    work: (scope: {
-      resolve(): ShareProposalRecipientScope;
-      assert(scope: ShareProposalRecipientScope): void;
-    }) => Promise<Result>,
-  ): Promise<Result> {
-    return withRecipientScope((inner) => inner(operation), resolveScope, work);
-  }
-
   function withRecipientScope<Result>(
     run: (work: (operation: WorkspaceOperation) => Promise<Result>) => Promise<Result>,
     resolveScope: (shareView: unknown) => ShareViewProposalScope,
@@ -296,7 +274,7 @@ export function createShareProposalsIpc<Operation extends WorkspaceOperation>(de
         const proposalScope = resolveScope(workspace.shareView);
         // The relay refuses an account its grant doesn't name; this gives the band's words first.
         const credentials = receivedShareSignIn(
-          isRecordValue(workspace.shareView) ? workspace.shareView : {},
+          isRecord(workspace.shareView) ? workspace.shareView : {},
           currentCredentials(),
         );
         return {
@@ -456,7 +434,7 @@ export function createShareProposalsIpc<Operation extends WorkspaceOperation>(de
   ) => {
     operation.assertCurrent();
     assertShareProposalGranter(operation.workspace.shareView);
-    if (!operation.workspace.remote) return ListShareProposalsResult.parse({ proposals: [] });
+    if (!operation.workspace.remote) return { proposals: [] };
     return withShareProposalGranterOperation(operation, async (operation) => {
       const scope = operation.resolve();
       const proposals = await listShareProposals({
@@ -464,15 +442,7 @@ export function createShareProposalsIpc<Operation extends WorkspaceOperation>(de
         workspaceId: scope.workspaceId,
       });
       operation.assert(scope);
-      return ListShareProposalsResult.parse({
-        proposals: proposals.map((proposal) => ({
-          proposalId: proposal.proposalId,
-          shareId: proposal.shareId,
-          proposedByEmail: proposal.proposedByEmail,
-          createdAtMs: proposal.createdAtMs,
-          ops: proposal.ops,
-        })),
-      });
+      return { proposals };
     });
   };
 
@@ -493,7 +463,7 @@ export function createShareProposalsIpc<Operation extends WorkspaceOperation>(de
         readText: operation.readText,
       });
       operation.assert(scope);
-      return ReadShareProposalChangesResult.parse({
+      return {
         proposedByEmail: proposal.proposedByEmail,
         ...(apps.length ? { apps } : {}),
         files: shareProposalFileRows(proposal).map(({ op, path }) => ({
@@ -502,9 +472,9 @@ export function createShareProposalsIpc<Operation extends WorkspaceOperation>(de
           operation: op.operation,
           drifted: op.drifted,
           afterByteLength: op.afterByteLength,
-          ...(op.basedOnPath === null ? { isNew: true } : {}),
+          ...(op.basedOnPath === null ? { isNew: true as const } : {}),
         })),
-      });
+      };
     });
   };
 
@@ -531,10 +501,10 @@ export function createShareProposalsIpc<Operation extends WorkspaceOperation>(de
       operation.assert(scope);
       const incomingText = await shareProposalIncomingText(scope.relay, scope.workspaceId, op);
       operation.assert(scope);
-      return ReadShareProposalFileContentResult.parse({
+      return {
         currentText,
         incomingText,
-      });
+      };
     });
   };
 
@@ -568,7 +538,6 @@ export function createShareProposalsIpc<Operation extends WorkspaceOperation>(de
       if (settled.state === "accepted" || partialAccepted) operation.queueCloudSync();
       return SettleShareProposalResult.parse({
         state: settled.state,
-        ...(settled.remainingOps !== undefined ? { remainingOps: settled.remainingOps } : {}),
       });
     });
   };
@@ -578,8 +547,8 @@ export function createShareProposalsIpc<Operation extends WorkspaceOperation>(de
     { operation },
   ) => {
     // Sending needs the edit level.
-    return withShareProposalRecipientOperation(
-      operation,
+    return withRecipientScope(
+      (inner) => inner(operation),
       requireShareViewProposalScope,
       async (operation) => {
         const beforeReconcile = operation.resolve();
@@ -677,16 +646,7 @@ export function createShareProposalsIpc<Operation extends WorkspaceOperation>(de
                 );
                 writes.length = 0;
               }
-              writes.push(
-                write.result === "stale"
-                  ? {
-                      result: "stale",
-                      paths: write.paths,
-                      stalePath: write.stalePath,
-                      recoveredDraftPath: write.recoveredDraftPath,
-                    }
-                  : write,
-              );
+              writes.push(write);
             }
             if (!result.morePending) break;
           }
@@ -740,8 +700,8 @@ export function createShareProposalsIpc<Operation extends WorkspaceOperation>(de
   ) => {
     // SEEING what was already sent needs membership only: a downgrade must
     // not hide the changes it can no longer add to.
-    return withShareProposalRecipientOperation(
-      operation,
+    return withRecipientScope(
+      (inner) => inner(operation),
       requireShareViewMembership,
       async (operation) => {
         const scope = operation.resolve();
@@ -750,7 +710,7 @@ export function createShareProposalsIpc<Operation extends WorkspaceOperation>(de
           shareId: scope.shareId,
         });
         operation.assert(scope);
-        return ListMyShareChangesResult.parse({
+        return {
           proposals: proposals.map((proposal) => ({
             proposalId: proposal.proposalId,
             state: proposal.state,
@@ -758,7 +718,7 @@ export function createShareProposalsIpc<Operation extends WorkspaceOperation>(de
             files: proposal.ops,
             accepted: proposal.acceptedOps,
           })),
-        });
+        };
       },
     );
   };
@@ -768,8 +728,8 @@ export function createShareProposalsIpc<Operation extends WorkspaceOperation>(de
     { operation },
   ) => {
     // Taking back needs membership only, for the same reason.
-    return withShareProposalRecipientOperation(
-      operation,
+    return withRecipientScope(
+      (inner) => inner(operation),
       requireShareViewMembership,
       async (operation) => {
         const scope = operation.resolve();
@@ -784,7 +744,7 @@ export function createShareProposalsIpc<Operation extends WorkspaceOperation>(de
           // recipient their changes are back when the granter already has them.
           throw new Error("Those changes were already answered. Refresh to see the result.");
         }
-        return WithdrawShareChangesResult.parse({ state: settled.state });
+        return { state: settled.state };
       },
     );
   };
@@ -827,8 +787,5 @@ export function createShareProposalsIpc<Operation extends WorkspaceOperation>(de
     },
     shareViewEdited: directWrites.edited,
     pushNow: directWrites.pushNow,
-    recordCreated: (workspaceId: string) => {
-      void directWrites.pushNow(workspaceId);
-    },
   };
 }

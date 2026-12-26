@@ -24,16 +24,10 @@ pub(super) struct Facts {
 
 /// Result of a single-path no-follow metadata probe relative to a bound root
 /// folder, used by scoped observation before any content read.
-pub(super) enum RelativeProbe {
-    File {
-        parent: Folder,
-        child: Child,
-        facts: Facts,
-    },
-    Folder,
-    NotFound,
-    OtherOrSymlink,
-    Error,
+pub(super) struct RelativeProbe {
+    pub parent: Folder,
+    pub child: Child,
+    pub facts: Facts,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -216,44 +210,28 @@ mod unix {
 
         /// Stat a single workspace-relative forward-slash path without opening
         /// content or following symlinks on any ancestor or leaf.
-        pub(in super::super) fn probe_relative(&self, relative: &str) -> RelativeProbe {
-            let mut segments = relative.split('/').peekable();
+        pub(in super::super) fn probe_relative(&self, relative: &str) -> Option<RelativeProbe> {
+            let mut segments = relative.split('/');
+            let leaf = segments.next_back()?;
             let mut dir = self.clone();
-            while let Some(segment) = segments.next() {
-                let Ok(cstr) = CString::new(segment.as_bytes()) else {
-                    return RelativeProbe::Error;
-                };
-                let Some(name) = Name::new(&cstr) else {
-                    return RelativeProbe::Error;
-                };
-                if segments.peek().is_some() {
-                    match dir.open_name(&name) {
-                        Ok(next) => dir = next,
-                        Err(_) => return RelativeProbe::Error,
-                    }
-                } else {
-                    let stat = match dir.stat(&name) {
-                        Ok(stat) => stat,
-                        Err(err) if err.kind() == io::ErrorKind::NotFound => {
-                            return RelativeProbe::NotFound;
-                        }
-                        Err(_) => return RelativeProbe::Error,
-                    };
-                    return match FileType::from_raw_mode(stat.st_mode) {
-                        FileType::Directory => RelativeProbe::Folder,
-                        FileType::RegularFile => RelativeProbe::File {
-                            parent: dir,
-                            child: Child {
-                                name,
-                                kind: FileType::RegularFile,
-                            },
-                            facts: facts(&stat),
-                        },
-                        _ => RelativeProbe::OtherOrSymlink,
-                    };
-                }
+            for segment in segments {
+                let cstr = CString::new(segment.as_bytes()).ok()?;
+                dir = dir.open_name(&Name::new(&cstr)?).ok()?;
             }
-            RelativeProbe::Error
+            let cstr = CString::new(leaf.as_bytes()).ok()?;
+            let name = Name::new(&cstr)?;
+            let stat = dir.stat(&name).ok()?;
+            if FileType::from_raw_mode(stat.st_mode) != FileType::RegularFile {
+                return None;
+            }
+            Some(RelativeProbe {
+                parent: dir,
+                child: Child {
+                    name,
+                    kind: FileType::RegularFile,
+                },
+                facts: facts(&stat),
+            })
         }
 
         pub(in super::super) fn read(&self, child: &Child, cap: u64) -> Contents {
@@ -321,13 +299,7 @@ mod unix {
             };
             whole?.checked_add(std::time::Duration::from_nanos(nanos.into()))
         })();
-        #[cfg(target_os = "macos")]
-        let dataless = {
-            const SF_DATALESS: u32 = 0x4000_0000;
-            stat.st_flags & SF_DATALESS != 0
-        };
-        #[cfg(not(target_os = "macos"))]
-        let dataless = false;
+        let dataless = crate::scan::unix_is_dataless(stat);
         let hard_linked = u64::try_from(stat.st_nlink).unwrap_or(u64::MAX) > 1;
         Facts {
             symlink: FileType::from_raw_mode(stat.st_mode) == FileType::Symlink,
@@ -409,59 +381,31 @@ mod windows {
         /// path under the resolved root. Uses `FILE_READ_ATTRIBUTES` without
         /// opening file content and verifies exact stored spelling via
         /// `in_place::open_entry` + `stored_leaf_name` (O(1), no `read_dir`).
-        pub(in super::super) fn probe_relative(&self, relative: &str) -> RelativeProbe {
-            let segments: Vec<&str> = relative.split('/').collect();
-            if segments.is_empty()
-                || segments.iter().any(|segment| {
-                    segment.is_empty()
-                        || matches!(*segment, "." | "..")
-                        || segment.contains(['\\', ':', '\0'])
-                })
-            {
-                return RelativeProbe::Error;
-            }
+        pub(in super::super) fn probe_relative(&self, relative: &str) -> Option<RelativeProbe> {
             let mut full = self.0.as_ref().clone();
-            for segment in &segments {
+            for segment in relative.split('/') {
+                if segment.is_empty()
+                    || matches!(segment, "." | "..")
+                    || segment.contains(['\\', ':', '\0'])
+                {
+                    return None;
+                }
                 full.push(segment);
             }
-            let (file, found) = match in_place::open_entry(&full) {
-                Ok(opened) => opened,
-                Err(err) if err.kind() == io::ErrorKind::NotFound => {
-                    return RelativeProbe::NotFound;
-                }
-                Err(_) => return RelativeProbe::Error,
-            };
-            let Ok(metadata) = file.metadata() else {
-                return RelativeProbe::Error;
-            };
-            if metadata.is_symlink() {
-                return RelativeProbe::OtherOrSymlink;
+            let (file, found) = in_place::open_entry(&full).ok()?;
+            let metadata = file.metadata().ok()?;
+            if metadata.is_symlink() || !metadata.is_file() || found != full {
+                return None;
             }
-            if metadata.is_dir() {
-                return RelativeProbe::Folder;
+            let leaf = full.file_name()?;
+            if dohc_windows_files::stored_leaf_name(&found).ok()? != leaf {
+                return None;
             }
-            if !metadata.is_file() {
-                return RelativeProbe::OtherOrSymlink;
-            }
-            if found != full {
-                return RelativeProbe::Error;
-            }
-            let Some(&leaf) = segments.last() else {
-                return RelativeProbe::Error;
-            };
-            let Ok(stored_leaf) = dohc_windows_files::stored_leaf_name(&found) else {
-                return RelativeProbe::Error;
-            };
-            if stored_leaf != std::ffi::OsStr::new(leaf) {
-                return RelativeProbe::Error;
-            }
-            let Some(parent_path) = full.parent() else {
-                return RelativeProbe::Error;
-            };
+            let parent_path = full.parent()?;
             let hard_linked = crate::identity::link_count(&file) != Some(1);
             let modified = metadata.modified().ok();
             let size = metadata.len();
-            RelativeProbe::File {
+            Some(RelativeProbe {
                 parent: Self(Rc::new(parent_path.to_path_buf())),
                 child: Child(Entry {
                     name: leaf.into(),
@@ -478,7 +422,7 @@ mod windows {
                     hard_linked,
                     dataless: false,
                 },
-            }
+            })
         }
 
         pub(in super::super) fn read(&self, child: &Child, cap: u64) -> Contents {

@@ -94,7 +94,10 @@ const CONTROL_CHARS = /[\u0000-\u001f\u007f-\u009f]/gu;
 export function sanitizeInboxSingleLine(value: string, maxChars = MAX_INBOX_TITLE_CHARS): string {
   const cleaned = value.replace(CONTROL_CHARS, " ").replace(/\s+/gu, " ").trim();
   if (cleaned.length <= maxChars) return cleaned;
-  return cleaned.slice(0, maxChars).trimEnd();
+  return cleaned
+    .slice(0, maxChars)
+    .replace(/[\uD800-\uDBFF]$/u, "")
+    .trimEnd();
 }
 
 export function validateInboxUrl(raw: string): string {
@@ -103,7 +106,7 @@ export function validateInboxUrl(raw: string): string {
   if (trimmed.length > MAX_INBOX_URL_CHARS) {
     throw new Error(`Link exceeds ${MAX_INBOX_URL_CHARS} characters. Use a shorter URL.`);
   }
-  if (CONTROL_CHARS.test(trimmed)) {
+  if (trimmed.search(CONTROL_CHARS) !== -1) {
     throw new Error("Link contains control characters. Remove them and try again.");
   }
   let parsed: URL;
@@ -158,20 +161,13 @@ export function safeInboxSlug(seed: string, fallback = "item", maxChars = 60): s
   return slug;
 }
 
-function safeCodeFence(
-  content: string,
-  info = "",
-  options?: { readonly preserveVerbatim?: boolean },
-): string {
+function safeCodeFence(body: string, info: string): string {
   let longest = 0;
-  for (const match of content.matchAll(/`+/gu)) {
+  for (const match of body.matchAll(/`+/gu)) {
     if (match[0].length > longest) longest = match[0].length;
   }
   const fence = "`".repeat(Math.max(3, longest + 1));
   const safeInfo = info.replace(/[^a-zA-Z0-9_+-]/gu, "");
-  const body = options?.preserveVerbatim
-    ? content
-    : content.replace(/\u0000/gu, "").replace(/\r\n?/gu, "\n");
   return `${fence}${safeInfo}\n${body}${body.endsWith("\n") ? "" : "\n"}${fence}`;
 }
 
@@ -219,21 +215,15 @@ export interface FormatInboxRecordInput {
   url?: string;
   attachment?: string;
   attachments?: readonly { path: string; isImage: boolean; label?: string }[];
-  filedTo?: string;
   body?: string;
-  quarantineBodyAsCodeBlock?: boolean;
-  quarantineBodyInfo?: string;
-  quarantineBodyHeader?: string;
-  preserveVerbatimBody?: boolean;
+  codeBlock?: { header: string; info: string };
   maxBodyBytes?: number;
 }
 
 export function formatInboxRecordMarkdown(input: FormatInboxRecordInput): string {
   const title = sanitizeInboxSingleLine(input.title, MAX_INBOX_TITLE_CHARS) || "Captured item";
   const status: InboxStatus = input.status ?? "New";
-  const receivedDate = /^\d{4}-\d{2}-\d{2}/u.test(input.receivedIso)
-    ? input.receivedIso.slice(0, 10)
-    : new Date().toISOString().slice(0, 10);
+  const receivedDate = input.receivedIso.slice(0, 10);
 
   const frontmatter: Record<string, string> = {
     id: sanitizeInboxSingleLine(input.recordId, 128),
@@ -253,10 +243,6 @@ export function formatInboxRecordMarkdown(input: FormatInboxRecordInput): string
     }
     frontmatter.Attachment = primaryAttachment;
   }
-  if (input.filedTo !== undefined && input.filedTo.trim() !== "") {
-    frontmatter["Filed to"] = sanitizeInboxSingleLine(input.filedTo, 512);
-  }
-
   const yaml = dump(frontmatter, { lineWidth: -1, sortKeys: false, noRefs: true });
   const sections: string[] = [];
 
@@ -290,29 +276,20 @@ export function formatInboxRecordMarkdown(input: FormatInboxRecordInput): string
   }
 
   const rawBody = input.body ?? "";
-  const cleanedBody = input.preserveVerbatimBody
+  const cleanedBody = input.codeBlock
     ? rawBody
     : rawBody.replace(/\u0000/gu, "").replace(/\r\n?/gu, "\n");
   const maxBodyBytes = input.maxBodyBytes ?? MAX_INBOX_BODY_BYTES;
   if (Buffer.byteLength(cleanedBody, "utf8") > maxBodyBytes) {
     throw new Error(`Incoming body exceeds ${maxBodyBytes} bytes. Shorten the text.`);
   }
-  const cleanedHeader = (input.quarantineBodyHeader ?? "")
-    .replace(/\u0000/gu, "")
-    .replace(/\r\n?/gu, "\n")
-    .trimEnd();
-  if (input.quarantineBodyAsCodeBlock && (cleanedHeader.length > 0 || cleanedBody.length > 0)) {
-    const fencedContent =
-      cleanedHeader.length > 0 && cleanedBody.length > 0
-        ? `${cleanedHeader}\n\n${cleanedBody}`
-        : cleanedHeader.length > 0
-          ? cleanedHeader
-          : cleanedBody;
-    sections.push(
-      safeCodeFence(fencedContent, input.quarantineBodyInfo ?? "text", {
-        preserveVerbatim: input.preserveVerbatimBody === true,
-      }),
-    );
+  if (input.codeBlock) {
+    const header = input.codeBlock.header
+      .replace(/\u0000/gu, "")
+      .replace(/\r\n?/gu, "\n")
+      .trimEnd();
+    const content = [header, cleanedBody].filter(Boolean).join("\n\n");
+    if (content) sections.push(safeCodeFence(content, input.codeBlock.info));
   } else if (cleanedBody.trim().length > 0) {
     sections.push(cleanedBody.trimEnd());
   }
@@ -381,13 +358,17 @@ export const InboxAddResult = z
   .strict();
 export type InboxAddResult = z.infer<typeof InboxAddResult>;
 
-export const InboxAddSocketResult = z.union([
-  z
-    .object({ ok: z.literal(true) })
-    .merge(InboxAddResult)
-    .strict(),
-  z.object({ ok: z.literal(false), reason: z.string().min(1) }).strict(),
-]);
+function socketResult<T extends z.ZodRawShape>(result: z.ZodObject<T>) {
+  return z.union([
+    z
+      .object({ ok: z.literal(true) })
+      .extend(result.shape)
+      .strict(),
+    z.object({ ok: z.literal(false), reason: z.string().min(1) }).strict(),
+  ]);
+}
+
+export const InboxAddSocketResult = socketResult(InboxAddResult);
 export type InboxAddSocketResult = z.infer<typeof InboxAddSocketResult>;
 
 export const InboxArchiveInput = z
@@ -406,13 +387,7 @@ export const InboxArchiveResult = z
   .strict();
 export type InboxArchiveResult = z.infer<typeof InboxArchiveResult>;
 
-export const InboxArchiveSocketResult = z.union([
-  z
-    .object({ ok: z.literal(true) })
-    .merge(InboxArchiveResult)
-    .strict(),
-  z.object({ ok: z.literal(false), reason: z.string().min(1) }).strict(),
-]);
+export const InboxArchiveSocketResult = socketResult(InboxArchiveResult);
 export type InboxArchiveSocketResult = z.infer<typeof InboxArchiveSocketResult>;
 
 export const InboxMoveInput = z
@@ -441,13 +416,7 @@ export const InboxMoveResult = z
   .strict();
 export type InboxMoveResult = z.infer<typeof InboxMoveResult>;
 
-export const InboxMoveSocketResult = z.union([
-  z
-    .object({ ok: z.literal(true) })
-    .merge(InboxMoveResult)
-    .strict(),
-  z.object({ ok: z.literal(false), reason: z.string().min(1) }).strict(),
-]);
+export const InboxMoveSocketResult = socketResult(InboxMoveResult);
 export type InboxMoveSocketResult = z.infer<typeof InboxMoveSocketResult>;
 
 export const InboxPastedImage = z

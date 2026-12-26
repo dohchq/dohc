@@ -2,14 +2,6 @@ import { useCallback, useMemo, useSyncExternalStore } from "react";
 import { useAccount } from "../../account/AccountProvider";
 import { connectedCanvases, type Inventory } from "./model";
 
-export {
-  shownCards,
-  type CanvasLayout,
-  type CanvasCard,
-  type ConnectedCanvas,
-  type DrawnCanvas,
-} from "./model";
-
 type Reads = {
   /** Reads everything again, as Refresh and Try again ask. */
   refresh(): Promise<void>;

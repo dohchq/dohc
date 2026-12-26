@@ -23,7 +23,6 @@
   --b-bad-soft: color-mix(in srgb, #a23b25 9%, transparent);
   --b-paper: #ffffff;
   --b-paper-ink: #1c1b18;
-  --b-shadow: 0 1px 2px rgba(28, 27, 24, 0.04), 0 4px 16px rgba(28, 27, 24, 0.06);
   --b-shadow-pop: 0 2px 6px rgba(28, 27, 24, 0.08), 0 12px 32px rgba(28, 27, 24, 0.12);
   --b-mono: var(--kit-font-mono);
   --b-radius: 6px;
@@ -54,7 +53,6 @@
     --b-bad: #e8917a;
     --b-bad-soft: color-mix(in srgb, #e8917a 11%, transparent);
     --b-paper: #f8f7f3;
-    --b-shadow: 0 1px 2px rgba(0, 0, 0, 0.3), 0 4px 16px rgba(0, 0, 0, 0.25);
     --b-shadow-pop: 0 2px 6px rgba(0, 0, 0, 0.35), 0 16px 40px rgba(0, 0, 0, 0.45);
     color-scheme: dark;
   }
@@ -107,7 +105,6 @@ body {
 }
 .b-mono,
 .b-num {
-  font-variant-numeric: tabular-nums;
   font-feature-settings: "tnum", "lnum";
   letter-spacing: -0.005em;
 }
@@ -144,7 +141,18 @@ body {
 .b-pre {
   white-space: pre-line;
 }
-.b-truncate {
+.b-truncate,
+.b-top h1,
+.col-memo,
+.col-accounts,
+.b-lines td:first-child .b-row-link,
+.b-queue-desc,
+.b-queue-account,
+.b-payee-accounts,
+.b-picker-name,
+.b-ledger-name,
+.b-ledger-memo,
+.b-candidate-memo {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -312,9 +320,6 @@ body {
   font-size: 15px;
   font-weight: 650;
   letter-spacing: -0.012em;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 .b-top-meta {
   color: var(--b-subtle);
@@ -433,10 +438,8 @@ body {
   padding: 0;
   border: 0;
   background: none;
-  color: inherit;
   cursor: pointer;
   text-align: left;
-  font: inherit;
 }
 .b-link {
   color: var(--b-accent);
@@ -525,9 +528,6 @@ textarea.b-input {
 }
 .b-input-code {
   width: 96px;
-}
-.b-input-qty {
-  width: 64px;
 }
 .b-check {
   display: inline-flex;
@@ -1011,11 +1011,6 @@ textarea.b-input {
 .col-no {
   width: 56px;
 }
-.col-memo {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
 .col-memo .b-row-link {
   display: inline-block;
   max-width: 100%;
@@ -1028,9 +1023,6 @@ textarea.b-input {
 }
 .col-accounts {
   width: 30%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
   font-size: 12px;
 }
 .col-amt {
@@ -1210,9 +1202,6 @@ tr:hover .b-row-action,
 .b-lines td:first-child .b-row-link {
   display: block;
   max-width: 100%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
   text-align: left;
 }
 .b-lines th {
@@ -1454,9 +1443,6 @@ tr:hover .b-row-action,
   min-width: 0;
 }
 .b-queue-desc {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
   font-weight: 500;
 }
 .b-queue-sub {
@@ -1470,11 +1456,6 @@ tr:hover .b-row-action,
 }
 .b-queue-sub .b-tag {
   margin-left: 0;
-}
-.b-queue-account {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 .b-queue-account::before {
   content: "→ ";
@@ -1557,14 +1538,8 @@ tr:hover .b-row-action,
 .b-payee-row:hover {
   background: var(--b-hover);
 }
-.b-payee-row .b-date {
-  color: var(--b-muted);
-}
 .b-payee-accounts {
-  overflow: hidden;
   color: var(--b-muted);
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 .b-facts {
   display: grid;
@@ -1606,15 +1581,6 @@ tr:hover .b-row-action,
 .b-picker .b-input {
   width: 100%;
 }
-.b-picker-hint {
-  position: absolute;
-  right: 8px;
-  top: 50%;
-  transform: translateY(-50%);
-  color: var(--b-subtle);
-  font-size: 11px;
-  pointer-events: none;
-}
 .b-picker-list {
   position: fixed;
   z-index: 90;
@@ -1643,11 +1609,6 @@ tr:hover .b-row-action,
 }
 .b-picker-option.is-active {
   background: var(--b-selected);
-}
-.b-picker-name {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 .b-picker-type {
   color: var(--b-subtle);
@@ -1719,11 +1680,11 @@ tr:hover .b-row-action,
 .b-composer-lines .b-cell-account {
   width: 36%;
 }
-.b-composer-lines td .b-input:not(.b-input-qty) {
+.b-composer-lines td .b-input {
   width: 100%;
 }
 .b-composer-lines th.b-num,
-.b-composer-lines td:has(.b-input-amount:not(.b-input-qty)) {
+.b-composer-lines td:has(.b-input-amount) {
   width: 120px;
 }
 .b-composer-lines td:not(.b-cell-account) .b-input::placeholder {
@@ -1899,9 +1860,6 @@ tr:hover .b-row-action,
 .b-ledger-name {
   flex: 1;
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 .b-pl {
   margin: 0;
@@ -1956,9 +1914,6 @@ tr:hover .b-row-action,
 }
 .b-sheet-form.is-danger {
   background: color-mix(in srgb, var(--b-bad) 5%, var(--b-raised));
-}
-.b-sheet-form .b-hint {
-  flex-basis: 100%;
 }
 .b-add-account {
   padding: 12px 24px;
@@ -2166,9 +2121,6 @@ tr:hover .b-row-action,
 }
 .b-invoice-edit-lines th:nth-child(4) {
   width: 36%;
-}
-.b-invoice-edit-lines .b-input-qty {
-  width: 100%;
 }
 
 .b-close-bar {
@@ -2396,10 +2348,7 @@ tr:hover .b-row-action,
   padding-left: 0;
 }
 .b-ledger-memo {
-  overflow: hidden;
   color: var(--b-muted);
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .b-portal {
@@ -2445,8 +2394,6 @@ button.b-reconciled {
   padding: 0;
   border: 0;
   background: none;
-  font: inherit;
-  font-size: 12px;
   cursor: pointer;
 }
 button.b-reconciled:hover {
@@ -2534,10 +2481,7 @@ button.b-reconciled:hover {
   accent-color: var(--b-accent);
 }
 .b-candidate-memo {
-  overflow: hidden;
   color: var(--b-muted);
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 .b-find {
   margin: 0;
@@ -2548,9 +2492,6 @@ button.b-reconciled:hover {
   padding: 6px 8px;
   border: 0;
   background: none;
-  color: inherit;
-  font: inherit;
-  font-size: 12.5px;
   text-align: left;
 }
 .b-find .b-candidate:hover,
@@ -2783,11 +2724,8 @@ body:has(.kit-modal-backdrop) .b-toast:not(.is-error) {
   }
   .b-brand,
   .b-rail-foot,
-  .b-compose .b-kbd,
+  .b-compose,
   .b-kbd {
-    display: none;
-  }
-  .b-compose {
     display: none;
   }
   .b-top-actions .b-top-compose {
@@ -2799,7 +2737,7 @@ body:has(.kit-modal-backdrop) .b-toast:not(.is-error) {
     background: var(--b-accent);
     color: var(--b-accent-ink);
   }
-  .b-top-compose:hover {
+  .b-top-actions .b-top-compose:hover:not(:disabled) {
     background: var(--b-accent);
     color: var(--b-accent-ink);
   }
@@ -2831,7 +2769,6 @@ body:has(.kit-modal-backdrop) .b-toast:not(.is-error) {
     text-align: left;
   }
   .b-nav {
-    display: grid;
     grid-template-columns: repeat(5, minmax(0, 1fr));
     width: 100%;
     gap: 0;
@@ -2903,10 +2840,7 @@ body:has(.kit-modal-backdrop) .b-toast:not(.is-error) {
     padding: 16px 16px 40px;
     overflow: visible;
   }
-  .b-split,
-  .b-split.has-inspector,
-  .b-split.b-bank,
-  .b-split.b-invoices.has-inspector {
+  .b-split {
     display: block;
   }
   .b-table-wrap,
@@ -3006,8 +2940,7 @@ body:has(.kit-modal-backdrop) .b-toast:not(.is-error) {
     width: 100%;
     max-width: 0;
   }
-  .b-grid.is-ledger tfoot,
-  .col-accounts {
+  .b-grid.is-ledger tfoot {
     display: none;
   }
   .col-date {
@@ -3036,7 +2969,6 @@ body:has(.kit-modal-backdrop) .b-toast:not(.is-error) {
   .b-insp-head {
     padding-left: 8px;
   }
-  .b-paper,
   .b-invoice {
     padding: 24px 18px;
   }
@@ -3257,7 +3189,6 @@ body:has(.kit-modal-backdrop) .b-toast:not(.is-error) {
     border-radius: 6px;
     background: none;
     color: var(--b-ink);
-    font: inherit;
     font-size: 14px;
     text-align: left;
   }
@@ -3365,7 +3296,6 @@ body:has(.kit-modal-backdrop) .b-toast:not(.is-error) {
 
 @media print {
   .b-no-print,
-  .b-rail,
   .b-toasts,
   .b-top,
   .b-filters {

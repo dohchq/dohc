@@ -1,10 +1,6 @@
-import {
-  type CliRequestWithoutToken,
-  type CliResultByVerb,
-  type CliVerb,
-} from "@dohc/cli/protocol";
-import { mkdir, mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { type CliRequestWithoutToken, type CliResultByVerb } from "@dohc/cli/protocol";
+import { mkdir } from "node:fs/promises";
+import { withWorkspace } from "./testWorkspace";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import {
@@ -36,74 +32,18 @@ const collection = {
   reasons: [],
 };
 
-const results = {
-  collectionQuery: {
-    ok: true,
-    collection,
-    records: [record],
-    groups: null,
-    nextCursor: null,
-  },
-  collectionRecord: {
-    ok: true,
-    collection,
-    record,
-    history: [
-      {
-        historyId: 7,
-        field: "status",
-        previous: { present: false, value: null },
-        next: { present: true, value: "open" },
-        authorOriginId: "origin_agent",
-        actorKind: "agent" as const,
-        onBehalfOf: "public-holder",
-        depth: 0,
-        recordedAtMs: 20,
-        automationRun: null,
-        linkAuthor: {
-          kind: "link",
-          grantId: "link",
-          grantGeneration: 2,
-          publicPrincipalId: "public-holder",
-        },
-      },
-    ],
-  },
-  collectionSetFields: {
-    ok: true,
-    recordPath: record.path,
-  },
-  collectionCreateRecord: {
-    ok: true,
-    recordId: record.id,
-    recordPath: record.path,
-  },
-} satisfies {
-  [
-    Verb in Extract<
-      CliVerb,
-      "collectionQuery" | "collectionRecord" | "collectionSetFields" | "collectionCreateRecord"
-    >
-  ]: CliResultByVerb[Verb];
-};
-
-async function withWorkspace<T>(fn: (ctx: ToolContext) => Promise<T>): Promise<T> {
-  const base = await mkdtemp(join(tmpdir(), "dohc-mcp-collections-test-"));
-  const root = join(base, "ws");
-  const home = join(base, "home");
-  await mkdir(root, { recursive: true });
-  await mkdir(home, { recursive: true });
-  try {
-    return await fn({ root, home });
-  } finally {
-    await rm(base, { recursive: true, force: true });
-  }
-}
+const queryResult = {
+  ok: true,
+  collection,
+  records: [record],
+  groups: null,
+  nextCursor: null,
+} satisfies CliResultByVerb["collectionQuery"];
 
 describe("desktop CLI collection proxy", () => {
   it("refuses a traversal path before any transport call", async () => {
     await withWorkspace(async (base) => {
-      const request = vi.fn(async () => results.collectionQuery);
+      const request = vi.fn(async () => queryResult);
       const ctx: ToolContext = { ...base, request };
 
       for (const result of [
@@ -127,14 +67,15 @@ describe("desktop CLI collection proxy", () => {
   it("reads a mounted share but refuses to write into it", async () => {
     await withWorkspace(async (base) => {
       await mkdir(join(base.root, "shared-with-me", "trip"), { recursive: true });
-      const request = vi.fn(
-        async (incoming: CliRequestWithoutToken) => results[incoming.verb as keyof typeof results],
-      );
+      const request = vi.fn(async (incoming: CliRequestWithoutToken) => {
+        expect(incoming.verb).toBe("collectionQuery");
+        return queryResult;
+      });
       const ctx: ToolContext = { ...base, request };
 
       await expect(
         queryCollection(ctx, { collectionPath: "shared-with-me/trip" }),
-      ).resolves.toEqual(results.collectionQuery);
+      ).resolves.toEqual(queryResult);
       await expect(
         setRecordFields(ctx, {
           recordPath: "shared-with-me/trip/task.md",

@@ -1,4 +1,4 @@
-import { AlertTriangle, Clock, FileCode2, History as HistoryIcon, Save, X } from "lucide-react";
+import { AlertTriangle, Clock, FileCode2, History as HistoryIcon, X } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import type {
   ListCollectionAutomationsResult,
@@ -6,11 +6,10 @@ import type {
 } from "../../ipc/bridgeContract";
 import { bridge } from "../bridge";
 import { SwitchControl } from "../settings/SettingRow";
-import { ConfirmDialog } from "../ui/ConfirmDialog";
 import { IconButton, Pill, SecondaryButton } from "../ui/controls";
 import { useRequestSequence } from "../useRequestSequence";
-import { Sentence, StatusLine } from "./AutomationParts";
-import { AUTOMATIONS_FILE, type AutomationFocus } from "./AutomationsPanel";
+import { Sentence, StatusLine, ReformatDialog, AUTOMATIONS_FILE } from "./AutomationParts";
+import type { AutomationFocus } from "./AutomationsPanel";
 import { automationSentence, sentenceText } from "./automationSentence";
 
 // The ⚡ panel for a Collection reached through a share: its automations as
@@ -426,25 +425,7 @@ export function SharedAutomationsPanel(props: {
         )}
       </div>
       {reformat && !props.readOnly ? (
-        <ConfirmDialog
-          icon={Save}
-          title={`Save ${AUTOMATIONS_FILE} in dohc's layout?`}
-          confirmLabel="Save"
-          testId="automations-reformat"
-          cancelTestId="automations-reformat-cancel"
-          confirmTestId="automations-reformat-confirm"
-          onCancel={() => setReformat(null)}
-          onConfirm={() => {
-            const agreed = reformat;
-            setReformat(null);
-            agreed();
-          }}
-        >
-          <p>
-            dohc rewrites the whole file when it saves, so you lose its comments and custom
-            formatting.
-          </p>
-        </ConfirmDialog>
+        <ReformatDialog save={reformat} onClose={() => setReformat(null)} />
       ) : null}
     </aside>
   );

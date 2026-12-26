@@ -1,10 +1,10 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { CollectionRecord } from "@dohc/workspace-contracts";
 import { RecordProperties, type RecordPropertiesProps } from "./RecordProperties";
-import type { CollectionCellChange, TableCellStatus, TableCellStatuses } from "../table/TableView";
-import { indexedValue, makeRecord, makeSchema } from "../testSupport";
+import type { CollectionCellChange } from "../table/TableView";
+import { statusStore, indexedValue, makeRecord, makeSchema } from "../testSupport";
 
 afterEach(cleanup);
 
@@ -31,24 +31,6 @@ const record = (id = "rec-a", title = "Task a"): CollectionRecord =>
     indexedValue("link", "https://example.com"),
     indexedValue("notes", null),
   ]);
-
-function statusStore(initial: Record<string, TableCellStatus> = {}) {
-  let statuses = new Map(Object.entries(initial));
-  const listeners = new Set<() => void>();
-  const store: TableCellStatuses = {
-    subscribe: (listener) => {
-      listeners.add(listener);
-      return () => listeners.delete(listener);
-    },
-    get: (recordId, field) => statuses.get(`${recordId}:${field}`),
-  };
-  const set = (next: Record<string, TableCellStatus>) =>
-    act(() => {
-      statuses = new Map(Object.entries(next));
-      for (const listener of listeners) listener();
-    });
-  return { store, set };
-}
 
 function renderProperties(props: Partial<RecordPropertiesProps> = {}) {
   const changes: CollectionCellChange[] = [];

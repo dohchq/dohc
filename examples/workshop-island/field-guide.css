@@ -32,9 +32,7 @@ dialog.island-guide::backdrop {
   image-rendering: pixelated;
 }
 
-dialog.island-guide h2,
-dialog.island-guide h3,
-dialog.island-guide p {
+.island-guide :where(h2, h3, p) {
   margin: 0;
 }
 
@@ -47,7 +45,6 @@ dialog.island-guide button.quiet {
   color: var(--guide-ink);
   box-shadow: inset 0 0 0 1px var(--wi-card-line);
 }
-
 
 .island-guide-head {
   position: sticky;
@@ -182,7 +179,6 @@ dialog.island-guide .island-guide-records button {
   color: var(--wi-card-ink);
   box-shadow: inset 0 0 0 1px var(--wi-card-line);
   text-align: left;
-  overflow-wrap: anywhere;
 }
 
 dialog.island-guide .island-guide-records button:hover {

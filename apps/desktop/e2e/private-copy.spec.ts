@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { access, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { access, readFile, rename, writeFile } from "node:fs/promises";
 import { basename, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { datasetDefinitionFromDrafts } from "../src/renderer/collections/datasetDefinitionFromDrafts";
@@ -167,6 +167,5 @@ test("@canvas-cutover-home an agent's private copy merges once a person approves
     expect((await runDohcCli(temp, ["copy", "list"])).stdout).toContain("No private copies.");
   } finally {
     await cleanupDesktopWorkspace(desktop, temp);
-    await rm(join(temp.baseDir, "trash"), { recursive: true, force: true });
   }
 });

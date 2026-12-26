@@ -103,6 +103,7 @@ async function home(at = "Trips/Menu.md") {
     asked.push(ask);
     return !world.unsaved;
   });
+  const retiredPaths: string[] = [];
   const owner = createWorkspaceFileMutationOwner<object, typeof workspace>({
     historyFor: () => ({}) as never,
     assertTrustedSender: () => undefined,
@@ -116,7 +117,10 @@ async function home(at = "Trips/Menu.md") {
             run(null),
           beginFileRename: async () => async () => undefined,
         } as never,
-        yDocSessions: {} as never,
+        yDocSessions: {
+          withDocumentUnowned: async (_id, _path, work) => work(),
+          markDeletedUnderPath: (_id, path) => retiredPaths.push(path),
+        },
         assertCurrent: () => undefined,
       }),
     shareViewFiles: {} as never,
@@ -167,6 +171,7 @@ async function home(at = "Trips/Menu.md") {
     asked,
     sharesNow,
     draftsSaved,
+    retiredPaths,
     moves,
     move,
     check,
@@ -187,6 +192,7 @@ describe("a file the owner moves into a canvas before sharing it", () => {
     expect(await h.check(menuBack)).toBeNull();
     expect(await h.move(menuBack)).toEqual({ path: "Trips/Menu.md" });
     expect(h.has(`${folder}/Menu.md`)).toBe(false);
+    expect(h.retiredPaths).toEqual(["Trips/Menu.md", `${folder}/Menu.md`]);
   });
 
   describe("who can open it", () => {

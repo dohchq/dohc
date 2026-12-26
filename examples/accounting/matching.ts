@@ -54,7 +54,6 @@ export interface Split {
   key: number;
   accountId: string;
   amount: string;
-  memo: string;
   auto?: boolean;
 }
 
@@ -75,7 +74,7 @@ export interface Pick {
   notMatched?: string[];
   accountId?: string;
   memo?: string;
-  splits?: Array<{ accountId: string; amountCents: number; memo?: string }>;
+  splits?: Array<{ accountId: string; amountCents: number }>;
 }
 
 export interface Decision {
@@ -111,7 +110,6 @@ function pickFor(row: BankRow, choice: Choice, notMatched: string[] | undefined)
     .map((split) => ({
       accountId: split.accountId,
       amountCents: parseAmount(split.amount, row.currency),
-      memo: split.memo.trim(),
     }));
   if (splits.length < 2) return "Add a second split";
   if (splits.some((split) => !split.accountId)) return "Choose an account on each split";
@@ -125,7 +123,6 @@ function pickFor(row: BankRow, choice: Choice, notMatched: string[] | undefined)
     splits: splits.map((split) => ({
       accountId: split.accountId,
       amountCents: split.amountCents!,
-      ...(split.memo ? { memo: split.memo } : {}),
     })),
   };
 }
@@ -147,7 +144,6 @@ export function decide(row: BankRow, stored: Choice = {}): Decision {
       ? row.payables.find((item) => item.id === stored.invoiceId)
       : (row.match ?? undefined);
   const undecided = unseen && !entry;
-  const overridden = Boolean(stored.override) && !unseen;
   return {
     choice,
     entry,
@@ -155,7 +151,11 @@ export function decide(row: BankRow, stored: Choice = {}): Decision {
     notMatched,
     undecided,
     matchesOnEnter:
-      Boolean(invoice || entry) && !overridden && !stored.accountId && !stored.splits && !undecided,
+      Boolean(invoice || entry) &&
+      !stored.override &&
+      !stored.accountId &&
+      !stored.splits &&
+      !undecided,
     needsRest: Boolean(invoice && row.amountCents > invoice.balanceCents && !stored.restAccountId),
     pick: pickFor(row, choice, row.candidates.length && !unseen ? notMatched : undefined),
   };

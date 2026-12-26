@@ -6,9 +6,7 @@
 //! 1. **`OffsetKind::Utf16` everywhere.** [`Ydoc::wire`] is the only constructor
 //!    a durable/replicated doc may use; it hard-codes `OffsetKind::Utf16`. The
 //!    default `OffsetKind::Bytes` is wire-unsafe against Yjs (positional
-//!    divergence and a struct-store panic on non-ASCII). Only the cross-engine
-//!    `offsetProbe` test reaches it, through [`Ydoc::with_mode`] with
-//!    [`OffsetMode::Bytes`], to pin the divergence.
+//!    divergence and a struct-store panic on non-ASCII).
 //! 2. **Nested `Any::Map` entries are written in key order.** The vendored yrs
 //!    encodes a map's entries sorted by key (`vendor/yrs-0.27.3/DOHC-PATCH.md`),
 //!    so the same document gives the same bytes. [`Ydoc::canonical_content`]
@@ -201,9 +199,7 @@ pub fn format_two_note_for_test(markdown: &str) -> Ydoc {
     doc
 }
 
-/// Which offset mode a `Doc` is built with. `Utf16` is the only wire-safe mode;
-/// `Bytes` exists solely so the pinned divergence probe can demonstrate the
-/// failure the spike found.
+/// Only UTF-16 offsets are compatible with Yjs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OffsetMode {
     /// UTF-16 code units — matches Yjs; the only mode a durable doc may use.
@@ -672,9 +668,7 @@ impl Ydoc {
         Ydoc::with_offset_kind(yrs::OffsetKind::Utf16)
     }
 
-    /// Construct a doc in the requested offset mode. `Bytes` is wire-unsafe and
-    /// exists only for the pinned divergence probe (a `Bytes` doc fed the same
-    /// non-ASCII lineage diverges from / panics against a `Utf16` doc).
+    /// Use byte offsets only in tests. They can diverge from Yjs on non-ASCII text.
     pub fn with_mode(mode: OffsetMode) -> Self {
         let offset_kind = match mode {
             OffsetMode::Utf16 => yrs::OffsetKind::Utf16,
@@ -9585,6 +9579,13 @@ fn render_inline(
         }
     }
 
+    // Code already holds punctuation literally. Match the editor's literalView.
+    fn code_marks(run: &TextRun) -> impl Iterator<Item = &MarkdownMark> {
+        run.marks
+            .iter()
+            .filter(|mark| mark.kind != MarkKind::LiteralPunctuation)
+    }
+
     fn share_marks_equal_to_the_run_before(parts: &mut [InlinePart<'_>]) {
         let mut before: Vec<MarkdownMark> = Vec::new();
         for part in parts {
@@ -10131,7 +10132,7 @@ fn render_inline(
             source_index += 1;
             continue;
         }
-        let Some(code_mark) = active_mark(&run.marks, MarkKind::Code) else {
+        if !has_mark(&run.marks, MarkKind::Code) {
             let mut run = run.clone();
             run.text = held_characters::escape_markers(std::mem::take(&mut run.text));
             parts.push(InlinePart::Text {
@@ -10140,14 +10141,12 @@ fn render_inline(
             });
             source_index += 1;
             continue;
-        };
+        }
 
         let mut value = ProjectionBuffer::new();
         let mut end = source_index;
         while let Some(SourceInlinePart::Text(candidate)) = source_parts.get(end) {
-            if active_mark(&candidate.marks, MarkKind::Code)
-                .is_none_or(|candidate_code| candidate_code != code_mark)
-            {
+            if !code_marks(candidate).eq(code_marks(run)) {
                 break;
             }
             if has_mark(&candidate.marks, MarkKind::Highlight) {
@@ -10164,7 +10163,9 @@ fn render_inline(
             held_characters::escape_markers(render_inline_code(&value.into_string())?),
             held_characters::OPAQUE_CLOSE
         ))?;
-        prepared.marks.retain(|mark| mark.kind != MarkKind::Code);
+        prepared
+            .marks
+            .retain(|mark| !matches!(mark.kind, MarkKind::Code | MarkKind::LiteralPunctuation));
         parts.push(InlinePart::Text {
             run: prepared,
             literal_markdown: true,
@@ -11375,6 +11376,13 @@ mod projection_tests {
     fn mixed_formatting_and_typed_markers_are_written_so_they_read_back() {
         let plain = Attrs::new;
         let cases: Vec<(Vec<(&str, Attrs)>, &str)> = vec![
+            (
+                vec![
+                    ("*", marks(&["code", "literalPunctuation"])),
+                    ("a", marks(&["code"])),
+                ],
+                "`*a`\n",
+            ),
             (
                 vec![
                     ("un", plain()),

@@ -57,11 +57,11 @@ export interface CacheRows {
   /** One view's full row by primary key, with no write transaction. */
   readView(scope: string, viewId: string): Promise<SavedView | null>;
   /** One view's full row by primary key, distinguishing absent/corrupt rows from transient read errors. */
-  readViewChecked?(scope: string, viewId: string): Promise<ViewReadResult>;
+  readViewChecked(scope: string, viewId: string): Promise<ViewReadResult>;
   /** Saves only changed views (and stale flags for unloaded views) soon. */
   write(scope: string, dirty: () => DirtyWrite): void;
   /** Fires after a committed write transaction updates `viewId` in cache.db. */
-  onViewWritten?(viewId: string, listener: () => void): () => void;
+  onViewWritten(viewId: string, listener: () => void): () => void;
   /** Saves now every scope that waits to be saved. */
   flush(): Promise<void>;
   /** Deletes the scope's views, and drops a write of them that hasn't landed. Resolves false when deletion failed. */
@@ -112,16 +112,12 @@ interface PendingJob {
 export function createCacheRows(
   store: CacheStore,
   options: {
-    readonly scopeMaxBytes?: number;
-    readonly totalMaxBytes?: number;
     readonly now?: () => number;
   } = {},
 ): CacheRows {
-  const scopeMaxBytes = options.scopeMaxBytes ?? SCOPE_MAX_BYTES;
-  const totalMaxBytes = options.totalMaxBytes ?? TOTAL_MAX_BYTES;
   const now = options.now ?? Date.now;
   /** When each scope's last write began, this run. */
-  const written = new Map<string, number>();
+  const written = new Map<string, { at: number }>();
   /** Scopes read since the last write transaction, flushed lazily to keep cold reads lock-free. */
   const touched = new Map<string, number>();
   const pending = new Map<string, PendingJob>();
@@ -196,7 +192,7 @@ export function createCacheRows(
   }
 
   /**
-   * Trims one scope's rows to `scopeMaxBytes`, keeping listings and newest views first, and updates `scopes`. A scope
+   * Trims one scope's rows to `SCOPE_MAX_BYTES`, keeping listings and newest views first, and updates `scopes`. A scope
    * under its cap deletes nothing.
    */
   async function trimScope(
@@ -207,14 +203,14 @@ export function createCacheRows(
   ) {
     let keptBytes = 0;
     for (const view of views.values()) keptBytes += view.bytes;
-    if (keptBytes > scopeMaxBytes) {
+    if (keptBytes > SCOPE_MAX_BYTES) {
       const ranked = [...views].sort(
         ([, a], [, b]) => Number(b.listing) - Number(a.listing) || b.order - a.order,
       );
       const dropped: string[] = [];
       keptBytes = 0;
       for (const [viewId, view] of ranked) {
-        if (keptBytes + view.bytes > scopeMaxBytes) {
+        if (keptBytes + view.bytes > SCOPE_MAX_BYTES) {
           dropped.push(viewId);
           views.delete(viewId);
         } else keptBytes += view.bytes;
@@ -241,26 +237,22 @@ export function createCacheRows(
     let total = 0;
     for (const row of await sql.all("SELECT scope, bytes FROM scopes ORDER BY used_at DESC", [])) {
       total += Number(row.bytes);
-      if (total > totalMaxBytes) {
-        const scope = String(row.scope);
-        await sql.run("DELETE FROM view_rows WHERE scope = ?", [scope]);
-        await sql.run("DELETE FROM scopes WHERE scope = ?", [scope]);
-        await sql.run("DELETE FROM lists WHERE scope = ?", [watermarkKey(scope)]);
-        stored.delete(scope);
+      if (total > TOTAL_MAX_BYTES) {
+        await deleteScope(sql, String(row.scope));
       }
     }
   }
 
   /** Sets the timer for the next scope that's due. */
   function arm() {
-    if (pending.size === 0) {
+    const next = Math.min(...[...pending.values()].map((waiting) => waiting.due));
+    if (timer !== null && timerDue === next) return;
+    if (next === Infinity) {
       if (timer !== null) clearTimeout(timer);
       timer = null;
       timerDue = null;
       return;
     }
-    const next = Math.min(...[...pending.values()].map((waiting) => waiting.due));
-    if (timer !== null && timerDue === next) return;
     if (timer !== null) clearTimeout(timer);
     timerDue = next;
     timer = setTimeout(
@@ -277,7 +269,7 @@ export function createCacheRows(
     const at = now();
     const first = pending.get(scope)?.first ?? at;
     const quiet = Math.min(at + WRITE_DELAY_MS, first + WRITE_MAX_DELAY_MS);
-    const due = Math.max(quiet, (written.get(scope) ?? -Infinity) + WRITE_INTERVAL_MS);
+    const due = Math.max(quiet, (written.get(scope)?.at ?? -Infinity) + WRITE_INTERVAL_MS);
     pending.set(scope, make(first, due));
     arm();
   }
@@ -305,11 +297,12 @@ export function createCacheRows(
 
   function save(everything: boolean): Promise<void> {
     const at = now();
+    const attempt = { at };
     const batch: { scope: string; job: PendingJob }[] = [];
     for (const [scope, job] of pending) {
       if (!everything && job.due > at) continue;
       pending.delete(scope);
-      written.set(scope, at);
+      written.set(scope, attempt);
       batch.push({ scope, job });
     }
     arm();
@@ -322,7 +315,6 @@ export function createCacheRows(
         await flushTouched(sql);
         // Allocate each new order strictly above the persisted maximum only when at least one scope upserts views.
         let seq: number | null = top;
-        const batchViews = new Set<string>();
         let hadViews = false;
         for (const { scope, job } of batch) {
           const usedAt = now();
@@ -334,9 +326,9 @@ export function createCacheRows(
             seq ??= await topOrder(sql);
           }
           for (const view of views) {
-            batchViews.add(view.id);
-            const part = jsonOf(view, scopeMaxBytes, known);
-            if (!part || part.bytes > scopeMaxBytes) {
+            committed.add(view.id);
+            const part = jsonOf(view, SCOPE_MAX_BYTES, known);
+            if (!part || part.bytes > SCOPE_MAX_BYTES) {
               await sql.run("DELETE FROM view_rows WHERE scope = ? AND view_id = ?", [
                 scope,
                 view.id,
@@ -351,12 +343,7 @@ export function createCacheRows(
               order: seq!,
             });
           }
-          if (staleIds.length === 1) {
-            await sql.run(
-              "UPDATE view_rows SET stale = 1 WHERE scope = ? AND view_id = ? AND stale = 0",
-              [scope, staleIds[0]!],
-            );
-          } else if (staleIds.length > 1) {
+          if (staleIds.length > 0) {
             await sql.run(
               "UPDATE view_rows SET stale = 1 WHERE scope = ? AND stale = 0 AND view_id IN (SELECT value FROM json_each(?))",
               [scope, JSON.stringify(staleIds)],
@@ -385,10 +372,14 @@ export function createCacheRows(
         }
         if (seq !== null) top = seq;
         if (hadViews) await trimTotal(sql);
-        for (const id of batchViews) committed.add(id);
       },
       () => {
         for (const rollback of rollbacks) rollback();
+        // Retry on flush or the next write, without polling a full disk. A newer save or removal wins.
+        for (const { scope, job } of batch) {
+          if (written.get(scope) === attempt && !pending.has(scope))
+            pending.set(scope, { ...job, due: Infinity });
+        }
       },
     ).then((ok) => {
       if (!ok) return;
@@ -399,14 +390,15 @@ export function createCacheRows(
     });
   }
 
-  async function deleteCorruptScope(scope: string): Promise<boolean> {
+  async function deleteScope(sql: Sql, scope: string) {
+    await sql.run("DELETE FROM view_rows WHERE scope = ?", [scope]);
+    await sql.run("DELETE FROM scopes WHERE scope = ?", [scope]);
+    await sql.run("DELETE FROM lists WHERE scope = ?", [watermarkKey(scope)]);
+    stored.delete(scope);
+  }
+  function removeRows(scope: string) {
     touched.delete(scope);
-    return await runChange(async (sql) => {
-      await sql.run("DELETE FROM view_rows WHERE scope = ?", [scope]);
-      await sql.run("DELETE FROM scopes WHERE scope = ?", [scope]);
-      await sql.run("DELETE FROM lists WHERE scope = ?", [watermarkKey(scope)]);
-      stored.delete(scope);
-    });
+    return runChange((sql) => deleteScope(sql, scope));
   }
 
   async function readViewChecked(scope: string, viewId: string): Promise<ViewReadResult> {
@@ -469,13 +461,13 @@ export function createCacheRows(
           }
           const meta = savedMetaRow(row);
           if (!meta) {
-            const cleaned = await deleteCorruptScope(scope);
+            const cleaned = await removeRows(scope);
             return { views: [], lazy: [], watermark: null, ok: cleaned };
           }
           if (row.listing === 1) {
             const value = parsed(row.value);
             if (value === null || value === undefined) {
-              const cleaned = await deleteCorruptScope(scope);
+              const cleaned = await removeRows(scope);
               return { views: [], lazy: [], watermark: null, ok: cleaned };
             }
             views.push({ ...meta, value });
@@ -521,14 +513,8 @@ export function createCacheRows(
     remove(scope) {
       pending.delete(scope);
       written.delete(scope);
-      touched.delete(scope);
       arm();
-      return runChange(async (sql) => {
-        await sql.run("DELETE FROM view_rows WHERE scope = ?", [scope]);
-        await sql.run("DELETE FROM scopes WHERE scope = ?", [scope]);
-        await sql.run("DELETE FROM lists WHERE scope = ?", [watermarkKey(scope)]);
-        stored.delete(scope);
-      });
+      return removeRows(scope);
     },
 
     removeAll() {
@@ -552,6 +538,7 @@ export function createCacheRows(
     },
 
     keep(scopes) {
+      for (const scope of written.keys()) if (!scopes.includes(scope)) written.delete(scope);
       for (const scope of [...pending.keys()]) if (!scopes.includes(scope)) pending.delete(scope);
       for (const scope of [...touched.keys()]) if (!scopes.includes(scope)) touched.delete(scope);
       arm();
@@ -596,7 +583,7 @@ async function topOrder(sql: Sql): Promise<number> {
   return Number(row?.top ?? 0);
 }
 
-function parsed(text: unknown): unknown {
+export function parsed(text: unknown): unknown {
   if (typeof text !== "string") return null;
   try {
     return JSON.parse(text);

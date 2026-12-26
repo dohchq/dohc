@@ -1,7 +1,7 @@
 import { existsSync } from "node:fs";
 import { readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { exportPortableScene } from "@dohc/excalidraw-scene";
+import { drawing } from "./workspaceEngineCaptureRust.drawing.fixture";
 import { expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import { liveInk } from "../renderer/canvas/canvasInk";
@@ -11,7 +11,7 @@ import { waitForPathMoments } from "./waitForPathMoments";
 it.skipIf(engine.missing)(
   "saves a deleted file again after its tab closed, and the close finishes",
   async () => {
-    const deleted = await openDeletedDocument("recorded");
+    const deleted = await openDeletedDocument();
     try {
       await expect(deleted.session.close()).rejects.toThrow("conflict-stale-target");
       expect(existsSync(deleted.absolute)).toBe(false);
@@ -32,30 +32,6 @@ it.skipIf(engine.missing)(
   60_000,
 );
 
-const mark = (id: string) =>
-  ({
-    id,
-    index: "a0",
-    type: "line",
-    x: 0,
-    y: 0,
-    width: 3,
-    height: 4,
-    points: [
-      [0, 0],
-      [3, 4],
-    ],
-    version: 1,
-    versionNonce: 1,
-    isDeleted: false,
-  }) as never;
-
-function drawingWith(id: string): string {
-  const doc = new Y.Doc();
-  liveInk(doc, "").write([mark(id)]);
-  return exportPortableScene(doc);
-}
-
 it.skipIf(engine.missing)(
   "starts a new drawing where an unedited one was deleted while open",
   async () => {
@@ -71,7 +47,7 @@ it.skipIf(engine.missing)(
         onSaveState: (state) => states.push(state),
       });
     try {
-      await writeFile(absolute, drawingWith("old"), "utf8");
+      await writeFile(absolute, drawing("old"), "utf8");
       await waitForPathMoments(capture, path, 1);
       const session = await open();
       await rm(absolute);
@@ -84,7 +60,7 @@ it.skipIf(engine.missing)(
 
       await capture.writeAuthoredFile(
         absolute,
-        drawingWith("new"),
+        drawing("new"),
         { kind: "human", humanId: "local-person" },
         { createOnly: true },
       );

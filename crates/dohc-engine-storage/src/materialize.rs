@@ -26,6 +26,15 @@ pub enum Preimage {
     Present(String),
 }
 
+impl Preimage {
+    fn sha256(&self) -> Option<&str> {
+        match self {
+            Self::Absent => None,
+            Self::Present(sha) => Some(sha),
+        }
+    }
+}
+
 /// Filesystem operation represented by a durable materialization job.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MaterializationOperation {
@@ -119,12 +128,12 @@ pub struct MaterializationJob {
 /// it reflects commit together, or neither) is **type-enforced**: enqueuing on
 /// an autocommit connection — where each statement would commit independently —
 /// is a compile error. Compose this into the same `write_with` transaction that
-/// mutates the canonical state (`plan` step 1).
+/// mutates the canonical state.
 pub fn enqueue_job(
     tx: &Transaction<'_>,
     spec: &MaterializationJobSpec,
 ) -> Result<(), StorageError> {
-    enqueue_operation(tx, spec, MaterializationOperation::Write)
+    insert_job(tx, spec, JobWrite::Enqueue(MaterializationOperation::Write))
 }
 
 /// Enqueue an explicit delete. Kept separate from [`enqueue_job`] so existing
@@ -133,7 +142,11 @@ pub fn enqueue_delete_job(
     tx: &Transaction<'_>,
     spec: &MaterializationJobSpec,
 ) -> Result<(), StorageError> {
-    enqueue_operation(tx, spec, MaterializationOperation::Delete)
+    insert_job(
+        tx,
+        spec,
+        JobWrite::Enqueue(MaterializationOperation::Delete),
+    )
 }
 
 const CANCEL_PENDING_JOBS_SCOPED_SQL: &str = "\
@@ -187,40 +200,7 @@ pub fn upsert_projection_job(
     spec: &MaterializationJobSpec,
     operation: MaterializationOperation,
 ) -> Result<(), StorageError> {
-    let (present, preimage_sha): (i64, Option<&str>) = match &spec.preimage {
-        Preimage::Absent => (0, None),
-        Preimage::Present(sha) => (1, Some(sha.as_str())),
-    };
-    tx.execute(
-        "INSERT INTO materialization_jobs \
-         (job_id, workspace_id, target_path, content_sha256, preimage_present, preimage_sha256, \
-          target_generation, status, created_at_ms, completed_at_ms, operation) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'pending', ?8, NULL, ?9) \
-         ON CONFLICT(job_id) DO UPDATE SET \
-             workspace_id = excluded.workspace_id, \
-             target_path = excluded.target_path, \
-             content_sha256 = excluded.content_sha256, \
-             preimage_present = excluded.preimage_present, \
-             preimage_sha256 = excluded.preimage_sha256, \
-             target_generation = excluded.target_generation, \
-             status = 'pending', \
-             created_at_ms = excluded.created_at_ms, \
-             completed_at_ms = NULL, \
-             operation = excluded.operation",
-        rusqlite::params![
-            spec.job_id,
-            spec.workspace_id,
-            spec.target_path,
-            spec.content_sha256,
-            present,
-            preimage_sha,
-            spec.target_generation,
-            spec.now_ms,
-            operation.as_str(),
-        ],
-    )
-    .map_err(StorageError::persist)?;
-    Ok(())
+    insert_job(tx, spec, JobWrite::Projection(operation))
 }
 
 /// Record a write job that is already satisfied on disk, as `'complete'`.
@@ -244,38 +224,7 @@ pub fn record_completed_job(
     tx: &Transaction<'_>,
     spec: &MaterializationJobSpec,
 ) -> Result<(), StorageError> {
-    let (present, preimage_sha): (i64, Option<&str>) = match &spec.preimage {
-        Preimage::Absent => (0, None),
-        Preimage::Present(sha) => (1, Some(sha.as_str())),
-    };
-    tx.execute(
-        "INSERT INTO materialization_jobs \
-         (job_id, workspace_id, target_path, content_sha256, preimage_present, preimage_sha256, \
-          target_generation, status, created_at_ms, completed_at_ms, operation) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'complete', ?8, ?8, 'write') \
-         ON CONFLICT(job_id) DO UPDATE SET \
-             workspace_id = excluded.workspace_id, \
-             target_path = excluded.target_path, \
-             content_sha256 = excluded.content_sha256, \
-             preimage_present = excluded.preimage_present, \
-             preimage_sha256 = excluded.preimage_sha256, \
-             target_generation = excluded.target_generation, \
-             status = 'complete', \
-             completed_at_ms = excluded.completed_at_ms, \
-             operation = 'write'",
-        rusqlite::params![
-            spec.job_id,
-            spec.workspace_id,
-            spec.target_path,
-            spec.content_sha256,
-            present,
-            preimage_sha,
-            spec.target_generation,
-            spec.now_ms,
-        ],
-    )
-    .map_err(StorageError::persist)?;
-    Ok(())
+    insert_job(tx, spec, JobWrite::Captured)
 }
 
 /// Record that CAPTURE observed this secret's plaintext in the workspace file.
@@ -305,35 +254,70 @@ pub fn stamp_secret_capture_owned(
     Ok(())
 }
 
-fn enqueue_operation(
+enum JobWrite {
+    Enqueue(MaterializationOperation),
+    Projection(MaterializationOperation),
+    Captured,
+}
+
+fn insert_job(
     tx: &Transaction<'_>,
     spec: &MaterializationJobSpec,
-    operation: MaterializationOperation,
+    write: JobWrite,
 ) -> Result<(), StorageError> {
-    let (present, preimage_sha): (i64, Option<&str>) = match &spec.preimage {
-        Preimage::Absent => (0, None),
-        Preimage::Present(sha) => (1, Some(sha.as_str())),
+    // Only projections restart the job's clock. Capture completes a job
+    // without changing when it began. Ordinary enqueue rejects duplicate ids.
+    let (operation, status, sql) = match write {
+        JobWrite::Enqueue(operation) => (operation, JobStatus::Pending, INSERT_JOB),
+        JobWrite::Projection(operation) => (operation, JobStatus::Pending, UPSERT_JOB),
+        JobWrite::Captured => (
+            MaterializationOperation::Write,
+            JobStatus::Complete,
+            UPSERT_JOB,
+        ),
     };
+    let preimage = spec.preimage.sha256();
     tx.execute(
-        "INSERT INTO materialization_jobs \
-         (job_id, workspace_id, target_path, content_sha256, preimage_present, preimage_sha256, \
-          target_generation, status, created_at_ms, completed_at_ms, operation) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'pending', ?8, NULL, ?9)",
+        sql,
         rusqlite::params![
             spec.job_id,
             spec.workspace_id,
             spec.target_path,
             spec.content_sha256,
-            present,
-            preimage_sha,
+            preimage.is_some(),
+            preimage,
             spec.target_generation,
+            status.as_str(),
             spec.now_ms,
+            (status == JobStatus::Complete).then_some(spec.now_ms),
             operation.as_str(),
         ],
     )
     .map_err(StorageError::persist)?;
     Ok(())
 }
+
+const INSERT_JOB: &str = "INSERT INTO materialization_jobs
+    (job_id, workspace_id, target_path, content_sha256, preimage_present, preimage_sha256,
+     target_generation, status, created_at_ms, completed_at_ms, operation)
+    VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)";
+
+const UPSERT_JOB: &str = "INSERT INTO materialization_jobs
+    (job_id, workspace_id, target_path, content_sha256, preimage_present, preimage_sha256,
+     target_generation, status, created_at_ms, completed_at_ms, operation)
+    VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+    ON CONFLICT(job_id) DO UPDATE SET
+        workspace_id = excluded.workspace_id,
+        target_path = excluded.target_path,
+        content_sha256 = excluded.content_sha256,
+        preimage_present = excluded.preimage_present,
+        preimage_sha256 = excluded.preimage_sha256,
+        target_generation = excluded.target_generation,
+        status = excluded.status,
+        created_at_ms = CASE WHEN excluded.status = 'pending' THEN excluded.created_at_ms
+                             ELSE materialization_jobs.created_at_ms END,
+        completed_at_ms = excluded.completed_at_ms,
+        operation = excluded.operation";
 
 fn row_to_job(row: &rusqlite::Row<'_>) -> rusqlite::Result<MaterializationJob> {
     let present: i64 = row.get(4)?;
@@ -581,10 +565,7 @@ pub fn set_job_preimage(
     job_id: &str,
     preimage: &Preimage,
 ) -> Result<(), StorageError> {
-    let sha256 = match preimage {
-        Preimage::Absent => None,
-        Preimage::Present(sha256) => Some(sha256),
-    };
+    let sha256 = preimage.sha256();
     tx.execute(
         "UPDATE materialization_jobs SET preimage_present = ?2, preimage_sha256 = ?3 \
          WHERE job_id = ?1",
@@ -771,14 +752,7 @@ const DISPLACEMENT_COLUMNS: &str = "displacement_id, job_id, workspace_id, targe
 fn row_to_displacement(row: &rusqlite::Row<'_>) -> rusqlite::Result<Displacement> {
     let state_raw: String = row.get(7)?;
     let state = DisplacementState::parse(&state_raw).ok_or_else(|| {
-        rusqlite::Error::FromSqlConversionFailure(
-            7,
-            rusqlite::types::Type::Text,
-            Box::new(std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                "unknown displacement state",
-            )),
-        )
+        invalid_job_field(7, rusqlite::types::Type::Text, "unknown displacement state")
     })?;
     Ok(Displacement {
         displacement_id: row.get(0)?,
@@ -1133,7 +1107,6 @@ pub(crate) fn retained_row_by_id(
     conn: &Connection,
     id: i64,
 ) -> Result<Option<RetainedDisplacement>, StorageError> {
-    use rusqlite::OptionalExtension;
     conn.prepare_cached(&format!(
         "SELECT {RETAINED_COLUMNS} FROM materialization_retained WHERE displacement_id=?1"
     ))
@@ -1303,6 +1276,44 @@ pub(crate) fn record_retained_read(
 mod tests {
     use super::*;
     use crate::{EngineStore, NoFaults, hex_sha256};
+
+    #[test]
+    fn capture_keeps_the_creation_time_and_reprojection_resets_it() {
+        let dir = dohc_test_scratch::ScratchDir::new().unwrap();
+        let mut store = EngineStore::open(&dir.join("engine.db"), 1).unwrap();
+        store.put_binary_blob(b"body").unwrap();
+        store
+            .write_with(&NoFaults, |tx| {
+                let mut spec = MaterializationJobSpec {
+                    job_id: "stable".into(),
+                    workspace_id: "ws".into(),
+                    target_path: "note.md".into(),
+                    content_sha256: hex_sha256(b"body"),
+                    preimage: Preimage::Absent,
+                    target_generation: 1,
+                    now_ms: 10,
+                };
+                let times = || {
+                    tx.query_row(
+                        "SELECT created_at_ms, completed_at_ms FROM materialization_jobs
+                     WHERE job_id='stable'",
+                        [],
+                        |r| Ok((r.get::<_, i64>(0)?, r.get::<_, Option<i64>>(1)?)),
+                    )
+                    .unwrap()
+                };
+                enqueue_job(tx, &spec)?;
+                spec.now_ms = 20;
+                assert!(enqueue_job(tx, &spec).is_err());
+                record_completed_job(tx, &spec)?;
+                assert_eq!(times(), (10, Some(20)));
+                spec.now_ms = 30;
+                upsert_projection_job(tx, &spec, MaterializationOperation::Write)?;
+                assert_eq!(times(), (30, None));
+                Ok::<_, StorageError>(())
+            })
+            .unwrap();
+    }
 
     /// Each write is its id, the bytes it expects, the bytes it ends with, its
     /// generation and whether it is done. `head` is what History has.

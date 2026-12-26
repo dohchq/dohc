@@ -2,10 +2,10 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { once } from "node:events";
 import { request as httpRequest } from "node:http";
-import { appendFileSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { runDetails, startMonitor } from "./queue-monitor.mjs";
+import { monitorState, runDetails, startMonitor } from "./queue-monitor.mjs";
 import { pauseQueue, queuePaths, readPause, writeJson } from "./queue.mjs";
 
 const now = Date.parse("2026-10-15T12:00:00Z");
@@ -82,17 +82,7 @@ async function queueRoot(t) {
       { name: "rust", verdict: "RUNNING", startedAt: iso(9) },
     ],
   });
-  for (const [name, minutesAgo] of [
-    ["worker.log", 5],
-    ["rust.log", 1],
-  ]) {
-    writeFileSync(join(paths.attempt("000000003-cccccc", 1), name), `${name}\n`);
-    utimesSync(
-      join(paths.attempt("000000003-cccccc", 1), name),
-      new Date(now - minutesAgo * 60_000),
-      new Date(now - minutesAgo * 60_000),
-    );
-  }
+  writeFileSync(join(paths.attempt("000000003-cccccc", 1), "rust.log"), "rust.log\n");
   await add(
     "000000004-dddddd",
     { branch: "refs/heads/again" },
@@ -159,6 +149,22 @@ async function queueRoot(t) {
   appendFileSync(paths.history, "a torn line\n");
   return root;
 }
+
+test("the weekly snapshot keeps retries and live progress but excludes older attempts and history", async (t) => {
+  const { runs, queued, nightly, flaky, slowest } = monitorState(await queueRoot(t), { now });
+  assert.deepEqual(
+    runs.map((run) => run.outcome),
+    ["environment", "passed", "environment", "running"],
+  );
+  assert.deepEqual(
+    runs.at(-1).steps.map((step) => step.verdict),
+    ["PASS", "RUNNING", "RUNNING"],
+  );
+  assert.equal(queued.find((row) => row.branch === "again").retry, true);
+  assert.equal(nightly.state, "queued");
+  assert.equal(flaky.find((row) => row.test === "engine::settles").flaky, 2);
+  assert.equal(slowest.find((row) => row.test === "states page").totalSeconds, 540);
+});
 
 test("run details show a failing step's test summary and never read a file outside the attempt", async (t) => {
   const root = await queueRoot(t);
@@ -295,8 +301,7 @@ function slotRoot(t) {
   return root;
 }
 
-async function monitor(t, root, options = {}) {
-  const slots = "slotRoot" in options ? options.slotRoot : slotRoot(t);
+async function monitor(t, root) {
   // A Mac refuses the lane switch; these tests choose, so they read the same on every host.
   const server = startMonitor({
     root,
@@ -304,8 +309,7 @@ async function monitor(t, root, options = {}) {
     now: () => now,
     oneLane: false,
     threadOf: () => null,
-    ...options,
-    slotRoot: slots,
+    slotRoot: slotRoot(t),
   });
   t.after(() => server.close());
   if (!server.listening) await once(server, "listening");
@@ -334,8 +338,7 @@ async function monitor(t, root, options = {}) {
         ...headers,
       },
     });
-  const state = async () => JSON.parse((await get(port, "/api/state")).body);
-  return { port, write, state, slots };
+  return { port, write };
 }
 
 // Writes the server refuses before reading what they ask for: [name, body, options, status].

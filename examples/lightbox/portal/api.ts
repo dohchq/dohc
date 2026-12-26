@@ -16,6 +16,11 @@ export interface PhotoSource {
   readonly height: number;
 }
 
+export function fileName(asset: ClientAsset | StudioAsset, mimeType = asset.mimeType) {
+  const ext = mimeType === "image/png" ? "png" : mimeType === "image/webp" ? "webp" : "jpg";
+  return asset.title + "." + ext;
+}
+
 export interface ClientAsset extends PhotoSource {
   readonly mimeType: string;
   readonly sortOrder: number;
@@ -144,6 +149,7 @@ export interface Loaded<T> {
 export function useLoader<T>(
   key: string | null,
   load: (client: AppClient) => Promise<T>,
+  refresh?: number,
 ): Loaded<T> {
   const client = useApp();
   const [state, setState] = useState<{ key: string | null; data?: T; error?: unknown }>({
@@ -187,7 +193,7 @@ export function useLoader<T>(
     return () => {
       current = false;
     };
-  }, [client, key, version]);
+  }, [client, key, version, refresh]);
   const matched = state.key === key;
   return {
     data: matched ? state.data : undefined,
@@ -211,7 +217,6 @@ export function useLoader<T>(
 interface FileCacheEntry {
   readonly promise: Promise<string>;
   promote(): void;
-  cancel(): void;
   drop(): void;
   refs: number;
   url: string | null;
@@ -226,7 +231,6 @@ const BUSY_RETRY_MS = 250;
 
 interface FileJob {
   high: boolean;
-  cancelled: boolean;
   run(): void;
 }
 
@@ -303,8 +307,8 @@ function queueFile<T>(
   high: boolean,
   work: () => Promise<T>,
   wanted: () => boolean,
-): { promise: Promise<T>; promote(): void; cancel(): void; drop(): void } {
-  const job: FileJob = { high, cancelled: false, run: () => undefined };
+): { promise: Promise<T>; promote(): void; drop(): void } {
+  const job: FileJob = { high, run: () => undefined };
   let reject: (reason: unknown) => void = () => undefined;
   const promise = new Promise<T>((resolve, fail) => {
     reject = fail;
@@ -318,7 +322,7 @@ function queueFile<T>(
           (error: unknown) => {
             const wait = retryDelay(error);
             if (wait !== null) holdOff(wait);
-            if (wait === null || job.cancelled || !wanted()) return fail(error);
+            if (wait === null || !wanted()) return fail(error);
             throttled = true;
             fileJobs.unshift(job);
           },
@@ -339,32 +343,27 @@ function queueFile<T>(
   return {
     promise,
     promote: () => void (job.high = true),
-    cancel: () => {
-      job.cancelled = true;
-      drop();
-    },
     drop,
   };
 }
 
 function evictUnusedFileUrls() {
-  if (fileUrls.size <= MAX_CACHED_FILE_URLS) return;
   for (const [key, entry] of fileUrls) {
     if (fileUrls.size <= MAX_CACHED_FILE_URLS) break;
     if (entry.refs > 0) continue;
     fileUrls.delete(key);
-    entry.cancel();
+    entry.drop();
     if (entry.url) URL.revokeObjectURL(entry.url);
     else entry.revokeOnRelease = true;
   }
 }
 
 function releaseEntry(key: string, entry: FileCacheEntry) {
-  entry.refs = Math.max(0, entry.refs - 1);
+  entry.refs--;
   if (entry.refs > 0) return;
   if (entry.revokeOnRelease) {
     if (fileUrls.get(key) === entry) fileUrls.delete(key);
-    entry.cancel();
+    entry.drop();
     if (entry.url) URL.revokeObjectURL(entry.url);
     return;
   }
@@ -434,7 +433,7 @@ export function revokePhotoFileUrl(operation: string, fileId: string) {
   entry.revokeOnRelease = true;
   if (entry.refs === 0) {
     fileUrls.delete(key);
-    entry.cancel();
+    entry.drop();
     if (entry.url) URL.revokeObjectURL(entry.url);
   }
 }
@@ -444,8 +443,6 @@ export interface UploadedPhoto {
   readonly previewFileId: string;
   readonly width: number;
   readonly height: number;
-  readonly bytes: number;
-  readonly ms: number;
 }
 
 export function checkPhoto(file: File): string | null {
@@ -460,7 +457,6 @@ export async function uploadPhoto(
   file: File,
   key: string,
 ): Promise<UploadedPhoto> {
-  const started = performance.now();
   const bitmap = await createImageBitmap(file);
   const width = bitmap.width;
   const height = bitmap.height;
@@ -472,8 +468,6 @@ export async function uploadPhoto(
     previewFileId: previewReply.file.fileId,
     width,
     height,
-    bytes: file.size,
-    ms: performance.now() - started,
   };
 }
 

@@ -1,3 +1,4 @@
+import type { Page } from "@playwright/test";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { setTimeout as delay } from "node:timers/promises";
@@ -6,6 +7,12 @@ import { fileURLToPath } from "node:url";
 import { Pool } from "pg";
 import { applyMigrations } from "../../../scripts/lib/apply-migrations.mjs";
 import { startSmtpCapture } from "./smtpCapture";
+
+// With email on, the password form folds under the quicker ways to sign in.
+export async function usePassword(page: Page) {
+  const fold = page.locator("details.password:not([open]) > summary");
+  if (await fold.isVisible()) await fold.click();
+}
 
 export const ACCOUNT_TEST_SECRET = "disposable-account-browser-acceptance-secret-0123456789";
 

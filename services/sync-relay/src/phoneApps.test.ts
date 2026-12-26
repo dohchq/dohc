@@ -1,3 +1,4 @@
+import { publicationCandidate } from "./testing/publicationCandidate";
 import { createPhoneApps } from "./phoneApps";
 import { canvasReferences } from "./phoneWorkReferences";
 import { createHash } from "node:crypto";
@@ -31,7 +32,6 @@ afterEach(closeTestStorages);
 const EXCHANGE_KEY = "k".repeat(32);
 const limits = { maxFiles: 10, maxMetadataBytes: 16_384, maxBundleBytes: 4096 };
 const digest = (value: string | Uint8Array) => createHash("sha256").update(value).digest("hex");
-const record = (domain: string, value: unknown) => digest(JSON.stringify([domain, value]));
 const source = Buffer.from("document.body.textContent='Trip';");
 const OPERATION = "00000000-0000-4000-8000-000000000001";
 /** The one transactional Collection the app reads and writes. */
@@ -76,47 +76,13 @@ function candidate(
     { path: `${appRoot}/index.ts`, sha256: digest(source), byteLength: source.byteLength },
     { path: `${appRoot}/lost.ts`, sha256: "9".repeat(64), byteLength: 3 },
   ];
-  const files = [
-    {
-      path: "bundle.js",
-      sha256: digest(source),
-      byteLength: source.byteLength,
-      contentType: "text/javascript; charset=utf-8",
-    },
-  ];
-  const compilerIdentity = {
-    recipe: "closed-esbuild",
-    version: "0.28.1",
-    binarySha256: "3".repeat(64),
-  };
-  const sourceDigest = record("dohc-app-source-v2", {
-    entry: `${appRoot}/index.ts`,
-    files: inputs,
-    packages: [],
-  });
-  const dependencyLockDigest = record("dohc-app-dependencies-v1", inputs),
-    bundleDigest = record("dohc-app-bundle-v1", files);
-  return {
-    versionId: "main",
+  return publicationCandidate({
+    script: source,
     appRoot,
-    entryPath: `${appRoot}/index.ts`,
-    packageMap: {},
-    sourceRevision: "1".repeat(64),
-    sourceDigest,
-    dependencyLockDigest,
-    bundleDigest,
-    buildDigest: record("dohc-app-build-v1", {
-      sourceDigest,
-      dependencyLockDigest,
-      compiler: compilerIdentity,
-      bundleDigest,
-    }),
-    compilerIdentity,
     inputs,
-    dependencies: inputs.map((file) => file.path),
-    files,
     capabilities,
-  };
+    binarySha256: "3".repeat(64),
+  });
 }
 
 async function relay() {
@@ -124,10 +90,7 @@ async function relay() {
   let now = 2_000;
   const revoked = new Set<string>();
   const ended: string[] = [];
-  const hostCalls: AppBackendAuth[] = [];
-  let local = false,
-    minRevision = 1,
-    commits = 0,
+  let commits = 0,
     worker = Promise.resolve(),
     reached = () => {};
   const sessions: AccountSessions = {
@@ -148,8 +111,7 @@ async function relay() {
     {
       get: (_target, key) =>
         key === "servedPublication"
-          ? (auth: AppBackendAuth, publicationId: string) => {
-              hostCalls.push(auth);
+          ? (_auth: AppBackendAuth, publicationId: string) => {
               const row = storage.readAppPublication({
                 workspaceId: "trip",
                 publicationId,
@@ -160,8 +122,7 @@ async function relay() {
               if (dataset && dataset.kind !== "dataset") return null;
               if (dataset && dataset.datasetId !== capability.datasetId)
                 throw new Error("You do not have access to this Collection.");
-              if (dataset && dataset.revision < minRevision)
-                throw new Error("Collection revision changed.");
+              if (dataset && dataset.revision < 1) throw new Error("Collection revision changed.");
               return {
                 authority: { principalKey: "owner", caller: { kind: "owner" } },
                 workspaceId: "trip",
@@ -170,7 +131,7 @@ async function relay() {
                 capability: dataset ?? null,
                 capabilities: dataset ? [dataset] : [],
                 candidate: row.candidate,
-                local,
+                local: false,
               };
             }
           : key === "invoke"
@@ -184,15 +145,9 @@ async function relay() {
                 commits++;
                 return { result: { added: true }, revision: 1, replayed: false };
               }
-            : key === "appEventRevisions"
-              ? (auth: AppBackendAuth) => ({
-                  workspaceId: "trip",
-                  actor: `named:trip:${auth.kind === "named" ? auth.userId : ""}`,
-                  collections: [{ dataset: "", datasetId: capability.datasetId, revision: 1 }],
-                })
-              : key === "datasetRevision"
-                ? () => 1
-                : undefined,
+            : key === "datasetRevision"
+              ? () => 1
+              : undefined,
     },
   ) as unknown as RelayDatasetHost;
   const h = testHandler(storage, {
@@ -215,14 +170,14 @@ async function relay() {
   const grant = (storage as StorageContext).db
     .prepare("SELECT grant_id, generation FROM sync_relay_share_grants WHERE share_id = ?")
     .get(shareId)!;
-  const publish = (capabilities?: AppPublicationCandidate["capabilities"], appRoot?: string) =>
+  const publish = (capabilities?: AppPublicationCandidate["capabilities"]) =>
     storage.publishAppPublication({
       workspaceId: "trip",
       ownerUserId: "ana",
       shareId,
       grantId: String(grant.grant_id),
       generation: Number(grant.generation),
-      candidate: { ...candidate(capabilities), ...(appRoot ? { appRoot } : {}) },
+      candidate: candidate(capabilities),
       blobs: [{ sha256: digest(source), bytes: source }],
       limits,
       nowMs: 2_000,
@@ -331,7 +286,6 @@ async function relay() {
       served: (auth, id, reviewing) => datasetHost.servedPublication(auth, id, reviewing),
     }),
     publicationId,
-    publish,
     collectionApp,
     strayApp,
     op,
@@ -359,15 +313,10 @@ async function relay() {
           }),
         ),
       ),
-    setMinRevision(revision: number) {
-      minRevision = revision;
-    },
     revoked,
     ended,
-    hostCalls,
     commits: () => commits,
     tick: (ms: number) => (now += ms),
-    setLocal: (value: boolean) => (local = value),
     /** Holds the backend's next invoke until `release`, and resolves `reached` once it is held. */
     holdWorker() {
       let release = () => {};

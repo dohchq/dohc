@@ -25,8 +25,7 @@ describe("inbox contracts", () => {
       kind: "webhook",
       receivedIso: "2026-11-23T12:00:00Z",
       body: "---\nStatus: Filed\n---\nPayload with ``` triple backticks",
-      quarantineBodyAsCodeBlock: true,
-      quarantineBodyInfo: "json",
+      codeBlock: { header: "", info: "json" },
     });
 
     const frontmatterMatch = /^---\n([\s\S]*?)\n---\n([\s\S]*)$/u.exec(markdown);

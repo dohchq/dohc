@@ -104,7 +104,6 @@ export interface CollectionFrameViewField {
   value: string | undefined;
   options: readonly CollectionFrameField[];
   onChange: (id: string) => void;
-  disabled?: boolean;
 }
 
 export interface CollectionFrameCommand {
@@ -168,7 +167,6 @@ export interface CollectionFrameProps extends Omit<HTMLAttributes<HTMLElement>, 
   viewField?: CollectionFrameViewField;
   activeQuery?: CollectionFrameActiveQuery;
   search?: {
-    label?: string;
     hint?: string;
     value: string;
     onChange: (value: string) => void;
@@ -228,15 +226,11 @@ export function CollectionFrame({
     <section
       {...rest}
       data-testid="collection-page"
-      data-has-panel={!!panel || undefined}
       aria-label={name}
       className={`@container/collection flex min-h-0 min-w-0 flex-1 flex-col bg-bg${className ? ` ${className}` : ""}`}
     >
       {!widget && (
-        <header
-          data-collection-heading=""
-          className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-2 px-3 pt-3 @min-[520px]/collection:px-4 @min-[520px]/collection:pt-4"
-        >
+        <header className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-2 px-3 pt-3 @min-[520px]/collection:px-4 @min-[520px]/collection:pt-4">
           <div className="flex min-w-0 flex-[999_1_224px] items-center gap-x-2.5 @max-[520px]/collection:grid @max-[520px]/collection:flex-[999_1_125px] @max-[520px]/collection:grid-cols-[auto_minmax(0,1fr)] @max-[520px]/collection:gap-x-2">
             {onSetIcon ? (
               <>
@@ -583,9 +577,9 @@ function SearchBox({
     >
       <input
         autoFocus={autoFocus}
-        aria-label={search.label ?? "Search records"}
+        aria-label="Search records"
         title={search.hint}
-        placeholder={search.label ?? "Search records"}
+        placeholder="Search records"
         type="search"
         maxLength={200}
         disabled={search.disabled}
@@ -678,16 +672,15 @@ function ViewFieldControl({
   disabled: boolean;
 }) {
   const [open, setOpen] = useState(false);
-  const held = disabled || field.disabled === true;
   // A control that is held closes its menu.
   useEffect(() => {
-    if (held) setOpen(false);
-  }, [held]);
+    if (disabled) setOpen(false);
+  }, [disabled]);
   const chosen = field.options.find((option) => option.id === field.value)?.name;
   return (
     <Menu
       label={field.label}
-      open={open && !held}
+      open={open && !disabled}
       onOpenChange={setOpen}
       width={192}
       items={field.options.map((option) => ({
@@ -703,7 +696,7 @@ function ViewFieldControl({
           size="toolbar"
           aria-label={chosen ? `${field.prefix} ${chosen}` : field.label}
           title={field.label}
-          disabled={held}
+          disabled={disabled}
           className="shrink-0"
         >
           {chosen && <span className="text-subtle">{field.prefix}</span>}

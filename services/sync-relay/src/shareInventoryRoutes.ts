@@ -85,13 +85,14 @@ export function createShareInventoryRoutes(
   namedBrowserInvitation: ReturnType<typeof createShareSummaries>["namedBrowserInvitation"],
   publicEditRelease?: PublicEditRelease,
   senderLabel?: (userId: string, email: string | null) => Promise<string>,
-  accessRateLimiter = new TokenBucketLimiter(30, 1, 10_000),
   lookupUserEmails?: (userIds: readonly string[]) => Promise<ReadonlyMap<string, string>>,
   linkKey?: string | Uint8Array,
   shareWebOrigin?: string,
   readNames?: (ids: readonly string[]) => Promise<ReadonlyMap<string, string | null>>,
   canvasInvitation: (shareId: string) => { canvasInvitationUrl?: string } = () => ({}),
 ) {
+  const accessRateLimiter = new TokenBucketLimiter(30, 1, 10_000);
+
   async function pageEmails(ids: readonly (string | null)[], bestEffort = false) {
     const unique = [...new Set(ids.filter((id): id is string => !!id))];
     const emails = new Map<string, string>();

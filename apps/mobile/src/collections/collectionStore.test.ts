@@ -125,6 +125,38 @@ function pages(server: ReturnType<typeof testServer>) {
 }
 
 describe("a Collection's records", () => {
+  it("keeps the new app’s record when the expired app’s Collection read finishes last", async () => {
+    const { server, collections } = setup();
+    const slow = deferred<Answer>();
+    server.on("POST", `${OPS}/collection`, () => slow.promise, description);
+    server.on("POST", `${OPS}/collectionRecords`, ({ body }) => {
+      const { recordId } = body as { recordId?: string };
+      return records(recordId ? [recordId] : ["a0", "a1"], null);
+    });
+    let current = true;
+    const first = collections.openRecordAt(D, "t-people", "a0", () => current);
+    await sent(server, 1);
+    current = false;
+    expect(await collections.openRecordAt(D, "t-people", "a1", () => true)).toBe(true);
+    slow.resolve(description);
+    const opened = await first;
+    expect(collections.view()?.opened?.record.id).toBe("a1");
+    expect(opened).toBe(false);
+  });
+
+  it("drops a record response after its app has closed", async () => {
+    const { server, collections } = setup();
+    const slow = deferred<Answer>();
+    server.on("POST", `${OPS}/collectionRecords`, records(["a0"], null), () => slow.promise);
+    let current = true;
+    const first = collections.openRecordAt(D, "t-people", "a0", () => current);
+    await sent(server, 3);
+    current = false;
+    slow.resolve(records(["a0"], null));
+    expect(await first).toBe(false);
+    expect(collections.view()?.opened).toBeNull();
+  });
+
   it("says when storage is full, and keeps other failures as they were", async () => {
     const { server, collections } = setup();
     const failed = async (code: string) => {

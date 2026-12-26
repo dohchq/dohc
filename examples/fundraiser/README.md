@@ -58,7 +58,7 @@ Undo also checks capacity and the current record version. It cannot bypass those
 
 ## Operation contract
 
-[types.ts](types.ts) describes the frontend inputs and results. Amounts in this example are whole Philippine pesos.
+[ui-types.ts](ui-types.ts) describes the frontend inputs and results. Amounts in this example are whole Philippine pesos.
 `register` and `lookupStatus` are public operations. Management operations require verified organizer or owner authority.
 The host supplies caller identity, transaction time, request identity, and an unpredictable private status token.
 Request input cannot provide those capabilities.

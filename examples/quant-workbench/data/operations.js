@@ -381,10 +381,6 @@ function effective(n, p, adjacent) {
   return Math.round(((n * (1 - p)) / (1 + p)) * 10) / 10;
 }
 
-function correlation(ctx, input) {
-  return pearson(ctx, pairing(ctx, input));
-}
-
 function fit(ctx, { pairs, params }) {
   return ctx.db.query(
     `${pairs},
@@ -435,7 +431,8 @@ function detrended({ x_trend, y_trend, partial }) {
   return partial;
 }
 
-function pearson(ctx, paired) {
+function correlation(ctx, input) {
+  const paired = pairing(ctx, input);
   const { n, adjacent, p, r } = fit(ctx, paired);
   return { lag: paired.lag, n, r, effective: effective(n, p, adjacent) };
 }
@@ -705,16 +702,16 @@ const ownerOperations = {
         "Search with up to 80 characters and keep up to two plotted series.",
       );
     const params = [query.trim().toLowerCase(), include[0] ?? null, include[1] ?? null];
+    const matches = `?1 = '' OR instr(lower(s.name), ?1) > 0 OR instr(lower(s.slug), ?1) > 0
+      OR instr(lower(s.domain), ?1) > 0`;
     const listed = `SELECT s.id, s.slug, s.name, s.unit, s.domain, count(*) AS count,
         substr(min(o.observed_at), 1, 10) AS start, substr(max(o.observed_at), 1, 10) AS end,
         max(o.observed_at) AS latest_at,
-        (?1 = '' OR instr(lower(s.name), ?1) > 0 OR instr(lower(s.slug), ?1) > 0
-          OR instr(lower(s.domain), ?1) > 0) AS matched,
+        (${matches}) AS matched,
         (SELECT o.value ${SOURCE} WHERE o.series_id = s.id ORDER BY o.observed_at DESC, o.id DESC LIMIT 1)
           AS latest
       ${SOURCE} JOIN series s ON s.id = o.series_id
-      WHERE ?1 = '' OR instr(lower(s.name), ?1) > 0 OR instr(lower(s.slug), ?1) > 0
-        OR instr(lower(s.domain), ?1) > 0 OR s.id IN (?2, ?3)
+      WHERE ${matches} OR s.id IN (?2, ?3)
       GROUP BY s.id
       ORDER BY s.id IN (?2, ?3) DESC, s.domain, s.name, s.id
       LIMIT ${CATALOG_PAGE}`;
@@ -758,8 +755,7 @@ const ownerOperations = {
     )[0];
     const counts = ctx.db.query(
       `SELECT count(*) AS total,
-        coalesce(sum(?1 = '' OR instr(lower(s.name), ?1) > 0 OR instr(lower(s.slug), ?1) > 0
-          OR instr(lower(s.domain), ?1) > 0), 0) AS matches
+        coalesce(sum(${matches}), 0) AS matches
       FROM series s WHERE EXISTS (SELECT 1 ${SOURCE} WHERE o.series_id = s.id)`,
       params.slice(0, 1),
     )[0];

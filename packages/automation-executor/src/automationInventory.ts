@@ -1,7 +1,6 @@
 import { AutomationRunWait } from "./automationRunWait";
 import type { Automation } from "@dohc/workspace-contracts/automations";
 import {
-  bindingsIn,
   reachStepsOf,
   chatReachStepsOf,
   findQueryOf,
@@ -127,9 +126,6 @@ export function automationInventory(
     const target = resolve(path);
     targets.set(path, target);
     if (target.kind !== "dataset") continue;
-    if (path === source && !target.generated && automation.when.kind === "starts-matching") {
-      throw new Error("An authored dataset cannot read records for a matching-condition trigger.");
-    }
     const rules: DatasetRules = {
       definition: target.approved.definition,
       generated: target.generated,
@@ -137,18 +133,8 @@ export function automationInventory(
     };
     const steps = datasetStepsOf(automation, rules);
     datasets.set(path, { rules, steps });
-    const inventory = datasetReachSteps(automation, target.collection, rules, target.grants, null);
-    if (inventory === null)
-      throw new Error(
-        "This automation does not match the Collection rules. Check its approved operations.",
-      );
-    reach.push(
-      ...inventory.filter(
-        (step) => step.kind === "dataset-operation" || step.kind === "dataset-field",
-      ),
-    );
+    reach.push(...datasetReachSteps(automation, target.collection, rules, target.grants, steps));
   }
-  const bindings = bindingsIn(automation);
   for (const { ordinal, step } of stepsInOrder(automation)) {
     const path = destinations.get(ordinal);
     if (path === undefined) continue;
@@ -158,8 +144,6 @@ export function automationInventory(
     if (step.kind === "find" || step.kind === "add-record" || step.kind === "set") {
       if (step.operation !== null)
         throw new Error("A document Collection does not have dataset operations.");
-      if (step.kind === "set" && step.records !== null && !bindings.has(step.records))
-        throw new Error("The Set step has no record binding.");
 
       if (step.kind !== "find" && target.fields !== null) {
         for (const { field } of step.values)

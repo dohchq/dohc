@@ -12,8 +12,10 @@ import type { Automation, AutomationStep, AutomationValue } from "./automationSe
 // in the shape rows write reads back as rows; anything else stays a formula.
 
 // Mirrors of the file contract, which the renderer never loads.
-const MAX_ID_LENGTH = 64;
+export const MAX_ID_LENGTH = 64;
 export const MAX_NAME_LENGTH = 120;
+// The longest delay setTimeout keeps. A longer one fires at once.
+export const LONGEST_TIMEOUT_MS = 2 ** 31 - 1;
 // Steps in one automation, counting each If and the steps inside it.
 export const MAX_STEPS = 25;
 // About 100 lines of inline code; longer code belongs in its own file.

@@ -1,3 +1,4 @@
+import { sha256Hex } from "@dohc/workspace-core/hash";
 import { createHash, randomBytes } from "node:crypto";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { createAppDocument } from "@dohc/app-browser/document";
@@ -261,7 +262,6 @@ const diffDatasetRevisions = (revisions: Record<string, number>, since: Record<s
   Object.entries(revisions)
     .filter(([dataset, rev]) => rev > (Object.hasOwn(since, dataset) ? since[dataset]! : 0))
     .map(([dataset, revision]) => ({ dataset, revision }));
-const digest = (value: string) => createHash("sha256").update(value).digest("hex");
 const token = () => randomBytes(32).toString("base64url");
 const exact = (
   value: unknown,
@@ -471,7 +471,7 @@ export async function createLocalAppLaunchHost(options: {
           fileRefillMs = highBudget ? LOCAL_BACKEND_REFILL_MS : FILE_REFILL_MS;
         const callBudget = { burst: backendBurst, refillMs: backendRefillMs, tokens: backendBurst },
           fileBudget = { burst: FILE_BURST, refillMs: fileRefillMs, tokens: FILE_BURST };
-        let handoffDigest: string | null = dev ? null : digest(handoff),
+        let handoffDigest: string | null = dev ? null : sha256Hex(handoff),
           origin = "",
           pending = 0,
           eventsPending = 0,
@@ -766,7 +766,7 @@ export async function createLocalAppLaunchHost(options: {
                 !exact(body, ["handoff"]) ||
                 typeof body.handoff !== "string" ||
                 body.handoff.length !== 43 ||
-                digest(body.handoff) !== handoffDigest
+                sha256Hex(body.handoff) !== handoffDigest
               )
                 return reply(response, 404);
               current();
@@ -785,7 +785,7 @@ export async function createLocalAppLaunchHost(options: {
             if (
               handoffDigest !== null ||
               typeof request.headers["x-dohc-app-proof"] !== "string" ||
-              digest(request.headers["x-dohc-app-proof"]) !== digest(proof)
+              sha256Hex(request.headers["x-dohc-app-proof"]) !== sha256Hex(proof)
             )
               return reply(response, 404);
             if (url.pathname === "/close") {

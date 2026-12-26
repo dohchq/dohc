@@ -14,13 +14,10 @@ import { classifyEngineFilePathForRead } from "@dohc/security-contract/engine-pa
 import type { OperationHandlers } from "./operationTable";
 import type { workspaceFileOperations } from "./workspaceFileOperations";
 import {
-  ExportDocumentFileResult,
-  ExportWorkspaceZipResult,
-  ImportWorkspaceFilesResult,
   type WorkspacePathListing,
   MAX_PICKED_IMAGES,
-  PickImageFilesResult,
-  ReadWorkspaceTextResult,
+  type PickImageFilesResult,
+  type ReadWorkspaceTextResult,
 } from "./bridgeContract";
 import type { RegistryEntry } from "../workspaces/registryStore";
 import type { createExactRendererWorkspaceReferenceOwner } from "../window/exactRendererWorkspaceReference";
@@ -210,10 +207,6 @@ export function createWorkspaceFilesIpc<
     return paths;
   }
 
-  function testImportPaths(): string[] | null {
-    return testAbsolutePaths("DOHC_TEST_IMPORT_PATHS", 100);
-  }
-
   async function collectShareTargetZipEntries(input: {
     target: ShareViewFilesTarget;
     rootName: string;
@@ -397,22 +390,18 @@ export function createWorkspaceFilesIpc<
         inactiveMessage,
         async (operation) => {
           if (target === null) {
-            return ExportWorkspaceZipResult.parse({ path: null });
+            return { path: null };
           }
           const { writeFile } = await import("node:fs/promises");
           operation.assertCurrent();
           await writeFile(target, buildStoreZip(entries));
           operation.assertCurrent();
-          return ExportWorkspaceZipResult.parse({ path: target });
+          return { path: target };
         },
       );
     },
 
-    // "Copy as Markdown" / "Export as HTML" / "Export as PDF" (the
-    // document menu). The renderer always sends the same self-contained HTML
-    // (documentExport.ts); this handler only decides where the bytes land
-    // (.html verbatim, .pdf via the hidden offscreen window) — see
-    // documentPdfExport.ts for the "only one export in flight" guard.
+    // HTML and Markdown are ready to write. PDF uses the hidden print window.
     exportDocumentFile: async (input, { event }) => {
       const inactiveMessage = "Export stopped because this window changed workspaces.";
       // workspaceId authorizes the caller (a real, currently-open workspace) —
@@ -463,7 +452,7 @@ export function createWorkspaceFilesIpc<
         inactiveMessage,
         async (operation) => {
           if (target === null) {
-            return ExportDocumentFileResult.parse({ path: null });
+            return { path: null };
           }
           const { writeFile } = await import("node:fs/promises");
           operation.assertCurrent();
@@ -477,7 +466,7 @@ export function createWorkspaceFilesIpc<
             await writeFile(target, input.content, "utf8");
           }
           operation.assertCurrent();
-          return ExportDocumentFileResult.parse({ path: target });
+          return { path: target };
         },
       );
     },
@@ -582,13 +571,11 @@ export function createWorkspaceFilesIpc<
           event.sender,
           input.workspaceId,
           "File import stopped because this window changed workspaces.",
-          async (operation) =>
-            ImportWorkspaceFilesResult.parse(
-              await importInto(
-                operation,
-                droppedPaths,
-                listWorkspaces().map((ws) => ws.rootPath),
-              ),
+          (operation) =>
+            importInto(
+              operation,
+              droppedPaths,
+              listWorkspaces().map((ws) => ws.rootPath),
             ),
         );
       }
@@ -598,7 +585,7 @@ export function createWorkspaceFilesIpc<
         input.workspaceId,
         inactiveMessage,
       );
-      const picked = testImportPaths();
+      const picked = testAbsolutePaths("DOHC_TEST_IMPORT_PATHS", 100);
       const result =
         picked === null
           ? await dialog.showOpenDialog({
@@ -612,24 +599,22 @@ export function createWorkspaceFilesIpc<
         inactiveMessage,
         async (operation) =>
           result.canceled
-            ? ImportWorkspaceFilesResult.parse({ imported: [], skipped: 0 })
-            : ImportWorkspaceFilesResult.parse(await importInto(operation, result.filePaths, null)),
+            ? { imported: [], skipped: 0 }
+            : await importInto(operation, result.filePaths, null),
       );
     },
 
     readWorkspaceText: async (input, { operation }) => {
       const read = () => readOwnedWorkspaceTextFor(operation.workspace, input.relativePath);
       if (input.expectedVersionId !== undefined && withVersionLock) {
-        return ReadWorkspaceTextResult.parse(
-          await withVersionLock(operation.workspace, async (activeVersionId) => {
-            if (activeVersionId !== input.expectedVersionId) {
-              throw peekVersionMismatchError();
-            }
-            return await read();
-          }),
-        );
+        return withVersionLock(operation.workspace, async (activeVersionId) => {
+          if (activeVersionId !== input.expectedVersionId) {
+            throw peekVersionMismatchError();
+          }
+          return await read();
+        });
       }
-      return ReadWorkspaceTextResult.parse(await read());
+      return read();
     },
 
     fileTokens: async (input, { operation }) => {
@@ -704,14 +689,30 @@ export function createWorkspaceFilesIpc<
           assertWritableWorkspace(operation.workspace);
           const { readFile, stat } = await import("node:fs/promises");
           const files: PickImageFilesResult["files"] = [];
+          const warnings: string[] = [];
+          if (picked.length > MAX_PICKED_IMAGES)
+            warnings.push(
+              "You chose " +
+                picked.length +
+                " images. Only the first " +
+                MAX_PICKED_IMAGES +
+                " can be added at once.",
+            );
           for (const path of picked.slice(0, MAX_PICKED_IMAGES)) {
             try {
               const info = await stat(path);
-              // Oversize picks are refused the same quiet way paste refuses them:
-              // skipped with a warning, never a thrown dialog in the user's face.
-              if (!info.isFile() || info.size === 0 || info.size > WRITE_ASSET_MAX_BYTES) {
-                console.warn(
-                  `[desktop] skipping picked image "${path}" (${info.size} bytes; max ${WRITE_ASSET_MAX_BYTES}).`,
+              if (!info.isFile() || info.size === 0) {
+                warnings.push("Could not read " + basename(path) + " as an image.");
+                continue;
+              }
+              if (info.size > WRITE_ASSET_MAX_BYTES) {
+                warnings.push(
+                  basename(path) +
+                    " is " +
+                    info.size +
+                    " bytes. The limit is " +
+                    WRITE_ASSET_MAX_BYTES +
+                    " bytes per image.",
                 );
                 continue;
               }
@@ -720,11 +721,11 @@ export function createWorkspaceFilesIpc<
                 mediaType: mediaTypeForExtension(path),
                 bytes: new Uint8Array(await readFile(path)),
               });
-            } catch (error) {
-              console.warn(`[desktop] could not read picked image "${path}":`, error);
+            } catch {
+              warnings.push("Could not read " + basename(path) + " as an image.");
             }
           }
-          return PickImageFilesResult.parse({ files });
+          return { files, ...(warnings.length ? { warning: warnings.join(" ") } : {}) };
         },
       );
     },

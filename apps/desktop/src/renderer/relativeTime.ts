@@ -13,8 +13,8 @@ export function relativeTime(thenMs: number): string {
 
 // The same time for a row's corner, where it sits beside a title: "now",
 // "5m", "6h", then the date.
-export function cornerTime(thenMs: number): string {
-  const deltaMinutes = Math.floor(Math.max(0, Date.now() - thenMs) / 60_000);
+export function cornerTime(thenMs: number, nowMs = Date.now()): string {
+  const deltaMinutes = Math.floor(Math.max(0, nowMs - thenMs) / 60_000);
   if (deltaMinutes < 1) return "now";
   if (deltaMinutes < 60) return `${deltaMinutes}m`;
   const deltaHours = Math.floor(deltaMinutes / 60);

@@ -1,24 +1,66 @@
+import { budget, id, TABLE, STATUS } from "./testInvoices";
 import { describe, expect, it } from "vitest";
 import type { DatasetDefinition, DatasetOperation } from "@dohc/security-contract/dataset";
 import { parseAutomationsFile, type Automation } from "@dohc/workspace-contracts/automations";
 import { datasetFindOf } from "./automationPlan";
 import { reachStepId } from "./automationReach";
 import {
-  datasetAutomationProblem,
   datasetEffectKey,
   datasetFieldWritesOf,
   datasetIrreversibleActions,
-  datasetOperationsOf,
-  datasetReachSteps,
+  datasetReachSteps as resolvedReach,
   datasetStepsOf,
   pinDatasetOperations,
   type DatasetRules,
 } from "./datasetAutomationPlan";
 
-const id = (number: number) => `00000000-0000-4000-8000-${String(number).padStart(12, "0")}`;
-const TABLE = id(2),
-  STATUS = id(4),
-  NOTES = id(5),
+import { automationInventory } from "./automationInventory";
+import { datasetBaseFolder } from "@dohc/security-contract/dataset";
+function datasetReachSteps(
+  automation: Automation,
+  collection: Parameters<typeof resolvedReach>[1],
+  rules: DatasetRules,
+  grants: Parameters<typeof resolvedReach>[3],
+) {
+  return resolvedReach(automation, collection, rules, grants, datasetStepsOf(automation, rules));
+}
+function datasetOperationsOf(automation: Automation, rules: DatasetRules) {
+  return datasetReachSteps(automation, { name: "Budget", path: "Budget" }, rules, {
+    workspaceId: "workspace",
+    grants: [],
+  }).flatMap((step) => (step.kind === "dataset-operation" ? [step.operation.name] : []));
+}
+function datasetAutomationProblem(automation: Automation, { definition, generated }: DatasetRules) {
+  const path = datasetBaseFolder(definition);
+  try {
+    automationInventory(
+      automation,
+      path,
+      () => ({
+        kind: "dataset",
+        collection: { path, name: definition.name },
+        generated,
+        approved: {
+          datasetId: definition.datasetId,
+          definition,
+          revision: 1,
+          revisionSha256: "",
+          definitionSha256: "",
+          schemaSha256: "",
+          operationsSha256: "",
+        },
+        grants: { workspaceId: "workspace", grants: [] },
+      }),
+      null,
+    );
+    return null;
+  } catch (error) {
+    if (!(error instanceof Error)) throw error;
+    return error.message;
+  }
+}
+
+const NOTES = id(5),
   FINISHED = id(6);
 const operation = (
   number: number,
@@ -38,46 +80,24 @@ const operation = (
   ...(reversible ? { reversible: true as const } : {}),
 });
 const definition: DatasetDefinition = {
-  formatVersion: 1,
-  datasetId: id(1),
-  name: "Budget",
-  schemaPath: "Budget/schema.sql",
-  operationsPath: "Budget/operations.js",
-  tables: [
+  ...budget(
     {
-      tableId: TABLE,
-      name: "Invoices",
-      sqlName: "invoices",
-      primaryKey: "id",
-      fields: [
-        { fieldId: id(3), name: "ID", sqlColumn: "id", type: "text", required: true, unique: true },
-        {
-          fieldId: STATUS,
-          name: "Status",
-          sqlColumn: "status",
-          type: "text",
-          required: true,
-          unique: false,
-        },
-        {
-          fieldId: NOTES,
-          name: "Notes",
-          sqlColumn: "notes",
-          type: "text",
-          required: false,
-          unique: false,
-        },
-        {
-          fieldId: FINISHED,
-          name: "Finished on",
-          sqlColumn: "finished",
-          type: "date",
-          required: false,
-          unique: false,
-        },
-      ],
+      fieldId: NOTES,
+      name: "Notes",
+      sqlColumn: "notes",
+      type: "text",
+      required: false,
+      unique: false,
     },
-  ],
+    {
+      fieldId: FINISHED,
+      name: "Finished on",
+      sqlColumn: "finished",
+      type: "date",
+      required: false,
+      unique: false,
+    },
+  ),
   operations: [
     operation(10, "invoices.list", "read", [STATUS, NOTES, FINISHED]),
     operation(11, "invoices.status", "edit", [STATUS]),
@@ -154,13 +174,10 @@ describe("dataset automation steps", () => {
       "      - add-record: {Status: Open}\n        collection: Budget\n        as: added\n        operation: invoices.create\n",
     );
     for (const automation of [found, added]) {
-      const steps = datasetReachSteps(
-        automation,
-        { path: "Budget", name: "Budget" },
-        narrow,
-        { workspaceId: "workspace", grants: [] },
-        null,
-      )!;
+      const steps = datasetReachSteps(automation, { path: "Budget", name: "Budget" }, narrow, {
+        workspaceId: "workspace",
+        grants: [],
+      });
       expect(steps.filter((step) => step.kind === "dataset-field")).toMatchObject([
         { field: { fieldId: STATUS } },
       ]);
@@ -169,8 +186,7 @@ describe("dataset automation steps", () => {
         { path: "Budget", name: "Budget" },
         { ...narrow, sourceCollection: "Budget" },
         { workspaceId: "workspace", grants: [] },
-        null,
-      )!;
+      );
       expect(ownSteps.map(reachStepId)).toEqual(expect.arrayContaining(steps.map(reachStepId)));
     }
   });
@@ -201,8 +217,7 @@ describe("dataset automation steps", () => {
       { path: "Budget", name: "Budget" },
       { definition: other, generated: true },
       { workspaceId: "workspace", grants: [] },
-      null,
-    )!;
+    );
     expect(
       steps.find(
         (step) =>
@@ -217,13 +232,10 @@ describe("dataset automation steps", () => {
     const code = automation("      - run: \"return { set: { Status: 'Done' } }\"\n");
     const all = ["invoices.list", "invoices.status", "invoices.edit", "invoices.create"];
     expect(datasetOperationsOf(code, generated).sort()).toEqual([...all].sort());
-    const reached = datasetReachSteps(
-      code,
-      { path: "Budget", name: "Budget" },
-      generated,
-      { workspaceId: "workspace", grants: [] },
-      null,
-    )!.flatMap((step) => (step.kind === "dataset-operation" ? [step.operation.name] : []));
+    const reached = datasetReachSteps(code, { path: "Budget", name: "Budget" }, generated, {
+      workspaceId: "workspace",
+      grants: [],
+    }).flatMap((step) => (step.kind === "dataset-operation" ? [step.operation.name] : []));
     expect(reached.sort()).toEqual([...all].sort());
     const set = automation(
       "      - set:\n          Status: Done\n        operation: invoices.status\n",
@@ -237,13 +249,10 @@ describe("dataset automation steps", () => {
     // A schedule watches no table: its code reads and changes the only one, so every editor must be able to read its fields.
     const nightly = automation('      - run: "return {}"\n', "schedule: day\n      timezone: UTC");
     expect(
-      datasetReachSteps(
-        nightly,
-        { path: "Budget", name: "Budget" },
-        generated,
-        { workspaceId: "workspace", grants: [] },
-        null,
-      )!.flatMap((step) => (step.kind === "dataset-field" ? [step.field.name] : [])),
+      datasetReachSteps(nightly, { path: "Budget", name: "Budget" }, generated, {
+        workspaceId: "workspace",
+        grants: [],
+      }).flatMap((step) => (step.kind === "dataset-field" ? [step.field.name] : [])),
     ).toEqual(["ID", "Status", "Notes", "Finished on"]);
     // Code never picks an action, so a press of its button has none to warn about.
     expect(datasetIrreversibleActions(code, definition)).toEqual([]);
@@ -382,13 +391,10 @@ describe("dataset automation steps", () => {
     );
     // The action is an operation the run calls: reach checks it, and a presser must hold it.
     expect(datasetOperationsOf(invoking, authored)).toEqual(["invoices.markPaid"]);
-    const steps = datasetReachSteps(
-      invoking,
-      { path: "Budget", name: "Budget" },
-      authored,
-      { workspaceId: "workspace", grants: [] },
-      null,
-    )!;
+    const steps = datasetReachSteps(invoking, { path: "Budget", name: "Budget" }, authored, {
+      workspaceId: "workspace",
+      grants: [],
+    });
     expect(
       steps.flatMap((step) => (step.kind === "dataset-operation" ? [step.operation.name] : [])),
     ).toEqual(["invoices.markPaid"]);
@@ -506,13 +512,10 @@ describe("dataset automation steps", () => {
 `,
       "record-removed: null",
     );
-    const steps = datasetReachSteps(
-      addThenSet,
-      { path: "Budget", name: "Budget" },
-      generated,
-      { workspaceId: "workspace", grants: [] },
-      null,
-    )!;
+    const steps = datasetReachSteps(addThenSet, { path: "Budget", name: "Budget" }, generated, {
+      workspaceId: "workspace",
+      grants: [],
+    });
     // No trigger record to read: the create, the edit, and the read that checks the added record again.
     expect(
       steps.flatMap((step) => (step.kind === "dataset-operation" ? [step.operation.name] : [])),
@@ -556,8 +559,7 @@ describe("dataset automations with no trigger record", () => {
       budget,
       { definition: refunds, generated: true },
       grants,
-      null,
-    )!;
+    );
     expect(
       steps.flatMap((step) => (step.kind === "dataset-operation" ? [step.operation.name] : [])),
     ).toEqual(["refunds.list", "refunds.edit"]);

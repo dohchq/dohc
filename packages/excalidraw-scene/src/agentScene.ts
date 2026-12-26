@@ -1,5 +1,4 @@
-import { generateKeyBetween } from "fractional-indexing";
-import * as Y from "yjs";
+import type * as Y from "yjs";
 import { LINEAR, numberOr } from "./summary";
 export { summarizeDrawing } from "./summary";
 import type {
@@ -12,7 +11,8 @@ import {
   type JsonObject,
   type JsonValue,
   foldScene,
-  insertElementRevision,
+  applySceneDelta,
+  keysAbove,
   stableJson,
 } from "./index";
 
@@ -98,11 +98,7 @@ function planned(
     }
   }
   if (written.length === 0) return { update: null, written };
-  const scratch = new Y.Doc();
-  Y.applyUpdate(scratch, Y.encodeStateAsUpdate(doc));
-  const before = Y.encodeStateVector(scratch);
-  for (const element of written) insertElementRevision(scratch, element);
-  return { update: Y.encodeStateAsUpdate(scratch, before), written };
+  return applySceneDelta(doc, written, scene);
 }
 
 // Live editors already have the folded scene and publish revisions on the bound document.
@@ -136,12 +132,11 @@ export function drawingRevisions(
       );
     }
   }
-  let lastIndex = scene.findLast((element) => typeof element.index === "string")?.index ?? null;
-  const added = (edit.add ?? []).map((input) => {
+  const indices = keysAbove(scene, edit.add?.length ?? 0);
+  const added = (edit.add ?? []).map((input, index) => {
     const id = input.id ?? crypto.randomUUID();
     if (current.has(id) || next.has(id)) throw new DrawingEditRefusal(`${id} already exists.`);
-    lastIndex = generateKeyBetween(lastIndex, null);
-    next.set(id, created(id, input, lastIndex, now));
+    next.set(id, created(id, input, indices[index]!, now));
     return { id, input };
   });
   for (const change of edit.update ?? []) {

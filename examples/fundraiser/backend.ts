@@ -295,12 +295,11 @@
     const { limit, offset } = pageInput(ctx, input, 100);
     const filter =
       input.status === undefined || input.status === "all" ? "" : status(ctx, input.status);
-    const search = input.search === undefined ? "" : input.search;
-    if (typeof search !== "string" || search.length > 150)
-      invalid(ctx, "Keep the search under 150 characters.");
+    const search = tableSearch(ctx, input);
+    const { pattern, phone } = searchTerms(search);
     const rows = ctx.db.query(
-      "SELECT id,status,full_name,mobile,source,payment_method,receipt_file_id,total_php,version,created_at_ms,updated_at_ms FROM registrations WHERE (?='' OR status=?) AND (?='' OR instr(lower(full_name),lower(?))>0 OR instr(mobile,?)>0) ORDER BY created_at_ms DESC,id DESC LIMIT ? OFFSET ?",
-      [filter, filter, search, search, search, limit + 1, offset],
+      "SELECT id,status,full_name,mobile,source,payment_method,receipt_file_id,total_php,version,created_at_ms,updated_at_ms FROM registrations WHERE (?='' OR status=?) AND (?='' OR full_name GLOB ? OR instr(mobile,?)>0 OR instr(mobile,?)>0) ORDER BY created_at_ms DESC,id DESC LIMIT ? OFFSET ?",
+      [filter, filter, search, pattern, search, phone, limit + 1, offset],
     );
     return {
       records: rows.slice(0, limit).map((row) =>
@@ -316,17 +315,22 @@
       nextOffset: rows.length > limit ? offset + limit : null,
     };
   }
-  function setStatus(ctx, input) {
+  function setStatus(ctx, input, restoreSubmittedMethod = true) {
     organizer(ctx);
     object(ctx, input);
     const nextStatus = status(ctx, input.status);
     const row = registration(ctx, input.id);
     if (!Number.isSafeInteger(input.expectedVersion) || row.version !== input.expectedVersion)
       ctx.refuse("conflict", "This registration changed. Reload it before updating.");
-    const method =
-      input.paymentMethod === undefined
-        ? row.payment_method
-        : payment(ctx, input.paymentMethod, true);
+    let method = row.payment_method;
+    if (input.paymentMethod !== undefined) method = payment(ctx, input.paymentMethod, true);
+    else if (
+      restoreSubmittedMethod &&
+      nextStatus === "pending_verification" &&
+      method === "cash" &&
+      row.submission_json
+    )
+      method = JSON.parse(row.submission_json).contact.paymentMethod;
     if (nextStatus === "pay_at_venue" && method !== "cash")
       invalid(ctx, "Use cash for a pay-at-venue reservation.");
     if (
@@ -346,7 +350,11 @@
       "UPDATE registrations SET status=?,payment_method=?,version=version+1,updated_at_ms=? WHERE id=? AND version=?",
       [nextStatus, method, ctx.nowMs, row.id, row.version],
     );
-    return summary(ctx, Object.assign({}, row, { status: nextStatus, version: row.version + 1 }));
+    const updated = summary(
+      ctx,
+      Object.assign({}, row, { status: nextStatus, version: row.version + 1 }),
+    );
+    return Object.assign(updated, { paymentMethod: method });
   }
   function updateRegistration(ctx, input) {
     organizer(ctx);
@@ -391,9 +399,22 @@
     const selected = input.sessionId === undefined ? "" : session(ctx, input.sessionId);
     const filter = input.status === undefined ? "" : status(ctx, input.status);
     const search = tableSearch(ctx, input);
+    const { pattern, phone } = searchTerms(search);
     const rows = ctx.db.query(
-      "SELECT a.id,a.registration_id,a.session_id,a.role,a.name,a.reclub_synced,r.full_name,r.mobile,r.status FROM attendees a JOIN registrations r ON r.id=a.registration_id WHERE (?='' OR a.session_id=?) AND (?='' OR r.status=?) AND r.status<>'rejected' AND (?='' OR instr(lower(a.name),lower(?))>0 OR instr(lower(r.full_name),lower(?))>0 OR instr(r.mobile,?)>0) ORDER BY a.session_id,a.role,a.name,a.id LIMIT ? OFFSET ?",
-      [selected, selected, filter, filter, search, search, search, search, limit + 1, offset],
+      "SELECT a.id,a.registration_id,a.session_id,a.role,a.name,a.reclub_synced,r.full_name,r.mobile,r.status FROM attendees a JOIN registrations r ON r.id=a.registration_id WHERE (?='' OR a.session_id=?) AND (?='' OR r.status=?) AND r.status<>'rejected' AND (?='' OR a.name GLOB ? OR r.full_name GLOB ? OR instr(r.mobile,?)>0 OR instr(r.mobile,?)>0) ORDER BY a.session_id,a.role,a.name,a.id LIMIT ? OFFSET ?",
+      [
+        selected,
+        selected,
+        filter,
+        filter,
+        search,
+        pattern,
+        pattern,
+        search,
+        phone,
+        limit + 1,
+        offset,
+      ],
     );
     return {
       records: rows.slice(0, limit).map((row) => ({
@@ -455,6 +476,21 @@
       records: records.slice(0, limit),
       nextOffset: records.length > limit ? offset + limit : null,
     };
+  }
+  // SQLite lower() folds ASCII only. Match individual letter cases, keeping GLOB syntax literal.
+  function searchTerms(search) {
+    let pattern = "*";
+    for (const char of search) {
+      const lower = char.toLowerCase();
+      const upper = char.toUpperCase();
+      if ("*?[".includes(char)) pattern += "[" + char + "]";
+      else if (lower !== upper && [...lower].length === 1 && [...upper].length === 1)
+        pattern += "[" + char + lower + upper + "]";
+      else pattern += char;
+    }
+    const digits = search.replace(/[()\s-]/g, "");
+    const phone = /^0(?:9|817)/.test(digits) ? "+63" + digits.slice(1) : digits || search;
+    return { pattern: pattern + "*", phone };
   }
   function tableSearch(ctx, input) {
     const search = input.search === undefined ? "" : input.search;
@@ -594,14 +630,14 @@
       if (typeof input.search !== "string" || input.search.length > 200)
         invalid(ctx, "Keep the search under 200 characters.");
       const searchable = fields.filter((field) => ["text", "select"].includes(field.type));
-      terms.push(
-        "(" +
-          searchable
-            .map((field) => "instr(lower(" + q(field.sqlColumn) + "),lower(?))>0")
-            .join(" OR ") +
-          ")",
-      );
-      params.push(...searchable.map(() => input.search));
+      const { pattern, phone } = searchTerms(input.search);
+      const matches = searchable.map((field) => q(field.sqlColumn) + " GLOB ?");
+      params.push(...searchable.map(() => pattern));
+      if (searchable.some((field) => field.sqlColumn === "mobile")) {
+        matches.push("instr(mobile,?)>0");
+        params.push(phone);
+      }
+      terms.push("(" + matches.join(" OR ") + ")");
     }
     if (input.filters !== undefined) {
       if (!Array.isArray(input.filters) || input.filters.length > 20)
@@ -763,11 +799,16 @@
     )
       invalid(ctx, "Use the status field to update this record.");
     const before = ctx.db.query("SELECT status FROM registrations WHERE id=?", [input.id])[0];
-    const changed = setStatus(ctx, {
-      id: input.id,
-      expectedVersion: input.expectedVersion,
-      status: input.values[fieldId],
-    });
+    // Collection undo records only status. Keep the current payment method on both edits.
+    const changed = setStatus(
+      ctx,
+      {
+        id: input.id,
+        expectedVersion: input.expectedVersion,
+        status: input.values[fieldId],
+      },
+      false,
+    );
     return { id: changed.id, version: changed.version, priorValues: { [fieldId]: before.status } };
   }
   globalThis.operations = {

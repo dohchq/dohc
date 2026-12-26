@@ -11,9 +11,7 @@ import {
   FileText,
   Hash,
   Hammer,
-  House,
   type LucideIcon,
-  Search,
   UserPlus,
 } from "./icons";
 
@@ -27,8 +25,6 @@ const LUCIDE: Record<string, LucideIcon> = {
   "doc.text": FileText,
   "ellipsis.circle": CircleEllipsis,
   hammer: Hammer,
-  house: House,
-  magnifyingglass: Search,
   "minus.circle": CircleMinus,
   number: Hash,
   "person.crop.circle.badge.plus": UserPlus,

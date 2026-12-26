@@ -1,3 +1,4 @@
+import { storedRun } from "./testStoredRun";
 import { createHash } from "node:crypto";
 import { appendFile, chmod, link, lstat, readdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
@@ -31,12 +32,7 @@ function run(
   settled = state === "done",
 ): StoredRun {
   return {
-    durableEffects: 0,
-    version: 13,
-    claimId,
-    automationId: AUTOMATION,
-    definitionHash: "0123456789abcdef",
-    keySeed: "0123456789abcdef",
+    ...storedRun(claimId, AUTOMATION),
     startedAtMs: atMs,
     finishedAtMs: state === null ? null : atMs,
     steps: [{ ordinal: 0, effects: [setA, setA] }],
@@ -55,17 +51,6 @@ function run(
         ],
       },
     ],
-    created: [],
-    replans: [],
-    undoRequests: [],
-    undoCalls: [],
-    undoCovers: [],
-    readableFields: null,
-    collections: [],
-    rules: null,
-    superseded: false,
-    undo: null,
-    undoKept: [],
     settled,
     outcome:
       state === null

@@ -8,8 +8,6 @@ import {
   type WorkspaceMode,
 } from "./workspaceMode";
 
-export { RESERVED_WORKSPACE_IDS };
-
 // Mode lives on the workspace manifest and nowhere else: a workspace is
 // local-first, cloud-first, or cloud-only as a whole, never per file.
 interface WorkspaceManifest {
@@ -22,7 +20,6 @@ interface WorkspaceManifest {
 export function createWorkspaceManifest(input: {
   workspaceId: string;
   kind: WorkspaceKind;
-  mode?: WorkspaceMode;
 }): WorkspaceManifest {
   if (RESERVED_WORKSPACE_IDS.includes(input.workspaceId))
     throw new ReservedWorkspaceIdError(input.workspaceId);
@@ -30,7 +27,7 @@ export function createWorkspaceManifest(input: {
     version: 1,
     workspaceId: input.workspaceId,
     kind: input.kind,
-    mode: input.mode ?? defaultWorkspaceMode(input.kind),
+    mode: defaultWorkspaceMode(input.kind),
   };
 }
 

@@ -1,5 +1,6 @@
+import { sha256Hex } from "@dohc/workspace-core/hash";
 import { createLocalDatasetHistoryReader } from "./localDatasetHistoryReader";
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import {
   lstat,
   mkdtemp,
@@ -323,7 +324,6 @@ const storageSize = (bytes: number) =>
   bytes < 1024 * 1024
     ? `${Math.ceil(bytes / 1024)} KB`
     : `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-const digest = (value: string | Uint8Array) => createHash("sha256").update(value).digest("hex");
 const decode = (value: Uint8Array) => new TextDecoder("utf-8", { fatal: true }).decode(value);
 const allowed = (path: string) =>
   isShareablePath(path) &&
@@ -383,10 +383,10 @@ export async function createLocalDatasetHost(options: LocalDatasetHostOptions) {
   const workspaceId = options.workspaceId;
   // Owner retries must retain their identity when a fenced local dataset moves to the relay.
   // The workspace owns this identity, so it does not depend on a device or account session.
-  const ownerId = digest(JSON.stringify(["dohc-dataset-owner-v1", workspaceId]));
+  const ownerId = sha256Hex(JSON.stringify(["dohc-dataset-owner-v1", workspaceId]));
   // Each automation's retries keep their own identity, derived from the workspace like the owner's.
   const automationKey = (automationId: string) =>
-    digest(JSON.stringify(["dohc-dataset-automation-v1", workspaceId, automationId]));
+    sha256Hex(JSON.stringify(["dohc-dataset-automation-v1", workspaceId, automationId]));
   const automationContexts = new WeakSet<LocalDatasetAutomationContext>();
   const agentContexts = new WeakSet<AgentContext>();
   const intakeContexts = new WeakSet<IntakeContext>();
@@ -1326,7 +1326,7 @@ export async function createLocalDatasetHost(options: LocalDatasetHostOptions) {
               (file) =>
                 !paths.includes(file.path) ||
                 file.bytes.byteLength > artifactBytes ||
-                digest(file.bytes) !== file.sha256,
+                sha256Hex(file.bytes) !== file.sha256,
             )
           )
             throw new Error("Collection source capture is invalid.");
@@ -2375,7 +2375,7 @@ export async function createLocalDatasetHost(options: LocalDatasetHostOptions) {
                   error.message.includes("retry key")
                 ) {
                   input.assertCurrent();
-                  const callerKey = digest(
+                  const callerKey = sha256Hex(
                     JSON.stringify([intakePrincipal(workspaceId, record.deploymentId), access]),
                   );
                   const receipt = db
@@ -2403,7 +2403,7 @@ export async function createLocalDatasetHost(options: LocalDatasetHostOptions) {
                         return false;
                       }
                       return (
-                        digest(JSON.stringify([prev.revisionSha256, operationId, prevBody])) ===
+                        sha256Hex(JSON.stringify([prev.revisionSha256, operationId, prevBody])) ===
                         receipt.payload_sha256
                       );
                     });

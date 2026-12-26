@@ -10,30 +10,13 @@ const MAX_IMPORT = 1000;
 const MAX_PAGE = 25;
 const PREVIEW = 280;
 const MAX_PARAMS = 128;
-const ITEM_COLUMNS = [
-  "id",
-  "title",
-  "detail",
-  "area",
-  "status",
-  "priority",
-  "milestone_id",
-  "estimate_days",
-  "triage_note",
-  "requested_by",
-  "triaged_by",
-  "updated_by",
-  "created_at",
-  "updated_at",
-  "version",
-];
 const selectItems = (
   detail,
 ) => `SELECT i.id, i.title, ${detail} AS detail, i.area, i.status, i.priority,
   i.milestone_id AS milestoneId, m.name AS milestoneName, i.estimate_days AS estimateDays,
   i.triage_note AS triageNote, i.requested_by AS requestedBy, i.triaged_by AS triagedBy,
   i.updated_by AS updatedBy, i.created_at AS createdAt, i.updated_at AS updatedAt, i.version,
-  i.archived_at AS archivedAt, coalesce(i.priority, 4) AS rank
+  i.archived_at AS archivedAt
   FROM items i LEFT JOIN milestones m ON m.id = i.milestone_id`;
 const SELECT_ITEM = selectItems("i.detail");
 const SELECT_PAGE = selectItems(
@@ -68,7 +51,7 @@ function whole(ctx, value, min, max, field) {
 }
 
 function oneOf(ctx, value, options, field) {
-  if (!options.includes(value)) ctx.refuse("invalid_input", `Choose a ${field}.`);
+  if (!options.includes(value)) ctx.refuse("invalid_input", `Choose ${field}.`);
   return value;
 }
 
@@ -80,11 +63,6 @@ function date(ctx, value) {
     new Date(parsed).toISOString().startsWith(value);
   if (!valid) ctx.refuse("invalid_input", "Enter a due date as YYYY-MM-DD.");
   return value;
-}
-
-function present(row) {
-  const { rank: _rank, ...item } = row;
-  return item;
 }
 
 function loadItem(ctx, input) {
@@ -107,7 +85,7 @@ function update(ctx, id, assignments, values) {
     `UPDATE items SET ${assignments}, updated_by = ?, updated_at = ?, version = version + 1 WHERE id = ?`,
     [...values, who(ctx), ctx.nowMs, id],
   );
-  return present(ctx.db.query(`${SELECT_ITEM} WHERE i.id = ?`, [id])[0]);
+  return ctx.db.query(`${SELECT_ITEM} WHERE i.id = ?`, [id])[0];
 }
 
 function milestoneCount(ctx, adding) {
@@ -127,43 +105,39 @@ function milestoneId(ctx, value) {
 }
 
 function insertItems(ctx, rows) {
-  const perStatement = Math.floor(MAX_PARAMS / ITEM_COLUMNS.length);
-  const marks = `(${ITEM_COLUMNS.map(() => "?").join(", ")})`;
+  const columns = Object.keys(rows[0]);
+  const perStatement = Math.floor(MAX_PARAMS / columns.length);
+  const marks = `(${columns.map(() => "?").join(", ")})`;
   for (let start = 0; start < rows.length; start += perStatement) {
     const chunk = rows.slice(start, start + perStatement);
     ctx.db.execute(
-      `INSERT INTO items (${ITEM_COLUMNS.join(", ")}) VALUES ${chunk.map(() => marks).join(", ")}`,
-      chunk.flatMap((row) => ITEM_COLUMNS.map((column) => row[column] ?? null)),
+      `INSERT INTO items (${columns.join(", ")}) VALUES ${chunk.map(() => marks).join(", ")}`,
+      chunk.flatMap((row) => columns.map((column) => row[column])),
     );
   }
 }
 
 function importedItem(ctx, raw, index, milestones) {
-  const at = `Item ${index + 1}: `;
-  const fail = (message) => ctx.refuse("invalid_input", at + message);
-  if (!raw || typeof raw !== "object") fail("send an object.");
-  const status = raw.status ?? "new";
-  if (!STATUSES.includes(status)) fail("choose a status.");
-  const title = typeof raw.title === "string" ? raw.title.trim() : "";
-  if (!title || title.length > 120) fail("enter a title of 1 to 120 characters.");
-  const detail = typeof raw.detail === "string" ? raw.detail.trim() : "";
-  if (detail.length > 2000) fail("keep the detail under 2000 characters.");
-  if (!AREAS.includes(raw.area)) fail("choose an area.");
+  const item = `item ${index + 1}`;
+  if (!raw || typeof raw !== "object") ctx.refuse("invalid_input", `Send an object for ${item}.`);
+  const status = oneOf(ctx, raw.status ?? "new", STATUSES, `a status for ${item}`);
+  const title = text(ctx, raw.title, `a title for ${item}`, 120);
+  const detail = text(ctx, raw.detail, `detail for ${item}`, 2000, true);
+  const area = oneOf(ctx, raw.area, AREAS, `an area for ${item}`);
   const triaged = status !== "new";
   const planned = triaged && status !== "triaged";
-  const estimate = triaged ? raw.estimateDays : null;
-  if (triaged && !(Number.isInteger(estimate) && estimate >= 1 && estimate <= 60))
-    fail("a triaged item needs an estimate of 1 to 60 days.");
-  const priority = planned ? raw.priority : null;
-  if (planned && !(Number.isInteger(priority) && priority >= 0 && priority <= 3))
-    fail("a planned item needs a priority from 0 to 3.");
+  const estimate = triaged
+    ? whole(ctx, raw.estimateDays, 1, 60, `Estimated days for ${item}`)
+    : null;
+  const priority = planned ? whole(ctx, raw.priority, 0, 3, `Priority for ${item}`) : null;
   const milestone = planned ? milestones.get(raw.milestone) : null;
-  if (planned && !milestone) fail("a planned item needs a milestone from this roadmap.");
+  if (planned && !milestone)
+    ctx.refuse("invalid_input", `Choose a milestone from this roadmap for ${item}.`);
   return {
     id: `${ctx.requestId}-${index}`,
     title,
     detail,
-    area: raw.area,
+    area,
     status,
     priority,
     milestone_id: milestone,
@@ -188,11 +162,11 @@ globalThis.operations = {
     }
     if (input.status !== undefined) {
       where.push("i.status = ?");
-      values.push(oneOf(ctx, input.status, STATUSES, "status"));
+      values.push(oneOf(ctx, input.status, STATUSES, "a status"));
     }
     if (input.area !== undefined) {
       where.push("i.area = ?");
-      values.push(oneOf(ctx, input.area, AREAS, "area"));
+      values.push(oneOf(ctx, input.area, AREAS, "an area"));
     }
     if (input.milestoneId !== undefined) {
       where.push("i.milestone_id = ?");
@@ -224,9 +198,9 @@ globalThis.operations = {
     const page = rows.slice(0, limit);
     const last = page.at(-1);
     return {
-      items: page.map(present),
+      items: page,
       total,
-      next: rows.length > limit ? [last.rank, last.createdAt, last.id] : null,
+      next: rows.length > limit ? [last.priority ?? 4, last.createdAt, last.id] : null,
     };
   },
 
@@ -264,7 +238,7 @@ globalThis.operations = {
         id: ctx.requestId,
         title: text(ctx, input.title, "a title", 120),
         detail: text(ctx, input.detail, "detail", 2000, true),
-        area: oneOf(ctx, input.area, AREAS, "area"),
+        area: oneOf(ctx, input.area, AREAS, "an area"),
         status: "new",
         requested_by: who(ctx),
         updated_by: who(ctx),
@@ -380,7 +354,7 @@ globalThis.operations = {
   updateStatus(ctx, input = {}) {
     requireTeam(ctx);
     const item = liveItem(ctx, input);
-    const status = oneOf(ctx, input.status, STATUSES, "status");
+    const status = oneOf(ctx, input.status, STATUSES, "a status");
     if (!(MOVES[item.status] ?? []).includes(status))
       ctx.refuse(
         "invalid_state",

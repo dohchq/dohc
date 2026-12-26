@@ -260,7 +260,6 @@ it("keeps private reach reasons out of a recipient's direct press and retry", as
     testStoreFolder(await createTestScratch("dohc-button-privacy-")),
   );
   const errors = vi.fn();
-  const evaluator = createAutomationFormulaEvaluator();
   const texts = new Map([
     ["Tasks/collection.yaml", "fields: {Status: {type: text}, Press: {type: button}}"],
     ["Budget/collection.yaml", "fields: {Status: {type: text}, Press: {type: button}}"],
@@ -282,7 +281,22 @@ it("keeps private reach reasons out of a recipient's direct press and retry", as
       },
     ],
   };
-  const engine = {
+  const { executor, engine, evaluator } = emptyExecutor(store, {
+    readText: async (path) =>
+      texts.has(path)
+        ? {
+            text: texts.get(path)!,
+            truncated: false,
+            contentHash: createHash("sha256").update(texts.get(path)!).digest("hex"),
+          }
+        : null,
+    pathExists: async (path) => texts.has(path),
+    roster: async () => roster,
+    cachedRoster: async () => roster,
+    mayRetryPress: async () => true,
+    onError: errors,
+  });
+  Object.assign(engine, {
     listCollections: async () => ({
       collections: ["Tasks", "Budget"].map((path) => ({
         path,
@@ -292,63 +306,6 @@ it("keeps private reach reasons out of a recipient's direct press and retry", as
       })),
     }),
     subscribeAutomation: async () => undefined,
-    releaseAutomationGroups: async () => ({
-      watchedGeneration: 0,
-      handover: { floorMs: 0, automations: [] },
-    }),
-    claimNextAutomation: async () => null,
-    listAutomationClaims: async () => ({ claims: [], next: null }),
-    listAutomationFailures: async () => ({ failures: [] }),
-    pruneAutomationHistory: async () => ({ pruned: 0, more: false }),
-  } as unknown as CollectionAutomationEngine;
-  const executor = new CollectionAutomations({
-    withEngine: async (work) => work(engine),
-    withRecordWrites: async () => {
-      throw Error("Unexpected record write");
-    },
-    withUndoWrites: async () => {
-      throw Error("Unexpected Undo");
-    },
-    readText: async (path) =>
-      texts.has(path)
-        ? {
-            text: texts.get(path)!,
-            truncated: false,
-            contentHash: createHash("sha256").update(texts.get(path)!).digest("hex"),
-          }
-        : null,
-    writeText: async () => ({ status: "conflict" }),
-    pathExists: async (path) => texts.has(path),
-    roster: async () => roster,
-    cachedRoster: async () => roster,
-    evaluator: evaluator.forWorkspace("workspace"),
-    store,
-    personName: (userId) => userId,
-    withDatasetHost: async () => null,
-    groupHost: async () => null,
-    groupRelayRecord: async () => ({ generation: 0, handover: null }),
-    reachRelayRecord: async () => ({ generation: 0, reach: null, everShared: false }),
-    groupMessagesSkipped: async () => undefined,
-    requestHost: async () => undefined,
-    readMessageBody: async () => "",
-    chat: {
-      hasMessage: async () => false,
-      directory: async () => null,
-      write: async () => {
-        throw Error("Unexpected chat");
-      },
-    },
-    postNotice: async () => undefined,
-    mayRetryPress: async () => true,
-    onPressSettled: () => undefined,
-    onPressWaiting: () => undefined,
-    onRunsChanged: () => undefined,
-    reportFailure: async () => undefined,
-    withdrawFailure: async () => undefined,
-    onSwitchedOff: () => undefined,
-    onHoldsChanged: () => undefined,
-    onAutomationsChanged: () => undefined,
-    onError: errors,
   });
   try {
     await executor.open();

@@ -66,10 +66,8 @@ export async function stopAgentCallback(callback: AgentCallback | null): Promise
 }
 
 export type LinkAgent = {
-  clientId: string;
   accessToken: string;
   refreshToken: string | null;
-  tokenEndpoint: string;
   // One JSON-RPC call to the link's MCP endpoint, with this agent's token
   // unless another is given.
   rpc(method: string, params?: Record<string, unknown>, accessToken?: string): Promise<Response>;
@@ -155,8 +153,7 @@ export async function signInLinkAgent(input: {
   browser: Browser;
   // The address Copy for an agent puts on the clipboard.
   address: string;
-  // What the agent's client reports as its name; none when undefined.
-  clientName?: string;
+  clientName: string;
   // The test's loopback listener, which the consent page's Allow returns to.
   callback: AgentCallback;
 }): Promise<LinkAgent> {
@@ -188,7 +185,7 @@ export async function signInLinkAgent(input: {
       headers: { "content-type": "application/json" },
       body: JSON.stringify({
         redirect_uris: [redirectUri],
-        ...(input.clientName === undefined ? {} : { client_name: input.clientName }),
+        client_name: input.clientName,
       }),
     }),
     201,
@@ -216,13 +213,7 @@ export async function signInLinkAgent(input: {
     const page = await context.newPage();
     await page.goto(authorize.href);
     await expect(page.getByRole("heading", { name: CONSENT_HEADING })).toBeVisible();
-    // The page quotes the name the agent gave, and says nothing when it gave none.
-    if (input.clientName === undefined)
-      await expect(page.getByText("is the name the agent gave")).toHaveCount(0);
-    else
-      await expect(
-        page.getByText(`"${input.clientName}" is the name the agent gave.`),
-      ).toBeVisible();
+    await expect(page.getByText(`"${input.clientName}" is the name the agent gave.`)).toBeVisible();
     // Allow posts the form, and the browser follows the 303 to the listener.
     await page.getByRole("button", { name: "Allow", exact: true }).click();
     await page.waitForURL(
@@ -264,10 +255,8 @@ export async function signInLinkAgent(input: {
     token: string | undefined,
   ) => rpc(handle, resource, method, params, token ?? accessToken);
   return {
-    clientId,
     accessToken,
     refreshToken: typeof tokens.refresh_token === "string" ? tokens.refresh_token : null,
-    tokenEndpoint,
     rpc: call,
     async tool(name, args = {}, token) {
       const response = await call("tools/call", { name, arguments: args }, token);

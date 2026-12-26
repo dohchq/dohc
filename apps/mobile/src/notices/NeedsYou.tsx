@@ -1,3 +1,4 @@
+import { threadRoute } from "../workspace/threadRoute";
 import { chatWords, noticesWords } from "@dohc/interface-words/notices";
 import { Stack, useIsFocused, useRouter } from "expo-router";
 import {
@@ -223,10 +224,7 @@ function Card({
   const flying = useRef(false);
   const open = useCallback(() => {
     chooseWorkspace(workspaceId);
-    router.push({
-      pathname: "/chat/[id]",
-      params: { id: threadId, thread: "1", workspace: workspaceId, message: messageId },
-    });
+    router.push(threadRoute(workspaceId, threadId, { message: messageId }));
   }, [chooseWorkspace, router, workspaceId, threadId, messageId]);
   const base = answerView({
     noticeId: id,

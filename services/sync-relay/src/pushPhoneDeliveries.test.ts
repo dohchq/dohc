@@ -99,7 +99,7 @@ async function fixture(options: { browsers?: boolean } = {}) {
     nowMs: Date.now(),
   }).generation;
   let browsers = 0;
-  const browser = (userId: string, accountName: string) =>
+  const browser = (userId: string, accountName: string, browserExpiresAtMs: number | null = null) =>
     storage.bindPushSubscription({
       installationId: `installation-00000000${++browsers}`,
       userId,
@@ -109,7 +109,7 @@ async function fixture(options: { browsers?: boolean } = {}) {
       p256dh: `B${"a".repeat(86)}`,
       auth: "a".repeat(22),
       vapidKeyId: config.keyId,
-      browserExpiresAtMs: null,
+      browserExpiresAtMs,
       nowMs: Date.now(),
       accountName,
     });
@@ -180,6 +180,21 @@ it.each([
       sender_key: reason === "agent" ? "user:owner" : "user:alice",
     }),
   ]);
+});
+
+it("sweeps an expired browser and its queued deliveries without dropping live bindings", async () => {
+  const f = await fixture({ browsers: true });
+  const early = f.browser("owner", "Kim", Date.now() + 60_000);
+  const later = f.browser("owner", "Kim");
+  f.say("alice", "message", "team-thread", "@Kim I do");
+  const generations = () => f.rows().map((row) => row.generation);
+  f.storage.sweepExpiredPushDevices(early.expiresAtMs - 1);
+  expect(generations()).toContain(early.generation);
+  f.storage.sweepExpiredPushDevices(early.expiresAtMs);
+  expect(f.storage.readPushSubscription(early.installationId)).toBeNull();
+  expect(generations()).not.toContain(early.generation);
+  expect(generations()).toContain(later.generation);
+  expect(f.phoneRows()).toHaveLength(1);
 });
 
 it("queues nothing for the phone of a workspace with Show on phone off", async () => {

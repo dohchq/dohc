@@ -34,10 +34,6 @@ export type ChatScope =
       // workspaceSummaryProjection.ts), so the level is read through
       // `readableShareLevel` rather than trusted from the record's type.
       access: ShareAccess | null;
-      genericChatWritable: boolean;
-      // The granter ended this share. The local copy stays readable and
-      // stops taking writes, exactly as an ended chat grant does.
-      ended: boolean;
     };
 
 export function createChatScopeCapability<State>(dependencies: {
@@ -112,8 +108,6 @@ export function createChatScopeCapability<State>(dependencies: {
         // uses, so this gate and the pull cannot disagree about what a share
         // grants.
         access: readableShareLevel(workspace.shareView?.grantedSelector),
-        genericChatWritable: workspace.shareView?.genericChatWritable === true,
-        ended: workspace.shareView?.ended === true,
       };
     });
   }

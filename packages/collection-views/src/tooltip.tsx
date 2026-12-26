@@ -50,7 +50,10 @@ export function useTooltip() {
         if (!pressed.current) setFocused(true);
         pressed.current = false;
       },
-      onBlur: () => setFocused(false),
+      onBlur: () => {
+        pressed.current = false;
+        setFocused(false);
+      },
       onKeyDown: (event: KeyboardEvent<HTMLElement>) => {
         if (event.key !== "Escape" || !open) return;
         // Escape on the mark's own control closes the words, not the surface around them.

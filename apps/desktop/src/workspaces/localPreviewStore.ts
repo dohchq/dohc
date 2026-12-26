@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { sha256Hex } from "@dohc/workspace-core/hash";
 import { parseAppPublicationCandidate } from "@dohc/security-contract/app-publication";
 import { addedAppAccess } from "@dohc/security-contract/app-access";
 import { assertMayApprove, type AppApproval, type AppApprover } from "./appApproval";
@@ -15,7 +15,6 @@ type Held = LocalAppRow & {
   /** Main's approval when this preview opened, or when it was last read. */
   main: AppApproval;
 };
-const hash = (value: Uint8Array) => createHash("sha256").update(value).digest("hex");
 
 /**
  * Approvals of other versions' previews, kept until dohc quits. A preview reads the same records as Main's app, so
@@ -81,7 +80,7 @@ export function createLocalPreviewStore(
     const value = row(publicationId);
     const files = value.candidate.files.map((metadata) => {
       const bytes = value.files.get(metadata.path);
-      if (!bytes || hash(bytes) !== metadata.sha256)
+      if (!bytes || sha256Hex(bytes) !== metadata.sha256)
         throw new Error("App bundle integrity check failed.");
       return { ...metadata, bytes: Uint8Array.from(bytes) };
     });
@@ -161,7 +160,9 @@ export function createLocalPreviewStore(
         candidate.files.some((metadata) => {
           const bytes = files.get(metadata.path);
           return (
-            !bytes || bytes.byteLength !== metadata.byteLength || hash(bytes) !== metadata.sha256
+            !bytes ||
+            bytes.byteLength !== metadata.byteLength ||
+            sha256Hex(bytes) !== metadata.sha256
           );
         })
       )

@@ -1,4 +1,20 @@
-import { useEffect, useState } from "react";
+import { useEffect, useEffectEvent, useState, type RefObject } from "react";
+
+export function useOutsidePress(
+  active: boolean,
+  ref: RefObject<Element | null>,
+  close: () => void,
+) {
+  const dismiss = useEffectEvent((event: PointerEvent) => {
+    if (event.target instanceof Node && ref.current?.contains(event.target)) return;
+    close();
+  });
+  useEffect(() => {
+    if (!active) return;
+    document.addEventListener("pointerdown", dismiss);
+    return () => document.removeEventListener("pointerdown", dismiss);
+  }, [active]);
+}
 
 export function useSize<T extends HTMLElement>() {
   const [element, ref] = useState<T | null>(null);

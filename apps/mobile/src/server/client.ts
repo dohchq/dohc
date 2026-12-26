@@ -122,6 +122,7 @@ async function readStreamBody(
     readonly stallMs: number;
     readonly totalMs: number;
     readonly maxBytes?: number;
+    readonly downloadStatus?: number;
     readonly keepAnswer?: boolean;
     /** Takes each part as it arrives, so the answer is never held whole. */
     readonly onChunk?: (chunk: Uint8Array) => Promise<void>;
@@ -135,6 +136,7 @@ async function readStreamBody(
   const chunks: Uint8Array[] = [];
   let total = 0;
   let timedOut = false;
+  let writing = false;
   let stallTimer: ReturnType<typeof setTimeout> | null = null;
   const triggerTimeout = () => {
     timedOut = true;
@@ -162,8 +164,11 @@ async function readStreamBody(
           void reader.cancel().catch(() => undefined);
           return { bytes: new Uint8Array(0), timedOut: false, oversized: true };
         }
-        if (options.onChunk) await options.onChunk(next.value);
-        else chunks.push(next.value);
+        if (options.onChunk) {
+          writing = true;
+          await options.onChunk(next.value);
+          writing = false;
+        } else chunks.push(next.value);
         resetStall();
       }
     }
@@ -173,6 +178,8 @@ async function readStreamBody(
     options.abortRequest();
     void reader.cancel().catch(() => undefined);
     if (options.signal.aborted && !options.keepAnswer) throw new ServerError("cancelled");
+    if (!writing && options.downloadStatus !== undefined && !(error instanceof ServerError))
+      throw new ServerError("offline", options.downloadStatus);
     throw error;
   } finally {
     if (stallTimer !== null) clearTimeout(stallTimer);
@@ -294,13 +301,7 @@ export async function exchange(
           keepAnswer: request.keepAnswer,
         });
         if (read.timedOut || timedOut()) throw new ServerError("offline");
-        if (read.bytes.byteLength > 0) {
-          try {
-            body = JSON.parse(new TextDecoder().decode(read.bytes));
-          } catch {
-            body = undefined;
-          }
-        }
+        if (read.bytes.byteLength > 0) body = JSON.parse(new TextDecoder().decode(read.bytes));
       } catch (error) {
         if (error instanceof ServerError) throw error;
         if (timedOut()) throw new ServerError("offline");
@@ -447,7 +448,7 @@ function refused(problem: ServerProblem, status: number, body: unknown) {
   return new ServerError(problem, status, refusalCode(body), detail);
 }
 
-async function withScopedSignals<T>(
+export async function withScopedSignals<T>(
   signals: readonly (AbortSignal | undefined)[],
   run: (signal: AbortSignal) => Promise<T>,
 ): Promise<T> {
@@ -487,7 +488,6 @@ export function createServerClient(options: {
   const observe = (elapsedMs: number, offline: boolean, held?: boolean) => {
     if (held) return;
     if ((offline && elapsedMs >= 1500) || elapsedMs >= 2500) {
-      slowStreak += 1;
       fastStreak = 0;
       setSlow(true);
       return;
@@ -501,7 +501,6 @@ export function createServerClient(options: {
     }
     slowStreak = 0;
     if (elapsedMs < 400) {
-      fastStreak += 2;
       setSlow(false);
     } else if (elapsedMs < 1000) {
       fastStreak += 1;
@@ -662,8 +661,10 @@ export function createServerClient(options: {
           const limit = request?.maxBytes;
           const rawLen = response.headers?.get("content-length") ?? null;
           const len = rawLen !== null && rawLen !== "" ? Number(rawLen) : Number.NaN;
-          if (limit !== undefined && Number.isFinite(len) && len > limit)
+          if (limit !== undefined && Number.isFinite(len) && len > limit) {
+            void response.body?.cancel().catch(() => undefined);
             throw new ServerError("refused", 413, "payload_too_large");
+          }
           // A bounded body of known length gets a minute and its bytes at 128 KiB/s, as the server allows an upload.
           const transferMs =
             limit !== undefined && Number.isFinite(len) ? 60_000 + Math.ceil(len / 131.072) : 0;
@@ -679,11 +680,7 @@ export function createServerClient(options: {
               totalMs: Math.max(BODY_TOTAL_TIMEOUT_MS, request?.timeoutMs ?? 0, transferMs),
               maxBytes: limit,
               onChunk: request?.onChunk,
-            }).catch((error) => {
-              if (error instanceof ServerError) throw error;
-              throw signal.aborted
-                ? new ServerError("cancelled")
-                : new ServerError("offline", response.status);
+              downloadStatus: response.status,
             });
             if (read.oversized) throw new ServerError("refused", 413, "payload_too_large");
             if (read.timedOut || timedOut()) throw new ServerError("offline", response.status);

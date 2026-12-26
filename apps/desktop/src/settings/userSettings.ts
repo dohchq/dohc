@@ -59,15 +59,10 @@ export function clampZoomLevel(level: number): number {
   return Math.min(MAX_ZOOM_LEVEL, Math.max(MIN_ZOOM_LEVEL, Math.round(level)));
 }
 
-export function zoomPercent(level: number): number {
-  return Math.round(100 * Math.pow(1.2, level));
-}
-
 export const MIN_EDITOR_FONT_SIZE = 11;
 export const MAX_EDITOR_FONT_SIZE = 24;
 
-export const ZOOM_STEPS = ["in", "out", "reset"] as const;
-export type ZoomStep = (typeof ZOOM_STEPS)[number];
+export type ZoomStep = "in" | "out" | "reset";
 
 // The first agent's id. The version 1 migration gives it to the one agent that
 // version kept, and Settings to the first agent a person adds, so saving it
@@ -400,8 +395,6 @@ export function agentNameTaken(agents: AgentsSettings, id: string, name: string)
   return agentNameKeys(others).includes(agentNameKey(name));
 }
 
-const hasKey = (entry: Record<string, unknown>, key: string) => Object.hasOwn(entry, key);
-
 /**
  * Why dohc could not use an agent entry, as one sentence about its first
  * problem. A key is in backticks, so Settings can show it in monospace.
@@ -409,25 +402,24 @@ const hasKey = (entry: Record<string, unknown>, key: string) => Object.hasOwn(en
 export function agentProblem(id: string, entry: unknown): string {
   const badId = AgentId.safeParse(id);
   if (!badId.success) return badId.error.issues[0]!.message;
-  if (typeof entry !== "object" || entry === null || Array.isArray(entry)) {
+  if (!isRecord(entry)) {
     return "This entry must be an object, like the other agents.";
   }
-  const fields = entry as Record<string, unknown>;
   const alone = AgentsSettings.safeParse({ [id]: entry });
   // The entry is sound alone, so it clashes with an agent the file lists first.
   if (alone.success)
-    return hasKey(fields, "thread")
+    return Object.hasOwn(entry, "thread")
       ? "Another agent has this name or this thread."
       : "Another agent has this name.";
   const issue = alone.error.issues[0]!;
   if (issue.code === "unrecognized_keys") return `dohc doesn't use \`${issue.keys[0]}\`.`;
   const key = issue.path[1];
-  if (key === undefined && id !== DEFAULT_AGENT_ID && hasKey(fields, "nameBeforeMigration")) {
+  if (key === undefined && id !== DEFAULT_AGENT_ID && Object.hasOwn(entry, "nameBeforeMigration")) {
     return "Only the `default` agent can have `nameBeforeMigration`.";
   }
   switch (key) {
     case "name": {
-      const name = fields.name;
+      const name = entry.name;
       if (name === undefined) return "`name` is missing.";
       if (typeof name !== "string") return "`name` must be text.";
       if (!name.trim()) return "`name` is empty.";
@@ -558,9 +550,6 @@ export const DEFAULT_AGENT_RUN_LOGS_SETTINGS: AgentRunLogsSettings = {
 export const DesktopUserSettings = z
   .object({
     version: z.literal(2),
-    // Added after the original v1 settings shipped. The default makes old v1
-    // files migrate in place instead of failing the strict top-level parse and
-    // resetting unrelated preferences.
     profile: z
       .object({
         preferredName: PreferredNameForIpc.optional(),
@@ -570,8 +559,6 @@ export const DesktopUserSettings = z
     appearance: z
       .object({
         themeMode: z.enum(THEME_MODES),
-        // Added after appearance shipped. The default migrates stored files in
-        // place instead of failing the strict parse and resetting preferences.
         zoomLevel: z
           .number()
           .int()
@@ -670,8 +657,6 @@ export function rendererUserSettingsResult(
   return DesktopUserSettingsResult.parse({
     ...result,
     settings: { ...result.settings, appearance },
-    ignored: result.ignored?.length ? result.ignored : undefined,
-    agentProblems: result.agentProblems?.length ? result.agentProblems : undefined,
   });
 }
 

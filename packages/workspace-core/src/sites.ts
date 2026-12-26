@@ -3,19 +3,11 @@ import { stripWindowsAliasSuffix } from "./paths";
 import { isRecord } from "./records";
 import { fileVersionError, fileVersionReason } from "@dohc/workspace-contracts/file-version";
 import { HIDDEN_IN_NAMES, isSingleEmoji } from "@dohc/workspace-contracts/names";
-export type SiteKind = "static" | "package" | "configured";
-export type SiteConfidence = "high" | "medium" | "low";
+type SiteKind = "static" | "package" | "configured";
+type SiteConfidence = "high" | "medium" | "low";
 export type SitePackageManager = "pnpm" | "npm" | "yarn" | "bun";
 
-export interface SiteScripts {
-  predev?: string;
-  dev?: string;
-  postdev?: string;
-  prestart?: string;
-  start?: string;
-  poststart?: string;
-  build?: string;
-}
+export type SiteScripts = Partial<Record<(typeof PACKAGE_SCRIPT_KEYS)[number], string>>;
 
 export interface SiteDiagnostic {
   path: string;
@@ -51,7 +43,7 @@ export interface WorkspaceSiteSource {
   diagnostics?: readonly SiteDiagnostic[];
 }
 
-export interface DohcSiteConfig {
+interface DohcSiteConfig {
   type?: "app";
   title?: string;
   icon?: string;
@@ -79,7 +71,7 @@ interface ParsedDohcSiteConfig {
   declaredType?: string;
 }
 
-export type PackageJson = {
+type PackageJson = {
   name?: unknown;
   packageManager?: unknown;
   scripts?: unknown;
@@ -92,8 +84,6 @@ export type PackageJson = {
 type Candidate = {
   root: string;
   hasIndexHtml: boolean;
-  hasDohcConfig: boolean;
-  hasPackageJson: boolean;
   hasWebPackageSignal: boolean;
   hasFrameworkConfig: boolean;
   hasBuildOutputSignal: boolean;
@@ -218,7 +208,7 @@ export function isAppFolder(root: string, names: ReadonlySet<string>): boolean {
   if (names.has("app.publish.json")) return true;
   return (
     names.has("index.html") &&
-    !BUILD_OUTPUT_DIRS.includes(pathBasename(root)) &&
+    !BUILD_OUTPUT_DIRS.includes(fileName(root)) &&
     SITE_DISCOVERY_FILE_NAMES.every((name) => name === "index.html" || !names.has(name))
   );
 }
@@ -271,10 +261,6 @@ function fileName(path: string): string {
   return slash === -1 ? path : path.slice(slash + 1);
 }
 
-function pathBasename(path: string): string {
-  return path === "" ? "" : (path.split("/").at(-1) ?? path);
-}
-
 function hasIgnoredSiteSegment(path: string): boolean {
   const segments = path.replaceAll("\\", "/").toLowerCase().split("/");
   return segments.some((segment, index) => {
@@ -292,8 +278,6 @@ function getCandidate(candidates: Map<string, Candidate>, root: string): Candida
   const candidate: Candidate = {
     root,
     hasIndexHtml: false,
-    hasDohcConfig: false,
-    hasPackageJson: false,
     hasWebPackageSignal: false,
     hasFrameworkConfig: false,
     hasBuildOutputSignal: false,
@@ -305,11 +289,7 @@ function getCandidate(candidates: Map<string, Candidate>, root: string): Candida
   return candidate;
 }
 
-// Exported so MCP's own site detector can apply the same safe-relative-path
-// rule to a configured build.output — the two detectors reporting different
-// values for the identical dohc.json is a contract violation, not just an
-// inconsistency.
-export function safeRelativeConfigPath(value: string): string | undefined {
+function safeRelativeConfigPath(value: string): string | undefined {
   if (value.startsWith("/") || /^[A-Za-z]:[\\/]/.test(value) || value.startsWith("\\")) {
     return undefined;
   }
@@ -513,7 +493,7 @@ export function parseDohcSiteConfig(json: string, path = "dohc.json"): ParsedDoh
             `dohc.json title exceeds the ${SITE_TITLE_MAX_LENGTH}-character limit and was truncated.`,
           ),
         );
-        config.title = parsed.title.slice(0, SITE_TITLE_MAX_LENGTH);
+        config.title = truncateUtf16Safe(parsed.title, SITE_TITLE_MAX_LENGTH);
       } else {
         config.title = parsed.title;
       }
@@ -639,7 +619,7 @@ function packageScripts(pkg: PackageJson | null | undefined): Record<string, str
   return scripts;
 }
 
-export function hasWebDependency(pkg: PackageJson | null | undefined): boolean {
+function hasWebDependency(pkg: PackageJson | null | undefined): boolean {
   for (const name of packageDependencyNames(pkg)) {
     if (WEB_DEPENDENCIES.has(name)) return true;
   }
@@ -666,12 +646,7 @@ function includesWebScriptToken(haystack: string, token: string): boolean {
   return false;
 }
 
-// Exported so MCP's own site detector can apply the same "does this
-// package.json look like a web project" rule desktop's discoverSites
-// already does — testing only whether any script exists (rather than
-// whether one actually names a web dependency or tool) is a materially
-// looser test that disagrees with desktop's Sites view on the same input.
-export function hasWebScript(pkg: PackageJson | undefined): boolean {
+function hasWebScript(pkg: PackageJson | undefined): boolean {
   const scripts = packageScripts(pkg);
   return Object.entries(scripts).some(([name, value]) => {
     const haystack = `${name} ${value}`.toLowerCase();
@@ -705,7 +680,7 @@ function packageManagerFromString(value: unknown): SitePackageManager | undefine
   return undefined;
 }
 
-export function packageManagerFromFiles(
+function packageManagerFromFiles(
   names: ReadonlySet<string>,
   pkg?: PackageJson | null,
 ): SitePackageManager | undefined {
@@ -716,25 +691,14 @@ export function packageManagerFromFiles(
   return packageManagerFromString(pkg?.packageManager);
 }
 
-function detectSitePackageManager(
-  names: ReadonlySet<string>,
-  pkg?: PackageJson,
-): SitePackageManager | undefined {
-  return packageManagerFromFiles(names, pkg);
-}
-
 function isFrameworkConfig(name: string): boolean {
   return FRAMEWORK_CONFIG_NAMES.has(name);
 }
 
-export function frameworkConfigName(names: ReadonlySet<string>): string | undefined {
-  return [...names].find(isFrameworkConfig);
-}
-
 function siteKind(candidate: Candidate): SiteKind {
-  if (candidate.hasDohcConfig || candidate.hasPublishManifest || candidate.hasFrameworkConfig)
+  if (candidate.dohcConfigPath || candidate.hasPublishManifest || candidate.hasFrameworkConfig)
     return "configured";
-  if (candidate.hasPackageJson && candidate.hasWebPackageSignal) return "package";
+  if (candidate.hasWebPackageSignal) return "package";
   return "static";
 }
 
@@ -761,21 +725,18 @@ function hasIndependentWebsiteSignal(candidate: Candidate): boolean {
   );
 }
 
-// A dohc.json whose `type` is present and not "app" declares the folder for
-// a different dohc feature, not a website — packages/mcp/src/tools.ts's
-// detectSiteAt applies the same rule and this mirrors it so both detectors
-// agree on the same input.
+// A dohc.json with another type needs independent evidence of a site.
 function isExplicitNonSite(candidate: Candidate): boolean {
   const type = candidate.dohcConfigDeclaredType;
   return type !== undefined && type !== "app";
 }
 
 function shouldIncludeCandidate(candidate: Candidate): boolean {
-  if (candidate.hasDohcConfig && isExplicitNonSite(candidate)) {
+  if (isExplicitNonSite(candidate)) {
     return hasIndependentWebsiteSignal(candidate);
   }
   return (
-    candidate.hasDohcConfig ||
+    candidate.dohcConfigPath !== undefined ||
     candidate.hasPublishManifest ||
     candidate.hasIndexHtml ||
     candidate.hasWebPackageSignal ||
@@ -803,7 +764,7 @@ function finalizeSite(candidate: Candidate): WorkspaceSite {
               `Site title exceeds the ${SITE_TITLE_MAX_LENGTH}-character limit and was truncated.`,
             ),
           );
-          return rawTitle.slice(0, SITE_TITLE_MAX_LENGTH);
+          return truncateUtf16Safe(rawTitle, SITE_TITLE_MAX_LENGTH);
         })()
       : rawTitle;
   return {
@@ -869,14 +830,13 @@ export function discoverSites(sources: readonly (string | WorkspaceSiteSource)[]
     if (name === "index.html") {
       // Build output folders are artifacts of a parent site; do not promote
       // their index.html files into separate site roots.
-      if (BUILD_OUTPUT_DIRS.includes(pathBasename(root))) continue;
+      if (BUILD_OUTPUT_DIRS.includes(fileName(root))) continue;
       candidate.hasIndexHtml = true;
       candidate.entry = "index.html";
       continue;
     }
 
     if (name === "dohc.json") {
-      candidate.hasDohcConfig = true;
       candidate.dohcConfigPath = source.path;
       if (source.body !== undefined) {
         const parsed = parseDohcSiteConfig(source.body, source.path);
@@ -894,7 +854,6 @@ export function discoverSites(sources: readonly (string | WorkspaceSiteSource)[]
     }
 
     if (name === "package.json") {
-      candidate.hasPackageJson = true;
       if (source.body !== undefined) {
         const parsed = parsePackageJson(source.body, source.path);
         candidate.packageJson = parsed.json;
@@ -935,7 +894,6 @@ export function discoverSites(sources: readonly (string | WorkspaceSiteSource)[]
     if (configuredOwner) {
       const candidate = getCandidate(candidates, configuredOwner.root);
       candidate.buildOutputs.add(configuredOwner.output);
-      candidate.hasBuildOutputSignal = true;
       candidate.entry ??= `${configuredOwner.output}/index.html`;
       continue;
     }
@@ -953,20 +911,19 @@ export function discoverSites(sources: readonly (string | WorkspaceSiteSource)[]
   }
 
   for (const candidate of candidates.values()) {
-    candidate.packageManager = detectSitePackageManager(
+    candidate.packageManager = packageManagerFromFiles(
       fileNamesByRoot.get(candidate.root) ?? new Set<string>(),
       candidate.packageJson,
     );
     if (candidate.dohcConfig?.build?.output) candidate.hasBuildOutputSignal = true;
     if (
-      candidate.hasDohcConfig &&
+      candidate.dohcConfigPath &&
       isExplicitNonSite(candidate) &&
       hasIndependentWebsiteSignal(candidate)
     ) {
       candidate.diagnostics.push(
         diagnostic(
-          candidate.dohcConfigPath ??
-            (candidate.root === "." ? "dohc.json" : `${candidate.root}/dohc.json`),
+          candidate.dohcConfigPath,
           "warning",
           "unexpected_dohc_type",
           'dohc.json has website signals but its type is not "app".',

@@ -1,7 +1,5 @@
 import { accountWords } from "@dohc/interface-words/account";
 import { useState } from "react";
-import { ScrollView } from "react-native";
-import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useSignIn } from "../src/account/AccountProvider";
 import { AgentMark } from "../src/AgentMark";
 import { confirm } from "../src/confirm";
@@ -21,10 +19,9 @@ import {
   SettingsGroup,
   SettingsLoaded,
   SettingsRow,
-  settingsStyles,
+  SettingsPage,
 } from "../src/settings/SettingsChrome";
 import { useRowPending, useServerList } from "../src/settings/useServerList";
-import { useTheme } from "../src/theme";
 import { EmptyLine } from "../src/workspace/ListStates";
 
 const AGENT_ACTIONS = {
@@ -43,8 +40,6 @@ const reachOf = (agent: PersonalAgent, roster: PersonalRoster) =>
   );
 
 function AgentsScreen() {
-  const theme = useTheme();
-  const insets = useSafeAreaInsets();
   const signIn = useSignIn();
   const server = serverName(signIn.origin);
   const agents = useServerList(signIn, listAgents, mergeRosterPreservingRemoved);
@@ -106,11 +101,7 @@ function AgentsScreen() {
   );
 
   return (
-    <ScrollView
-      contentInsetAdjustmentBehavior="automatic"
-      style={{ backgroundColor: theme.bg }}
-      contentContainerStyle={[settingsStyles.page, { paddingBottom: 48 + insets.bottom }]}
-    >
+    <SettingsPage>
       <SettingsLoaded load={agents.load} server={server} onRetry={agents.reload}>
         {(roster) => (
           <SettingsGroup inset={64}>
@@ -169,7 +160,7 @@ function AgentsScreen() {
           onClose={() => setEditing(null)}
         />
       ) : null}
-    </ScrollView>
+    </SettingsPage>
   );
 }
 

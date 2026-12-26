@@ -246,7 +246,10 @@ impl FilesActor {
         let (tx, rx) = mpsc::channel::<Command>(CHANNEL_CAPACITY);
         // Reserve the dedicated Close slot up front (the channel is empty, so
         // this cannot fail).
-        let close_permit = tx.clone().try_reserve_owned().ok();
+        let close_permit = tx
+            .clone()
+            .try_reserve_owned()
+            .expect("empty actor channel has a close slot");
         let state = Arc::new(AtomicU8::new(LifecycleState::Opening.as_u8()));
         let pending_dirty = Arc::new(Mutex::new(PendingDirty::Clean));
         let (startup_tx, startup_rx) = std_sync_channel::<Result<Arc<PoolGauge>, FilesError>>(1);
@@ -274,7 +277,7 @@ impl FilesActor {
         match startup_rx.recv() {
             Ok(Ok(gauge)) => Ok(FilesActor {
                 tx,
-                close_permit,
+                close_permit: Some(close_permit),
                 state,
                 pending_dirty,
                 worker: Some(worker),
@@ -359,14 +362,10 @@ impl FilesActor {
         let Some(worker) = self.worker.take() else {
             return Ok(());
         };
-        match self.close_permit.take() {
-            Some(permit) => {
-                permit.send(Command::Close);
-            }
-            None => {
-                let _ = self.tx.try_send(Command::Close);
-            }
-        }
+        self.close_permit
+            .take()
+            .expect("live worker has a reserved close slot")
+            .send(Command::Close);
         match worker.join() {
             Ok(()) => Ok(()),
             Err(_) => Err(FilesError::ActorUnavailable),

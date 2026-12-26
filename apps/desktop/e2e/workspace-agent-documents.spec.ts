@@ -100,21 +100,11 @@ test("@restart-durability-person-agent a document remains editable by its person
   test.setTimeout(240_000);
   const temp = await createTempWorkspace();
   const path = "notes/lifecycle.md";
-  const timings: Array<{ step: string; seconds: number }> = [];
   const launches: Desktop[] = [];
   let desktop: Desktop | null = null;
-  const step = async <Result>(name: string, action: () => Promise<Result>): Promise<Result> => {
-    const started = performance.now();
-    try {
-      return await test.step(name, action);
-    } finally {
-      timings.push({ step: name, seconds: (performance.now() - started) / 1000 });
-    }
-  };
-
   try {
     await writeWorkspaceFiles(temp, [{ path: "notes/readme.md", contents: "# Notes\n" }]);
-    const workspace = await step("initial workspace and agent endpoint ready", async () => {
+    const workspace = await test.step("initial workspace and agent endpoint ready", async () => {
       desktop = await launchDesktopApp({ workspace: temp });
       launches.push(desktop);
       const opened = await openWorkspaceFromFirstRun(desktop.page, temp);
@@ -122,7 +112,7 @@ test("@restart-durability-person-agent a document remains editable by its person
       await waitForCliEndpoint(temp.homeDir);
       return opened;
     });
-    await step("agent creates document", async () => {
+    await test.step("agent creates document", async () => {
       expect(
         await agentCli(temp, "documentCreate", {
           agent: "e2e-lifecycle-agent",
@@ -132,14 +122,14 @@ test("@restart-durability-person-agent a document remains editable by its person
       ).toEqual({ ok: true, path });
     });
     const first = launches[0]!;
-    await step("created document opens for the person", async () => {
+    await test.step("created document opens for the person", async () => {
       await waitForWorkspaceFile(first.page, workspace.workspaceId, path);
       await openDocument(first.page, path);
       await expect(first.page.getByTestId("markdown-editor")).toContainText(
         "Agent draft before restart.",
       );
     });
-    await step("agent reads and edits open document", async () => {
+    await test.step("agent reads and edits open document", async () => {
       const read = await agentCli(temp, "documentRead", { path });
       expect(read).toMatchObject({
         ok: true,
@@ -154,7 +144,7 @@ test("@restart-durability-person-agent a document remains editable by its person
         }),
       ).toMatchObject({ ok: true, path, changed: true });
     });
-    await step("first agent edit appears and settles", async () => {
+    await test.step("first agent edit appears and settles", async () => {
       await expect(first.page.getByTestId("markdown-editor")).toContainText(
         "Agent saved before restart.",
       );
@@ -166,7 +156,7 @@ test("@restart-durability-person-agent a document remains editable by its person
         .poll(() => fileText(temp, path), { timeout: 30_000 })
         .toContain("Agent saved before restart.");
     });
-    await step("restart opens the same workspace and document", async () => {
+    await test.step("restart opens the same workspace and document", async () => {
       await first.close();
       desktop = null;
       desktop = await launchDesktopApp({ workspace: temp });
@@ -181,7 +171,7 @@ test("@restart-durability-person-agent a document remains editable by its person
       );
     });
     const second = launches[1]!;
-    await step("agent reads and edits after restart", async () => {
+    await test.step("agent reads and edits after restart", async () => {
       const read = await agentCli(temp, "documentRead", { path });
       expect(read).toMatchObject({
         ok: true,
@@ -199,7 +189,7 @@ test("@restart-durability-person-agent a document remains editable by its person
         "Agent continued after restart.",
       );
     });
-    await step("person continues typing in the reopened document", async () => {
+    await test.step("person continues typing in the reopened document", async () => {
       await second.page
         .getByTestId("markdown-editor")
         .getByText("The person continues here.")
@@ -210,7 +200,7 @@ test("@restart-durability-person-agent a document remains editable by its person
         "The person continues here. Human continued after restart.",
       );
     });
-    await step("editor, agent read, and saved file agree", async () => {
+    await test.step("editor, agent read, and saved file agree", async () => {
       await expect(second.page.getByTestId("markdown-save-state")).toHaveAttribute(
         "data-state",
         "saved",
@@ -240,14 +230,7 @@ test("@restart-durability-person-agent a document remains editable by its person
       }
     });
   } finally {
-    try {
-      await cleanupDesktopWorkspace(desktop, temp);
-    } finally {
-      await testInfo.attach("document lifecycle timings", {
-        body: JSON.stringify({ platform: process.platform, steps: timings }, null, 2),
-        contentType: "application/json",
-      });
-    }
+    await cleanupDesktopWorkspace(desktop, temp);
   }
 });
 

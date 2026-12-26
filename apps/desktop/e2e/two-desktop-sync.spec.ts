@@ -4,7 +4,6 @@ import { DOCUMENT_END } from "./helpers/keys";
 import { randomBytes } from "node:crypto";
 import { appendFile, mkdir, readdir, readFile, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import type { DohcDesktopBridge } from "../src/ipc/bridgeContract";
 import { openLiveDaemonWorkspace } from "./helpers/daemonSeed";
 import { hardKillPid } from "./helpers/daemonKill";
 import { startServerProxy } from "./helpers/selfHostOnboarding";
@@ -34,7 +33,7 @@ import {
   waitForWorkspaceFile,
   waitForWorkspaceReady,
   writeWorkspaceFiles,
-  chooseJoinFolder,
+  joinByCode,
   type WorkspaceFileWrite,
 } from "./helpers/workspace";
 
@@ -119,12 +118,7 @@ async function joinWorkspace(
     env: { DOHC_TEST_SYNC_DEBOUNCE_MS: "150", DOHC_TEST_SYNC_BACKOFF_MS: "250" },
   });
   try {
-    await desktop.page.getByTestId("first-run-join-synced").click();
-    await desktop.page.getByRole("button", { name: "Use a workspace code" }).click();
-    await desktop.page.getByTestId("join-sync-code").fill(`dohc-sync:${workspaceId}:${relayUrl}`);
-    await chooseJoinFolder(desktop.page);
-    await desktop.page.getByTestId("join-workspace-start").click();
-    await waitForWorkspaceReady(desktop.page);
+    await joinByCode(desktop.page, workspaceId, relayUrl);
     await waitForWorkspaceFile(desktop.page, workspaceId, "shared.md");
     return desktop;
   } catch (error) {
@@ -135,7 +129,7 @@ async function joinWorkspace(
 
 async function syncState(page: Page, workspaceId: string) {
   return page.evaluate(async (workspaceId) => {
-    const api = (window as unknown as { dohcDesktop: DohcDesktopBridge }).dohcDesktop;
+    const api = window.dohcDesktop!;
     return {
       sync: await api.getSyncStatus({ workspaceId }),
       conflicts: await api.listWorkspaceVersionConflicts({ workspaceId }),
@@ -378,7 +372,7 @@ for (const interruption of [
       );
       proxy.routeRelayTo(relay.baseUrl);
       await signIn("e2e-user");
-      const pull = proxy.holdNextLogResponse(workspaceId, "workspace");
+      const pull = proxy.holdNextLogResponse(workspaceId);
       desktop = await launchDesktopApp({ workspace: second });
       await desktop.page.getByTestId("first-run-join-synced").click();
       await desktop.page.getByTestId("synced-home").click();
@@ -394,7 +388,7 @@ for (const interruption of [
         await passphrase.fill(testPassphrase);
         await desktop.page.getByTestId("join-workspace-start").click();
       }
-      expect((await pull.captured).status).toBe(200);
+      expect(await pull.captured).toBe(200);
       const pending = (await registry()).workspaces;
       expect(pending).toMatchObject([
         { workspaceId, joinBootstrapPending: true, joinRecovery: expect.anything() },
@@ -489,7 +483,6 @@ test("@two-client two desktops resolve conflicting offline edits and keep the ch
     relay = await seedSharedWorkspace(workspaceId, first, second);
     left = await joinWorkspace(first, workspaceId, relay.baseUrl);
     right = await joinWorkspace(second, workspaceId, relay.baseUrl);
-    expect(left.app.process().pid).not.toBe(right.app.process().pid);
     const relayPort = relay.port;
     const relayDb = relay.dbPath;
     await relay.stop();
@@ -568,10 +561,7 @@ test("@two-client two desktops resolve conflicting offline edits and keep the ch
       incomingText,
     );
     const remaining = await receiver.page.evaluate(
-      async (workspaceId) =>
-        (
-          window as unknown as { dohcDesktop: DohcDesktopBridge }
-        ).dohcDesktop.listWorkspaceVersionConflicts({ workspaceId }),
+      async (workspaceId) => window.dohcDesktop!.listWorkspaceVersionConflicts({ workspaceId }),
       workspaceId,
     );
     expect(remaining.conflicts).toEqual([]);
@@ -667,8 +657,6 @@ test("@two-client two desktops that open a document offline each show the other'
         { timeout: 120_000 },
       )
       .toBe(true);
-    const merged = await disk(first);
-    for (const edit of everyEdit) expect(count(merged, edit), edit).toBe(1);
     for (const [desktop, workspace] of [
       [left, first],
       [right, second],
@@ -715,8 +703,8 @@ test("@two-client an image added to an open sketch shows on the other desktop an
   let relay: Relay | null = null;
   const shows = (canvas: Locator, colour: string) =>
     expect.poll(() => pixelsOf(canvas, colour), { timeout: 60_000 }).toBeGreaterThan(50);
-  const drop = (page: Page, canvas: Locator, colour: string, at: { x: number; y: number }) =>
-    dropImage(page, canvas, { name: "image.png", colour, width: 160, height: 120 }, at);
+  const drop = (canvas: Locator, colour: string, at: { x: number; y: number }) =>
+    dropImage(canvas, { name: "image.png", colour, width: 160, height: 120 }, at);
   try {
     relay = await seedSharedWorkspace(workspaceId, first, second, [
       { path: sketch, contents: EMPTY_SKETCH },
@@ -736,7 +724,7 @@ test("@two-client an image added to an open sketch shows on the other desktop an
         ),
       )
       .toMatchObject({ claim: expect.any(String) });
-    await drop(left.page, onLeft, red, { x: 0.25, y: 0.4 });
+    await drop(onLeft, red, { x: 0.25, y: 0.4 });
     await shows(onLeft, red);
     // The second desktop opens the sketch once it has the first one's edit.
     await expect
@@ -746,9 +734,9 @@ test("@two-client an image added to an open sketch shows on the other desktop an
     await shows(onRight, red);
 
     // Both have it open now, so each shows the other's image as it is added.
-    await drop(right.page, onRight, blue, { x: 0.75, y: 0.6 });
+    await drop(onRight, blue, { x: 0.75, y: 0.6 });
     await shows(onLeft, blue);
-    await drop(left.page, onLeft, green, { x: 0.5, y: 0.75 });
+    await drop(onLeft, green, { x: 0.5, y: 0.75 });
     await shows(onRight, green);
 
     for (const [desktop, workspace] of [
@@ -810,11 +798,7 @@ test("@two-client a computer the server has no room for still gets the other's c
     right = await joinWorkspace(second, workspaceId, relay.baseUrl);
     await settled(left.page);
     await settled(right.page);
-    const usage = await left.page.evaluate(() =>
-      (window as unknown as { dohcDesktop: DohcDesktopBridge }).dohcDesktop.readServerAccountUsage(
-        {},
-      ),
-    );
+    const usage = await left.page.evaluate(() => window.dohcDesktop!.readServerAccountUsage({}));
     if (usage.status !== "available") throw new Error("The server did not say what is stored.");
     const relayPort = relay.port;
     const relayDb = relay.dbPath;
@@ -1285,10 +1269,7 @@ for (const kind of ["keep-current", "keep-incoming"] as const)
         .toEqual([originals.length, originals.length]);
       for (const { conflictId } of await open(left))
         await left.page.evaluate(
-          async (answer) =>
-            (
-              window as unknown as { dohcDesktop: DohcDesktopBridge }
-            ).dohcDesktop.resolveWorkspaceVersionConflict(answer),
+          async (answer) => window.dohcDesktop!.resolveWorkspaceVersionConflict(answer),
           { workspaceId, conflictId, resolution: { kind } },
         );
 

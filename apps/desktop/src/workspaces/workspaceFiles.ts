@@ -81,7 +81,11 @@ export async function existingAncestor(path: string): Promise<string> {
     }
   }
 }
-import type { SkippedImportSource, WorkspaceFileEntry } from "../ipc/bridgeContract";
+import type {
+  ImportWorkspaceFilesResult,
+  SkippedImportSource,
+  WorkspaceFileEntry,
+} from "../ipc/bridgeContract";
 
 // Process-wide: overlapping forced listings still stay at a small, predictable
 // IO width instead of multiplying the limit per request.
@@ -265,7 +269,6 @@ export async function createDurableFile(
   rootPath: string,
   relativePath: string,
   text: string,
-  operations: Pick<NonNullable<Parameters<typeof atomicCreateFile>[3]>, "open" | "link"> = {},
 ): Promise<string> {
   const validated = validateUserMaterializePath(relativePath, { platform: process.platform });
   if (!validated.ok) {
@@ -274,18 +277,15 @@ export async function createDurableFile(
   const created: { directory?: string } = {};
   const target = await newFileTarget(rootPath, relativePath, validated.normalized, created);
   const temporary = join(dirname(target), `.dohc-write-${process.pid}-${randomUUID()}.tmp`);
-  const publish = operations.link ?? link;
   const linkWhole = (source: string, destination: string) =>
-    publish(source, destination).catch((error: NodeJS.ErrnoException) => {
+    link(source, destination).catch((error: NodeJS.ErrnoException) => {
       if (error.code === "EEXIST") throw error;
       throw new Error(
         "This drive can't save a recovery copy safely, so dohc saved nothing. Your kept edits stay on this computer.",
         { cause: error },
       );
     });
-  if (
-    !(await atomicCreateFile(target, text, 0o666, { ...operations, link: linkWhole, temporary }))
-  ) {
+  if (!(await atomicCreateFile(target, text, 0o666, { link: linkWhole, temporary }))) {
     throw Object.assign(new Error(`EEXIST: file already exists, ${relativePath}`), {
       code: "EEXIST",
     });
@@ -349,15 +349,7 @@ async function newFileTarget(
 // adds that some files landed first: importing the same sources again would
 // copy those a second time under collision names, so callers name what
 // landed.
-export interface ImportCopyOutcome {
-  imported: string[];
-  skipped: number;
-  skippedSources?: SkippedImportSource[];
-  interrupted?: true;
-  stop?: ImportStop;
-  // Dropped folders that landed, when any did.
-  folders?: string[];
-}
+export type ImportCopyOutcome = ImportWorkspaceFilesResult;
 
 export type ImportSkipReason = SkippedImportSource["reason"];
 
@@ -384,12 +376,7 @@ export class ImportSkips {
 // error code and raw text, for callers to put in the person's words and in a
 // report. A refusal dohc makes itself carries its kind as `refusal`, and
 // callers word it, so every file name in the text is shortened the same way.
-export interface ImportStop {
-  file: string;
-  code?: string;
-  detail?: string;
-  refusal?: "dangling-link" | "changed";
-}
+export type ImportStop = NonNullable<ImportWorkspaceFilesResult["stop"]>;
 
 // The longest error text an import result carries; the IPC contract holds
 // the same bound.
@@ -480,24 +467,8 @@ export async function importNameFor(
   return null;
 }
 
-/**
- * Could this copy failure be about the name being too long? Exported for unit
- * testing: neither an ENOENT from a
- * vanished source nor a real MAX_PATH refusal is arrangeable on demand in that
- * suite, and getting the two confused is the whole point.
- *
- * `maxEntryChars` must be the same budget that shaped the candidate list. An
- * earlier revision compared the composed path against `WINDOWS_MAX_PATH_CHARS`
- * directly, with no platform check anywhere in the copy loop -- so on macOS and
- * Linux, where a 259-character path is ordinary, a genuinely missing source
- * read as a length refusal, walked the shorter rungs, and was counted as
- * skipped instead of aborting the batch. Two copies of one fact, disagreeing.
- *
- * "Could" is as far as arithmetic gets for ENOENT, so the copy loop asks the
- * filesystem first and only reaches here when both ends are there. See
- * `classifyCopyEnoent`.
- */
-export function couldBeLengthRefusal(
+// Use the budget that shaped the candidates. For ENOENT the caller first checks both ends.
+function couldBeLengthRefusal(
   code: string | undefined,
   candidate: string,
   maxEntryChars: number,
@@ -513,32 +484,15 @@ export function couldBeLengthRefusal(
 
 type CopyEnoent = "danglingLink" | "unexplained";
 
-/**
- * What one probe established about one end. Exported for unit testing, as
- * `classifyLadderProbe` below is: an EACCES or EIO on the probe is not
- * arrangeable in that suite, and it is the case that carries the defect.
- *
- * "unknown" is not "absent". Only ENOENT and ENOTDIR say a path is not there.
- * EACCES, EIO and the rest say dohc could not look -- and "the file it points
- * to is missing", written on that evidence, names a file that is fine.
- */
-export function classifyEndProbe(
-  probe: { looked: true } | { looked: false; code: string | undefined },
-): "there" | "absent" | "unknown" {
-  if (probe.looked) return "there";
-  return probe.code === "ENOENT" || probe.code === "ENOTDIR" ? "absent" : "unknown";
-}
-
-async function probeEnd(path: string) {
-  return classifyEndProbe(
-    await stat(path).then(
-      () => ({ looked: true as const }),
-      (error: unknown) => ({
-        looked: false as const,
-        code: (error as NodeJS.ErrnoException).code,
-      }),
-    ),
-  );
+async function probeEnd(path: string): Promise<"there" | "absent" | "unknown"> {
+  try {
+    await stat(path);
+    return "there";
+  } catch (error) {
+    // A failed inspection does not establish that the file is absent.
+    const code = (error as NodeJS.ErrnoException).code;
+    return code === "ENOENT" || code === "ENOTDIR" ? "absent" : "unknown";
+  }
 }
 
 async function classifyCopyEnoent(source: string, absDir: string): Promise<CopyEnoent | null> {
@@ -577,40 +531,22 @@ class DanglingLinkError extends Error {
 // this file's delete path was fixed for -- a confident claim on no evidence.
 type LadderStop = "gone" | "replaced" | "unchecked";
 
-/**
- * The decision, separated from the I/O. Exported for unit testing: an EACCES
- * on the second look is not
- * arrangeable in this suite, and it is the case that carries the defect.
- *
- * `null` means "same entry, carry on".
- */
-export function classifyLadderProbe(
-  started: FsEntryIdentity | null,
-  probe: { looked: true; now: FsEntryIdentity } | { looked: false; code: string | undefined },
-): LadderStop | null {
-  // No starting identity means there is nothing to compare against, so the
-  // question cannot be answered rather than answered "changed".
-  if (!started) return "unchecked";
-  // Only ENOENT means absence. EACCES, EIO and the rest establish nothing
-  // about the path -- they establish that dohc could not look.
-  if (!probe.looked) return probe.code === "ENOENT" ? "gone" : "unchecked";
-  const identity = sameFsEntry(started, probe.now);
-  if (identity === "same") return null;
-  return identity === "replaced" ? "replaced" : "unchecked";
-}
-
 async function ladderStop(
   target: string,
   started: FsEntryIdentity | null,
 ): Promise<LadderStop | null> {
-  const probe = await lstat(target, { bigint: true }).then(
-    (now) => ({ looked: true as const, now }),
-    (error: unknown) => ({
-      looked: false as const,
-      code: (error as NodeJS.ErrnoException).code,
-    }),
-  );
-  return classifyLadderProbe(started, probe);
+  // Without a starting identity there is nothing to compare against.
+  if (!started) return "unchecked";
+  let now;
+  try {
+    now = await lstat(target, { bigint: true });
+  } catch (error) {
+    // Only ENOENT establishes absence. Other errors leave the entry unknown.
+    return (error as NodeJS.ErrnoException).code === "ENOENT" ? "gone" : "unchecked";
+  }
+  const identity = sameFsEntry(started, now);
+  if (identity === "same") return null;
+  return identity === "replaced" ? "replaced" : "unchecked";
 }
 
 function ladderStopReason(name: string, stop: LadderStop): string {
@@ -1698,11 +1634,7 @@ export async function movePath(
       throw new Error(`Destination already exists: ${toPath}`);
     }
   }
-  // One fs.rename (atomic on the same device). The dest-exists check above and
-  // this rename have a TOCTOU window (a colluding LOCAL process could create
-  // the destination in between, and POSIX rename clobbers); accepted because
-  // main is the single writer on this path and Node exposes no renameat2
-  // RENAME_NOREPLACE. The watcher records whatever actually landed.
+  // Node exposes no renameat2 RENAME_NOREPLACE. The watcher records whatever actually landed.
   await rename(from, to);
   if (renamesInPlace && from !== to) {
     checkCaseRename(await diskSpelling(realRoot, to).catch(() => null), to, { fromPath, toPath });
@@ -1742,7 +1674,7 @@ export async function deletePath(
   //
   // Its resolution is what gets inspected and trashed. In entry mode that is
   // the resolved parent plus the held-back name -- exactly the entry a delete
-  // removes -- so the symlink branch below no longer has to rebuild it.
+  // removes. Recheck the parent after lstat before trashing a link.
   const { resolvedAbsolute: resolvedTarget } = await assertResolvedWorkspacePath({
     rootPath,
     absolutePath: absTarget,

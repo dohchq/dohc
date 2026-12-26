@@ -1,3 +1,4 @@
+import { emptyRendererRetirement } from "../testing/emptyRendererRetirement";
 import { randomUUID } from "node:crypto";
 import { expect, it } from "vitest";
 import { createShareDirectWriteDelivery } from "../ipc/shareDirectWriteDelivery";
@@ -81,13 +82,7 @@ async function shownWorkspace(shareView: typeof shared | null) {
     notifyRenderer: () => undefined,
   });
   const sessions = new RendererWorkspaceSessionOwner<ReturnType<typeof renderer>>({
-    retirement: {
-      retireSender: () => ({
-        requiredForAdmission: Promise.resolve(),
-        detachedFromAdmission: Promise.resolve(),
-      }),
-      retireWorkspace: async () => undefined,
-    },
+    retirement: emptyRendererRetirement,
   });
   const view = renderer(1);
   await sessions.open(view, register(), "document-1");

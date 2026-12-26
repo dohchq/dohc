@@ -52,20 +52,6 @@ function discussionPage(
   });
 }
 
-function discussionPageAt(
-  activityRevision: number,
-  messages: readonly unknown[] = [],
-  nextCursor: string | null = null,
-): Response {
-  return jsonResponse({
-    ok: true,
-    activityRevision,
-    messages: [...messages].reverse(),
-    nextCursor,
-    profileName: null,
-  });
-}
-
 function availableActivityAt(activityRevision: number): Response {
   return jsonResponse({
     profileName: null,
@@ -121,20 +107,6 @@ describe("CommentsPanel", () => {
     return input;
   }
 
-  function submitButton(): HTMLButtonElement {
-    const button = [...container.querySelectorAll("button")].find(
-      (candidate) => candidate.textContent === "Post comment",
-    );
-    if (!button) throw new Error("submit button is missing");
-    return button;
-  }
-
-  function submit(): void {
-    act(() => {
-      submitButton().dispatchEvent(new MouseEvent("click", { bubbles: true }));
-    });
-  }
-
   it.each([
     ["link_read_rate_limited", true],
     ["link_full", false],
@@ -159,7 +131,7 @@ describe("CommentsPanel", () => {
       await render("comment");
       await settle(() => !bodyInput().disabled);
       setControlValue(bodyInput(), "Keep this draft");
-      submit();
+      clickButton("Post comment");
       await act(async () => {
         await vi.advanceTimersByTimeAsync(120_000);
       });
@@ -201,15 +173,11 @@ describe("CommentsPanel", () => {
       }),
     );
 
-    await act(async () => {
-      root.render(<CommentsPanel access="comment" session={FIRST_SESSION} />);
-    });
+    await render("comment");
     await settle(() => container.textContent?.includes("Comments didn't load.") === true);
     clickButton("Try again");
     await settle(() => retrySignal !== undefined);
-    await act(async () => {
-      root.render(<CommentsPanel access="comment" session={SECOND_SESSION} />);
-    });
+    await render("comment", SECOND_SESSION);
     await settle(() => replacementSignal !== undefined);
     expect(retrySignal?.aborted).toBe(true);
 
@@ -310,7 +278,7 @@ describe("CommentsPanel", () => {
         const path = requestPath(input);
         paths.push(path);
         if (path === "/api/view/discussion?direction=newest-first") {
-          return discussionPageAt(7, [NAMED_MESSAGE, LINK_MESSAGE, external]);
+          return discussionPage([NAMED_MESSAGE, LINK_MESSAGE, external]);
         }
         if (path === "/api/view/discussion/activity?since=7&hold=0&limit=100") {
           return appendDelta.response;

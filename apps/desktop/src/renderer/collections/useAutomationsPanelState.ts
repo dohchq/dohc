@@ -22,11 +22,6 @@ export function useAutomationsPanelState(options: {
   const [closeAsk, setCloseAsk] = useState(0);
   // What runs once the panel has closed at the page's asking.
   const afterClose = useRef<(() => void) | null>(null);
-  // An ask takes effect only once the panel shows, so one the page never shows leaves nothing behind.
-  const show = useCallback((ask?: () => void) => {
-    ask?.();
-    setOpen(true);
-  }, []);
   useEffect(() => {
     if (open) latest.current.reload();
   }, [open]);
@@ -40,10 +35,13 @@ export function useAutomationsPanelState(options: {
     then?.();
   }, []);
   const startWith = useCallback((automation: Automation) => {
-    const seq = ++starts.current;
-    show(() => setStart({ automation, seq }));
+    setStart({ automation, seq: ++starts.current });
+    setOpen(true);
   }, []);
-  const focusOn = useCallback((ask: AutomationFocus) => show(() => setFocus(ask)), []);
+  const focusOn = useCallback((ask: AutomationFocus) => {
+    setFocus(ask);
+    setOpen(true);
+  }, []);
   const started = useCallback(() => setStart(null), []);
   const stayed = useCallback(() => {
     afterClose.current = null;
@@ -56,7 +54,7 @@ export function useAutomationsPanelState(options: {
      */
     toggle: {
       open,
-      onToggle: () => (!open ? show() : askToClose()),
+      onToggle: () => (open ? askToClose() : setOpen(true)),
       close: (then: () => void) => {
         if (!open) return then();
         afterClose.current = then;

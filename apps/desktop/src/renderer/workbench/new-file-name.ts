@@ -60,16 +60,6 @@ function byteLength(text: string): number {
   return new TextEncoder().encode(text).byteLength;
 }
 
-// New files are markdown by default: a typed name whose leaf has no
-// extension gets ".md" appended. An explicit extension ("notes.txt") is
-// respected exactly, dotfiles (".env") stay literal — a leading dot is not
-// an extension — and a trailing dot reads as "extension not typed yet", so
-// "notes." becomes "notes.md". A tail with a space or no letter is part of
-// the name, so "Release v1.2 notes" and "Meeting 3.5" become pages.
-export function withMarkdownDefault(relativePath: string): string {
-  return withDefaultExtension(relativePath, "md", (typed) => /^[^\s]*\p{L}[^\s]*$/u.test(typed));
-}
-
 // A rename keeps the file's own extension. When the renamed file has one and
 // the typed name has none, the typed name takes the file's last extension
 // back: "report.csv" typed as "report" stays "report.csv", and

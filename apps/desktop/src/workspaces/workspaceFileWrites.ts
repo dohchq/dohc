@@ -1,3 +1,4 @@
+import { workspaceDestinationError } from "@dohc/workspace-contracts/workspace-paths";
 import { createHash, randomUUID } from "node:crypto";
 import { createReadStream } from "node:fs";
 import { join } from "node:path";
@@ -14,7 +15,7 @@ import type { WorkspaceAuthorityOperation } from "./workspaceAuthorityOwner";
 import { withOrderedWorkspaceTargetPath } from "./workspaceAssets";
 import { assertResolvedWorkspacePath } from "./workspaceRealPath";
 import {
-  historyPathAdmission,
+  historyAdmission,
   readWorkspaceEnginePolicy,
   type WorkspaceEnginePolicySnapshot,
 } from "./workspaceEnginePolicyFile";
@@ -49,21 +50,12 @@ async function admit(
   policy: WorkspaceEnginePolicySnapshot,
   check?: (path: string) => void,
 ) {
-  if (policy.errors.length)
-    throw new Error(
-      `dohc could not read the workspace file policy: ${policy.errors.join("; ")}. Fix the reported policy errors.`,
-    );
+  const allowed = historyAdmission(policy);
   const checked = validateUserMaterializePath(path, { platform: process.platform });
   if (!checked.ok)
     throw new Error(`Cannot write ${path}: ${checked.reason}. Choose a writable workspace path.`);
-  if (
-    process.platform === "win32" &&
-    checked.normalized.split("/").some((segment) => /[. ]$/u.test(segment))
-  ) {
-    throw new Error(
-      `Cannot write ${path}: Windows removes trailing dots and spaces. Choose a path without those endings.`,
-    );
-  }
+  const nameError = workspaceDestinationError(checked.normalized, process.platform);
+  if (nameError) throw new Error(nameError);
   const target = await assertResolvedWorkspacePath({
     rootPath,
     absolutePath: join(rootPath, checked.normalized),
@@ -75,7 +67,6 @@ async function admit(
     check?.(name);
     if (liveDocumentKindForPath(name) !== null) throw new Error(FILE_DOCUMENT_REFUSAL);
   }
-  const allowed = historyPathAdmission(policy);
   if (!allowed(checked.normalized) || !allowed(target.relative)) {
     throw new Error(
       `History cannot record ${path}. Choose a non-secret path included by files.toml.`,

@@ -34,13 +34,12 @@ const operation = (
   fieldIds,
 });
 
-function tasks(extra: DatasetColumnField[] = []) {
+function tasks() {
   const fields = [
     field(3, "Record ID", "id", { required: true, unique: true }),
     field(4, "Title", "title", { required: true }),
     field(5, "Status", "status", { type: "select", options: ["To do", "Done"], required: true }),
     field(6, "Due", "due", { type: "date" }),
-    ...extra,
   ];
   const all = fields.map((entry) => entry.fieldId);
   return parseDatasetDefinition({
@@ -60,11 +59,8 @@ function tasks(extra: DatasetColumnField[] = []) {
   });
 }
 
-const call = (
-  name: string,
-  input: AppBackendJson,
-  { generated = true, definition = tasks() } = {},
-) => resolveNamedDatasetCall(definition, { operation: name, input }, { generated });
+const call = (name: string, input: AppBackendJson, { generated = true } = {}) =>
+  resolveNamedDatasetCall(tasks(), { operation: name, input }, { generated });
 function resolved(answer: ReturnType<typeof call>): NamedDatasetCall {
   if ("refused" in answer) throw new Error(answer.refused.message);
   return answer;

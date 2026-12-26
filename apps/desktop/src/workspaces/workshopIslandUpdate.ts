@@ -1,5 +1,5 @@
 import { ISLAND_APP_ROOT } from "../ipc/bridgeConstants";
-import { createHash } from "node:crypto";
+import { sha256Hex } from "@dohc/workspace-core/hash";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
@@ -40,17 +40,16 @@ export const CRATE_OPEN =
 const INVALID_WORLD =
   "world.json isn't valid JSON, so dohc can't keep your words. Fix it, or restore it from History, then update.";
 
-const sha256 = (data: string | Uint8Array) => createHash("sha256").update(data).digest("hex");
 /** SHA-256 of a file's text with CRLF read as LF, so a copy saved on Windows still matches. */
 export const islandFileHash = (bytes: Uint8Array) =>
-  sha256(Buffer.from(bytes).toString("utf8").replaceAll("\r\n", "\n"));
+  sha256Hex(Buffer.from(bytes).toString("utf8").replaceAll("\r\n", "\n"));
 /** A Collection's rules, without its revision number, which counts this workspace's approvals. */
 export const collectionKey = (revision: {
   definitionSha256: string;
   schemaSha256: string;
   operationsSha256: string;
 }) =>
-  sha256(
+  sha256Hex(
     JSON.stringify([revision.definitionSha256, revision.schemaSha256, revision.operationsSha256]),
   );
 
@@ -251,7 +250,7 @@ export function createIslandUpdate<Operation extends { workspace: { rootPath: st
     if (plan.migration) {
       const bytes = Buffer.from(plan.migration);
       const before = await readOptional(join(island, migrationPath));
-      if (!before || sha256(before) !== sha256(bytes))
+      if (!before || sha256Hex(before) !== sha256Hex(bytes))
         writes.push({ path: migrationPath, bytes, before });
     }
     if (writes.length) await deps.write(operation, writes);

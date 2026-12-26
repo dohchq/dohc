@@ -96,15 +96,6 @@ const publishedAppRow = z.object({
   candidate: z.unknown(),
 });
 
-// An abort from the caller reaches the work, and the work can also stop itself.
-function childController(parent: AbortSignal) {
-  const controller = new AbortController();
-  const abort = () => controller.abort(parent.reason);
-  if (parent.aborted) abort();
-  else parent.addEventListener("abort", abort, { once: true });
-  return { controller, dispose: () => parent.removeEventListener("abort", abort) };
-}
-
 /**
  * Runs related relay requests side by side. The first failure cancels the others,
  * and every request settles before that failure is reported.
@@ -113,25 +104,22 @@ export async function settleTogether<const T extends readonly unknown[]>(
   parentSignal: AbortSignal,
   tasks: { [K in keyof T]: (signal: AbortSignal) => Promise<T[K]> },
 ): Promise<T> {
-  const { controller, dispose } = childController(parentSignal);
+  const controller = new AbortController();
+  const signal = AbortSignal.any([parentSignal, controller.signal]);
   let failure: { error: unknown } | undefined;
-  try {
-    const results = await Promise.allSettled(
-      tasks.map(async (task: (signal: AbortSignal) => Promise<unknown>) => {
-        try {
-          return await task(controller.signal);
-        } catch (error) {
-          failure ??= { error };
-          controller.abort(error);
-          throw error;
-        }
-      }),
-    );
-    if (failure) throw failure.error;
-    return results.map((result) => (result as PromiseFulfilledResult<unknown>).value) as never;
-  } finally {
-    dispose();
-  }
+  const results = await Promise.allSettled(
+    tasks.map(async (task: (signal: AbortSignal) => Promise<unknown>) => {
+      try {
+        return await task(signal);
+      } catch (error) {
+        failure ??= { error };
+        controller.abort(error);
+        throw error;
+      }
+    }),
+  );
+  if (failure) throw failure.error;
+  return results.map((result) => (result as PromiseFulfilledResult<unknown>).value) as never;
 }
 
 export const UPLOAD_CONCURRENCY = 4;
@@ -145,28 +133,25 @@ export async function uploadFiles<File>(
   runUpload: (file: File, signal: AbortSignal) => Promise<unknown>,
   parentSignal: AbortSignal,
 ): Promise<void> {
-  const { controller, dispose } = childController(parentSignal);
+  const controller = new AbortController();
+  const signal = AbortSignal.any([parentSignal, controller.signal]);
   let failure: { error: unknown } | undefined;
   let next = 0;
   const worker = async () => {
     while (!failure && next < files.length) {
       const file = files[next++]!;
       try {
-        controller.signal.throwIfAborted();
-        await runUpload(file, controller.signal);
+        signal.throwIfAborted();
+        await runUpload(file, signal);
       } catch (error) {
         failure ??= { error };
         controller.abort(error);
       }
     }
   };
-  try {
-    await Promise.allSettled(
-      Array.from({ length: Math.min(UPLOAD_CONCURRENCY, files.length) }, worker),
-    );
-  } finally {
-    dispose();
-  }
+  await Promise.allSettled(
+    Array.from({ length: Math.min(UPLOAD_CONCURRENCY, files.length) }, worker),
+  );
   if (failure) throw failure.error;
 }
 

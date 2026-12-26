@@ -3,7 +3,6 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { patchFrontmatter } from "@dohc/ydoc-projection/frontmatter-map";
 import * as Y from "yjs";
-import type { DohcDesktopBridge } from "../src/ipc/bridgeContract";
 import { createWorkspaceEngineCapture } from "../src/workspaces/workspaceEngineCapture";
 import { waitForPathMoments } from "../src/workspaces/waitForPathMoments";
 import { probeRelayWorkspace } from "../src/workspaces/relayWorkspaceProbe";
@@ -26,20 +25,11 @@ import {
   waitForWorkspaceReady,
   writeWorkspaceFiles,
   chooseJoinFolder,
+  joinByCode,
 } from "./helpers/workspace";
 
-// The Phase 2 two-instance gate: a board drag on one device updates the
-// other device's open board. Device B is the real Electron app with the
-// collection's board on screen. Device A is a real daemon-backed workspace
-// over the same relay. The serial single-display harness cannot run two
-// Electron instances, so device A makes the write its
-// board drag makes: the grouped field set in the record's live document
-// session, settled to the file, and pushed. The proof is B's board moving
-// the card without any UI refresh. The view re-renders from the index when
-// the pulled write applies. (Sync-nudge writes only wake B's pull-based
-// sync engine, the same idiom the other sync specs use. They touch nothing
-// in the collection.)
-
+// Device A makes the grouped-field write of a board drag through a daemon.
+// Device B's open Electron board must move the card without a UI refresh.
 const TOKEN = "test:e2e-user";
 
 // Valid record ids (rec_ + 26 chars of a-z2-7) seeded up front, so both
@@ -86,6 +76,65 @@ function frontmatterUpdate(doc: Y.Doc, field: string, value: string): Uint8Array
   }
 }
 
+const schemaPath = "tasks/collection.yaml";
+const apolloPath = "tasks/apollo.md";
+const zephyrPath = "tasks/zephyr.md";
+
+async function seedBoard(
+  sourceRoot: string,
+  workspaceId: string,
+  baseUrl: string,
+  mode: "live" | "file",
+  zephyrStatus: "Doing" | "Todo",
+) {
+  const deviceA = await openLiveDaemonWorkspace(
+    { workspaceId, rootPath: sourceRoot },
+    { maxRestarts: 0 },
+  );
+  let capture: ReturnType<typeof createWorkspaceEngineCapture> | undefined;
+  try {
+    capture = createWorkspaceEngineCapture({
+      ...deviceA.workspace,
+      rustEngineSessions: deviceA.sessions,
+    });
+    // Only live capture adopts records into Y.Docs before B pulls them.
+    if (mode === "live") capture.start();
+    const deviceARelay = deviceA.relay.bind({
+      ...deviceA.workspace,
+      relay: { baseUrl, token: TOKEN },
+    });
+    await deviceARelay.claim();
+    await deviceA.chats.ensureGeneralChannel({ workspaceId });
+    expect((await deviceARelay.push()).pushed).toBeGreaterThan(0);
+
+    await writeFile(join(sourceRoot, schemaPath), SCHEMA_YAML);
+    await writeFile(join(sourceRoot, apolloPath), recordMd(APOLLO_ID, "Apollo", "Todo"));
+    await writeFile(join(sourceRoot, zephyrPath), recordMd(ZEPHYR_ID, "Zephyr", zephyrStatus));
+    await Promise.all([
+      waitForPathMoments(capture, schemaPath, 1),
+      waitForPathMoments(capture, apolloPath, 1),
+      waitForPathMoments(capture, zephyrPath, 1),
+    ]);
+    expect((await deviceARelay.push()).pushed).toBeGreaterThan(0);
+
+    return { deviceA, capture, relay: deviceARelay };
+  } catch (error) {
+    await capture?.stop().catch(() => undefined);
+    await deviceA.close().catch(() => undefined);
+    throw error;
+  }
+}
+
+function createSyncNudge(temp: Awaited<ReturnType<typeof createTempWorkspace>>) {
+  let count = 0;
+  return () => {
+    const nudge = ++count;
+    return writeWorkspaceFiles(temp, [
+      { path: `nudges/sync-nudge-${nudge}.md`, contents: `nudge ${nudge}\n` },
+    ]);
+  };
+}
+
 test("@two-computer-drag a drag's field write on one device moves the card on the other device's open board", async () => {
   test.setTimeout(240_000);
   const temp = await createTempWorkspace();
@@ -99,38 +148,16 @@ test("@two-computer-drag a drag's field write on one device moves the card on th
   try {
     await mkdir(join(sourceRoot, "tasks"), { recursive: true });
     relay = await spawnSyncRelay({ dbPath: join(temp.baseDir, "relay", "relay.sqlite") });
-    const relayConfig = { baseUrl: relay.baseUrl, token: TOKEN };
 
-    deviceA = await openLiveDaemonWorkspace(
-      { workspaceId, rootPath: sourceRoot },
-      { maxRestarts: 0 },
+    const { relay: deviceARelay, ...source } = await seedBoard(
+      sourceRoot,
+      workspaceId,
+      relay.baseUrl,
+      "live",
+      "Doing",
     );
-    capture = createWorkspaceEngineCapture({
-      ...deviceA.workspace,
-      rustEngineSessions: deviceA.sessions,
-    });
-    // As the desktop does when it opens a workspace.
-    capture.start();
-    const deviceARelay = deviceA.relay.bind({
-      ...deviceA.workspace,
-      relay: relayConfig,
-    });
-    await deviceARelay.claim();
-    await deviceA.chats.ensureGeneralChannel({ workspaceId });
-    expect((await deviceARelay.push()).pushed).toBeGreaterThan(0);
-
-    const schemaPath = "tasks/collection.yaml";
-    const apolloPath = "tasks/apollo.md";
-    const zephyrPath = "tasks/zephyr.md";
-    await writeFile(join(sourceRoot, schemaPath), SCHEMA_YAML);
-    await writeFile(join(sourceRoot, apolloPath), recordMd(APOLLO_ID, "Apollo", "Todo"));
-    await writeFile(join(sourceRoot, zephyrPath), recordMd(ZEPHYR_ID, "Zephyr", "Doing"));
-    await Promise.all([
-      waitForPathMoments(capture, schemaPath, 1),
-      waitForPathMoments(capture, apolloPath, 1),
-      waitForPathMoments(capture, zephyrPath, 1),
-    ]);
-    expect((await deviceARelay.push()).pushed).toBeGreaterThan(0);
+    deviceA = source.deviceA;
+    capture = source.capture;
 
     await seedCloudCredentials(temp, {
       serverUrl: relay.baseUrl,
@@ -178,12 +205,9 @@ test("@two-computer-drag a drag's field write on one device moves the card on th
     // What B's window hears from here on, so a board that stays stale says
     // whether the pull's activity reached it.
     await page.evaluate(() => {
-      const win = window as unknown as {
-        boardActivity: unknown[];
-        dohcDesktop: Pick<DohcDesktopBridge, "onWorkspaceActivity">;
-      };
+      const win = window as typeof window & { boardActivity: unknown[] };
       win.boardActivity = [];
-      win.dohcDesktop.onWorkspaceActivity((event) => {
+      win.dohcDesktop!.onWorkspaceActivity((event) => {
         win.boardActivity.push({ at: Date.now(), ...event });
       });
     });
@@ -213,14 +237,11 @@ test("@two-computer-drag a drag's field write on one device moves the card on th
     // from the view's so a failure names its layer). The nudge writes only
     // wake B's pull-based sync engine — they live outside the collection
     // folder, so they cannot refresh the board themselves.
-    let nudge = 0;
+    const nudge = createSyncNudge(temp);
     await expect
       .poll(
         async () => {
-          nudge += 1;
-          await writeWorkspaceFiles(temp, [
-            { path: `nudges/sync-nudge-${nudge}.md`, contents: `nudge ${nudge}\n` },
-          ]);
+          await nudge();
           try {
             return (await readFile(join(temp.rootPath, apolloPath), "utf8")).includes(
               "Status: Doing",
@@ -241,11 +262,7 @@ test("@two-computer-drag a drag's field write on one device moves the card on th
       .poll(
         async () =>
           await page.evaluate(async (id) => {
-            const api = (
-              window as unknown as {
-                dohcDesktop: Pick<DohcDesktopBridge, "queryCollectionRecords">;
-              }
-            ).dohcDesktop;
+            const api = window.dohcDesktop!;
             try {
               const result = await api.queryCollectionRecords({
                 workspaceId: id,
@@ -273,11 +290,8 @@ test("@two-computer-drag a drag's field write on one device moves the card on th
         // Names the layer: no activity after the pull is a delivery gap; a
         // board query that answers Doing is a view refresh gap.
         const heard = await page.evaluate(async (id) => {
-          const win = window as unknown as {
-            boardActivity: unknown[];
-            dohcDesktop: Pick<DohcDesktopBridge, "queryCollectionRecords">;
-          };
-          const board = await win.dohcDesktop.queryCollectionRecords({
+          const win = window as typeof window & { boardActivity: unknown[] };
+          const board = await win.dohcDesktop!.queryCollectionRecords({
             workspaceId: id,
             collectionPath: "tasks",
             groupBy: "Status",
@@ -326,35 +340,15 @@ test("@two-computer-conflict an agent's file save on one device opens a conflict
     await mkdir(join(sourceRoot, "tasks"), { recursive: true });
     await mkdir(computerCRoot, { recursive: true });
     relay = await spawnSyncRelay({ dbPath: join(temp.baseDir, "relay", "relay.sqlite") });
-    deviceA = await openLiveDaemonWorkspace(
-      { workspaceId, rootPath: sourceRoot },
-      { maxRestarts: 0 },
+    const { relay: deviceARelay, ...source } = await seedBoard(
+      sourceRoot,
+      workspaceId,
+      relay.baseUrl,
+      "file",
+      "Todo",
     );
-    capture = createWorkspaceEngineCapture({
-      ...deviceA.workspace,
-      rustEngineSessions: deviceA.sessions,
-    });
-    // Keep A file-only: the desktop capture poll adopts collection records into Y.Docs.
-    const deviceARelay = deviceA.relay.bind({
-      ...deviceA.workspace,
-      relay: { baseUrl: relay.baseUrl, token: TOKEN },
-    });
-    await deviceARelay.claim();
-    await deviceA.chats.ensureGeneralChannel({ workspaceId });
-    expect((await deviceARelay.push()).pushed).toBeGreaterThan(0);
-
-    const schemaPath = "tasks/collection.yaml";
-    const apolloPath = "tasks/apollo.md";
-    const zephyrPath = "tasks/zephyr.md";
-    await writeFile(join(sourceRoot, schemaPath), SCHEMA_YAML);
-    await writeFile(join(sourceRoot, apolloPath), recordMd(APOLLO_ID, "Apollo", "Todo"));
-    await writeFile(join(sourceRoot, zephyrPath), recordMd(ZEPHYR_ID, "Zephyr", "Todo"));
-    await Promise.all([
-      waitForPathMoments(capture, schemaPath, 1),
-      waitForPathMoments(capture, apolloPath, 1),
-      waitForPathMoments(capture, zephyrPath, 1),
-    ]);
-    expect((await deviceARelay.push()).pushed).toBeGreaterThan(0);
+    deviceA = source.deviceA;
+    capture = source.capture;
 
     deviceC = await openLiveDaemonWorkspace(
       { workspaceId, rootPath: computerCRoot },
@@ -395,32 +389,19 @@ test("@two-computer-conflict an agent's file save on one device opens a conflict
       },
     });
     const page = desktop.page;
-    await page.getByTestId("first-run-join-synced").click();
-    await page.getByRole("button", { name: "Use a workspace code" }).click();
-    await page.getByTestId("join-sync-code").fill(`dohc-sync:${workspaceId}:${relay.baseUrl}`);
-    await chooseJoinFolder(page);
-    await page.getByTestId("join-workspace-start").click();
-    await waitForWorkspaceReady(page);
+    await joinByCode(page, workspaceId, relay.baseUrl);
     await waitForWorkspaceFile(page, workspaceId, apolloPath);
     await waitForWorkspaceFile(page, workspaceId, zephyrPath);
 
     const conflictsOnB = async () =>
       await page.evaluate(async (id) => {
-        const api = (
-          window as unknown as {
-            dohcDesktop: Pick<DohcDesktopBridge, "listWorkspaceVersionConflicts">;
-          }
-        ).dohcDesktop;
+        const api = window.dohcDesktop!;
         return (await api.listWorkspaceVersionConflicts({ workspaceId: id })).conflicts;
       }, workspaceId);
     const statusOnB = async (path: string) =>
       await page.evaluate(
         async ({ id, recordPath }) => {
-          const api = (
-            window as unknown as {
-              dohcDesktop: Pick<DohcDesktopBridge, "queryCollectionRecords">;
-            }
-          ).dohcDesktop;
+          const api = window.dohcDesktop!;
           const result = await api.queryCollectionRecords({
             workspaceId: id,
             collectionPath: "tasks",
@@ -452,7 +433,7 @@ test("@two-computer-conflict an agent's file save on one device opens a conflict
       expect(ydocLineageClaimStatus(sourceRoot, path)).toBeNull();
     };
     // Nudge writes outside the collection only wake B's pull.
-    let nudge = 0;
+    const nudge = createSyncNudge(temp);
 
     await claimOnB(zephyrPath);
     await writeFile(join(sourceRoot, zephyrPath), recordMd(ZEPHYR_ID, "Zephyr", "Doing"));
@@ -461,10 +442,7 @@ test("@two-computer-conflict an agent's file save on one device opens a conflict
     await expect
       .poll(
         async () => {
-          nudge += 1;
-          await writeWorkspaceFiles(temp, [
-            { path: `nudges/sync-nudge-${nudge}.md`, contents: `nudge ${nudge}\n` },
-          ]);
+          await nudge();
           return await statusOnB(zephyrPath);
         },
         { timeout: 90_000, intervals: [2000] },
@@ -495,10 +473,7 @@ test("@two-computer-conflict an agent's file save on one device opens a conflict
     await expect
       .poll(
         async () => {
-          nudge += 1;
-          await writeWorkspaceFiles(temp, [
-            { path: `nudges/sync-nudge-${nudge}.md`, contents: `nudge ${nudge}\n` },
-          ]);
+          await nudge();
           return (await conflictsOnB()).map((conflict) => conflict.path);
         },
         { timeout: 90_000, intervals: [2000] },
@@ -530,10 +505,7 @@ test("@two-computer-conflict an agent's file save on one device opens a conflict
     await expect
       .poll(
         async () => {
-          nudge += 1;
-          await writeWorkspaceFiles(temp, [
-            { path: `nudges/sync-nudge-${nudge}.md`, contents: `nudge ${nudge}\n` },
-          ]);
+          await nudge();
           return (await conflictsOnB()).map((listed) => listed.waitingVersion?.code ?? null);
         },
         { timeout: 90_000, intervals: [2000] },
@@ -598,11 +570,7 @@ test("@two-computer-conflict an agent's file save on one device opens a conflict
 
     await page.evaluate(
       async ({ id, conflictId }) => {
-        const api = (
-          window as unknown as {
-            dohcDesktop: Pick<DohcDesktopBridge, "resolveWorkspaceVersionConflict">;
-          }
-        ).dohcDesktop;
+        const api = window.dohcDesktop!;
         await api.resolveWorkspaceVersionConflict({
           workspaceId: id,
           conflictId,
@@ -630,10 +598,7 @@ test("@two-computer-conflict an agent's file save on one device opens a conflict
     await expect
       .poll(
         async () => {
-          nudge += 1;
-          await writeWorkspaceFiles(temp, [
-            { path: `nudges/sync-nudge-${nudge}.md`, contents: `nudge ${nudge}\n` },
-          ]);
+          await nudge();
           return (await conflictsOnB()).map((listed) => ({
             path: listed.path,
             fromComputerC: listed.incomingText?.includes("Apollo 11") ?? false,

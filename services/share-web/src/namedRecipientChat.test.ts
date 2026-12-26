@@ -2,7 +2,6 @@ import { getCookies } from "better-auth/cookies";
 import { afterEach, expect, it, vi } from "vitest";
 import { UnauthorizedError, type ResolveActor } from "@dohc/workspace-auth/session";
 import { createSyncRelayHandler } from "../../sync-relay/src/server";
-import { DiscussionActivityHub } from "../../sync-relay/src/discussionActivity";
 import {
   chatChannelCreate,
   chatMessageAppend,
@@ -45,8 +44,7 @@ const message = {
 };
 
 async function fixture(access: "read-only" | "read-write" = "read-write") {
-  const storage = await testStorage(),
-    activity = new DiscussionActivityHub();
+  const storage = await testStorage();
   storage.workspaces.claim({ workspaceId: "workspace", ownerUserId: "owner", createdAtMs: 1 });
   storage.appendLogBatch({
     workspaceId: "workspace",
@@ -96,7 +94,6 @@ async function fixture(access: "read-only" | "read-write" = "read-write") {
     storage,
     resolveActor,
     lookupUserDisplayName: (userId) => (userId === "alice" ? "Alice" : userId),
-    discussionActivity: activity,
     shareWebOrigin: origin,
     relayExchangeKey: exchangeKey,
     namedBrowserSessionLimits: { ...limits, maxSessions: 8, retentionMs: 60_000 },
@@ -114,12 +111,9 @@ async function fixture(access: "read-only" | "read-write" = "read-write") {
       return relay(incoming);
     },
   });
-  return { storage, relay, resolveActor, forwarded, web, activity };
+  return { storage, forwarded, web };
 }
-afterEach(async () => {
-  vi.useRealTimers();
-  await closeTestStorages();
-});
+afterEach(closeTestStorages);
 
 it("exposes channel metadata and plain message reads/posts through the named account session", async () => {
   const f = await fixture(),

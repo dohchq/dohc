@@ -1,11 +1,7 @@
 import { useRef, type KeyboardEvent } from "react";
 import { Check } from "lucide-react";
 import { OPTION_COLORS, type OptionColor } from "@dohc/workspace-contracts";
-import { optionTone } from "./values";
-
-export function optionColorName(color: OptionColor): string {
-  return color[0]!.toUpperCase() + color.slice(1);
-}
+import { TONES } from "./values";
 
 /**
  * One swatch per option color. Arrows move focus and Enter or Space
@@ -42,7 +38,7 @@ export function OptionColorPicker(props: {
       className="flex items-center gap-1"
     >
       {OPTION_COLORS.map((color, index) => {
-        const name = optionColorName(color);
+        const name = color[0]!.toUpperCase() + color.slice(1);
         const chosen = props.value === color;
         return (
           <button
@@ -59,7 +55,7 @@ export function OptionColorPicker(props: {
             autoFocus={props.autoFocus && chosen}
             tabIndex={index === current ? 0 : -1}
             onClick={() => props.onChange(color)}
-            className={`grid size-5 place-items-center rounded-full text-bg transition-transform duration-75 hover:scale-110 disabled:opacity-50 disabled:hover:scale-100 ${optionTone(color).dot}`}
+            className={`grid size-5 place-items-center rounded-full text-bg transition-transform duration-75 hover:scale-110 disabled:opacity-50 disabled:hover:scale-100 ${TONES[color].dot}`}
           >
             {chosen ? <Check size={12} strokeWidth={2.75} aria-hidden /> : null}
           </button>

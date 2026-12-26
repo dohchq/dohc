@@ -11,7 +11,7 @@ import {
 import { resetOrphanedDrafts, useOrphanedDrafts } from "../orphanedDrafts";
 import { disposeEngineDocLeasesForTests } from "./engineDocLease";
 import { retainObservedEngineDocLease } from "./engineDocLeaseTestHarness";
-import { harnessBridge } from "./engineDocChunkingTestHarness";
+import { harnessBridge } from "./engineDocSaveStateTestHarness";
 
 let projectionShouldFail = false;
 let projectionGate: { promise: Promise<void>; release: () => void } | null = null;
@@ -140,7 +140,7 @@ it("persists a lossless rich snapshot when delivery and projection fail", async 
   act(() => {
     editRichDocument(retained.boundDoc());
   });
-  await waitFor(() => expect(harness.applied.length).toBeGreaterThan(0));
+  await waitFor(() => expect(harness.applyAttempts.length).toBeGreaterThan(0));
   const doc = retained.boundDoc();
   retained.release();
   await waitFor(() => expect(doc.isDestroyed).toBe(true));

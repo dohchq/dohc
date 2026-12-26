@@ -1,3 +1,4 @@
+import { runInKeyedLane } from "../keyedLane";
 import { createHash, randomUUID } from "node:crypto";
 import { mkdir, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import { basename, join } from "node:path";
@@ -175,16 +176,10 @@ async function readableRecoveryRecords(
 // included, wait for each other.
 let writesSoFar = 0;
 const draftWrites = new Map<string, number>();
-const draftFileWork = new Map<string, Promise<unknown>>();
+const draftFileWork = new Map<string, Promise<void>>();
 
 function onDraftFile<T>(file: string, work: () => Promise<T>): Promise<T> {
-  const result = (draftFileWork.get(file) ?? Promise.resolve()).then(work, work);
-  const settled = result.catch(() => undefined);
-  draftFileWork.set(file, settled);
-  void settled.then(() => {
-    if (draftFileWork.get(file) === settled) draftFileWork.delete(file);
-  });
-  return result;
+  return runInKeyedLane(draftFileWork, file, work);
 }
 
 export async function removeLiveDraftCopies(
@@ -204,8 +199,7 @@ export async function removeLiveDraftCopies(
     if (
       row.record.workspaceId !== workspaceId ||
       row.record.objectId !== objectId ||
-      typeof row.record.updateBase64 !== "string" ||
-      activeTemporaryDrafts.has(row.file)
+      typeof row.record.updateBase64 !== "string"
     )
       continue;
     if (recordId !== undefined && basename(row.file).slice(0, 64) !== recordId) continue;
@@ -403,7 +397,7 @@ export async function removeWorkspaceLiveDrafts(
   workspaceId: string,
 ): Promise<void> {
   for (const row of await recoveryRecords(directory)) {
-    if (row.record.workspaceId === workspaceId && !activeTemporaryDrafts.has(row.file)) {
+    if (row.record.workspaceId === workspaceId) {
       await rm(row.file, { force: true });
     }
   }

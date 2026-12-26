@@ -1,9 +1,8 @@
 import { marker } from "@dohc/workspace-contracts/canvas";
 import type { ReadProblem, ViewState } from "../server/workspaceData";
 import type { ChatGroup, WorkspaceFile } from "../server/workspaceReads";
-import type { CanvasCard, ConnectedCanvas } from "./connected";
 import type { Marker } from "./connected/marker";
-import type { Inventory } from "./connected/model";
+import type { CanvasCard, ConnectedCanvas, Inventory } from "./connected/model";
 import { roomGroup, type RoomBinding } from "./room/room";
 
 export const gap = 12;

@@ -22,11 +22,8 @@ import { FEED_HOLD_MS } from "./workspaceReads";
 
 let clock = 0;
 const made: CacheRows[] = [];
-function launch(
-  disk: KeptDisk,
-  options: { scopeMaxBytes?: number; totalMaxBytes?: number; now?: () => number } = {},
-) {
-  const files = createCacheRows(disk.cache.launch(), { now: () => ++clock, ...options });
+function launch(disk: KeptDisk) {
+  const files = createCacheRows(disk.cache.launch(), { now: () => ++clock });
   made.push(files);
   return { files, cache: createReadCache(files) };
 }
@@ -705,22 +702,41 @@ describe("persistent feed watermark and batched stale writes", () => {
     const second = launch(disk);
     await second.cache.restore(SCOPE_A);
     disk.cache.failReads = /WHERE scope = \? AND view_id = \?/;
-    await expect(second.cache.hydrate!(SCOPE_A, "page:a.md")).resolves.toBeNull();
+    await expect(second.cache.hydrate(SCOPE_A, "page:a.md")).resolves.toBeNull();
     disk.cache.failReads = null;
 
     // Lazy metadata is still tracked, so markStale marks it stale on disk.
-    expect(second.cache.lazyEntries!(SCOPE_A)).toHaveLength(1);
-    second.cache.markStale!(SCOPE_A, "page:a.md");
+    expect(second.cache.lazyEntries(SCOPE_A)).toHaveLength(1);
+    second.cache.markStale(SCOPE_A, "page:a.md");
     await second.files.flush();
     const row = await launch(disk).files.readView(SCOPE_A, "page:a.md");
     expect(row?.stale).toBe(true);
+  });
+
+  it("retries a failed commit on flush without another change to the workspace", async () => {
+    const disk = keptDisk();
+    const { files, cache } = launch(disk);
+    disk.cache.failCommits = { match: /INSERT INTO view_rows/, lands: false };
+    cache.set(SCOPE_A, {
+      view: views.page("a.md"),
+      value: { kind: "page", markdown: "# A" },
+      cursor: "0.10.0",
+      stale: false,
+    });
+    await files.flush();
+    expect(await files.readView(SCOPE_A, "page:a.md")).toBeNull();
+    disk.cache.failCommits = null;
+    await files.flush();
+    expect(await launch(disk).files.readView(SCOPE_A, "page:a.md")).toEqual(
+      saved("page:a.md", { kind: "page", markdown: "# A" }, "0.10.0"),
+    );
   });
 
   it("restores drained dirty views and stale marks on commit failure even when markStale interleaves mid-flight", async () => {
     const disk = keptDisk();
     const { files, cache } = launch(disk);
     const written = vi.fn();
-    files.onViewWritten?.("page:a.md", written);
+    files.onViewWritten("page:a.md", written);
 
     const release = disk.cache.holdCommits();
     disk.cache.failCommits = { match: /INSERT INTO view_rows/, lands: false };
@@ -734,7 +750,7 @@ describe("persistent feed watermark and batched stale writes", () => {
     await vi.waitFor(() => expect(disk.cache.waiting()).toBe(1));
 
     // Interleave markStale while Transaction #1 is awaiting commit and about to fail.
-    cache.markStale!(SCOPE_A, "page:a.md");
+    cache.markStale(SCOPE_A, "page:a.md");
     release();
     await flushing;
 
@@ -824,14 +840,14 @@ describe("persistent feed watermark and batched stale writes", () => {
     const second = launch(disk);
     await second.cache.restore(SCOPE_A);
     // Hydrate half into memory, leave half lazy, and queue one fresh body before marking all stale.
-    for (let i = 0; i < 20; i += 1) await second.cache.hydrate!(SCOPE_A, `page:p${i}.md`);
+    for (let i = 0; i < 20; i += 1) await second.cache.hydrate(SCOPE_A, `page:p${i}.md`);
     second.cache.set(SCOPE_A, {
       view: views.page("p0.md"),
       value: { kind: "page", markdown: "# Fresh Body" },
       cursor: "0.11.0",
       stale: false,
     });
-    for (let i = 0; i < 40; i += 1) second.cache.markStale!(SCOPE_A, `page:p${i}.md`);
+    for (let i = 0; i < 40; i += 1) second.cache.markStale(SCOPE_A, `page:p${i}.md`);
     await second.files.flush();
 
     const all = await readAll(launch(disk).files, SCOPE_A);
@@ -967,7 +983,7 @@ describe("persistent feed watermark and batched stale writes", () => {
       "page:a.md",
     );
     const reader = launch(disk).files;
-    expect(await reader.readViewChecked!(SCOPE_A, "page:a.md")).toEqual({ status: "corrupt" });
+    expect(await reader.readViewChecked(SCOPE_A, "page:a.md")).toEqual({ status: "corrupt" });
     const [remaining] = disk.cache.sql("SELECT bytes FROM view_rows WHERE scope = ?", SCOPE_A);
     const [scopeRow] = disk.cache.sql("SELECT bytes FROM scopes WHERE scope = ?", SCOPE_A);
     expect(Number(scopeRow?.bytes)).toBe(Number(remaining?.bytes));
@@ -982,7 +998,7 @@ describe("persistent feed watermark and batched stale writes", () => {
       SCOPE_A,
       "fileList",
     );
-    expect(await reader.readViewChecked!(SCOPE_A, "fileList")).toEqual({ status: "corrupt" });
+    expect(await reader.readViewChecked(SCOPE_A, "fileList")).toEqual({ status: "corrupt" });
     expect(disk.cache.sql("SELECT scope FROM scopes WHERE scope = ?", SCOPE_A)).toHaveLength(0);
     expect(
       disk.cache.sql("SELECT scope FROM lists WHERE scope = ?", `watermark:${SCOPE_A}`),
@@ -1239,7 +1255,7 @@ describe("persistent feed watermark and batched stale writes", () => {
       const wrappedCache: typeof second.cache = {
         ...second.cache,
         hydrate: (s, viewId) => {
-          if (!second.cache.hasLazy?.(s, viewId)) return null;
+          if (!second.cache.hasLazy(s, viewId)) return null;
           return gate.promise.then(() => originalHydrate(s, viewId));
         },
       };

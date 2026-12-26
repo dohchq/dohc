@@ -1,8 +1,7 @@
-import { cursorText } from "./cursorText";
 import { makeTriggerPlugin } from "./triggerPlugin";
 import { documentChange, isCodeBlock, isCodeMark } from "./pmHelpers";
 
-import type { Node as ProseMirrorNode, ResolvedPos } from "@tiptap/pm/model";
+import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
 import { PluginKey, type Transaction } from "@tiptap/pm/state";
 import { Decoration, DecorationSet } from "@tiptap/pm/view";
 
@@ -138,29 +137,7 @@ export function computeWikilinkRanges(doc: ProseMirrorNode): WikilinkRange[] {
   return ranges;
 }
 
-/** Pure: detect an incomplete wikilink at the cursor. Looks at the
- *  text in the current text node UP TO the selection start; if the
- *  trailing characters match `\?[\?[query` (no closing `]]`), we
- *  emit the autocomplete state. */
-export function detectAutocomplete(
-  doc: ProseMirrorNode,
-  cursorPos: number,
-  position?: ResolvedPos,
-): AutocompleteState {
-  const run = cursorText(doc, cursorPos, position);
-  if (!run) return { active: false };
-  const before = run.text;
-  // Reject if the slice contains `]]` After the opener — that
-  // means the `[[` already closed (it's a complete wikilink).
-  const re = /\\?\[\\?\[([^\]\n[]*)$/;
-  const m = re.exec(before);
-  if (!m) return { active: false };
-  return {
-    active: true,
-    from: run.from + before.length - m[0].length,
-    query: m[1] ?? "",
-  };
-}
+const WIKILINK_TRIGGER_RE = /\\?\[\\?\[([^\]\n[]*)$/;
 
 function makePillElement(target: string, display: string, resolved: boolean): HTMLElement {
   const span = document.createElement("span");
@@ -589,7 +566,7 @@ export function makeWikilinkPlugin(
       // also catch selection-only changes (the cursor moving over an
       // existing `[[query`).
     },
-    detectAutocomplete,
+    WIKILINK_TRIGGER_RE,
     onAutocompleteChange,
   );
 }

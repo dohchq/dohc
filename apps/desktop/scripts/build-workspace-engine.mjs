@@ -62,14 +62,13 @@ async function repositoryCrates(repoRoot, env, runCargo) {
 export async function buildWorkspaceEngine({
   repoRoot = defaultRepoRoot,
   desktopDir = defaultDesktopDir,
-  platform = process.platform,
   target,
   unoptimized = false,
   env = process.env,
   runCargo = runProcess,
 } = {}) {
   const binaryName = `dohc-workspace-engine${
-    target?.includes("-windows-") || (!target && platform === "win32") ? ".exe" : ""
+    target?.includes("-windows-") || (!target && process.platform === "win32") ? ".exe" : ""
   }`;
   const builtBinary = target
     ? join(repoRoot, "target", target, "release", binaryName)
@@ -104,7 +103,6 @@ export async function buildWorkspaceEngine({
   );
   if (env.GITHUB_STEP_SUMMARY)
     appendFileSync(env.GITHUB_STEP_SUMMARY, `Workspace engine: built here, ${kind}.\n`);
-  return { builtBinary, stagedBinary, target };
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

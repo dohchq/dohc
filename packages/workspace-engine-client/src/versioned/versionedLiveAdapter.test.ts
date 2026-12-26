@@ -10,11 +10,21 @@ import {
   type WorkspaceMethod,
 } from "../workspace/workspaceWireContract";
 import { VERSIONED_METHOD } from "./versionedWireContract";
+import { CONFLICT_ROW_HARD_CAP_BYTES } from "./engineTextLimits";
 import { VersionedLiveAdapter } from "./versionedLiveAdapter";
 import { VersionedLoopbackEngine } from "../testing/versionedLoopbackEngine";
 
 const WORKSPACE = "workspace";
 const SENTINEL = new Error("captured");
+
+function loopbackAdapter() {
+  const loopback = new VersionedLoopbackEngine();
+  return new VersionedLiveAdapter(
+    { sendRequest: (request) => loopback.sendRequest(request), close: () => undefined },
+    WORKSPACE,
+    { workspaceId: WORKSPACE },
+  );
+}
 
 const snapshot = {
   workspaceId: WORKSPACE,
@@ -331,15 +341,7 @@ describe("VersionedLiveAdapter", () => {
   });
 
   it("replays only the exact authored create request", async () => {
-    const loopback = new VersionedLoopbackEngine();
-    const adapter = new VersionedLiveAdapter(
-      {
-        sendRequest: (request) => loopback.sendRequest(request),
-        close: () => undefined,
-      },
-      WORKSPACE,
-      { workspaceId: WORKSPACE },
-    );
+    const adapter = loopbackAdapter();
     await adapter.ensureMainVersion({ workspaceId: WORKSPACE });
     const input = {
       workspaceId: WORKSPACE,
@@ -370,15 +372,7 @@ describe("VersionedLiveAdapter", () => {
   });
 
   it("replays a retried binary restore that brought its object back", async () => {
-    const loopback = new VersionedLoopbackEngine();
-    const adapter = new VersionedLiveAdapter(
-      {
-        sendRequest: (request) => loopback.sendRequest(request),
-        close: () => undefined,
-      },
-      WORKSPACE,
-      { workspaceId: WORKSPACE },
-    );
+    const adapter = loopbackAdapter();
     await adapter.ensureMainVersion({ workspaceId: WORKSPACE });
     const bytes = Buffer.from("%PDF-1.7 flyer");
     const created = await adapter.writeBinaryFile({
@@ -468,7 +462,7 @@ describe("VersionedLiveAdapter", () => {
     const huge = (id: string): ConflictRecord => ({
       ...conflict,
       id,
-      base: { ...conflictState, snapshot: null },
+      base: { ...conflictState, snapshot: { ...snapshot, text: "茶", byteLength: 3 } },
       incoming: { ...conflictState, snapshot: null },
       current: {
         ...conflictState,
@@ -476,8 +470,8 @@ describe("VersionedLiveAdapter", () => {
           ...snapshot,
           text: null,
           inbandLimitBytes: 128 * 1024,
-          // Each side alone fits the budget; two together cannot.
-          byteLength: 5 * 1024 * 1024,
+          // Two rows would fit only if the inline text counted as one byte.
+          byteLength: CONFLICT_ROW_HARD_CAP_BYTES / 2 - 2,
           blobSha256: bodySha,
         },
       },
@@ -842,16 +836,82 @@ describe("VersionedLiveAdapter", () => {
     },
   );
 
+  it("distinguishes stale writes from reserved operation IDs", async () => {
+    const adapter = loopbackAdapter();
+    const input = {
+      workspaceId: WORKSPACE,
+      versionId: "main",
+      path: "a.txt",
+      metadata: { origin: "api" },
+    } as const;
+    await adapter.ensureMainVersion(input);
+    await adapter.writeTextFile({ ...input, text: "kept" });
+    await expect
+      .soft(
+        adapter.writeTextFile({
+          ...input,
+          text: "lost",
+          publish: true,
+          expectedSha256: "0".repeat(64),
+        }),
+      )
+      .rejects.toMatchObject({ wireCode: "CONFLICT", message: "write-precondition-failed" });
+    await expect(
+      adapter.deleteTextFile({
+        ...input,
+        metadata: { origin: "api", correlationId: "dohc-operation:1" },
+      }),
+    ).rejects.toThrow("reserved-operation-id");
+    expect((await adapter.readTextFile(input))?.text).toBe("kept");
+  });
+
+  it("uses the same path order for secret pages and their cursors", async () => {
+    const adapter = loopbackAdapter();
+    const { id: versionId } = await adapter.ensureMainVersion({ workspaceId: WORKSPACE });
+    const paths = ["Z/.env", "a/.env", "\uE000/.env", "😀/.env"];
+    for (const path of paths.toReversed()) {
+      await adapter.writeSecretFile({
+        workspaceId: WORKSPACE,
+        versionId,
+        path,
+        text: "test",
+        metadata: { origin: "api" },
+      });
+    }
+    let afterPath: string | undefined;
+    for (const path of paths) {
+      const page = await adapter.request(VERSIONED_METHOD.secretsList, {
+        versionId,
+        limit: 1,
+        ...(afterPath ? { afterPath } : {}),
+      });
+      expect(page.secrets.map((row) => row.path)).toEqual([path]);
+      afterPath = page.nextAfterPath ?? undefined;
+    }
+    expect(afterPath).toBeUndefined();
+  });
+
+  it("records the local author on the moment", async () => {
+    const adapter = loopbackAdapter();
+    const { id: versionId } = await adapter.ensureMainVersion({ workspaceId: WORKSPACE });
+    for (const author of [
+      { kind: "agent", agentId: "a", onBehalfOf: "p", agentName: "Codex", depth: 1 },
+      { kind: "automation", automationId: "a", depth: 0 },
+    ] as const) {
+      const { moment } = await adapter.writeTextFile({
+        workspaceId: WORKSPACE,
+        versionId,
+        path: "a.txt",
+        text: author.kind,
+        metadata: { origin: "api" },
+        author,
+      });
+      expect(moment.authors).toEqual([author]);
+    }
+  });
+
   it("refuses local author controls and byte budgets before rename, delete, or rollback", async () => {
-    const loopback = new VersionedLoopbackEngine();
-    const adapter = new VersionedLiveAdapter(
-      {
-        sendRequest: (request) => loopback.sendRequest(request),
-        close: () => undefined,
-      },
-      WORKSPACE,
-      { workspaceId: WORKSPACE },
-    );
+    const adapter = loopbackAdapter();
     const main = await adapter.ensureMainVersion({ workspaceId: WORKSPACE });
     const input = { workspaceId: WORKSPACE, versionId: main.id, path: "a.txt" };
     const seed = await adapter.writeTextFile({
@@ -866,8 +926,9 @@ describe("VersionedLiveAdapter", () => {
       { ...valid, agentRunId: "x".repeat(513) },
       { ...valid, agentId: "agent\n" },
       { ...valid, onBehalfOf: "person\u0085" },
-      { ...valid, name: "agent\u009f" },
-      { ...valid, name: "x".repeat(128 * 1024) },
+      { ...valid, principalId: "unknown" },
+      { ...valid, agentName: "  " },
+      { ...valid, agentName: "x".repeat(513) },
     ];
     for (const author of invalid) {
       await expect(
@@ -997,50 +1058,33 @@ describe("listTextFileMetadata under a folder", () => {
 
 describe("shared file update states", () => {
   it("looks up only recorded outboxes, batching at the wire limit", async () => {
-    const requests: string[] = [];
-    const draft = (path: string, nativeUnsettled: boolean, pendingBytes = 0) => ({
-      binding: {
-        workspaceId: WORKSPACE,
-        mainVersionId: "main",
-        objectId: path,
-        lineageClaimId: "a".repeat(64),
-        currentPath: path,
-        selectorPaths: [path],
-        restoreFenceGeneration: 0,
-      },
-      relayDatabaseNamespace: "relay",
-      revision: 1,
-      acceptedCursor: 1,
-      nativeHeadSequence: 2,
-      nativeUnsettled,
-      outboxId: pendingBytes ? "outbox" : null,
-      pendingBytes,
-      state: pendingBytes ? "active" : null,
-    });
+    const path = "renamed.md";
+    const binding = {
+      workspaceId: WORKSPACE,
+      mainVersionId: "main",
+      objectId: path,
+      lineageClaimId: "a".repeat(64),
+      currentPath: path,
+      selectorPaths: [path],
+      restoreFenceGeneration: 0,
+    };
     const writes = Array.from({ length: 65 }, (_, sequence) => ({
       outboxId: `outbox-${sequence}`,
       appendKey: `write-${sequence}`,
-      binding: draft("renamed.md", false).binding,
+      binding,
       nativeHeadSequence: 2,
     }));
+    const batches: (typeof writes)[] = [];
     const adapter = new VersionedLiveAdapter(
       {
         close() {},
         async sendRequest(request: Request): Promise<Response> {
-          requests.push(request.method);
-          if (request.method !== "ydoc.ownerDelivery.listDrafts")
-            throw new Error("ydoc-session-busy");
+          expect(request.method).toBe("ydoc.ownerDelivery.listDrafts");
           const params = request.params as Record<string, unknown>;
           expect(params.limit).toBe(64);
           const batch = params.writes as typeof writes;
           expect(batch.length).toBeLessThanOrEqual(64);
-          expect(
-            batch.every(
-              (write) =>
-                writes.includes(write) ||
-                writes.some((original) => original.outboxId === write.outboxId),
-            ),
-          ).toBe(true);
+          batches.push(batch);
           return {
             id: request.id,
             result: {
@@ -1055,7 +1099,8 @@ describe("shared file update states", () => {
     const expected = Array(65).fill("pending");
     expected[1] = "absent";
     expect(await adapter.sharedFileUpdateStates(writes)).toEqual(expected);
-    expect(requests).toEqual(Array(2).fill("ydoc.ownerDelivery.listDrafts"));
+    expect(batches).toHaveLength(2);
+    expect(batches.flat()).toEqual(writes);
   });
 });
 

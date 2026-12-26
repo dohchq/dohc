@@ -1,15 +1,10 @@
-import { test, expect, chromium } from "@playwright/test";
-import https from "node:https";
+import { test, expect } from "@playwright/test";
 import { createHash } from "node:crypto";
-import { testCertificate } from "./testCertificate";
-import { createAppLaunchHandler } from "../src/appLaunch";
+import { serveApp } from "./appHttps";
 
-async function serveApp(bundle: string) {
-  const viewer = "https://viewer.example.com",
-    publicationId = "a".repeat(64);
+async function serveBundle(bundle: string) {
+  const publicationId = "a".repeat(64);
   let active = true;
-  const events: Array<{ path: string; status: number; origin: string | null; cookie: boolean }> =
-    [];
   const bytes = Buffer.from(bundle);
   const file = {
     path: "bundle.js",
@@ -17,91 +12,18 @@ async function serveApp(bundle: string) {
     byteLength: bytes.length,
     contentType: "text/javascript; charset=utf-8",
   };
-  const app = createAppLaunchHandler({
-    config: { viewerOrigin: viewer, appDomain: "example.net" },
-    relayUrl: "https://relay.example.org",
-    resolveMaterial: async (_d, cookie) =>
-      cookie?.includes("viewer=session")
-        ? {
-            ok: true,
-            capabilityToken: "private-server-capability",
-            profileSecret: "private-profile",
-            setCookie: null,
-            currentCapability: async () => "private-server-capability",
-          }
-        : { ok: false, status: 404 },
-    fetchRelay: async (request) => {
+  const host = await serveApp(
+    publicationId,
+    async (request) => {
       if (!active) return new Response(null, { status: 404 });
       return new URL(request.url).pathname.includes("/blobs/")
         ? new Response(bytes, { headers: { "content-type": file.contentType } })
         : Response.json({ publicationId, authorityRevision: 1, files: [file] });
     },
-  });
-  const { tls, spki } = await testCertificate("dohc-app-test", [
-    "viewer.example.com",
-    "*.example.net",
-    "external.example.org",
-  ]);
-  const server = https.createServer(tls, async (req, res) => {
-    const host = req.headers.host!,
-      path = req.url!;
-    if (host === "external.example.org") {
-      res.writeHead(200, { "access-control-allow-origin": "*" });
-      res.end(path === "/page" ? "<title>Outside</title>" : "received");
-      return;
-    }
-    if (host === "viewer.example.com" && path === "/") {
-      res.writeHead(200, {
-        "content-type": "text/html",
-        "set-cookie": "viewer=session; Secure; HttpOnly; SameSite=Strict; Path=/",
-      });
-      res.end(
-        `<!doctype html><button id="open">Open app</button><script>document.getElementById('open').onclick=async()=>{const r=await fetch('/api/apps/launch',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({discriminator:'abcdefghijkl',publicationId:'${publicationId}'})});const launch=await r.json();const f=document.createElement('form');f.method='POST';f.action=launch.action;const i=document.createElement('input');i.type='hidden';i.name='handoff';i.value=launch.handoff;f.append(i);document.body.append(f);f.submit();};</script>`,
-      );
-      return;
-    }
-    const chunks: Buffer[] = [];
-    for await (const chunk of req) chunks.push(Buffer.from(chunk));
-    const headers = new Headers();
-    for (const [name, value] of Object.entries(req.headers))
-      if (value !== undefined) headers.set(name, Array.isArray(value) ? value.join(",") : value);
-    const request = new Request(`https://${host}${path}`, {
-      method: req.method!,
-      headers,
-      ...(req.method === "POST" ? { body: Buffer.concat(chunks) } : {}),
-    });
-    const response = await app.handle(request);
-    events.push({
-      path,
-      status: response.status,
-      origin: headers.get("origin"),
-      cookie: headers.has("cookie"),
-    });
-    res.writeHead(response.status, Object.fromEntries(response.headers));
-    res.end(Buffer.from(await response.arrayBuffer()));
-  });
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  const address = server.address();
-  if (!address || typeof address === "string") throw Error("No address");
-  const browser = await chromium.launch({
-    headless: true,
-    ignoreDefaultArgs: ["--disable-features=ThirdPartyStoragePartitioning"],
-    args: [
-      `--ignore-certificate-errors-spki-list=${spki}`,
-      `--host-resolver-rules=MAP viewer.example.com 127.0.0.1:${address.port},MAP *.example.net 127.0.0.1:${address.port},MAP external.example.org 127.0.0.1:${address.port}`,
-      "--no-proxy-server",
-    ],
-  });
-  const close = async () => {
-    await browser.close();
-    server.closeAllConnections();
-    await new Promise<void>((resolve) => server.close(() => resolve()));
-  };
+    true,
+  );
   return {
-    viewer,
-    events,
-    browser,
-    close,
+    ...host,
     end: () => {
       active = false;
     },
@@ -109,7 +31,7 @@ async function serveApp(bundle: string) {
 }
 
 test("real HTTPS top-level handoff keeps app authority outside its opaque child", async () => {
-  const { viewer, events, browser, close, end } = await serveApp(
+  const { viewer, events, browser, close, end } = await serveBundle(
     `document.getElementById('root').textContent='App loaded';document.body.insertAdjacentHTML('beforeend','<a id="out" href="https://external.example.org/page">Outside</a><button id="own">Own window</button>');document.getElementById('own').addEventListener('click',()=>{window.ownOpen=window.open('https://external.example.org/page')});fetch('https://external.example.org/allowed',{method:'POST',body:'permitted'}).then(r=>r.text()).then(t=>document.body.dataset.external=t);`,
   );
   try {
@@ -183,7 +105,7 @@ test("real HTTPS top-level handoff keeps app authority outside its opaque child"
 });
 
 test("an app whose error leaves it blank says it stopped working, without the error", async () => {
-  const { viewer, browser, close } = await serveApp(
+  const { viewer, browser, close } = await serveBundle(
     `throw new Error("Orders failed to load with key sk-private-detail");`,
   );
   try {

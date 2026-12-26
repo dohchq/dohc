@@ -206,3 +206,16 @@ impl FaultInjector for NoFaults {
         FaultAction::Continue
     }
 }
+
+/// Poll only in builds with fault injection enabled.
+#[cfg(feature = "fault-injection")]
+#[inline]
+pub(crate) fn should_crash(faults: &dyn FaultInjector, point: FaultPoint) -> bool {
+    faults.poll(point) == FaultAction::Crash
+}
+
+#[cfg(not(feature = "fault-injection"))]
+#[inline(always)]
+pub(crate) fn should_crash(_faults: &dyn FaultInjector, _point: FaultPoint) -> bool {
+    false
+}

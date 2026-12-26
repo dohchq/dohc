@@ -19,7 +19,11 @@ import {
   agentIdForChannelWireId,
   GENERAL_CHANNEL_WIRE_ID,
 } from "@dohc/security-contract/chat-wire-ids";
-import { assertJoinedChannelWritable, joinedSharedChannelForWireId } from "./sharedChannels";
+import {
+  assertJoinedChannelWritable,
+  channelIdOf,
+  joinedSharedChannelForWireId,
+} from "./sharedChannels";
 import { shareViewIsPresent } from "./shareViewMarker";
 import { logUnlessClosedCopy } from "./shareViewRebuild";
 import { recordedShareSelector } from "./shareViewRecords";
@@ -38,7 +42,11 @@ import { CHAT_SESSION_HELD } from "../ipc/errorWords";
 import { AutomationChatSessionWait } from "@dohc/automation-executor/automation-chat";
 import { launchProfile, type ProfileTool } from "../agents/agentToolCatalog";
 import type { Agent } from "../settings/userSettings";
-import { chatFileLinkScope, hasChatFileLink, refuseChatFileLinks } from "./chatFileLinkScope";
+import {
+  hasChatFileLink,
+  refuseChatFileLinks,
+} from "@dohc/automation-executor/chat-file-link-scope";
+import { chatFileLinkScope } from "./chatFileLinkScope";
 import {
   agentOutOfRoom,
   agentRoomStanding,
@@ -382,13 +390,7 @@ export function createChatWrites(dependencies: {
       return { objectId: thread.linkedFile.objectId };
     }
     if (wire === GENERAL_CHANNEL_WIRE_ID || agentIdForChannelWireId(wire) !== null) return null;
-    const channelId =
-      "channelId" in target
-        ? target.channelId
-        : await place.store.findThreadChannelId({
-            workspaceId: place.workspaceId,
-            threadId: target.threadId,
-          });
+    const channelId = await channelIdOf(place, target);
     if (!channelId) return null;
     const channels = await place.store.listChannels({ workspaceId: place.workspaceId });
     return channels.some((channel) => channel.id === channelId && channel.kind === "channel")
@@ -413,14 +415,12 @@ export function createChatWrites(dependencies: {
   // the level at the file's current path, by the rule every gate asks
   // (`shareViewWriteLevel`). Synchronous, so a caller reads it in the same
   // block as its write.
-  const takesPostsAt = (workspaceId: string, at: ShareViewWritePlace | null) =>
-    at !== null && takesPosts(levelOf(workspaceId, at));
-
-  const takesPosts = (level: string | null) => level === "comment" || level === "edit";
-  const levelOf = (workspaceId: string, place: ShareViewWritePlace) => {
+  function takesPostsAt(workspaceId: string, at: ShareViewWritePlace | null) {
+    if (!at) return false;
     const scope = shareViewWriteScopeOf(findWorkspace(workspaceId)?.shareView, null);
-    return scope === null ? null : shareViewWriteLevel(scope, place);
-  };
+    const level = scope && shareViewWriteLevel(scope, at);
+    return level === "comment" || level === "edit";
+  }
 
   function hasJoinedChannels(workspaceId: string): boolean {
     return (findWorkspace(workspaceId)?.sharedChannels?.length ?? 0) > 0;
@@ -429,13 +429,7 @@ export function createChatWrites(dependencies: {
   // The target's channel wire id. It never changes for a thread or channel,
   // so one lookup serves every check of a write.
   async function lookUpWireId(place: ChatWritePlace, target: ChatRelayIdentityTarget) {
-    const channelId =
-      "channelId" in target
-        ? target.channelId
-        : await place.store.findThreadChannelId({
-            workspaceId: place.workspaceId,
-            threadId: target.threadId,
-          });
+    const channelId = await channelIdOf(place, target);
     return channelId
       ? await place.store.getChannelWireId({ workspaceId: place.workspaceId, channelId })
       : null;
@@ -462,10 +456,7 @@ export function createChatWrites(dependencies: {
     if (!hasChatFileLink(texts)) return;
     const { workspaceId, store } = place;
     const { target } = admission;
-    const channelId =
-      "channelId" in target
-        ? target.channelId
-        : await store.findThreadChannelId({ workspaceId, threadId: target.threadId });
+    const channelId = await channelIdOf(place, target);
     const channel = channelId
       ? ((await store.listChannels({ workspaceId })).find((entry) => entry.id === channelId) ??
         null)
@@ -511,8 +502,6 @@ export function createChatWrites(dependencies: {
     assertSharedChannelMessageIdentity({
       joinedChannel,
       credentials,
-      authorUserId,
-      resolvedAuthorUserId: authorUserId,
     });
     // A joined workspace's post reaches the owner only as the account that
     // joined. Without it the post would look sent and never leave.
@@ -543,10 +532,7 @@ export function createChatWrites(dependencies: {
       ("channelId" in target && lane !== "chat")
     )
       return null;
-    const channelId =
-      "channelId" in target
-        ? target.channelId
-        : await store.findThreadChannelId({ workspaceId, threadId: target.threadId });
+    const channelId = await channelIdOf(place, target);
     const channel = channelId
       ? (await store.listChannels({ workspaceId })).find((entry) => entry.id === channelId)
       : undefined;
@@ -647,13 +633,10 @@ export function createChatWrites(dependencies: {
   // other continuation can change the grant or the session between them.
   // `write` must call the store before it awaits anything. A channel joined
   // since admission needs the lookup admission skipped, so that runs first.
-  // `expected` holds the author the session must still resolve to: the
-  // admitted one unless the caller names another.
   async function commit<Result>(
     place: ChatWritePlace,
     admission: Admission,
     write: () => Promise<Result>,
-    expected: { authorUserId?: string } = admission,
     signal?: AbortSignal,
   ): Promise<Result> {
     if (admission.channelWireId === undefined && hasJoinedChannels(place.workspaceId)) {
@@ -672,7 +655,7 @@ export function createChatWrites(dependencies: {
         inReach,
         admission.stamp,
         admission.linkedRoom !== null,
-      ) !== expected.authorUserId
+      ) !== admission.authorUserId
     ) {
       throw new Error(SESSION_CHANGED);
     }
@@ -1100,7 +1083,6 @@ export function createChatWrites(dependencies: {
           ...(input.parentMessageId ? { parentMessageId: input.parentMessageId } : {}),
           ...fields,
         }),
-      admission,
       input.signal,
     );
     queuedInRoom(place, admission, message.id);
@@ -1162,7 +1144,6 @@ export function createChatWrites(dependencies: {
             ...(input.ownThread ? { ownThread: true } : {}),
             ...fields,
           }),
-        admission,
         input.signal,
       );
       queuedInRoom(place, admission, started.message.id);

@@ -837,7 +837,7 @@
   const MOST_LINES = 50;
   // The visitor line's Where is a region; a new thing washes up on that region's shore.
   const SHORE_OF = { south: "beach", yard: "north-shore", islet: "islet-shore" };
-  // Keep in step with SPOTS in game/world.ts; the example's test checks both lists.
+  // Keep in step with SPOTS in game/world.ts.
   const SPOTS = new Set([
     "beach",
     "cove",
@@ -929,7 +929,7 @@
 
   // What a word is, read the way game/world.ts reads it with the shipped world.json, which this can't read: each name
   // the island knows, with the flags the laws below look at (h heavy, b burns, t hot, r brief, f tasty), then the
-  // aliases. The example's test checks both against world.ts.
+  // aliases. Keep in step with game/world.ts.
   const KINDS = {
     plank: "b",
     stone: "h",
@@ -964,9 +964,9 @@
   const ALIASES = Object.fromEntries(
     [
       "fire torch flame candle campfire bonfire blaze match inferno fireball",
-      "embers ember coal coals cinder",
+      "embers ember coal cinder",
       "lantern lamp light lightbulb flashlight bulb firefly glowworm star",
-      "stone rock brick boulder pebble rocks block weight statue",
+      "stone rock brick boulder pebble block weight statue",
       "anchor anvil",
       "plank log driftwood wood board stick branch door box barrel",
       "coin gem ring spoon jewel diamond gold treasure crown necklace mirror fork knife",
@@ -983,21 +983,23 @@
       "moon night moonlight",
       "boat canoe ship raft kayak dinghy bridge",
       "bell gong chime",
-      "sticks twig twigs kindling",
-      "ash dust soot ashes",
+      "sticks twig kindling",
+      "ash dust soot",
     ].flatMap((line) => {
       const [name, ...aliases] = line.split(" ");
       return aliases.map((alias) => [alias, name]);
     }),
   );
-  function singular(name) {
-    if (name.endsWith("ies") && name.length > 4) return `${name.slice(0, -3)}y`;
-    if (/(ches|shes|xes|sses)$/.test(name)) return name.slice(0, -2);
-    if (name.endsWith("s") && !name.endsWith("ss") && name.length > 3) return name.slice(0, -1);
-    return name;
+  function forms(name) {
+    const options = [name];
+    if (name.endsWith("ies") && name.length > 4) options.push(name.slice(0, -3) + "y");
+    if (/(ches|shes|xes|ses)$/.test(name)) options.push(name.slice(0, -2));
+    if (name.endsWith("s") && !name.endsWith("ss") && name.length > 3)
+      options.push(name.slice(0, -1));
+    return options;
   }
   function lookup(name) {
-    for (const candidate of [name, singular(name)]) {
+    for (const candidate of forms(name)) {
       if (own(KINDS, candidate)) return candidate;
       if (own(ALIASES, candidate) && own(KINDS, ALIASES[candidate])) return ALIASES[candidate];
     }
@@ -1017,18 +1019,8 @@
 
   // What each law writes, and where it acts. Keep in step with game/laws.ts.
   const LAW_WORD = { fire: "ash", out: "ash", doused: "ash", high: "sticks" };
-  const BURNS_AT = [
-    "barrel",
-    "lamp",
-    "bank",
-    "gate",
-    "shelf",
-    "hearth",
-    "board",
-    "beacon",
-    "nest",
-    "ledge",
-  ];
+  const LAND = ["barrel", "lamp", "bank", "gate", "shelf", "hearth", "board", "beacon"];
+  const BURNS_AT = [...LAND, "nest", "ledge"];
   const WET = ["stream", ...Object.keys(FLOOR_UNDER), ...FLOORS];
   // Whether the law would make this rewrite on the table as it is now. Fire needs something hot beside what burns, out
   // needs nothing left to burn, doused needs water, and high needs something heavy in the nest.
@@ -1201,16 +1193,6 @@
     "small",
     "little",
   ];
-  function sealed(word) {
-    const words = word
-      .toLowerCase()
-      .replace(/[^\p{L}\p{N}\s-]/gu, " ")
-      .trim()
-      .split(/\s+/);
-    while (words.length > 1 && ARTICLES.includes(words[0])) words.shift();
-    const name = words.join(" ");
-    return /^bottles?$/.test(words.at(-1)) && name !== EMPTY && name !== `${EMPTY}s`;
-  }
   // An empty fills and sinks just off the shore it washed up on, so read bottles don't bury what's written next.
   const SINKS_TO = {
     beach: "bay-floor",
@@ -1218,14 +1200,7 @@
     "islet-shore": "strait-floor-3",
   };
   // Where a bottle's answer has to be brought to. Keep in step with game/bottles.ts.
-  const ANSWERED = [
-    "ledge",
-    "nest",
-    "bay-floor",
-    "strait-floor-1",
-    "strait-floor-2",
-    "strait-floor-3",
-  ];
+  const ANSWERED = ["ledge", "nest", ...FLOORS];
 
   // Open makes a line the next bottle, whatever it reads later. One is open at a time. Since is the ledger's change
   // count then: a written line starts at version 1 and each rewrite or Undo adds one, while a move adds none. Stood
@@ -1246,11 +1221,8 @@
     if (opened >= BOTTLES) ctx.refuse("bottles_read", "Every bottle has been read.");
     const opening = ctx.db.query('SELECT "word" FROM "things" WHERE "line"=?', [input.line])[0];
     if (!opening) ctx.refuse("not_found", "This record no longer exists. Refresh the table.");
-    if (!sealed(opening.word)) ctx.refuse("invalid_input", "Only a bottle opens.");
-    const { changes } = ctx.db.query(
-      'SELECT SUM("_record_version") AS changes FROM "things"',
-      [],
-    )[0];
+    if (named(opening.word) !== "bottle") ctx.refuse("invalid_input", "Only a bottle opens.");
+    const changes = changeCount(ctx);
     const stood = ctx.db
       .query(
         `SELECT "line" FROM "things" WHERE "place" IN (${ANSWERED.map(() => "?").join(",")}) ORDER BY "line"`,
@@ -1303,8 +1275,7 @@
     return { bottle: input.bottle, lines };
   };
 
-  // After the bottles, crates. What each brings, in line order, and where. Keep in step with CRATES in game/crates.ts;
-  // the example's test checks both.
+  // After the bottles, crates. What each brings, in line order, and where. Keep in step with CRATES in game/crates.ts.
   const PIECES = [
     [
       ["nest", "nest"],
@@ -1399,7 +1370,7 @@
     ],
   ];
   // What each crate's goal asks of its pieces: which piece, what it must be called, and the area it must be in, if
-  // any. Keep in step with CRATES and AREAS in game/crates.ts; the example's test checks both.
+  // any. Keep in step with CRATES and AREAS in game/crates.ts.
   const GOALS = [
     [[1, "map", "shore"]],
     [[0, "coin", "shore"]],
@@ -1479,7 +1450,7 @@
     shelf: ["shelf"],
     "strait-floor": ["strait-floor-1", "strait-floor-2", "strait-floor-3"],
     "bay-floor": ["bay-floor"],
-    floor: ["bay-floor", "strait-floor-1", "strait-floor-2", "strait-floor-3"],
+    floor: FLOORS,
   };
   // The crates that wait for a fed gull, which would take what they bring, or a hungry one, which takes what they give
   // it. Keep in step with CRATES too.
@@ -1491,7 +1462,6 @@
   // The piece of each crate that stays on the map when the rest are stowed, until the next tide: crate 12's torch, lit
   // on Gull Rock for the west light to answer, and crate 18's map, left there for the boat.
   const STAYS = { 12: 0, 18: 0 };
-  const LAND = ["barrel", "lamp", "bank", "gate", "shelf", "hearth", "board", "beacon"];
   // A kept crate's box and pieces wait here, off the map, for the next crate to reuse their lines, so a season of
   // crates fits in the ledger.
   const KEPT = "kept";

@@ -84,7 +84,10 @@ it.skipIf(engine.missing)(
             workspace,
             signal: new AbortController().signal,
             capture: live.capture,
-            yDocSessions: {} as never,
+            yDocSessions: {
+              withDocumentUnowned: async (_id, _path, work) => work(),
+              markDeletedUnderPath: () => undefined,
+            },
             assertCurrent: () => undefined,
           }),
         shareViewFiles: {} as never,

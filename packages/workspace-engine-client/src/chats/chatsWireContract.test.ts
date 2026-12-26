@@ -1,6 +1,6 @@
 import { ProtocolShapeError } from "../wireSchema";
 import { describe, expect, it } from "vitest";
-import { CHATS_METHOD, decodeChatMessage, decodeChatsResult } from "./chatsWireContract";
+import { CHATS_METHOD, decodeChatsResult } from "./chatsWireContract";
 
 describe("link messages", () => {
   const linkAuthor = {
@@ -21,15 +21,18 @@ describe("link messages", () => {
 
   it("decodes an agent's link message with its connection, and only on a link author", () => {
     const agent = { ...linkAuthor, displayName: "Helper", agentConnectionId: "connection-1" };
-    expect(decodeChatMessage({ ...linkMessage, author: agent }).author).toEqual(agent);
+    expect(
+      decodeChatsResult(CHATS_METHOD.messageSend, { ...linkMessage, author: agent }).author,
+    ).toEqual(agent);
     for (const author of [
       { ...agent, agentConnectionId: "" },
       { kind: "human", displayName: "Ada", agentConnectionId: "connection-1" },
       { kind: "agent", displayName: "Helper", agentConnectionId: "connection-1" },
     ]) {
-      expect(() => decodeChatMessage({ ...linkMessage, author }), JSON.stringify(author)).toThrow(
-        ProtocolShapeError,
-      );
+      expect(
+        () => decodeChatsResult(CHATS_METHOD.messageSend, { ...linkMessage, author }),
+        JSON.stringify(author),
+      ).toThrow(ProtocolShapeError);
     }
   });
 
@@ -41,9 +44,10 @@ describe("link messages", () => {
       { origin: "cli" },
       { automation: { automationId: "collection:tasks#stamp" } },
     ]) {
-      expect(() => decodeChatMessage({ ...linkMessage, ...extra }), JSON.stringify(extra)).toThrow(
-        ProtocolShapeError,
-      );
+      expect(
+        () => decodeChatsResult(CHATS_METHOD.messageSend, { ...linkMessage, ...extra }),
+        JSON.stringify(extra),
+      ).toThrow(ProtocolShapeError);
     }
     for (const author of [
       { kind: "link", displayName: "Guest", grantId: "grant-1" },
@@ -51,9 +55,10 @@ describe("link messages", () => {
       { ...linkAuthor, grantId: "" },
       { ...linkAuthor, kind: "human" },
     ]) {
-      expect(() => decodeChatMessage({ ...linkMessage, author }), JSON.stringify(author)).toThrow(
-        ProtocolShapeError,
-      );
+      expect(
+        () => decodeChatsResult(CHATS_METHOD.messageSend, { ...linkMessage, author }),
+        JSON.stringify(author),
+      ).toThrow(ProtocolShapeError);
     }
     expect(() =>
       decodeChatsResult(CHATS_METHOD.threadsListForChannel, {

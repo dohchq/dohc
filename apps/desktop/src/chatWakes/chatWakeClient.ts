@@ -87,10 +87,7 @@ export interface AgentRunClient {
 
 export function createChatWakeClient(input: {
   relay: SyncRelayConnection;
-  /** A signal that aborts after `ms`. Tests pass one they control. */
-  timeout?: (ms: number) => AbortSignal;
 }): ChatWakeClient & AgentRunClient {
-  const timeout = input.timeout ?? ((ms: number) => AbortSignal.timeout(ms));
   const request = async (
     path: string,
     init: RequestInit,
@@ -117,6 +114,7 @@ export function createChatWakeClient(input: {
     body: unknown,
     signal: AbortSignal,
     label: string,
+    badRequest?: () => Error,
   ) =>
     request(
       path,
@@ -124,9 +122,10 @@ export function createChatWakeClient(input: {
         method,
         headers: { "content-type": "application/json" },
         body: JSON.stringify(body),
-        signal: AbortSignal.any([signal, timeout(CHAT_WAKE_MUTATION_MS)]),
+        signal: AbortSignal.any([signal, AbortSignal.timeout(CHAT_WAKE_MUTATION_MS)]),
       },
       label,
+      badRequest,
     );
   const post = (path: string, body: unknown, signal: AbortSignal, label: string) =>
     send("POST", path, body, signal, label);
@@ -136,14 +135,11 @@ export function createChatWakeClient(input: {
   return {
     async replaceRunners(workspaceId, declaration, signal) {
       const put = (body: ChatRunnerDeclaration) =>
-        request(
+        send(
+          "PUT",
           `/sync/workspaces/${encodeURIComponent(workspaceId)}/runners`,
-          {
-            method: "PUT",
-            headers: { "content-type": "application/json" },
-            body: JSON.stringify(body),
-            signal: AbortSignal.any([signal, timeout(CHAT_WAKE_MUTATION_MS)]),
-          },
+          body,
+          signal,
           "Runner declaration",
           () => new ChatWakeBadRequestError(),
         );
@@ -180,7 +176,7 @@ export function createChatWakeClient(input: {
         await request(
           `/sync/wakes?${query.toString()}`,
           {
-            signal: AbortSignal.any([signal, timeout(hold + WAIT_MARGIN_MS)]),
+            signal: AbortSignal.any([signal, AbortSignal.timeout(hold + WAIT_MARGIN_MS)]),
           },
           "Wake read",
         ),

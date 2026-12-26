@@ -29,8 +29,7 @@ afterEach(() => release(1, 1));
 const host = "share.example.com",
   origin = "https://" + host;
 const header = "x-dohc-share-web-api-version";
-const versionHeader = (version: string | undefined): Record<string, string> =>
-  version === undefined ? {} : { [header]: version };
+const versionHeader = (version: string) => ({ [header]: version });
 const secret = "A".repeat(43),
   capability = "B".repeat(43),
   accessToken = "C".repeat(43),
@@ -80,18 +79,18 @@ function fixture() {
   });
   const send = (path: string, init: RequestInit = {}) =>
     app.handle(new Request(origin + path, { ...init, headers: { host, ...init.headers } }));
-  const exchange = (version?: string) =>
+  const exchange = (version: string) =>
     send("/api/exchange", {
       method: "POST",
       headers: { "content-type": "application/json", ...versionHeader(version) },
       body: JSON.stringify({ secret }),
     });
   // The relay checks the agent's token on every call; this fake accepts any until `revoke`.
-  const mcp = (bearer: string, version?: string) =>
+  const mcp = (version: string) =>
     send(mcpPath, {
       method: "POST",
       headers: {
-        authorization: "Bearer " + bearer,
+        authorization: "Bearer " + accessToken,
         "content-type": "application/json",
         accept: "application/json, text/event-stream",
         ...versionHeader(version),
@@ -132,44 +131,34 @@ it.each(routes)(
   },
 );
 
-it.each(["2"])(
-  "keeps authorization, revocation and body/rate bounds under every accepted version %s",
-  async (version) => {
-    release(2, 1);
-    const f = fixture();
-    const headers = versionHeader(version);
-    expect((await f.send("/api/view/meta", { headers })).status).toBe(404);
-    const exchanged = await f.exchange(version);
-    const { session } = await exchanged.json();
-    const cookie = exchanged.headers
-      .getSetCookie()
-      .map((value) => value.split(";", 1)[0])
-      .join("; ");
-    const authorized = { ...headers, cookie, "x-dohc-link-session": session };
-    expect((await f.send("/api/view/meta", { headers: authorized })).status).toBe(200);
-    expect(
-      (
-        await f.send("/api/view/collection-writes", {
-          method: "POST",
-          headers: { ...authorized, origin, "content-type": "application/json" },
-          body: "{}",
-        })
-      ).status,
-    ).toBe(404);
-    expect(new URL(f.calls.at(-1)!.url).pathname).toBe("/sync/link/share");
-    expect((await f.mcp(accessToken, version)).status).toBe(200);
-    const calls = f.calls.length;
-    const oversized = JSON.stringify({ secret, padding: "x".repeat(8192) });
-    for (let i = 0; i < 12; i++)
-      expect(
-        (
-          await f.send("/api/exchange", {
-            method: "POST",
-            headers: { ...headers, "content-type": "application/json" },
-            body: oversized,
-          })
-        ).status,
-      ).toBe(404);
+it("keeps authorization, revocation and body/rate bounds under version 2", async () => {
+  const version = "2";
+  release(2, 1);
+  const f = fixture();
+  const headers = versionHeader(version);
+  expect((await f.send("/api/view/meta", { headers })).status).toBe(404);
+  const exchanged = await f.exchange(version);
+  const { session } = await exchanged.json();
+  const cookie = exchanged.headers
+    .getSetCookie()
+    .map((value) => value.split(";", 1)[0])
+    .join("; ");
+  const authorized = { ...headers, cookie, "x-dohc-link-session": session };
+  expect((await f.send("/api/view/meta", { headers: authorized })).status).toBe(200);
+  expect(
+    (
+      await f.send("/api/view/collection-writes", {
+        method: "POST",
+        headers: { ...authorized, origin, "content-type": "application/json" },
+        body: "{}",
+      })
+    ).status,
+  ).toBe(404);
+  expect(new URL(f.calls.at(-1)!.url).pathname).toBe("/sync/link/share");
+  expect((await f.mcp(version)).status).toBe(200);
+  const calls = f.calls.length;
+  const oversized = JSON.stringify({ secret, padding: "x".repeat(8192) });
+  for (let i = 0; i < 12; i++)
     expect(
       (
         await f.send("/api/exchange", {
@@ -178,12 +167,20 @@ it.each(["2"])(
           body: oversized,
         })
       ).status,
-    ).toBe(429);
-    expect(f.calls).toHaveLength(calls);
-    f.revoke();
-    expect((await f.send("/api/view/meta", { headers: authorized })).status).toBe(404);
-    const refusedAgent = await f.mcp(accessToken, version);
-    expect(refusedAgent.status).toBe(401);
-    expect(refusedAgent.headers.get("www-authenticate")).toContain('error="invalid_token"');
-  },
-);
+    ).toBe(404);
+  expect(
+    (
+      await f.send("/api/exchange", {
+        method: "POST",
+        headers: { ...headers, "content-type": "application/json" },
+        body: oversized,
+      })
+    ).status,
+  ).toBe(429);
+  expect(f.calls).toHaveLength(calls);
+  f.revoke();
+  expect((await f.send("/api/view/meta", { headers: authorized })).status).toBe(404);
+  const refusedAgent = await f.mcp(version);
+  expect(refusedAgent.status).toBe(401);
+  expect(refusedAgent.headers.get("www-authenticate")).toContain('error="invalid_token"');
+});

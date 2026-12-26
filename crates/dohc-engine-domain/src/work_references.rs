@@ -13,7 +13,7 @@
 use crate::DomainError;
 use crate::chats::chat_thread_display_title;
 use crate::collections::is_record_id;
-use crate::store::{get_active_version_in, validate_addressable_plaintext_path};
+use crate::store::{get_active_version_in, validate_addressable_plaintext_path, version_exists};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use dohc_engine_storage::{
@@ -953,19 +953,6 @@ fn version(
         }
         None => Ok(get_active_version_in(conn, workspace_id)?.version_id),
     }
-}
-
-fn version_exists(
-    conn: &Connection,
-    workspace_id: &str,
-    version_id: &str,
-) -> Result<bool, DomainError> {
-    conn.prepare_cached("SELECT 1 FROM versions WHERE workspace_id = ?1 AND version_id = ?2")
-        .map_err(DomainError::sql_corrupt)?
-        .query_row(params![workspace_id, version_id], |_| Ok(()))
-        .optional()
-        .map(|row| row.is_some())
-        .map_err(DomainError::sql_corrupt)
 }
 
 fn file_path(

@@ -144,7 +144,12 @@ function fixture(
       return launch;
     },
   );
-  const manager = registerAppViews({ activePublication, launch, ...extra });
+  const manager = registerAppViews({
+    activePublication,
+    launch,
+    liveBaseline: async () => ({ kind: "build" }),
+    ...extra,
+  });
   // Calls go through the row, as main registers it, in a window whose open workspace is "w".
   registerOperations<typeof appViewOperations, IpcMainInvokeEvent, typeof operation>(
     {

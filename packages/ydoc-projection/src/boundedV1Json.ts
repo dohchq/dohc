@@ -6,10 +6,6 @@ export interface BoundedV1JsonBudget {
   refuseCapacity(): never;
 }
 
-export interface BoundedV1JsonObservation {
-  onKeyMaterialized?(): void;
-}
-
 const MAX_DEPTH = 128;
 class JsonScanner {
   private index = 0;
@@ -17,7 +13,6 @@ class JsonScanner {
   constructor(
     private readonly source: string,
     private readonly budget: BoundedV1JsonBudget,
-    private readonly observation?: BoundedV1JsonObservation,
   ) {}
 
   scan(): void {
@@ -120,11 +115,10 @@ class JsonScanner {
       const unit = this.source.charCodeAt(this.index);
       if (unit === 0x22) {
         if (pendingHighSurrogate) decodedByteLength += 3;
-        const tokenEnd = this.index;
         this.index += 1;
         this.budget.visitDecodedPayloadBytes(decodedByteLength);
         if (isValue) return undefined;
-        return this.decodeKeyAfterCharge(tokenStart + 1, tokenEnd);
+        return JSON.parse(this.source.slice(tokenStart, this.index)) as string;
       }
       if (unit < 0x20) this.invalid();
       if (unit !== 0x5c) {
@@ -139,27 +133,13 @@ class JsonScanner {
         case 0x22:
         case 0x2f:
         case 0x5c:
-          measureUnit(escape);
-          this.index += 1;
-          break;
         case 0x62:
-          measureUnit(0x08);
-          this.index += 1;
-          break;
         case 0x66:
-          measureUnit(0x0c);
-          this.index += 1;
-          break;
         case 0x6e:
-          measureUnit(0x0a);
-          this.index += 1;
-          break;
         case 0x72:
-          measureUnit(0x0d);
-          this.index += 1;
-          break;
         case 0x74:
-          measureUnit(0x09);
+          // Every short escape represents one ASCII byte.
+          measureUnit(escape);
           this.index += 1;
           break;
         case 0x75: {
@@ -181,64 +161,6 @@ class JsonScanner {
     return this.invalid();
   }
 
-  private decodeKeyAfterCharge(start: number, end: number): string {
-    this.observation?.onKeyMaterialized?.();
-    const chunks: string[] = [];
-    let index = start;
-    let segmentStart = start;
-    while (index < end) {
-      if (this.source.charCodeAt(index) !== 0x5c) {
-        index += 1;
-        continue;
-      }
-      if (segmentStart < index) chunks.push(this.source.slice(segmentStart, index));
-      index += 1;
-      const escape = this.source.charCodeAt(index);
-      let unit: number;
-      switch (escape) {
-        case 0x22:
-        case 0x2f:
-        case 0x5c:
-          unit = escape;
-          index += 1;
-          break;
-        case 0x62:
-          unit = 0x08;
-          index += 1;
-          break;
-        case 0x66:
-          unit = 0x0c;
-          index += 1;
-          break;
-        case 0x6e:
-          unit = 0x0a;
-          index += 1;
-          break;
-        case 0x72:
-          unit = 0x0d;
-          index += 1;
-          break;
-        case 0x74:
-          unit = 0x09;
-          index += 1;
-          break;
-        case 0x75:
-          unit = 0;
-          for (let offset = 1; offset <= 4; offset += 1) {
-            unit = unit * 16 + this.hexValue(this.source.charCodeAt(index + offset));
-          }
-          index += 5;
-          break;
-        default:
-          return this.invalid();
-      }
-      chunks.push(String.fromCharCode(unit));
-      segmentStart = index;
-    }
-    if (segmentStart < end) chunks.push(this.source.slice(segmentStart, end));
-    return chunks.join("");
-  }
-
   private hexValue(unit: number): number {
     if (unit >= 0x30 && unit <= 0x39) return unit - 0x30;
     if (unit >= 0x41 && unit <= 0x46) return unit - 0x41 + 10;
@@ -247,7 +169,7 @@ class JsonScanner {
   }
 
   private scanNumber(): void {
-    if (this.consume(0x2d) && this.index >= this.source.length) this.invalid();
+    this.consume(0x2d);
     const first = this.source.charCodeAt(this.index);
     if (first === 0x30) {
       this.index += 1;
@@ -309,8 +231,6 @@ class JsonScanner {
 export function parseBoundedV1Json(
   source: Uint8Array | string,
   budget: BoundedV1JsonBudget,
-  nativeParse: (source: string) => unknown,
-  observation?: BoundedV1JsonObservation,
 ): unknown {
   let text: string;
   try {
@@ -318,6 +238,6 @@ export function parseBoundedV1Json(
   } catch {
     throw new SyntaxError("invalid bounded v1 JSON UTF-8");
   }
-  new JsonScanner(text, budget, observation).scan();
-  return nativeParse(text);
+  new JsonScanner(text, budget).scan();
+  return JSON.parse(text);
 }

@@ -1,36 +1,10 @@
-import { createRequire } from "node:module";
+import { DatabaseSync } from "node:sqlite";
 import { join } from "node:path";
 import {
   parseLiveObjectBinding,
   type LiveObjectBinding,
 } from "@dohc/live-session-contract/live-object-binding";
 import { parseLiveUpdateIdentifier } from "@dohc/live-session-contract/live-update-admission";
-
-const requireModule = createRequire(import.meta.url);
-
-type DatabaseSyncCtor = new (
-  path: string,
-  options?: { readOnly?: boolean },
-) => {
-  prepare(sql: string): {
-    all(...params: unknown[]): Array<Record<string, unknown>>;
-    get(...params: unknown[]): Record<string, unknown> | undefined;
-  };
-  close(): void;
-};
-
-const { DatabaseSync } = requireModule("node:sqlite") as {
-  DatabaseSync: DatabaseSyncCtor;
-};
-
-export type EngineDb = InstanceType<DatabaseSyncCtor>;
-
-export interface EngineMoment {
-  path: string;
-  operation: string;
-  text: string;
-  summary: string | null;
-}
 
 // `node:sqlite` reports every sqlite failure as `code: "ERR_SQLITE_ERROR"` and
 // carries the real result code in `errcode`, so an absent engine.db arrives as
@@ -39,8 +13,8 @@ export interface EngineMoment {
 const SQLITE_CANTOPEN = 14;
 
 // Poll only on open failures. Query errors and malformed rows must reach the test.
-export function withReadOnlyDb<T>(path: string, fn: (db: EngineDb) => T): T | null {
-  let db: EngineDb;
+export function withReadOnlyDb<T>(path: string, fn: (db: DatabaseSync) => T): T | null {
+  let db: DatabaseSync;
   try {
     db = new DatabaseSync(path, { readOnly: true });
   } catch (error) {
@@ -55,26 +29,18 @@ export function withReadOnlyDb<T>(path: string, fn: (db: EngineDb) => T): T | nu
   }
 }
 
-// Every (table, column) this file reads.
+// Tables and columns read by these helpers and the Versions checks.
 const SCHEMA_READ_HERE: ReadonlyArray<readonly [string, readonly string[]]> = [
-  [
-    "moments",
-    [
-      "path",
-      "operation",
-      "moment_order",
-      "payload_after_blob_sha256",
-      "payload_after_content_kind",
-      "metadata_summary",
-    ],
-  ],
+  ["moments", ["path", "moment_order", "payload_after_blob_sha256", "payload_after_content_kind"]],
   ["blobs", ["sha256", "text"]],
-  ["snapshots", ["workspace_id", "version_id", "object_id", "path"]],
+  [
+    "snapshots",
+    ["workspace_id", "version_id", "object_id", "path", "blob_sha256", "binary_sha256"],
+  ],
   [
     "ydoc_updates",
     ["workspace_id", "version_id", "object_id", "seq", "actor_origin_id", "actor_kind"],
   ],
-  ["replication_log", ["op_kind", "payload_json"]],
   ["ydoc_docs", ["workspace_id", "version_id", "object_id", "lineage_claim_status"]],
   [
     "ydoc_owner_bindings",
@@ -89,20 +55,6 @@ const SCHEMA_READ_HERE: ReadonlyArray<readonly [string, readonly string[]]> = [
       "accepted_cursor",
     ],
   ],
-  [
-    "live_audit_events",
-    [
-      "relay_database_namespace",
-      "event_count",
-      "evidence_digest",
-      "journal_cursor",
-      "delivery_id",
-      "accepting_host_epoch",
-      "record_digest",
-    ],
-  ],
-  ["live_audit_record_manifests", ["record_digest", "manifest_json"]],
-  ["live_audit_record_chunks", ["record_digest", "ordinal", "chunk_sha256"]],
   ["binary_blobs", ["sha256", "bytes"]],
 ];
 
@@ -114,7 +66,7 @@ const SCHEMA_READ_HERE: ReadonlyArray<readonly [string, readonly string[]]> = [
 // short of it may be migrating and polls. An empty ledger settles nothing.
 const BASELINE_MIGRATION_ID = "v2-baseline";
 
-function schemaSettled(db: EngineDb): boolean {
+function schemaSettled(db: DatabaseSync): boolean {
   const ledger = db.prepare("SELECT name FROM pragma_table_info('engine_migrations')").all();
   if (ledger.length === 0) return false;
   const row = db
@@ -127,7 +79,7 @@ function schemaSettled(db: EngineDb): boolean {
 }
 
 // Which of the names above this store does not have.
-function missingSchemaNames(db: EngineDb): string[] {
+function missingSchemaNames(db: DatabaseSync): string[] {
   const missing: string[] = [];
   for (const [table, columns] of SCHEMA_READ_HERE) {
     const present = new Set(
@@ -145,7 +97,7 @@ function missingSchemaNames(db: EngineDb): string[] {
   return missing;
 }
 
-export function withEngineDb<T>(rootPath: string, fn: (db: EngineDb) => T): T | null {
+export function withEngineDb<T>(rootPath: string, fn: (db: DatabaseSync) => T): T | null {
   return withReadOnlyDb(join(rootPath, ".dohc/engine/engine.db"), (db) => {
     if (missingSchemaNames(db).length === 0) return fn(db);
     if (!schemaSettled(db)) return null;
@@ -244,51 +196,34 @@ export function ydocUpdateAuthors(
   );
 }
 
-// Every text-carrying moment with its blob text, ordered by moment_order.
-//
-// A moment's `payload_after_blob_sha256` holds a `blobs` digest for text and a
-// `binary_blobs` digest for binary, so binary moments have no `blobs` row.
-// Filter them out BY KIND rather than letting an inner join drop them: a text
-// moment whose blob is missing is then an impossible state — a wrong join or a
-// corrupt store — and it throws. Returning a shorter list instead would quietly
-// satisfy the "exactly one settle moment" double-journal check in
-// workspace-engine-editor.spec, the assertion this join feeds.
-function readMoments(db: EngineDb, path?: string): EngineMoment[] {
-  const rows = db
-    .prepare(
-      `SELECT m.path AS path, m.operation AS operation,
-              m.payload_after_blob_sha256 AS sha, b.text AS text,
-              m.metadata_summary AS summary
+// A binary moment has no text blob. A missing blob on a text moment must fail
+// the test instead of silently reducing the count of settle moments.
+export function momentTextsForPath(rootPath: string, path: string): string[] {
+  return (
+    withEngineDb(rootPath, (db) => {
+      const rows = db
+        .prepare(
+          `SELECT m.payload_after_blob_sha256 AS sha, b.text AS text
        FROM moments m
        LEFT JOIN blobs b ON b.sha256 = m.payload_after_blob_sha256
        WHERE m.payload_after_blob_sha256 IS NOT NULL
          AND m.payload_after_content_kind IS NOT 'binary'
-         ${path === undefined ? "" : "AND m.path = ?"}
+         AND m.path = ?
        ORDER BY m.moment_order`,
-    )
-    .all(...(path === undefined ? [] : [path]));
-  return rows.map((row) => {
-    if (typeof row.text !== "string") {
-      throw new Error(
-        `engine moment ${String(row.path)} carries text payload ${String(row.sha)}, ` +
-          "but blobs holds no row for that digest: the moments->blobs join is " +
-          "wrong or the store is corrupt.",
-      );
-    }
-    return {
-      path: String(row.path),
-      operation: String(row.operation),
-      text: row.text,
-      summary: typeof row.summary === "string" ? row.summary : null,
-    };
-  });
-}
-
-// The projected settle-moment texts for one path (settle points are engine
-// history) — moment payloads reference text by blob sha, so the moment→blob
-// join is how the content is read.
-export function momentTextsForPath(rootPath: string, path: string): string[] {
-  return withEngineDb(rootPath, (db) => readMoments(db, path).map((moment) => moment.text)) ?? [];
+        )
+        .all(path);
+      return rows.map((row) => {
+        if (typeof row.text !== "string") {
+          throw new Error(
+            `engine moment ${path} carries text payload ${String(row.sha)}, ` +
+              "but blobs holds no row for that digest: the moments->blobs join is " +
+              "wrong or the store is corrupt.",
+          );
+        }
+        return row.text;
+      });
+    }) ?? []
+  );
 }
 
 // Does the engine still hold a HEAD for this path in the active version? A
@@ -321,32 +256,4 @@ export function ydocLineageClaimStatus(rootPath: string, path: string): string |
       .get(path) as { status: string } | undefined;
     return row?.status ?? null;
   });
-}
-
-// Replication ops whose payload carries the given plaintext needle, grouped by
-// op_kind. A ydoc.update payload is opaque Yjs binary (plaintext is not
-// searchable), so the only way typed plaintext lands in a replication op is a
-// moment.append — this list therefore proves whether a double-journal happened.
-export function replicationOpKindsMentioning(rootPath: string, needle: string): string[] {
-  return (
-    withEngineDb(rootPath, (db) => {
-      const rows = db
-        .prepare("SELECT op_kind AS opKind, payload_json AS payload FROM replication_log")
-        .all() as Array<{ opKind: string; payload: string }>;
-      return rows
-        .filter((row) => typeof row.payload === "string" && row.payload.includes(needle))
-        .map((row) => row.opKind);
-    }) ?? []
-  );
-}
-
-export function replicationOpKindCount(rootPath: string, opKind: string): number {
-  return (
-    withEngineDb(rootPath, (db) => {
-      const row = db
-        .prepare("SELECT COUNT(*) AS n FROM replication_log WHERE op_kind = ?")
-        .get(opKind) as { n: number } | undefined;
-      return Number(row?.n ?? 0);
-    }) ?? 0
-  );
 }

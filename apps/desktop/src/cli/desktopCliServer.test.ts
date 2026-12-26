@@ -534,6 +534,9 @@ describe("desktop CLI workspace context", () => {
     await expect(context.stopSync!()).rejects.toThrow(
       "This workspace changed while this ran. Try again.",
     );
+    await expect(
+      context.documents!.create({ path: "plan.md", markdown: "Plan", origin: AGENT_ORIGIN }),
+    ).rejects.toThrow("This workspace changed while this ran. Try again.");
     expect(f.dependencies.stopWorkspaceSync).toHaveBeenCalledOnce();
   });
 });

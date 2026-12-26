@@ -1,6 +1,4 @@
-// One rule for naming an entry in <workspace>/.dohc/local/trash, because two
-// surfaces move files there and both must produce a name the filesystem can
-// hold. A ~51-character timestamp+uuid prefix joined onto an untruncated
+// A ~51-character timestamp+uuid prefix joined onto an untruncated
 // basename can pass the per-component limit: a legal 230-character name, fine
 // on NTFS, ext4 and APFS, then fails its rename with ENOENT, which reads as a
 // delete that never happened.

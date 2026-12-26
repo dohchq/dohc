@@ -16,26 +16,21 @@ import { OPERATION_TOMBSTONE_BATCH, type OperationRecord } from "./storage/opera
 import { REFUSED_OP_KIND } from "./storage/relayAdmission";
 
 /** The answers a refused write gives the phone. No relay or engine text reaches it. */
-export type RefusalReason =
-  | "already answered"
-  | "The message it replies to wasn't sent"
-  | "This workspace changed on your server"
-  | "This file changed or was replaced"
-  | "Couldn't send"
-  | "too old";
-export const COULD_NOT_SEND: RefusalReason = "Couldn't send";
-export const WORKSPACE_CHANGED: RefusalReason = "This workspace changed on your server";
-export const FILE_CHANGED: RefusalReason = "This file changed or was replaced";
-export const TOO_OLD: RefusalReason = "too old";
-const ALREADY_ANSWERED: RefusalReason = "already answered";
-const REFUSAL_REASONS: ReadonlySet<string> = new Set<RefusalReason>([
+export const COULD_NOT_SEND = "Couldn't send";
+export const WORKSPACE_CHANGED = "This workspace changed on your server";
+export const FILE_CHANGED = "This file changed or was replaced";
+export const TOO_OLD = "too old";
+const ALREADY_ANSWERED = "already answered";
+const reasons = [
   ALREADY_ANSWERED,
   "The message it replies to wasn't sent",
   WORKSPACE_CHANGED,
   FILE_CHANGED,
   COULD_NOT_SEND,
   TOO_OLD,
-]);
+] as const;
+export type RefusalReason = (typeof reasons)[number];
+const REFUSAL_REASONS: ReadonlySet<string> = new Set(reasons);
 
 /** Whether `reason` is one of the answers a refused write may give the phone. */
 export function isRefusalReason(reason: string): reason is RefusalReason {

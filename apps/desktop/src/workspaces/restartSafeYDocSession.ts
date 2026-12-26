@@ -602,14 +602,14 @@ export async function openRestartSafeRustYDocSession(
     const snapshot = checkpointSnapshot();
     if (snapshot) checkpointWriter.flushSync(snapshot);
   };
-  const unregisterTypingCheckpoint = registerTypingCheckpoint(
+  const unregisterTypingCheckpoint = registerTypingCheckpoint({
     workspaceId,
-    flushCheckpoint,
-    () => checkpointBase !== null && !checkpointTypingIsDurable(),
-    { checkpointId, path: input.path },
-    flushCheckpointSync,
-    () => checkpointBase !== null,
-  );
+    flush: flushCheckpoint,
+    pending: () => checkpointBase !== null && !checkpointTypingIsDurable(),
+    identity: { checkpointId, path: input.path },
+    flushSync: flushCheckpointSync,
+    unresolved: () => checkpointBase !== null,
+  });
   // The engine records an edit only after the saves ahead of it, and a
   // large note's save can outlast the quit budget. Typing it has not
   // recorded at quit goes to the checkpoint, which the next launch imports.

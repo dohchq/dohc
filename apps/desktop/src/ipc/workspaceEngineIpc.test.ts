@@ -2,7 +2,7 @@ import { createTestScratch } from "../workspaces/testTemp";
 import type { TimelineReads } from "../workspaces/historyTimeline";
 import { historyCursor, historyPageFields } from "../testing/historyPageFixture";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import * as Y from "yjs";
+import { emptyRendererRetirement } from "../testing/emptyRendererRetirement";
 import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -10,7 +10,6 @@ import {
   readWorkspaceEnginePolicy,
   type WorkspaceEnginePolicySnapshot,
 } from "../workspaces/workspaceEnginePolicyFile";
-import { type VersionedLiveAdapter } from "@dohc/workspace-engine-client";
 import { EngineWorkspaceSessions } from "@dohc/workspace-engine-client/daemon";
 import { createWorkspaceEngineIpc } from "./workspaceEngineIpc";
 import { CHANNELS } from "./channels";
@@ -42,11 +41,9 @@ import {
 } from "../workspaces/engineYDocSessionIpc";
 import type {
   WorkspaceEngineCapture,
-  WorkspaceEngineYDocOpenedSession,
   probeEngineStoreRefusal,
 } from "../workspaces/workspaceEngineCapture";
 import type { RegistryEntry } from "../workspaces/registryStore";
-import type { CloudCredentials } from "../workspaces/cloudCredentialStore";
 import type { SyncHistory } from "../workspaces/syncHistory";
 
 class Sender implements EngineYDocIpcSender {
@@ -76,13 +73,6 @@ const refused: SyncStatusResult = {
   ...healthy,
   historyCaptureFailed: true,
   engineStoreRefused: "foreign-database",
-};
-const descriptor = {
-  id: "image",
-  mimeType: "image/png",
-  created: 1,
-  ref: "assets/image.png",
-  sha256: "a".repeat(64),
 };
 
 describe("workspace engine sender binding", () => {
@@ -125,25 +115,12 @@ describe("workspace engine sender binding", () => {
   });
 });
 
-type SharedHistoryStore = Pick<
-  ReturnType<ReturnType<typeof createReceivedShareEngineAccess>["storeFor"]>,
-  "listHistoryPage" | "getMoment"
->;
-
-async function harness(
-  sharedStore?: SharedHistoryStore,
-  policyRoot?: string,
-  retry?: {
-    afterOperation(): Promise<void>;
-    read(): Promise<void>;
-  },
-) {
+async function harness(policyRoot?: string) {
   const workspace: RegistryEntry = {
     workspaceId: "workspace",
     rootPath: policyRoot ?? "C:/alias",
     kind: "personal",
     mode: "local-first",
-    ...(sharedStore ? { shareView: {} as NonNullable<RegistryEntry["shareView"]> } : {}),
   };
   const other: RegistryEntry = {
     workspaceId: "other",
@@ -152,11 +129,9 @@ async function harness(
     mode: "local-first",
   };
   const sender = new Sender(7);
-  const events: string[] = [];
-  const registry: { entry: RegistryEntry | null } = { entry: workspace };
   const authority = createWorkspaceAuthorityOwner({
     findWorkspace: (id) =>
-      id === workspace.workspaceId ? registry.entry : id === other.workspaceId ? other : null,
+      id === workspace.workspaceId ? workspace : id === other.workspaceId ? other : null,
     canonicalizeRoot: (root) =>
       root === other.rootPath ? "C:/other-canonical" : (policyRoot ?? "C:/canonical"),
     createState: (): State => ({ operationLanes: new Map(), lastEngineStoreRebuildResult: null }),
@@ -174,13 +149,7 @@ async function harness(
   held.release();
   canonicalWorkspaceFor.mockClear();
   const renderers = new RendererWorkspaceSessionOwner<Sender>({
-    retirement: {
-      retireSender: () => ({
-        requiredForAdmission: Promise.resolve(),
-        detachedFromAdmission: Promise.resolve(),
-      }),
-      retireWorkspace: async () => undefined,
-    },
+    retirement: emptyRendererRetirement,
   });
   await renderers.open(sender, physical, "document-1");
   const withRendererWorkspaceOperation = createRendererWorkspaceOperationRunner<
@@ -192,63 +161,21 @@ async function harness(
     currentSession: (value: Sender) => renderers.current(value),
     withPhysicalOperation: authority.withOperation.bind(authority),
   });
-  const gatedWorkspaceOperation: typeof withRendererWorkspaceOperation = async (
-    sender,
-    workspaceId,
-    message,
-    work,
-  ) => {
-    const result = await withRendererWorkspaceOperation(sender, workspaceId, message, work);
-    if (retry) await retry.afterOperation();
-    return result;
-  };
   const sessions = new EngineWorkspaceSessions({
     currentClient: () => {
       throw new Error("daemon boundary");
     },
   });
-  const storeWorkspaces: unknown[] = [];
   const receivedShareEngine = createReceivedShareEngineAccess({
     sessions: () => sessions,
     relayClient: () => {
       throw new Error("unused relay");
     },
-    createStores: (engineWorkspace) => {
-      if (!sharedStore) throw new Error("unused stores");
-      storeWorkspaces.push(engineWorkspace);
-      return { store: sharedStore } as never;
+    createStores: () => {
+      throw new Error("unexpected shared store");
     },
   });
-  const provider = {
-    doc: new Y.Doc(),
-    initialUpdate: new Uint8Array(),
-    path: "notes/a.md",
-    contentKind: "richdoc",
-    lineageAtOpen: "existing",
-    artifactAssets: [descriptor],
-    settleNow: vi.fn(async () => {
-      throw new Error("unused settlement");
-    }),
-    applyLocalUpdate: vi.fn((_update, onArmed) => onArmed?.()),
-    applyDecidedLocalUpdate: vi.fn(async () => false),
-    putSceneAsset: vi.fn(async (file) => ({
-      status: "stored" as const,
-      asset: {
-        id: file.id,
-        mimeType: file.mimeType,
-        created: file.created,
-        ref: "assets/excalidraw/added.png",
-        sha256: "c".repeat(64),
-      },
-    })),
-    refreshArtifactAssets: vi.fn(async () => []),
-    readArtifactAsset: vi.fn(async (value) => ({
-      descriptor: value,
-      bytes: new Uint8Array([1, 2, 3]),
-    })),
-    close: vi.fn(async () => undefined),
-  } satisfies WorkspaceEngineYDocOpenedSession;
-  const openYDocSession = vi.fn<WorkspaceEngineCapture["openYDocSession"]>(async () => provider);
+  const openYDocSession = vi.fn<WorkspaceEngineCapture["openYDocSession"]>();
   const ydoc = createEngineYDocSessionIpc({
     localPersonId: () => "person-local",
     sessionFor: (value) => (value === sender ? renderers.current(sender) : undefined),
@@ -267,59 +194,6 @@ async function harness(
     resolveDocumentPath: async (_workspace, path) => path,
     onError: vi.fn(),
   });
-  const adapter = {
-    reconcileCapture: vi.fn<VersionedLiveAdapter["reconcileCapture"]>(async () => ({
-      deferredWrites: [],
-      settled: true,
-      running: true,
-      degraded: false,
-      heldFiles: [],
-    })),
-    retryHeldCapture: vi.fn<VersionedLiveAdapter["retryHeldCapture"]>(async () => ({
-      deferredWrites: [],
-      settled: true,
-      running: true,
-      degraded: false,
-      retried: true,
-      heldFiles: [],
-    })),
-    watcherStatus: vi.fn<VersionedLiveAdapter["watcherStatus"]>(async () => ({
-      running: true,
-      degraded: false,
-      terminal: false,
-      phase: "ready",
-      noAtomicPlacement: false,
-      recoveryUnavailable: false,
-      secretKeyChecked: true,
-      deferredWrites: [],
-      keptFiles: [],
-      captureRecoveries: [],
-      mergeRemovals: [],
-      heldFiles: [],
-      outsideChanges: [],
-      outgrownFiles: [],
-      setAsideFiles: [],
-      retainedCopies: { count: 0, bytes: 0 },
-    })),
-    clearCaptureRecovery: vi.fn<VersionedLiveAdapter["clearCaptureRecovery"]>(
-      async () => undefined,
-    ),
-    listCollections: vi.fn<VersionedLiveAdapter["listCollections"]>(async () => ({
-      collections: [],
-    })),
-    getCollection: vi.fn<VersionedLiveAdapter["getCollection"]>(async () => {
-      throw new Error("get boundary");
-    }),
-    queryCollectionRecords: vi.fn<VersionedLiveAdapter["queryCollectionRecords"]>(async () => ({
-      collection: { path: "data", objectId: "object-data", status: "valid", reasons: [] },
-      records: [],
-      groups: null,
-      nextCursor: null,
-    })),
-    getCollectionRecord: vi.fn<VersionedLiveAdapter["getCollectionRecord"]>(async () => {
-      throw new Error("record boundary");
-    }),
-  };
   const capture = {
     filePathForObjectId: vi.fn<WorkspaceEngineCapture["filePathForObjectId"]>(async () => null),
     keepOutsideChange: vi.fn<WorkspaceEngineCapture["keepOutsideChange"]>(async () => true),
@@ -340,7 +214,6 @@ async function harness(
     })),
     restoreFileToBeforeMoment: vi.fn<WorkspaceEngineCapture["restoreFileToBeforeMoment"]>(
       async () => {
-        events.push("restore");
         return { restored: "text", restoredMomentId: "restored", path: "notes/a.md" };
       },
     ),
@@ -350,29 +223,21 @@ async function harness(
   }));
   const getStatus = vi.fn<(_id: string) => SyncStatusResult>(() => refused);
   const hasAgentRun = vi.fn((_id: string, _root: string) => false);
-  const closeActivity = vi.fn<() => Promise<void>>(async () => {
-    events.push("close");
-  });
+  const closeActivity = vi.fn(async () => undefined);
   const probe = vi.fn<typeof probeEngineStoreRefusal>(async () => {
-    events.push("probe");
     return "foreign-database" as const;
   });
   const move = vi.fn(async (_root: string) => {
-    events.push("move");
     return "moved" as const;
   });
   const reopen = vi.fn(
     async (_workspace: RegistryEntry, options: { afterReopenRecoverySettled: () => void }) => {
-      events.push("reopen");
       options.afterReopenRecoverySettled();
-      events.push("recovery-settled");
       getStatus.mockReturnValue(healthy);
       return healthy;
     },
   );
-  const notify = vi.fn((_target: { workspaceId: string }) => {
-    events.push("notify");
-  });
+  const notify = vi.fn();
   const writable = vi.fn((_workspace: RegistryEntry) => undefined);
   const displayName = vi.fn((agentId: string): string | undefined =>
     agentId === "agent" ? "You" : undefined,
@@ -381,17 +246,12 @@ async function harness(
     async (_workspace: RegistryEntry, status: SyncStatusResult) => status,
   );
   const handlers = new Map<string, (event: { sender: Sender }, payload: unknown) => unknown>();
-  let missingAdapter = false;
   const routed: unknown[] = [];
   const requireSessions = vi.fn(() => sessions);
   const retryOwnerLiveDelivery = vi.fn();
   const retryFileObservation = vi.fn(async (_workspaceId: string) => undefined);
   const retryCloudSync = vi.fn(
     async (_workspaceId: string, _reason: "person" | "reconnect") => undefined,
-  );
-  const automationRunOnThisComputer = vi.fn(
-    async (_workspaceId: string, _automationId: string, claimId: string) =>
-      claimId === "claim-here",
   );
   const readPolicy = vi.fn<(rootPath: string) => Promise<WorkspaceEnginePolicySnapshot>>(
     async () => ({ filesPolicy: null, visibilityPolicy: null, errors: [], unreadable: [] }),
@@ -405,7 +265,6 @@ async function harness(
   const prepareRecordHistoryPeople =
     vi.fn<(_workspaceId: string, userIds: readonly string[], _sender: Sender) => void>();
   const prepareNamed = vi.fn<NonNullable<EngineMomentAuthorNames["prepare"]>>();
-  const identity: { credentials: CloudCredentials | null } = { credentials: null };
   const warmCredentialCache = vi.fn(async () => undefined);
   const readSyncHistory = vi.fn(async (_rootPath: string): Promise<SyncHistory> => "never-synced");
   const historyCollections = vi.fn<
@@ -428,7 +287,7 @@ async function harness(
     localInstallationId: () => "install-local",
     stateDir: () => stateDirectory,
     warmCredentialCache,
-    currentCredentials: () => identity.credentials,
+    currentCredentials: () => null,
     localPerson: async () => ({ kind: "human", humanId: "person-local" }),
     registerHandler: (channel, handler) => {
       handlers.set(channel, handler);
@@ -436,16 +295,15 @@ async function harness(
     assertTrustedSender: (event: { sender: Sender }) => {
       if (event.sender.id === -1) throw new Error("untrusted");
     },
-    withRendererWorkspaceOperation: gatedWorkspaceOperation,
+    withRendererWorkspaceOperation,
     receivedShareEngine,
-    withEngineAdapter: async (_workspace, work) => {
-      routed.push(_workspace);
-      return missingAdapter ? null : work(adapter);
+    withEngineAdapter: async (workspace) => {
+      routed.push(workspace);
+      return null;
     },
     requireEngineCapture,
     agentName: displayName,
     automationAuthor: (_workspaceId, automationId) => ({ name: automationId, collection: "Tasks" }),
-    automationRunOnThisComputer,
     notifyRenderer: notify,
     recordHeldFiles,
     namedAuthorLabels: () => ({ prepare: prepareNamed, named: () => "Someone you shared with" }),
@@ -453,12 +311,7 @@ async function harness(
     prepareRecordHistoryPeople,
     retryOwnerLiveDelivery,
     retryCloudSync,
-    retryFileObservation: retry
-      ? (id) => {
-          void retryFileObservation(id);
-          return retry.read();
-        }
-      : retryFileObservation,
+    retryFileObservation,
     assertWritableWorkspace: writable,
     syncStatusWithOwnedProjection: syncProjection,
     activity: { getStatus, hasAgentRun },
@@ -485,53 +338,21 @@ async function harness(
     return handler({ sender: value }, payload);
   };
   return {
-    workspace,
-    sender,
-    physical,
-    authority,
-    renderers,
-    sessions,
-    ydoc,
-    provider,
     openYDocSession,
-    prepareNamed,
-    adapter,
     capture,
     requireEngineCapture,
     getStatus,
-    hasAgentRun,
     closeActivity,
     probe,
     move,
     reopen,
     notify,
     writable,
-    displayName,
     syncProjection,
     canonicalWorkspaceFor,
     requireSessions,
-    events,
     invoke,
     routed,
-    retryOwnerLiveDelivery,
-    retryCloudSync,
-    retryFileObservation,
-    automationRunOnThisComputer,
-    setMissingAdapter: () => {
-      missingAdapter = true;
-    },
-    storeWorkspaces,
-    readPolicy,
-    identity,
-    warmCredentialCache,
-    readSyncHistory,
-    historyCollections,
-    /** The registry writes a new entry for this workspace, as every registry change does; null forgets it. */
-    replaceEntry: (next: RegistryEntry | null) => {
-      registry.entry = next;
-    },
-    recordHistoryPersonName,
-    recordHeldFiles,
   };
 }
 
@@ -539,7 +360,6 @@ const channels = [
   CHANNELS.listCollections,
   CHANNELS.getCollection,
   CHANNELS.queryCollectionRecords,
-  CHANNELS.getCollectionRecordHistory,
   historyOperations.listHistory.channel,
   CHANNELS.listEngineMoments,
   CHANNELS.readEngineMoment,
@@ -614,6 +434,8 @@ describe("workspace engine IPC registrations", () => {
     const listed = (await h.invoke(CHANNELS.listEngineMoments)) as {
       moments: EngineMomentRecord[];
     };
+    expect(listed).not.toHaveProperty("startCursor");
+    expect(listed).not.toHaveProperty("versionMarkers");
     expect(listed.moments.map((moment) => moment.personAuthorName)).toEqual(["Ice", undefined]);
     expect(listed.moments.map(engineMomentSourceLabel)).toEqual(["Ice", "Restore"]);
   });
@@ -678,7 +500,7 @@ describe("owner History path policy", () => {
   it("fails closed with typed policy state for malformed files.toml, including protected activity", async () => {
     const path = await policyWorkspace();
     await writeFile(join(path, ".dohc", "files.toml"), "[[rules] invalid");
-    const h = await harness(undefined, path);
+    const h = await harness(path);
     const protectedMoment = {
       id: "secret",
       workspaceId: "workspace",

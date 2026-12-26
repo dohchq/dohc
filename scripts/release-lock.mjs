@@ -3,7 +3,7 @@
 // operating system holds it for every process that has its descriptor open,
 // and releases it when the last of them exits, so a crash leaves no stale lock.
 
-import { spawn, spawnSync } from "node:child_process";
+import { spawn } from "node:child_process";
 import { fstatSync, mkdirSync, statSync } from "node:fs";
 import { constants } from "node:os";
 import { dirname } from "node:path";
@@ -75,10 +75,4 @@ export function heldLockOptions(lock, env = process.env) {
     stdio: ["inherit", "inherit", "inherit", fd],
     env: { ...env, [HELD]: lock, [HELD_FD]: "3" },
   };
-}
-
-/** Whether a release command holds the lock now. */
-export function releaseLockHeld(lock) {
-  mkdirSync(dirname(lock), { recursive: true });
-  return spawnSync("/usr/bin/perl", ["-e", TAKE, lock, "/usr/bin/true"]).status === LOCK_BUSY;
 }

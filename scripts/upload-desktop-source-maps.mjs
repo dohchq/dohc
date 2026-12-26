@@ -37,8 +37,6 @@ const DIST_PATTERN = /^[\w.-]{1,64}$/;
 // The folders whose scripts error reports name. The CLI writes a chunk ID
 // into each of their scripts, and the installer must ship those files.
 export const REPORTED_CODE = ["apps/desktop/dist/main", "apps/desktop/dist/renderer"];
-// The CLI takes an empty host as a host it cannot use rather than its default.
-const OPTIONAL_POSTHOG_SETTINGS = ["POSTHOG_CLI_HOST"];
 const REQUIRED_POSTHOG_SETTINGS = ["POSTHOG_CLI_API_KEY", "POSTHOG_CLI_PROJECT_ID"];
 
 /**
@@ -51,9 +49,8 @@ const REQUIRED_POSTHOG_SETTINGS = ["POSTHOG_CLI_API_KEY", "POSTHOG_CLI_PROJECT_I
  */
 export function sourceMapUpload(env) {
   const childEnv = { ...env };
-  for (const name of OPTIONAL_POSTHOG_SETTINGS) {
-    if (!env[name]?.trim()) delete childEnv[name];
-  }
+  // An empty host prevents the CLI from using its default.
+  if (!env.POSTHOG_CLI_HOST?.trim()) delete childEnv.POSTHOG_CLI_HOST;
   for (const name of Object.keys(childEnv)) {
     if (SIGNING_SETTING.test(name)) delete childEnv[name];
   }

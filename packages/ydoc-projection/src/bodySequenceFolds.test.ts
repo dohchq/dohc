@@ -110,7 +110,6 @@ function fold(name: string, before: Y.Doc, file: string, held = true, short = fa
   return {
     name,
     before: base64(before),
-    target,
     file,
     after: { document, markdown: written(document) },
   };

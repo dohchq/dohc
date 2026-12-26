@@ -1,3 +1,4 @@
+import { sameFrontmatterValue } from "@dohc/ydoc-projection/frontmatter";
 import { activityAffectsFiles } from "../ipc/bridgeConstants";
 import { useRequestSequence } from "./useRequestSequence";
 import { collectionReadError, normalizeCollectionIcon } from "@dohc/workspace-contracts/collection";
@@ -98,8 +99,8 @@ import {
 import { isWorkspaceUpdatingError, withErrorWords } from "../ipc/errorWords";
 import { openLink } from "./linkActivation";
 import { useCollectionFieldMarks, useTableFieldMarks } from "./collections/collectionFieldMarks";
+import { AUTOMATIONS_FILE } from "./collections/AutomationParts";
 import {
-  AUTOMATIONS_FILE,
   automationCount,
   automationsFileMade,
   AutomationsPanel,
@@ -809,7 +810,7 @@ export function CollectionPage({
           const unchanged =
             undoing === "remove-field"
               ? before && before.value === undefined
-              : before && JSON.stringify(before.value) === JSON.stringify(change.value);
+              : before && sameFrontmatterValue(before.value, change.value);
           if (!unchanged) seen?.mine(seenRecord(change.recordPath));
           if (createOption !== undefined)
             seen?.mine(seenRecord(`${collectionPath}/collection.yaml`));
@@ -1333,6 +1334,7 @@ export function CollectionPage({
     ).values(),
   ];
   const draftActions = useRequestSequence([workspaceId, collectionPath, readOnly]);
+  const draftScope = useRequestSequence([workspaceId, collectionPath, readOnly]);
   const draftAccess = useRef({ readOnly, accessEnded, writeRefusal });
   draftAccess.current = { readOnly, accessEnded, writeRefusal };
   const accessRefusal = () =>
@@ -1420,20 +1422,30 @@ export function CollectionPage({
     }
   };
   const discardDraft = async (record: CollectionRecord) => {
+    const scope = draftScope.current();
     const request = draftActions.next();
     try {
-      const latest = await bridge().queryCollectionRecords({
-        workspaceId,
+      const latest = await findCollectionRecord(
+        (params) => bridge().queryCollectionRecords({ workspaceId, ...params }),
         collectionPath,
-        limit: 1000,
-      });
-      if (!draftActions.isCurrent(request)) return;
-      const current = [
-        ...latest.records,
-        ...(latest.groups?.flatMap((group) => group.records) ?? []),
-      ].find((row) => row.path === record.path);
-      if (!current?.creationCanDiscard || current.id !== record.id) {
-        await retryDrafts();
+        record.id,
+        { resolveRelations: false, superseded: () => !draftActions.isCurrent(request) },
+      );
+      if (!latest || !draftActions.isCurrent(request)) return;
+      if (latest.status === "limit") {
+        onError(
+          "dohc could not find this draft in the first 5,000 records. The draft was not discarded.",
+          null,
+        );
+        return;
+      }
+      if (latest.status === "gone") {
+        onError(RECORD_GONE, null);
+        await refreshStore();
+        return;
+      }
+      if (!latest.record.creationCanDiscard || latest.record.path !== record.path) {
+        await refreshStore();
         return;
       }
       const draft = await bridge().readWorkspaceText({ workspaceId, relativePath: record.path });
@@ -1444,11 +1456,11 @@ export function CollectionPage({
       await ownFile(record.path, () =>
         bridge().deleteWorkspacePath({ workspaceId, relativePath: record.path }),
       );
-      if (!draftActions.isCurrent(request)) return;
+      if (!draftScope.isCurrent(scope)) return;
       await refreshStore();
-      if (draftActions.isCurrent(request))
+      if (draftScope.isCurrent(scope))
         onNotice("Record draft discarded on this device", () => {
-          if (!draftActions.isCurrent(request)) return;
+          if (!draftScope.isCurrent(scope)) return;
           void ownFile(record.path, () =>
             bridge().createWorkspaceFile({
               workspaceId,
@@ -1457,10 +1469,10 @@ export function CollectionPage({
             }),
           )
             .then(() => {
-              if (draftActions.isCurrent(request)) void refreshStore();
+              if (draftScope.isCurrent(scope)) void refreshStore();
             })
             .catch((error) => {
-              if (draftActions.isCurrent(request))
+              if (draftScope.isCurrent(scope))
                 onError("dohc could not restore this record draft.", error);
             });
         });
@@ -1494,7 +1506,9 @@ export function CollectionPage({
     setViewsOpen(false);
   }, [setupReadOnly]);
   const applySchemaChange = useCallback(
-    async (mutate: (schema: CollectionSchema) => CollectionSchema): Promise<string | null> => {
+    async (
+      mutate: (schema: CollectionSchema) => CollectionSchema | null,
+    ): Promise<string | null> => {
       const request = schemaWrites.current();
       const dialog = currentSchemaDialog.current;
       const result = await rewriteCollectionSchema({
@@ -2033,7 +2047,6 @@ export function CollectionPage({
       views={frameViews}
       activeQuery={activeQuery}
       search={{
-        label: "Search records",
         hint: "Search names and text, link and option fields. Capitalization does not matter.",
         value: search,
         onChange: (text) => setSearch(clampDocumentSearch(text)),

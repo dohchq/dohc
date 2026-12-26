@@ -22,13 +22,11 @@ final class ConversationActionsTests: XCTestCase {
   }
 
   private func gone(_ element: XCUIElement, _ message: String) {
-    let expectation = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: element)
-    XCTAssertEqual(XCTWaiter().wait(for: [expectation], timeout: 15), .completed, message)
+    XCTAssertTrue(element.waitForNonExistence(timeout: 15), message)
   }
 
   private func enabled(_ element: XCUIElement, _ message: String) {
-    let expectation = XCTNSPredicateExpectation(predicate: NSPredicate(format: "isEnabled == true"), object: element)
-    XCTAssertEqual(XCTWaiter().wait(for: [expectation], timeout: 15), .completed, message)
+    XCTAssertTrue(element.wait(for: \.isEnabled, toEqual: true, timeout: 15), message)
   }
 
   @MainActor

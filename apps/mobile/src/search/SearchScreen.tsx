@@ -120,15 +120,7 @@ export function SearchScreen() {
     [data, generations, signIn, wait, workspaceId],
   );
 
-  useEffect(() => {
-    setMatched(null);
-    setProblem(null);
-    setLoading(false);
-    setPreparing(null);
-    wait.answers = 0;
-    abortRef.current?.abort();
-    generations.next();
-  }, [workspaceId, data?.instance, generations, wait]);
+  useEffect(() => runSearch(""), [runSearch]);
   // A home can take minutes to get ready, long enough for the phone to lock. Nothing is asked while nobody can see it,
   // and words still without an answer are asked once they come back.
   useEffect(() => {
@@ -251,7 +243,7 @@ export function SearchScreen() {
           <ScrollView
             keyboardShouldPersistTaps="handled"
             keyboardDismissMode={Platform.OS === "ios" ? "interactive" : "on-drag"}
-            contentContainerStyle={[styles.list, { paddingBottom: 48 + insets.bottom }]}
+            contentContainerStyle={{ paddingBottom: 48 + insets.bottom }}
           >
             {ui.kind === "loading" ? <Searching /> : null}
             {ui.kind === "preparing" ? (
@@ -329,7 +321,6 @@ const styles = StyleSheet.create({
   },
   input: { flex: 1, fontSize: 17, paddingVertical: 8 },
   clear: { minWidth: TOUCH, minHeight: TOUCH, alignItems: "center", justifyContent: "center" },
-  list: { paddingBottom: 48 },
   inset: { paddingHorizontal: 16, paddingTop: 8 },
   stateRow: { padding: 24, alignItems: "center" },
   banner: {

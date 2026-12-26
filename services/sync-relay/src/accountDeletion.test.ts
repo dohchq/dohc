@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import * as Y from "yjs";
 import { parseHostEpoch } from "@dohc/live-session-contract/host-control";
 import { markdownToYDoc } from "../../../packages/ydoc-projection/src/import-export";
@@ -7,7 +6,7 @@ import {
   createLiveMarkdownJournalValidator,
 } from "../../../packages/ydoc-projection/src/liveDocumentValidation";
 import { policy } from "../../../packages/ydoc-projection/src/liveCommittedDeliveryTestSupport";
-import type { AppPublicationCandidate } from "@dohc/security-contract/app-publication";
+import { publicationCandidate } from "./testing/publicationCandidate";
 import { PresenceHub, presenceScopeKey } from "./presence";
 import { mkdtemp, rm, readdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -15,7 +14,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, expect, it } from "vitest";
 import { describeDatasetRevision } from "@dohc/security-contract/dataset-artifacts";
-import type { DatasetDefinition } from "@dohc/security-contract/dataset";
+import { id, registrationDataset, operationSource, schemaSql } from "./testing/registrationDataset";
 import {
   accountDeletionKey,
   accountDeletionFenceKey,
@@ -43,76 +42,12 @@ import {
   testHandler,
   request,
   jsonBody,
+  sha256,
   linkSecret,
   linkRequest,
 } from "./testing";
 
-const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
-const schemaSql = "CREATE TABLE people(id TEXT PRIMARY KEY NOT NULL,name TEXT NOT NULL);";
-const operationSource = `globalThis.operations={
-  submit(ctx,input){ctx.db.execute('INSERT INTO people VALUES(?,?)',[ctx.requestId,input.name]);return {accepted:true};},
-  read(ctx){return ctx.db.query('SELECT * FROM people ORDER BY id');},
-  edit(ctx,input){ctx.db.execute('UPDATE people SET name=? WHERE id=?',[input.name,input.id]);return true;}
-};`;
-const definition: DatasetDefinition = {
-  formatVersion: 1,
-  datasetId: id(1),
-  name: "Registrations",
-  schemaPath: "registrations/schema.sql",
-  operationsPath: "registrations/operations.js",
-  tables: [
-    {
-      tableId: id(2),
-      name: "People",
-      sqlName: "people",
-      primaryKey: "id",
-      fields: [
-        { fieldId: id(3), name: "ID", sqlColumn: "id", type: "text", required: true, unique: true },
-        {
-          fieldId: id(4),
-          name: "Name",
-          sqlColumn: "name",
-          type: "text",
-          required: true,
-          unique: false,
-        },
-        { fieldId: id(8), name: "Run", type: "button" },
-      ],
-    },
-  ],
-  operations: [
-    {
-      operationId: id(5),
-      name: "submit",
-      label: "Submit",
-      tableId: id(2),
-      kind: "create",
-      access: "helper",
-      readOnly: false,
-      fieldIds: [id(4)],
-    },
-    {
-      operationId: id(6),
-      name: "read",
-      label: "Read",
-      tableId: id(2),
-      kind: "read",
-      access: "helper",
-      readOnly: true,
-      fieldIds: [id(3), id(4)],
-    },
-    {
-      operationId: id(7),
-      name: "edit",
-      label: "Edit",
-      tableId: id(2),
-      kind: "edit",
-      access: "helper",
-      readOnly: false,
-      fieldIds: [id(4)],
-    },
-  ],
-};
+const definition = registrationDataset({ submitAccess: "helper", runButton: true });
 const revision = describeDatasetRevision({ definition, revision: 1, schemaSql, operationSource });
 
 const deleted = "deleted-person-1888",
@@ -208,53 +143,16 @@ function seedPublication(
   grantId: string,
   generation: number,
 ) {
-  const digest = (value: string | Uint8Array) => createHash("sha256").update(value).digest("hex");
-  const recordDigest = (domain: string, value: unknown) => digest(JSON.stringify([domain, value]));
   const bytes = Buffer.from("document.body.textContent='Work';");
   const inputs = [
-    { path: "docs/app/index.ts", sha256: digest(bytes), byteLength: bytes.byteLength },
+    { path: "docs/app/index.ts", sha256: sha256(bytes), byteLength: bytes.byteLength },
   ];
-  const files = [
-    {
-      path: "bundle.js",
-      sha256: digest(bytes),
-      byteLength: bytes.byteLength,
-      contentType: "text/javascript; charset=utf-8" as const,
-    },
-  ];
-  const compilerIdentity = {
-    recipe: "closed-esbuild" as const,
-    version: "0.28.1",
-    binarySha256: "3".repeat(64),
-  };
-  const sourceDigest = recordDigest("dohc-app-source-v2", {
-    entry: "docs/app/index.ts",
-    files: inputs,
-    packages: [],
-  });
-  const dependencyLockDigest = recordDigest("dohc-app-dependencies-v1", inputs),
-    bundleDigest = recordDigest("dohc-app-bundle-v1", files);
-  const candidate: AppPublicationCandidate = {
-    versionId: "main",
+  const candidate = publicationCandidate({
+    script: bytes,
     appRoot: "docs/app",
-    entryPath: "docs/app/index.ts",
-    packageMap: {},
-    sourceRevision: "1".repeat(64),
-    sourceDigest,
-    dependencyLockDigest,
-    bundleDigest,
-    buildDigest: recordDigest("dohc-app-build-v1", {
-      sourceDigest,
-      dependencyLockDigest,
-      compiler: compilerIdentity,
-      bundleDigest,
-    }),
-    compilerIdentity,
     inputs,
-    dependencies: inputs.map((file) => file.path),
-    files,
-    capabilities: [],
-  };
+    binarySha256: "3".repeat(64),
+  });
   return storage.publishAppPublication({
     workspaceId: workspace,
     ownerUserId: deleted,
@@ -262,12 +160,12 @@ function seedPublication(
     grantId,
     generation,
     candidate,
-    blobs: [{ sha256: digest(bytes), bytes }],
+    blobs: [{ sha256: sha256(bytes), bytes }],
     limits: { maxFiles: 10, maxMetadataBytes: 16384, maxBundleBytes: 4096 },
     nowMs: 2000,
   }).publicationId;
 }
-function seedJournal(storage: StorageContext, shareId: string) {
+function seedJournal(storage: StorageContext) {
   const doc = markdownToYDoc("original");
   try {
     const baseline = Y.encodeStateAsUpdate(doc),
@@ -275,7 +173,7 @@ function seedJournal(storage: StorageContext, shareId: string) {
         workspaceId: workspace,
         mainVersionId: "main",
         objectId: storage.objectIdAtPath(workspace, "docs/file.md")!,
-        lineageClaimId: createHash("sha256").update(baseline).digest("hex"),
+        lineageClaimId: sha256(baseline),
       };
     const host = {
       mode: "device" as const,
@@ -327,7 +225,7 @@ function seedJournal(storage: StorageContext, shareId: string) {
         expectedAuthority: current.authority,
         metadata: {
           deliveryId: "owned-journal",
-          updateDigest: createHash("sha256").update(bytes).digest("hex"),
+          updateDigest: sha256(bytes),
           binding: current.binding,
           authorContext: { kind: "account", accountId: deleted },
         },
@@ -353,17 +251,19 @@ async function fixture() {
   });
   let deployment = openRelayDeployment(configPath),
     storage = deployment.storage as StorageContext;
-  let host = await createRelayDatasetHost({
-    publicEditRelease: undefined,
-    storage,
-    directory: deployment.datasetDirectory,
-    blobDirectory: deployment.datasetBlobDirectory,
-    limits: { maxFiles: 20, maxMetadataBytes: 65536, maxBundleBytes: 65536 },
-    startupExclusive: true,
-    onShutdownError: (error) => {
-      throw error;
-    },
-  });
+  const openHost = () =>
+    createRelayDatasetHost({
+      publicEditRelease: undefined,
+      storage,
+      directory: deployment.datasetDirectory,
+      blobDirectory: deployment.datasetBlobDirectory,
+      limits: { maxFiles: 20, maxMetadataBytes: 65536, maxBundleBytes: 65536 },
+      startupExclusive: true,
+      onShutdownError: (error) => {
+        throw error;
+      },
+    });
+  let host = await openHost();
   cleanups.push(async () => {
     await host.close();
     storage.close();
@@ -446,7 +346,7 @@ async function fixture() {
   );
   expect(presenceRead.status).toBe(200);
   const proposedBytes = Buffer.from("Proposed work"),
-    proposedHash = createHash("sha256").update(proposedBytes).digest("hex");
+    proposedHash = sha256(proposedBytes);
   expect(
     (
       await h(
@@ -459,11 +359,10 @@ async function fixture() {
   ).toBe(200);
   const sent = Buffer.from("Sent to another workspace");
   const upload = await h(
-    request(
-      deleted,
-      "/sync/shares/" + receivedShare + "/blobs/" + createHash("sha256").update(sent).digest("hex"),
-      { method: "PUT", body: sent },
-    ),
+    request(deleted, "/sync/shares/" + receivedShare + "/blobs/" + sha256(sent), {
+      method: "PUT",
+      body: sent,
+    }),
   );
   expect(upload.status, await upload.clone().text()).toBe(200);
   const proposed = await h(
@@ -475,7 +374,7 @@ async function fixture() {
         ops: [
           {
             basedOnPath: "docs/file.md",
-            basedOnBlobSha256: createHash("sha256").update("original\n").digest("hex"),
+            basedOnBlobSha256: sha256("original\n"),
             operation: "write",
             afterPath: "docs/file.md",
             afterBlobSha256: proposedHash,
@@ -616,7 +515,7 @@ async function fixture() {
       Number(linkGrant.generation),
     ),
   ];
-  seedJournal(storage, ownedShare);
+  seedJournal(storage);
   storage.db
     .prepare(
       "INSERT INTO sync_relay_share_departures (share_id, recipient_user_id, left_at_ms) VALUES (?, ?, ?)",
@@ -676,7 +575,7 @@ async function fixture() {
       .prepare("SELECT count(*) AS n FROM sync_relay_dataset_files WHERE workspace_id=?")
       .get(workspace)?.n,
   ).toBe(1);
-  const uploaded = createHash("sha256").update(email).digest("hex");
+  const uploaded = sha256(email);
   expect(
     (await readdir(deployment.datasetBlobDirectory, { recursive: true })).filter((name) =>
       name.endsWith(uploaded),
@@ -793,8 +692,6 @@ async function fixture() {
       afterPhase,
     });
   return {
-    root,
-    relayPath,
     ownedShare,
     capability,
     secret,
@@ -814,22 +711,12 @@ async function fixture() {
       storage.close();
       deployment = openRelayDeployment(configPath);
       storage = deployment.storage as StorageContext;
-      host = await createRelayDatasetHost({
-        publicEditRelease: undefined,
-        storage,
-        directory: deployment.datasetDirectory,
-        blobDirectory: deployment.datasetBlobDirectory,
-        limits: { maxFiles: 20, maxMetadataBytes: 65536, maxBundleBytes: 65536 },
-        startupExclusive: true,
-        onShutdownError: (error) => {
-          throw error;
-        },
-      });
+      host = await openHost();
       h = testHandler(storage);
     },
     async assertPurged() {
       // The deleted account's pending upload leaves the disk with its row.
-      const uploaded = createHash("sha256").update(email).digest("hex");
+      const uploaded = sha256(email);
       expect(
         (await readdir(deployment.datasetBlobDirectory, { recursive: true })).filter((name) =>
           name.endsWith(uploaded),

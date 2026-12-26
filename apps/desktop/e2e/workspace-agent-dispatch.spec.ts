@@ -1,13 +1,15 @@
 import { holdSystemClipboard } from "./helpers/systemClipboard";
 import { test, expect, type Locator, type Page } from "@playwright/test";
 import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
-import { basename, join, resolve } from "node:path";
-import { DEFAULT_USER_SETTINGS, type DesktopUserSettings } from "../src/settings/userSettings";
+import { basename, join } from "node:path";
+import { type DesktopUserSettings } from "../src/settings/userSettings";
 import { USER_SETTINGS_FILE } from "../src/settings/userSettingsStore";
 import { canonicalWorkspaceRoot } from "../src/workspaces/createWorkspaceFolder";
-import { desktopRoot, launchDesktopApp } from "./helpers/desktopApp";
+import { launchDesktopApp } from "./helpers/desktopApp";
 import {
   installFakeAgentTools,
+  runnerCommand,
+  seedRunnerSettings,
   installPrivateAgent,
   askInRoom,
   openAgentRoom,
@@ -22,7 +24,7 @@ import {
   seedCloudCredentials,
   seedWorkspaceManifest,
   seedWorkspaceRegistry,
-  type TempWorkspace,
+  seedSyncedOwner,
   openCanvasSettings,
   closeSettingsIfOpen,
   createCanvas,
@@ -30,7 +32,6 @@ import {
 } from "./helpers/workspace";
 
 const REPORT = "done: checked the exports";
-const fakeRunner = resolve(desktopRoot, "e2e/fixtures/fakeChatRunner.mjs");
 
 test("Agents in Settings leaves Room posts untargeted, each installed tool replies to Check, and a mention dispatches", async () => {
   const temp = await createTempWorkspace();
@@ -140,44 +141,6 @@ test("Agents in Settings leaves Room posts untargeted, each installed tool repli
   }
 });
 
-type RunnerMode =
-  | "report"
-  | "silent-fail"
-  | "ask"
-  | "multi-ask"
-  | "write-report"
-  | "react"
-  | "hold";
-
-function runnerCommand(mode: RunnerMode, ...args: string[]): string {
-  const quoted = (value: string) => `"${value.replaceAll('"', '\\"')}"`;
-  return [`node ${quoted(fakeRunner)} ${mode}`, ...args.map(quoted)].join(" ");
-}
-
-async function seedRunnerSettings(
-  temp: Pick<TempWorkspace, "homeDir">,
-  mode: RunnerMode,
-  ...args: string[]
-): Promise<string> {
-  const command = runnerCommand(mode, ...args);
-  const settings: DesktopUserSettings = {
-    ...DEFAULT_USER_SETTINGS,
-    profile: { preferredName: "Sam" },
-    agents: {
-      default: {
-        name: "Nova",
-        hue: "olive",
-        launch: { command },
-        changesFiles: true,
-        enabled: true,
-        timeoutMinutes: 1,
-      },
-    },
-  };
-  await writeFile(join(temp.homeDir, USER_SETTINGS_FILE), `${JSON.stringify(settings, null, 2)}\n`);
-  return command;
-}
-
 test("picking the agent in a Room message says it runs when you send, and the offer leaves after the send", async () => {
   const temp = await createTempWorkspace();
   let desktop: Awaited<ReturnType<typeof launchDesktopApp>> | null = null;
@@ -259,7 +222,7 @@ test("Stop in the Room ends its agent's live run and returns to the composer", a
   try {
     await seedWorkspaceManifest(temp, "agent-dispatch-stop-e2e");
     // The runner holds until dohc ends its run, so Stop stays until pressed.
-    await seedRunnerSettings(temp, "hold", join(temp.baseDir, "held-run.json"));
+    await seedRunnerSettings(temp, "hold", { args: [join(temp.baseDir, "held-run.json")] });
     desktop = await launchDesktopApp({ workspace: temp });
     await openWorkspaceFromFirstRun(desktop.page, temp);
     const room = await openAgentRoom(desktop.page);
@@ -284,7 +247,7 @@ test("Resume and Stop in a paused Room start and end its agent's run", async () 
   try {
     await seedWorkspaceManifest(temp, "agent-dispatch-post-stop-e2e");
     // The runner holds until dohc ends its run, so Stop stays until pressed.
-    await seedRunnerSettings(temp, "hold", join(temp.baseDir, "held-run.json"));
+    await seedRunnerSettings(temp, "hold", { args: [join(temp.baseDir, "held-run.json")] });
     desktop = await launchDesktopApp({ workspace: temp });
     await openWorkspaceFromFirstRun(desktop.page, temp);
     const page = desktop.page;
@@ -364,16 +327,7 @@ test("an agent's reply in Notices opens its Room at the reply, washed and focuse
     // comes later, once the run has ended. This reads the list on each change,
     // as Notices does, so it sees the notice arrive before Notices dismisses it.
     const runNotices = await page.evaluateHandle(() => {
-      const api = (
-        window as unknown as {
-          dohcDesktop: {
-            listNotices(
-              payload: Record<string, never>,
-            ): Promise<{ notices: Array<{ kind: string }> }>;
-            onNoticesChanged(listener: () => void): () => void;
-          };
-        }
-      ).dohcDesktop;
+      const api = window.dohcDesktop!;
       const listed = async () =>
         (await api.listNotices({})).notices.filter((notice) => notice.kind === "agent-run").length;
       const state = { arrived: false, listed, stop: () => {} };
@@ -405,28 +359,7 @@ test("an agent's reply in Notices opens its Room at the reply, washed and focuse
     await expect(current).not.toHaveAttribute("data-current-canvas", asked);
     await expect(room.getByTestId("chats-lane-message")).toHaveCount(0);
     await page.evaluate(async (workspaceId) => {
-      const api = (
-        window as unknown as {
-          dohcDesktop: {
-            listChatChannels(payload: {
-              workspaceId: string;
-            }): Promise<{ channels: Array<{ id: string }> }>;
-            listChannelThreads(payload: {
-              workspaceId: string;
-              channelId: string;
-              lane: "chat";
-            }): Promise<{
-              threads: Array<{ id: string; openingMessage?: { bodySnippet: string } }>;
-            }>;
-            sendChatMessage(payload: {
-              workspaceId: string;
-              threadId: string;
-              body: string;
-              targetAgentId: string;
-            }): Promise<unknown>;
-          };
-        }
-      ).dohcDesktop;
+      const api = window.dohcDesktop!;
       const { channels } = await api.listChatChannels({ workspaceId });
       for (const channel of channels) {
         const { threads } = await api.listChannelThreads({
@@ -450,19 +383,7 @@ test("an agent's reply in Notices opens its Room at the reply, washed and focuse
       throw new Error("the Room has no conversation");
     }, workspaceId);
 
-    const shots = async (name: string) => {
-      const dir = process.env.UI_AUDIT_SHOT_DIR;
-      if (!dir) return;
-      await mkdir(dir, { recursive: true });
-      for (const theme of ["light", "dark"]) {
-        await page.evaluate(
-          (value) => document.documentElement.setAttribute("data-theme", value),
-          theme,
-        );
-        await waitForVisibleAnimations(page);
-        await page.screenshot({ path: join(dir, `${name}-${theme}.png`) });
-      }
-    };
+    const shots = (name: string) => auditThemes(page, name);
 
     const toast = page.getByTestId("sent-notice-toast").filter({ hasText: "Nova" });
     const toastOpen = toast.getByTestId("sent-notice-toast-open");
@@ -513,17 +434,7 @@ test("an agent's reply in Notices opens its Room at the reply, washed and focuse
       "data-message-id",
       (await agentReplies.nth(1).getAttribute("data-message-id")) ?? "",
     );
-    if (process.env.UI_AUDIT_SHOT_DIR) {
-      for (const theme of ["light", "dark"]) {
-        await page.evaluate(
-          (value) => document.documentElement.setAttribute("data-theme", value),
-          theme,
-        );
-        await page.screenshot({
-          path: join(process.env.UI_AUDIT_SHOT_DIR, `notice-landed-reply-${theme}.png`),
-        });
-      }
-    }
+    await auditThemes(page, "notice-landed-reply", { wait: false });
     await expect(landed).toHaveCount(0);
 
     await page.getByTestId("notice-center-toggle").click();
@@ -582,22 +493,7 @@ test("a Notice about a Room message in another workspace opens that Room at the 
     await expect(reply).toHaveCount(1);
     const message = (await reply.getAttribute("data-message-id"))!;
     const thread = await page.evaluate(async (workspaceId) => {
-      const api = (
-        window as unknown as {
-          dohcDesktop: {
-            listChatChannels(payload: {
-              workspaceId: string;
-            }): Promise<{ channels: Array<{ id: string; kind: string }> }>;
-            listChannelThreads(payload: {
-              workspaceId: string;
-              channelId: string;
-              lane: "chat";
-            }): Promise<{
-              threads: Array<{ id: string; openingMessage?: { bodySnippet: string } }>;
-            }>;
-          };
-        }
-      ).dohcDesktop;
+      const api = window.dohcDesktop!;
       for (const channel of (await api.listChatChannels({ workspaceId })).channels) {
         if (channel.kind === "dm") continue;
         const { threads } = await api.listChannelThreads({
@@ -683,24 +579,10 @@ test("the owner's phone hears an agent start, keep working and end, and how each
       env: { SYNC_RELAY_TEST_COMPUTER_ROUTES: "1" },
     });
     const { baseUrl } = relay;
-    const claim = await fetch(`${baseUrl}/sync/workspaces`, {
-      method: "POST",
-      headers: { authorization: `Bearer test:${owner}`, "content-type": "application/json" },
-      body: JSON.stringify({ workspaceId }),
-    });
-    expect(claim.ok).toBe(true);
-    await seedWorkspaceManifest(temp, workspaceId);
-    await seedWorkspaceRegistry(temp, [
-      { workspaceId, rootPath: temp.rootPath, remote: { serverUrl: baseUrl, ownerUserId: owner } },
-    ]);
-    await seedCloudCredentials(temp, {
-      serverUrl: baseUrl,
-      relayUrl: baseUrl,
-      userId: owner,
-      token: `test:${owner}`,
-    });
+    await seedSyncedOwner(temp, { baseUrl, workspaceId, userId: owner });
+
     // Nova works until it's stopped. Ada replies.
-    await seedRunnerSettings(temp, "hold", join(temp.baseDir, "held-run.json"));
+    await seedRunnerSettings(temp, "hold", { args: [join(temp.baseDir, "held-run.json")] });
     const file = join(temp.homeDir, USER_SETTINGS_FILE);
     const settings = JSON.parse(await readFile(file, "utf8")) as DesktopUserSettings;
     const nova = settings.agents.default!;
@@ -799,15 +681,7 @@ test("a dispatched run's credential stays out of its log, History, and chat", as
       .poll(
         () =>
           page.evaluate(async (id) => {
-            const api = (
-              window as unknown as {
-                dohcDesktop: {
-                  getAgentRunStatus(payload: {
-                    workspaceId: string;
-                  }): Promise<{ activeRun: unknown }>;
-                };
-              }
-            ).dohcDesktop;
+            const api = window.dohcDesktop!;
             return (await api.getAgentRunStatus({ workspaceId: id })).activeRun;
           }, workspaceId),
         { timeout: 60_000 },
@@ -819,33 +693,21 @@ test("a dispatched run's credential stays out of its log, History, and chat", as
     const read = () =>
       page.evaluate(
         async ({ id, threadId }) => {
-          const api = (
-            window as unknown as {
-              dohcDesktop: {
-                listChatMessages(payload: {
-                  workspaceId: string;
-                  threadId: string;
-                }): Promise<unknown>;
-                listEngineMoments(payload: {
-                  workspaceId: string;
-                }): Promise<{ moments: Array<{ path: string; authors?: unknown[] }> }>;
-              };
-            }
-          ).dohcDesktop;
-          return {
-            messages: await api.listChatMessages({ workspaceId: id, threadId }),
-            moments: (await api.listEngineMoments({ workspaceId: id })).moments,
-          };
+          const api = window.dohcDesktop!;
+          const messages = await api.listChatMessages({ workspaceId: id, threadId });
+          const history = await api.listEngineMoments({ workspaceId: id });
+          return { messages, moments: "moments" in history ? history.moments : null };
         },
         { id: workspaceId, threadId: run.threadId },
       );
     await expect
       .poll(
         async () =>
-          (await read()).moments.find((moment) => moment.path === "notes/run.txt")?.authors,
+          (await read()).moments?.find((moment) => moment.path === "notes/run.txt")?.authors,
       )
       .toEqual([expect.objectContaining({ kind: "agent", agentId: "default" })]);
     const { messages, moments } = await read();
+    expect(moments).not.toBeNull();
     expect(JSON.stringify(messages)).toContain(REPORT);
 
     const logs = join(temp.homeDir, "run-logs");
@@ -877,21 +739,7 @@ test("an agent's question with choices is a poll; picking one answers it and the
     await openWorkspaceFromFirstRun(desktop.page, temp);
     const page = desktop.page;
     await openAgentRoom(page);
-    const shoot = async (name: string) => {
-      if (!process.env.UI_AUDIT_SHOT_DIR) return;
-      await mkdir(process.env.UI_AUDIT_SHOT_DIR, { recursive: true });
-      for (const theme of ["light", "dark"]) {
-        await page.evaluate(
-          (value) => document.documentElement.setAttribute("data-theme", value),
-          theme,
-        );
-        await waitForVisibleAnimations(page);
-        await page.screenshot({
-          path: join(process.env.UI_AUDIT_SHOT_DIR, `${name}-${theme}.png`),
-        });
-      }
-      await page.evaluate(() => document.documentElement.setAttribute("data-theme", "light"));
-    };
+    const shoot = (name: string) => auditThemes(page, name, { reset: true });
 
     await page.getByTestId("chats-lane-composer").fill("plan the release");
     await page.getByTestId("chats-lane-composer").press("Enter");
@@ -948,20 +796,7 @@ test("multiple polls batch into one paginated dock with free-form answers, notes
     await openWorkspaceFromFirstRun(desktop.page, temp);
     const page = desktop.page;
     await openAgentRoom(page);
-    const shoot = async (name: string) => {
-      if (!process.env.UI_AUDIT_SHOT_DIR) return;
-      await mkdir(process.env.UI_AUDIT_SHOT_DIR, { recursive: true });
-      for (const theme of ["light", "dark"]) {
-        await page.evaluate(
-          (value) => document.documentElement.setAttribute("data-theme", value),
-          theme,
-        );
-        await waitForVisibleAnimations(page);
-        await page.screenshot({
-          path: join(process.env.UI_AUDIT_SHOT_DIR, `${name}-${theme}.png`),
-        });
-      }
-    };
+    const shoot = (name: string) => auditThemes(page, name);
 
     await page.getByTestId("chats-lane-composer").fill("build money");
     await page.getByTestId("chats-lane-composer").press("Enter");
@@ -1036,20 +871,7 @@ test("an agent's open question shows Answer, which starts the reply that answers
     await openWorkspaceFromFirstRun(desktop.page, temp);
     const page = desktop.page;
     await openAgentRoom(page);
-    const shoot = async (name: string) => {
-      if (!process.env.UI_AUDIT_SHOT_DIR) return;
-      await mkdir(process.env.UI_AUDIT_SHOT_DIR, { recursive: true });
-      for (const theme of ["light", "dark"]) {
-        await page.evaluate(
-          (value) => document.documentElement.setAttribute("data-theme", value),
-          theme,
-        );
-        await waitForVisibleAnimations(page);
-        await page.screenshot({
-          path: join(process.env.UI_AUDIT_SHOT_DIR, `${name}-${theme}.png`),
-        });
-      }
-    };
+    const shoot = (name: string) => auditThemes(page, name);
 
     await page.getByTestId("chats-lane-composer").fill("name the file");
     await page.getByTestId("chats-lane-composer").press("Enter");
@@ -1141,19 +963,7 @@ test("a runner that exits silently says why under the message and posts a notice
       center.getByText(`Its run ended with an error. ${nextStep}`, { exact: true }),
     ).toBeVisible();
     await page.keyboard.press("Escape");
-    if (process.env.UI_AUDIT_SHOT_DIR) {
-      await mkdir(process.env.UI_AUDIT_SHOT_DIR, { recursive: true });
-      for (const theme of ["light", "dark"]) {
-        await page.evaluate(
-          (value) => document.documentElement.setAttribute("data-theme", value),
-          theme,
-        );
-        await waitForVisibleAnimations(page);
-        await page.screenshot({
-          path: join(process.env.UI_AUDIT_SHOT_DIR, `thread-run-failed-${theme}.png`),
-        });
-      }
-    }
+    await auditThemes(page, "thread-run-failed");
 
     // A run that fails while the person is on another canvas posts a toast.
     // Agent replies wait while paused, so the run starts only once the
@@ -1173,33 +983,13 @@ test("a runner that exits silently says why under the message and posts a notice
     const toasts = page.getByTestId("notice-toasts");
     await expect(toasts).toContainText(noticeTitle);
     await waitForVisibleAnimations(page);
-    if (process.env.UI_AUDIT_SHOT_DIR) {
-      for (const theme of ["light", "dark"]) {
-        await page.evaluate(
-          (value) => document.documentElement.setAttribute("data-theme", value),
-          theme,
-        );
-        await waitForVisibleAnimations(page);
-        await page.screenshot({
-          path: join(process.env.UI_AUDIT_SHOT_DIR, `toast-above-composer-${theme}.png`),
-        });
-      }
-    }
+    await auditThemes(page, "toast-above-composer");
     // The toast leaves the open Room's composer free to type in and send from.
     for (const control of [
       current.getByTestId("chats-lane-composer"),
       current.getByRole("button", { name: "Send message" }),
     ]) {
-      expect(
-        await control.evaluate((element) => {
-          const bounds = element.getBoundingClientRect();
-          const hit = document.elementFromPoint(
-            bounds.x + bounds.width / 2,
-            bounds.y + bounds.height / 2,
-          );
-          return hit !== null && element.contains(hit);
-        }),
-      ).toBe(true);
+      expect(await hitAtCenter(control)).toBe("itself");
     }
 
     await toasts.getByTestId("sent-notice-toast-open").click();
@@ -1215,24 +1005,29 @@ test("a runner that exits silently says why under the message and posts a notice
     await mention.click();
     await expect(current.getByTestId("chats-lane-composer")).toHaveValue(/^@Nova\s/u);
     await expect(current.getByTestId("chats-lane-composer")).toBeFocused();
-    if (process.env.UI_AUDIT_SHOT_DIR) {
-      for (const theme of ["light", "dark"]) {
-        await page.evaluate(
-          (value) => document.documentElement.setAttribute("data-theme", value),
-          theme,
-        );
-        await waitForVisibleAnimations(page);
-        await page.screenshot({
-          path: join(process.env.UI_AUDIT_SHOT_DIR, `room-run-failed-${theme}.png`),
-        });
-      }
-    }
+    await auditThemes(page, "room-run-failed");
   } finally {
     await cleanupDesktopWorkspace(desktop, temp);
   }
 });
 
 // Opens Run details from a Room message's More menu.
+async function auditThemes(page: Page, name: string, { reset = false, wait = true } = {}) {
+  const dir = process.env.UI_AUDIT_SHOT_DIR;
+  if (!dir) return;
+  await mkdir(dir, { recursive: true });
+  for (const theme of ["light", "dark"]) {
+    await page.evaluate(
+      (value) => document.documentElement.setAttribute("data-theme", value),
+      theme,
+    );
+    if (wait) await waitForVisibleAnimations(page);
+    await page.screenshot({ path: join(dir, `${name}-${theme}.png`) });
+  }
+  if (reset)
+    await page.evaluate(() => document.documentElement.setAttribute("data-theme", "light"));
+}
+
 async function openRunDetails(page: Page, message: Locator): Promise<Locator> {
   await message.hover();
   await message.getByTestId("chats-lane-more").click();
@@ -1245,25 +1040,20 @@ async function openRunDetails(page: Page, message: Locator): Promise<Locator> {
 // Pauses or resumes agent replies on this computer, as Settings does.
 async function setDispatchPaused(page: Page, paused: boolean): Promise<void> {
   await page.evaluate(
-    (value) =>
-      (
-        window as unknown as {
-          dohcDesktop: { setChatDispatchPaused(payload: { paused: boolean }): Promise<void> };
-        }
-      ).dohcDesktop.setChatDispatchPaused({ paused: value }),
+    (value) => window.dohcDesktop!.setChatDispatchPaused({ paused: value }),
     paused,
   );
 }
 
-function hitAtCenter(toast: Locator): Promise<string> {
-  return toast.evaluate((element) => {
+function hitAtCenter(control: Locator): Promise<string> {
+  return control.evaluate((element) => {
     const bounds = element.getBoundingClientRect();
     const hit = document.elementFromPoint(
       bounds.x + bounds.width / 2,
       bounds.y + bounds.height / 2,
     );
     if (hit === null) return "none";
-    if (element.contains(hit)) return "toast";
+    if (element.contains(hit)) return "itself";
     if (hit.closest("[data-dohc-modal]")) return "modal";
     return `other:${hit.tagName.toLowerCase()}`;
   });
@@ -1325,7 +1115,7 @@ test("failed agent checks stay readable above Settings and remain in Notices", a
         (value) => document.documentElement.setAttribute("data-theme", value),
         theme,
       );
-      await expect.poll(() => hitAtCenter(toast)).toBe("toast");
+      await expect.poll(() => hitAtCenter(toast)).toBe("itself");
       await expect(settings).toBeVisible();
       if (process.env.UI_AUDIT_SHOT_DIR) {
         await mkdir(process.env.UI_AUDIT_SHOT_DIR, { recursive: true });

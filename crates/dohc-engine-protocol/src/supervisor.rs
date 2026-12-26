@@ -1,4 +1,4 @@
-//! Bounded request supervisor skeleton (tokio).
+//! Bounded Tokio request supervisor.
 //!
 //! Properties (each covered by a test):
 //!
@@ -29,9 +29,7 @@
 //! semaphore queues waiters fairly); strict FIFO is not a protocol
 //! guarantee — concurrent requests are unordered, only events are ordered.
 //!
-//! Skeleton scope: single session, no event stream, no blob scheduling, no
-//! per-workspace actors. Those live in `dohc-engine-runtime`. This exists to
-//! prove the dispatch shape and its bounds.
+//! Each supervisor dispatches requests for a single session.
 
 use crate::cancel::CancelSignal;
 use crate::error::{ErrorCode, WireError};
@@ -45,7 +43,7 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tokio::sync::{OwnedSemaphorePermit, Semaphore, oneshot};
+use tokio::sync::{Semaphore, oneshot};
 use tokio::time::Instant;
 
 /// Tuning knobs for a supervisor instance.
@@ -112,40 +110,20 @@ impl<S: EngineService + 'static> Supervisor<S> {
         &self,
         request: Request,
     ) -> Result<oneshot::Receiver<RequestOutcome>, WireError> {
-        self.try_submit_with(
+        self.try_submit_input(
             request,
             Arc::from([]),
-            crate::limits::WireLimits::SPIKE_DEFAULTS.max_frame_bytes,
+            crate::limits::WireLimits::default().max_frame_bytes,
+            None,
+            None,
+            ProgressSink::default(),
             |_| {},
         )
     }
 
-    /// Submit with connection capabilities and a synchronous completion hook.
-    /// The hook runs while the request remains in the supervisor cancellation
-    /// registry, allowing a transport to hand cancellation ownership to a
-    /// response stream without a gap.
-    pub fn try_submit_with<F>(
-        &self,
-        request: Request,
-        capabilities: Arc<[String]>,
-        max_frame_bytes: u32,
-        before_cancel_release: F,
-    ) -> Result<oneshot::Receiver<RequestOutcome>, WireError>
-    where
-        F: FnOnce(&RequestOutcome) + Send + 'static,
-    {
-        self.try_submit_input(
-            request,
-            capabilities,
-            max_frame_bytes,
-            None,
-            None,
-            ProgressSink::default(),
-            before_cancel_release,
-        )
-    }
-
-    /// Move a service attachment through the same bounded request queue.
+    /// Move a service attachment through the bounded request queue.
+    /// The completion hook runs before the cancellation registration ends
+    /// so the transport can hand cancellation to a response stream.
     /// `progress` reaches the handler as `ctx.progress`.
     #[allow(clippy::too_many_arguments)]
     pub fn try_submit_input<F>(
@@ -173,6 +151,10 @@ impl<S: EngineService + 'static> Supervisor<S> {
             cancels.insert(request.id, cancel.clone());
         }
 
+        let registration = Registration {
+            cancels: self.cancels.clone(),
+            id: request.id,
+        };
         let capacity = self.capacity;
         if self
             .admitted
@@ -181,13 +163,13 @@ impl<S: EngineService + 'static> Supervisor<S> {
             })
             .is_err()
         {
-            lock(&self.cancels).remove(&request.id);
             return Err(WireError::new(
                 ErrorCode::Overloaded,
                 "request queue is full",
             ));
         }
 
+        let admission = Admission(self.admitted.clone());
         let requested = request
             .deadline_ms
             .map(|ms| Duration::from_millis(u64::from(ms)))
@@ -197,19 +179,23 @@ impl<S: EngineService + 'static> Supervisor<S> {
         let (respond, receiver) = oneshot::channel();
         let semaphore = self.semaphore.clone();
         let service = self.service.clone();
-        let admitted = self.admitted.clone();
-        let mut answer = Some(Answer {
-            respond,
-            before_cancel_release,
-            cancels: self.cancels.clone(),
-            id: request.id,
-        });
-        // A read may be answered at its deadline or cancel, before its handler ends.
-        let mut early = None;
-        if self.service.reads_only(&request) {
-            early = answer.take();
-        }
+        let mut pending = Pending {
+            admission,
+            answer: Some(Answer {
+                registration,
+                before_cancel_release,
+                respond,
+            }),
+        };
+        let reads_only = self.service.reads_only(&request);
         self.runtime.spawn(async move {
+            // Only reads may answer before their handler ends.
+            let mut no_early_answer = None;
+            let early = if reads_only {
+                &mut pending.answer
+            } else {
+                &mut no_early_answer
+            };
             let outcome = acquire_and_run(
                 semaphore,
                 service.as_ref(),
@@ -221,13 +207,10 @@ impl<S: EngineService + 'static> Supervisor<S> {
                 connection,
                 input,
                 progress,
-                &mut early,
+                early,
             )
             .await;
-            admitted.fetch_sub(1, Ordering::SeqCst);
-            if let Some(answer) = answer.or(early) {
-                answer.send(outcome);
-            }
+            pending.finish(outcome);
         });
         Ok(receiver)
     }
@@ -245,19 +228,53 @@ impl<S: EngineService + 'static> Supervisor<S> {
     }
 }
 
-/// A request's one answer: the transport's hook, then the registry release,
-/// then the reply.
+// Field order matters on unwind. Release admission and the request id
+// before dropping the sender, which can wake a caller retrying immediately.
+struct Pending<F> {
+    admission: Admission,
+    answer: Option<Answer<F>>,
+}
+
+impl<F: FnOnce(&RequestOutcome)> Pending<F> {
+    fn finish(self, outcome: RequestOutcome) {
+        drop(self.admission);
+        if let Some(answer) = self.answer {
+            answer.send(outcome);
+        }
+    }
+}
+
 struct Answer<F> {
-    respond: oneshot::Sender<RequestOutcome>,
+    registration: Registration,
     before_cancel_release: F,
+    respond: oneshot::Sender<RequestOutcome>,
+}
+
+// Reads can answer early. Their request id is free as soon as they answer,
+// but admission stays with the handler until it finishes, even on unwind.
+struct Registration {
     cancels: CancelRegistry,
     id: RequestId,
+}
+
+impl Drop for Registration {
+    fn drop(&mut self) {
+        lock(&self.cancels).remove(&self.id);
+    }
+}
+
+struct Admission(Arc<AtomicUsize>);
+
+impl Drop for Admission {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
 }
 
 impl<F: FnOnce(&RequestOutcome)> Answer<F> {
     fn send(self, outcome: RequestOutcome) {
         (self.before_cancel_release)(&outcome);
-        lock(&self.cancels).remove(&self.id);
+        drop(self.registration);
         let _ = self.respond.send(outcome);
     }
 }
@@ -294,36 +311,6 @@ async fn acquire_and_run<S: EngineService, F: FnOnce(&RequestOutcome)>(
             Err(_) => return Err(WireError::new(ErrorCode::Internal, "supervisor is shut down")),
         },
     };
-    run_job(
-        service,
-        request,
-        cancel,
-        deadline,
-        permit,
-        capabilities,
-        max_frame_bytes,
-        connection,
-        input,
-        progress,
-        early,
-    )
-    .await
-}
-
-#[allow(clippy::too_many_arguments)]
-async fn run_job<S: EngineService, F: FnOnce(&RequestOutcome)>(
-    service: &S,
-    request: &Request,
-    cancel: &CancelSignal,
-    deadline: Instant,
-    permit: OwnedSemaphorePermit,
-    capabilities: Arc<[String]>,
-    max_frame_bytes: u32,
-    connection: Option<ConnectionHandle>,
-    input: Option<S::Input>,
-    progress: ProgressSink,
-    early: &mut Option<Answer<F>>,
-) -> RequestOutcome {
     if cancel.is_cancelled() {
         return Err(WireError::new(
             ErrorCode::Cancelled,
@@ -396,6 +383,69 @@ mod tests {
             default_deadline: Duration::from_secs(5),
             max_deadline: Duration::from_secs(10),
         }
+    }
+
+    #[tokio::test]
+    async fn a_panicking_handler_releases_its_request_id_and_admission() {
+        struct PanicOnce;
+        impl EngineService for PanicOnce {
+            type Input = ();
+            async fn call(&self, _: RequestContext, request: Request) -> RequestOutcome {
+                if request.method == "test.panic" {
+                    panic!("injected handler failure");
+                }
+                Ok(ServiceResponse::response(Response {
+                    id: request.id,
+                    result: Value::Null,
+                }))
+            }
+        }
+
+        // Capture the exact state a different worker could see when the
+        // reply channel closes, before this task gets scheduled again.
+        struct OnClose {
+            cancels: CancelRegistry,
+            admitted: Arc<AtomicUsize>,
+            observed: Mutex<Option<(bool, usize)>>,
+            ready: Notify,
+        }
+        impl std::task::Wake for OnClose {
+            fn wake(self: Arc<Self>) {
+                let registered = lock(&self.cancels).contains_key(&7);
+                let count = self.admitted.load(Ordering::SeqCst);
+                *self.observed.lock().unwrap() = Some((registered, count));
+                self.ready.notify_one();
+            }
+        }
+
+        let supervisor = Supervisor::new(config(1, 0), Arc::new(PanicOnce));
+        let mut first = request(7);
+        first.method = "test.panic".into();
+        let on_close = Arc::new(OnClose {
+            cancels: supervisor.cancels.clone(),
+            admitted: supervisor.admitted.clone(),
+            observed: Mutex::new(None),
+            ready: Notify::new(),
+        });
+        let mut reply = supervisor.try_submit(first).unwrap();
+        let waker = std::task::Waker::from(on_close.clone());
+        assert!(
+            std::pin::Pin::new(&mut reply)
+                .poll(&mut std::task::Context::from_waker(&waker))
+                .is_pending()
+        );
+        on_close.ready.notified().await;
+        assert_eq!(*on_close.observed.lock().unwrap(), Some((false, 0)));
+        assert!(reply.await.is_err());
+        assert!(!supervisor.cancel(7));
+        assert!(
+            supervisor
+                .try_submit(request(7))
+                .unwrap()
+                .await
+                .unwrap()
+                .is_ok()
+        );
     }
 
     /// Service that parks until released, cooperating with cancellation.

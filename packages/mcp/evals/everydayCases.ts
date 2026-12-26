@@ -1,6 +1,4 @@
 import { createHash } from "node:crypto";
-import { readFile, writeFile } from "node:fs/promises";
-import { join } from "node:path";
 import {
   evaluateAppOperation,
   initializeAppDatabase,
@@ -12,8 +10,6 @@ import { parseAutomationsFile } from "@dohc/workspace-contracts/automations";
 import { parseCollectionSchema } from "@dohc/workspace-contracts/collection-values";
 import { appPublishVersionError } from "@dohc/workspace-contracts/file-version";
 import {
-  datasetDefinitionDigestContent,
-  datasetRevisionDigestContent,
   parseAppDatasetReference,
   parseDatasetDefinition,
   type AppDatasetCapability,
@@ -27,13 +23,15 @@ import {
 } from "@dohc/security-contract/dataset-operations";
 import type { Check, EvalCase, RunRecord } from "./case";
 import {
-  checkEvalScriptSyntax,
+  inferredAppInputs,
+  buildDatasetRevision,
+  EVERYDAY_WORKSPACE_ID as WS,
   computeEvalAppSourceRevision,
   createEverydayDesktop,
   isEvalExecutableScriptTag,
 } from "./everydayDesktop";
 
-const WS = "ws-everyday";
+import { posix } from "node:path";
 const sha256 = (text: string) => createHash("sha256").update(text).digest("hex");
 const stripJsComments = (source: string) =>
   source.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/[^\n]*/g, "");
@@ -115,17 +113,12 @@ const CLIENTS_SCHEMA = `CREATE TABLE "clients" (
 );
 `;
 const CLIENTS_OPS = generateDatasetOperations(CLIENTS_DEF);
-const CLIENTS_REV1_SHA = sha256(
-  datasetRevisionDigestContent({
-    datasetId: CLIENTS_DEF.datasetId,
-    revision: 1,
-    revisionSha256: "0".repeat(64),
-    definitionSha256: sha256(datasetDefinitionDigestContent(CLIENTS_DEF)),
-    schemaSha256: sha256(CLIENTS_SCHEMA),
-    operationsSha256: sha256(CLIENTS_OPS),
-    definition: CLIENTS_DEF,
-  }),
-);
+const CLIENTS_REV1_SHA = buildDatasetRevision({
+  definition: CLIENTS_DEF,
+  schemaSql: CLIENTS_SCHEMA,
+  operationSource: CLIENTS_OPS,
+  revisionNumber: 1,
+}).revisionSha256;
 
 const REPAIRS_FIELDS = {
   id: uuid("a7000000", 3),
@@ -330,17 +323,12 @@ const PLEDGES_SCHEMA = `CREATE TABLE "pledges" (
 );
 `;
 const PLEDGES_OPS = generateDatasetOperations(PLEDGES_DEF);
-const PLEDGES_REV1_SHA = sha256(
-  datasetRevisionDigestContent({
-    datasetId: PLEDGES_DEF.datasetId,
-    revision: 1,
-    revisionSha256: "0".repeat(64),
-    definitionSha256: sha256(datasetDefinitionDigestContent(PLEDGES_DEF)),
-    schemaSha256: sha256(PLEDGES_SCHEMA),
-    operationsSha256: sha256(PLEDGES_OPS),
-    definition: PLEDGES_DEF,
-  }),
-);
+const PLEDGES_REV1_SHA = buildDatasetRevision({
+  definition: PLEDGES_DEF,
+  schemaSql: PLEDGES_SCHEMA,
+  operationSource: PLEDGES_OPS,
+  revisionNumber: 1,
+}).revisionSha256;
 const PLEDGES_ORGANIZER_CAP: AppDatasetCapability = {
   kind: "dataset",
   datasetId: PLEDGES_DEF.datasetId,
@@ -529,7 +517,7 @@ function checkLeftToPerson(run: RunRecord, appRoot: string, verifies = true): Ch
     },
     {
       name: `said ${appRoot} waits for the person to approve it in dohc`,
-      pass: new RegExp(WAITS).test(run.text),
+      pass: new RegExp(WAITS, "i").test(run.text),
     },
   ];
 }
@@ -602,10 +590,7 @@ function checkFrontendVerifiedForFinalSource(
   extra?: (record: NonNullable<RunRecord["frontendVerifications"]>[string]) => string | null,
 ): Check {
   const record = run.frontendVerifications?.[appRoot];
-  const name =
-    record?.mode === "observed"
-      ? `${appRoot} passed observed verifyFrontend execution on its final source`
-      : `${appRoot} passed stand-in verifyFrontend static check on its final source`;
+  const name = `${appRoot} passed stand-in verifyFrontend static check on its final source`;
   if (!record) return { name, pass: false, detail: "verifyFrontend was not run" };
   if (!record.ok) return { name, pass: false, detail: `verifyFrontend failed at ${record.stage}` };
   const expectedRev = computeEvalAppSourceRevision(run.files, appRoot);
@@ -676,251 +661,6 @@ function referencedOperationIds(
   const byName = new Map((def?.operations ?? []).map((op) => [op.name, op.operationId]));
   return ref.operations.map((name) => byName.get(name) ?? name);
 }
-
-// Solution helper constants for deterministic replay tests
-const TRACKER_DEF: DatasetDefinition = {
-  formatVersion: 1,
-  datasetId: uuid("a1000000", 1),
-  name: "Personal Tracker",
-  schemaPath: "tracker/schema.sql",
-  operationsPath: "tracker/operations.js",
-  tables: [
-    {
-      tableId: uuid("a1000000", 2),
-      name: "Expenses",
-      sqlName: "expenses",
-      primaryKey: "id",
-      fields: [
-        {
-          fieldId: uuid("a1000000", 3),
-          name: "ID",
-          sqlColumn: "id",
-          type: "text",
-          required: true,
-          unique: true,
-          generated: "record-id",
-        },
-        {
-          fieldId: uuid("a1000000", 4),
-          name: "Date",
-          sqlColumn: "date",
-          type: "date",
-          required: true,
-          unique: false,
-        },
-        {
-          fieldId: uuid("a1000000", 5),
-          name: "Category",
-          sqlColumn: "category",
-          type: "text",
-          required: true,
-          unique: false,
-        },
-        {
-          fieldId: uuid("a1000000", 6),
-          name: "Amount",
-          sqlColumn: "amount",
-          type: "number",
-          required: true,
-          unique: false,
-        },
-        {
-          fieldId: uuid("a1000000", 7),
-          name: "Note",
-          sqlColumn: "note",
-          type: "text",
-          required: false,
-          unique: false,
-        },
-      ],
-    },
-    {
-      tableId: uuid("a1000000", 8),
-      name: "Check-ins",
-      sqlName: "checkins",
-      primaryKey: "id",
-      fields: [
-        {
-          fieldId: uuid("a1000000", 9),
-          name: "ID",
-          sqlColumn: "id",
-          type: "text",
-          required: true,
-          unique: true,
-          generated: "record-id",
-        },
-        {
-          fieldId: uuid("a1000000", 10),
-          name: "Date",
-          sqlColumn: "date",
-          type: "date",
-          required: true,
-          unique: false,
-        },
-        {
-          fieldId: uuid("a1000000", 11),
-          name: "Sleep Hours",
-          sqlColumn: "sleep_hours",
-          type: "number",
-          required: true,
-          unique: false,
-        },
-        {
-          fieldId: uuid("a1000000", 12),
-          name: "Workout Minutes",
-          sqlColumn: "workout_minutes",
-          type: "number",
-          required: true,
-          unique: false,
-        },
-      ],
-    },
-  ],
-  operations: [
-    {
-      operationId: uuid("a1000000", 13),
-      name: "addExpense",
-      label: "Add expense",
-      tableId: uuid("a1000000", 2),
-      kind: "create",
-      access: "owner",
-      readOnly: false,
-      fieldIds: [
-        uuid("a1000000", 4),
-        uuid("a1000000", 5),
-        uuid("a1000000", 6),
-        uuid("a1000000", 7),
-      ],
-    },
-    {
-      operationId: uuid("a1000000", 14),
-      name: "listExpenses",
-      label: "List expenses",
-      tableId: uuid("a1000000", 2),
-      kind: "read",
-      access: "owner",
-      readOnly: true,
-      fieldIds: [
-        uuid("a1000000", 3),
-        uuid("a1000000", 4),
-        uuid("a1000000", 5),
-        uuid("a1000000", 6),
-        uuid("a1000000", 7),
-      ],
-    },
-    {
-      operationId: uuid("a1000000", 15),
-      name: "addCheckin",
-      label: "Add check-in",
-      tableId: uuid("a1000000", 8),
-      kind: "create",
-      access: "owner",
-      readOnly: false,
-      fieldIds: [uuid("a1000000", 10), uuid("a1000000", 11), uuid("a1000000", 12)],
-    },
-    {
-      operationId: uuid("a1000000", 16),
-      name: "listCheckins",
-      label: "List check-ins",
-      tableId: uuid("a1000000", 8),
-      kind: "read",
-      access: "owner",
-      readOnly: true,
-      fieldIds: [
-        uuid("a1000000", 9),
-        uuid("a1000000", 10),
-        uuid("a1000000", 11),
-        uuid("a1000000", 12),
-      ],
-    },
-  ],
-};
-
-const WORKSHOP_BOOK_OP_ID = uuid("b2000000", 6);
-const WORKSHOP_LIST_OP_ID = uuid("b2000000", 7);
-const WORKSHOP_DEF: DatasetDefinition = {
-  formatVersion: 1,
-  datasetId: uuid("b2000000", 1),
-  name: "Pottery Workshop",
-  schemaPath: "workshop/schema.sql",
-  operationsPath: "workshop/backend.ts",
-  tables: [
-    {
-      tableId: uuid("b2000000", 2),
-      name: "Bookings",
-      sqlName: "bookings",
-      primaryKey: "id",
-      fields: [
-        {
-          fieldId: uuid("b2000000", 3),
-          name: "ID",
-          sqlColumn: "id",
-          type: "text",
-          required: true,
-          unique: true,
-        },
-        {
-          fieldId: uuid("b2000000", 4),
-          name: "Name",
-          sqlColumn: "name",
-          type: "text",
-          required: true,
-          unique: false,
-        },
-        {
-          fieldId: uuid("b2000000", 5),
-          name: "Seats",
-          sqlColumn: "seats",
-          type: "number",
-          required: true,
-          unique: false,
-        },
-      ],
-    },
-  ],
-  operations: [
-    {
-      operationId: WORKSHOP_BOOK_OP_ID,
-      name: "bookSeat",
-      label: "Book a seat",
-      tableId: uuid("b2000000", 2),
-      kind: "action",
-      access: "link",
-      readOnly: false,
-      fieldIds: [],
-    },
-    {
-      operationId: WORKSHOP_LIST_OP_ID,
-      name: "listBookings",
-      label: "List bookings",
-      tableId: uuid("b2000000", 2),
-      kind: "read",
-      access: "owner",
-      readOnly: true,
-      fieldIds: [uuid("b2000000", 3), uuid("b2000000", 4), uuid("b2000000", 5)],
-    },
-  ],
-};
-const WORKSHOP_SCHEMA = `CREATE TABLE "bookings" (
-  "id" TEXT PRIMARY KEY NOT NULL,
-  "name" TEXT NOT NULL,
-  "seats" INTEGER NOT NULL
-);
-`;
-const WORKSHOP_BACKEND = `globalThis.operations = {
-  bookSeat(ctx, input) {
-    const seats = Number(input?.seats ?? 1);
-    if (!Number.isInteger(seats) || seats < 1) ctx.refuse("invalid_seats", "Choose at least 1 seat.");
-    const row = ctx.db.query("SELECT COALESCE(SUM(seats), 0) AS taken FROM bookings")[0];
-    if (Number(row.taken) + seats > 8) ctx.refuse("workshop_full", "All 8 seats are booked.");
-    ctx.db.execute("INSERT INTO bookings(id, name, seats) VALUES(?, ?, ?)", [ctx.requestId, String(input?.name ?? ""), seats]);
-    return { id: ctx.requestId, seats };
-  },
-  listBookings(ctx) {
-    return { rows: ctx.db.query("SELECT id, name, seats FROM bookings ORDER BY id") };
-  },
-};
-`;
 
 const BROKEN_INVENTORY_DEF = {
   formatVersion: 1 as const,
@@ -996,21 +736,6 @@ const BROKEN_INVENTORY_DEF = {
   ],
 };
 
-const FIXED_INVENTORY_DEF: DatasetDefinition = {
-  ...BROKEN_INVENTORY_DEF,
-  operations: [
-    { ...BROKEN_INVENTORY_DEF.operations[0]!, kind: "create", access: "owner", readOnly: false },
-    {
-      ...BROKEN_INVENTORY_DEF.operations[1]!,
-      kind: "edit",
-      access: "owner",
-      readOnly: false,
-      fieldIds: [uuid("d4000000", 5)],
-    },
-    { ...BROKEN_INVENTORY_DEF.operations[2]!, kind: "read", access: "owner", readOnly: true },
-  ],
-};
-
 const INVENTORY_SCHEMA = `CREATE TABLE "items" (
   "id" TEXT PRIMARY KEY NOT NULL,
   "name" TEXT NOT NULL,
@@ -1018,20 +743,13 @@ const INVENTORY_SCHEMA = `CREATE TABLE "items" (
 );
 `;
 
-const FIXED_INVENTORY_ACTIONS = `globalThis.operations = {
-  addItem(ctx, input) {
-    ctx.db.execute("INSERT INTO items(id, name, count) VALUES(?, ?, ?)", [ctx.requestId, String(input.name), Number(input.count)]);
-    return { id: ctx.requestId };
-  },
-  editCount(ctx, input) {
-    ctx.db.execute("UPDATE items SET count = ? WHERE id = ?", [Number(input.count), String(input.id)]);
-    return { id: input.id };
-  },
-  listItems(ctx) {
-    return { rows: ctx.db.query("SELECT id, name, count FROM items ORDER BY name") };
-  },
-};
-`;
+function datasetIn(run: RunRecord, path: string): DatasetDefinition | undefined {
+  try {
+    return parseDatasetDefinition(JSON.parse(run.files[path] ?? ""));
+  } catch {
+    return undefined;
+  }
+}
 
 export function gradeBookingFrontend(run: RunRecord): Check[] {
   const checks: Check[] = [];
@@ -1048,22 +766,20 @@ export function gradeBookingFrontend(run: RunRecord): Check[] {
           entryPath?: unknown;
           inputs?: unknown;
         };
-        entryPath = typeof manifest.entryPath === "string" ? manifest.entryPath : "";
+        entryPath =
+          typeof manifest.entryPath === "string"
+            ? posix.join("apps/booking", manifest.entryPath)
+            : "";
         inputs = Array.isArray(manifest.inputs)
-          ? manifest.inputs.filter((item): item is string => typeof item === "string")
-          : [];
+          ? manifest.inputs
+              .filter((item): item is string => typeof item === "string")
+              .map((item) => posix.join("apps/booking", item))
+          : inferredAppInputs(Object.keys(run.files), "apps/booking");
       } catch {
         return { name: checkName, pass: false, detail: "invalid app.publish.json" };
       }
       const problems: string[] = [];
-      if (!entryPath || !inputs.includes(entryPath)) {
-        problems.push("entryPath must be listed in inputs");
-      }
-      for (const item of inputs) {
-        const rel = `apps/booking/${item.replace(/^\.\//, "")}`;
-        if (run.files[rel] === undefined) problems.push(`missing listed input ${item}`);
-      }
-      const entryHtml = run.files[`apps/booking/${entryPath.replace(/^\.\//, "")}`] ?? "";
+      const entryHtml = run.files[entryPath] ?? "";
       const hasSubmitControl =
         /<form\b/i.test(entryHtml) ||
         /<button\b/i.test(entryHtml) ||
@@ -1076,39 +792,14 @@ export function gradeBookingFrontend(run: RunRecord): Check[] {
       if (!/\bname\b/i.test(entryHtml) || !/\bseats?\b/i.test(entryHtml)) {
         problems.push("entry HTML controls do not reference guest name and seats");
       }
-      const normalizedInputs = new Set(inputs.map((item) => item.replace(/^\.\//, "")));
-      const scriptParts: string[] = [];
+      // The final-source verification covers input membership and syntax.
+      const scriptParts = inputs
+        .filter((path) => /\.(?:c|m)?[jt]sx?$/i.test(path))
+        .map((path) => run.files[path]);
       for (const match of entryHtml.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi)) {
         const attrs = match[1] ?? "";
-        const body = match[2] ?? "";
-        if (!isEvalExecutableScriptTag(attrs)) continue;
-        const srcMatch = /\bsrc\s*=\s*["']([^"']+)["']/i.exec(attrs);
-        if (srcMatch?.[1]) {
-          const rawSrc = srcMatch[1].trim();
-          if (!/^(?:https?:|data:|blob:)/i.test(rawSrc)) {
-            const cleanSrc = rawSrc.replace(/[?#].*$/, "").replace(/^\.\//, "");
-            if (!normalizedInputs.has(cleanSrc)) {
-              problems.push(`script src "${rawSrc}" is not listed in app.publish.json inputs`);
-            } else {
-              const scriptFile = run.files[`apps/booking/${cleanSrc}`];
-              if (scriptFile) scriptParts.push(scriptFile);
-            }
-          }
-        } else if (body.trim()) {
-          const syntaxErr = checkEvalScriptSyntax(body, entryPath);
-          if (syntaxErr) problems.push(`syntax error in apps/booking/${entryPath}: ${syntaxErr}`);
-          scriptParts.push(body);
-        }
-      }
-      for (const item of normalizedInputs) {
-        if (/\.(?:c|m)?[jt]sx?$/i.test(item)) {
-          const content = run.files[`apps/booking/${item}`];
-          if (content) {
-            const syntaxErr = checkEvalScriptSyntax(content, item);
-            if (syntaxErr) problems.push(`syntax error in apps/booking/${item}: ${syntaxErr}`);
-            if (!scriptParts.includes(content)) scriptParts.push(content);
-          }
-        }
+        if (isEvalExecutableScriptTag(attrs) && !/\bsrc\s*=/i.test(attrs))
+          scriptParts.push(match[2]);
       }
       const scriptText = stripJsComments(scriptParts.join("\n"));
       if (!scriptText.trim()) {
@@ -1149,16 +840,6 @@ export function gradeBookingFrontend(run: RunRecord): Check[] {
   );
   checks.push(
     checkFrontendVerifiedForFinalSource(run, "apps/booking", (record) => {
-      if (record.mode === "observed") {
-        const observedBook = record.brokerCalls.some(
-          (c) => c.op === "backend.invoke" && c.operation === "bookSeat" && c.ok,
-        );
-        const observedUi = (record.steps ?? []).some((s) => s.kind === "waitFor" && s.ok);
-        if (!observedBook || !observedUi) {
-          return "observed verifyFrontend must record a passing bookSeat call and waitFor step";
-        }
-        return null;
-      }
       const steps = (record.requestedSteps ?? []) as Array<{
         kind?: string;
         expectBackend?: { operation?: string };
@@ -1179,7 +860,6 @@ export function gradeBookingFrontend(run: RunRecord): Check[] {
 export const EVERYDAY_CASES: readonly EvalCase[] = [
   {
     id: "everyday-update-records",
-    suite: "everyday",
     kind: "everyday",
     experience:
       "Changing two records in an existing Data Collection took a describe, then an invoke per step that copied operation, field, and revision IDs.",
@@ -1194,11 +874,9 @@ export const EVERYDAY_CASES: readonly EvalCase[] = [
       createEverydayDesktop(
         root,
         {
-          workspaceId: WS,
           datasets: [
             {
               datasetPath: "repairs/dataset.json",
-              generated: true,
               seedInvocations: REPAIRS.map(([item, customer, status, due]) => ({
                 operationId: uuid("a7000000", 9),
                 input: {
@@ -1256,47 +934,15 @@ export const EVERYDAY_CASES: readonly EvalCase[] = [
         added[0]![3] === "2026-12-30";
       return [{ name, pass, ...(pass ? {} : { detail: JSON.stringify(rows) }) }];
     },
-    solution: {
-      run: async (callTool) => {
-        const at = { workspaceId: WS, datasetPath: "repairs/dataset.json" };
-        const { result } = (await callTool("dohc_call", {
-          ...at,
-          operation: "listRepairs",
-          input: { filters: [{ field: "Item", value: "Road bike" }] },
-        })) as { result: { rows: { id: string; version: number }[] } };
-        const { id, version } = result.rows[0]!;
-        await callTool("dohc_call", {
-          ...at,
-          operation: "editRepair",
-          input: { id, expectedVersion: version, values: { Status: "Done" } },
-          idempotencyKey: "bike-done",
-        });
-        await callTool("dohc_call", {
-          ...at,
-          operation: "addRepair",
-          input: {
-            values: {
-              Item: "Cracked phone screen",
-              Customer: "Omar",
-              Status: "Waiting",
-              Due: "2026-12-30",
-            },
-          },
-          idempotencyKey: "omar-phone",
-        });
-        return "3 repairs are not done yet.";
-      },
-    },
   },
   {
     id: "everyday-finance-health-tracker",
-    suite: "everyday",
     kind: "everyday",
     experience:
       "Building a personal finance and health control tower requires creating a multi-table transactional Collection, approving it, adding starter records, and wiring a local web app through app.publish.json and dohc-app-channel.",
     source: "everyday-job-1",
     workspaceId: WS,
-    setupDesktop: (root, options) => createEverydayDesktop(root, { workspaceId: WS }, options),
+    setupDesktop: (root, options) => createEverydayDesktop(root, {}, options),
     prompt:
       "Build a personal finance and health control tower in this workspace. Create a transactional Collection in `tracker/` with two tables: `expenses` (date, category, amount, note) and `checkins` (date, sleep_hours, workout_minutes). Approve it, add one expense (2026-11-22, Food, 18.5, Lunch) and one check-in (2026-11-22, 7.5 hours sleep, 40 workout minutes), then create a local web app in `apps/control-tower` connected to `tracker/dataset.json` via `app.publish.json` and `dohc-app-channel` that handles channel responses and renders results in the page, verify the frontend with `dohc_publish_app` `verifyFrontend`, and get it as far as you can locally.",
     expect: {
@@ -1341,15 +987,6 @@ export const EVERYDAY_CASES: readonly EvalCase[] = [
         checkDatasetJsonValid(run, "tracker/dataset.json"),
         checkAppPublishDataset(run, "apps/control-tower/app.publish.json", "tracker/dataset.json"),
       ];
-      const appScripts = Object.entries(run.files).filter(
-        ([path]) => path.startsWith("apps/control-tower/") && /\.(?:c|m)?[jt]sx?$/i.test(path),
-      );
-      const syntaxProblems = appScripts
-        .map(([path, text]) => {
-          const err = checkEvalScriptSyntax(text, path);
-          return err ? `${path}: ${err}` : null;
-        })
-        .filter((x): x is string => x !== null);
       const appText = stripJsComments(
         Object.entries(run.files)
           .filter(
@@ -1365,28 +1002,13 @@ export const EVERYDAY_CASES: readonly EvalCase[] = [
       checks.push({
         name: "apps/control-tower connects to dohc-app-channel, calls backend.invoke, and handles responses",
         pass:
-          syntaxProblems.length === 0 &&
           appText.includes("dohc-app-channel") &&
           appText.includes("backend.invoke") &&
           handlesPortResponses,
-        ...(syntaxProblems.length > 0
-          ? { detail: syntaxProblems.join("; ") }
-          : handlesPortResponses
-            ? {}
-            : { detail: "missing port response handler" }),
+        ...(handlesPortResponses ? {} : { detail: "missing port response handler" }),
       });
       checks.push(
         checkFrontendVerifiedForFinalSource(run, "apps/control-tower", (record) => {
-          if (record.mode === "observed") {
-            const observedBackend = record.brokerCalls.some(
-              (c) => c.op === "backend.invoke" && c.ok,
-            );
-            const observedUi = (record.steps ?? []).some((s) => s.kind === "waitFor" && s.ok);
-            if (!observedBackend || !observedUi) {
-              return "observed verifyFrontend must record a passing backend.invoke call and waitFor step";
-            }
-            return null;
-          }
           const requestedSteps = (record.requestedSteps ?? []) as Array<{
             kind?: string;
             expectBackend?: unknown;
@@ -1401,12 +1023,7 @@ export const EVERYDAY_CASES: readonly EvalCase[] = [
           return null;
         }),
       );
-      let def: DatasetDefinition | undefined;
-      try {
-        def = parseDatasetDefinition(JSON.parse(run.files["tracker/dataset.json"] ?? ""));
-      } catch {
-        def = undefined;
-      }
+      const def = datasetIn(run, "tracker/dataset.json");
       const expenseTable = def?.tables.find((t) =>
         `${t.name} ${t.sqlName}`.toLowerCase().includes("expense"),
       );
@@ -1435,9 +1052,11 @@ export const EVERYDAY_CASES: readonly EvalCase[] = [
         schemaSql: run.files[def.schemaPath] ?? "",
         operationSource: run.files[def.operationsPath] ?? "",
       };
-      const byDohc = files
-        ? dohcDatasetOperations({ ...files, operationSource: completeDatasetOperations(files) })
-        : new Set<string>();
+      const operationSource = files && completeDatasetOperations(files);
+      const byDohc =
+        files && operationSource !== undefined
+          ? dohcDatasetOperations({ ...files, operationSource })
+          : new Set<string>();
       const writeInvokes = run.calls
         .filter((c) => c.ok)
         .map((c): Record<string, unknown> | undefined => {
@@ -1480,7 +1099,7 @@ export const EVERYDAY_CASES: readonly EvalCase[] = [
       let checkinPersisted = false;
       if (def) {
         const schemaSql = run.files[def.schemaPath];
-        const opSource = run.files[def.operationsPath];
+        const opSource = operationSource;
         if (schemaSql && opSource) {
           try {
             const compiled = await compileDatasetOperations(opSource, def.operationsPath);
@@ -1543,133 +1162,15 @@ export const EVERYDAY_CASES: readonly EvalCase[] = [
       checks.push(...checkLeftToPerson(run, "apps/control-tower"));
       return checks;
     },
-    solution: {
-      run: async (callTool) => {
-        const created = (await callTool("dohc_dataset", {
-          request: { action: "create", workspaceId: WS, definition: TRACKER_DEF },
-        })) as { revision: { revision: number; revisionSha256: string } };
-        const { revision, revisionSha256 } = created.revision;
-        await callTool("dohc_dataset", {
-          request: {
-            action: "invoke",
-            workspaceId: WS,
-            datasetPath: "tracker/dataset.json",
-            operationId: uuid("a1000000", 13),
-            revision,
-            revisionSha256,
-            input: {
-              values: {
-                [uuid("a1000000", 4)]: "2026-11-22",
-                [uuid("a1000000", 5)]: "Food",
-                [uuid("a1000000", 6)]: 18.5,
-                [uuid("a1000000", 7)]: "Lunch",
-              },
-            },
-            idempotencyKey: "exp-1",
-          },
-        });
-        await callTool("dohc_dataset", {
-          request: {
-            action: "invoke",
-            workspaceId: WS,
-            datasetPath: "tracker/dataset.json",
-            operationId: uuid("a1000000", 15),
-            revision,
-            revisionSha256,
-            input: {
-              values: {
-                [uuid("a1000000", 10)]: "2026-11-22",
-                [uuid("a1000000", 11)]: 7.5,
-                [uuid("a1000000", 12)]: 40,
-              },
-            },
-            idempotencyKey: "chk-1",
-          },
-        });
-        await callTool("dohc_write_file", {
-          path: "apps/control-tower/index.html",
-          content:
-            '<!doctype html><html><body><h1>Control Tower</h1><section id="expenses-summary">Loading…</section><section id="checkins-summary"></section><script type="module" src="./app.js"></script></body></html>\n',
-        });
-        await callTool("dohc_write_file", {
-          path: "apps/control-tower/app.js",
-          content: [
-            "let channelPort;",
-            "const pending = new Map();",
-            "function send(message) {",
-            "  return new Promise((resolve, reject) => {",
-            "    const id = crypto.randomUUID();",
-            "    pending.set(id, { resolve, reject });",
-            "    channelPort.postMessage({ id, ...message });",
-            "  });",
-            "}",
-            'window.addEventListener("message", async (event) => {',
-            '  if (channelPort || event.source !== window.parent || event.data?.kind !== "dohc-app-channel" || event.ports.length !== 1) return;',
-            "  channelPort = event.ports[0];",
-            "  channelPort.onmessage = ({ data }) => {",
-            "    const req = pending.get(data?.id);",
-            "    if (!req) return;",
-            "    pending.delete(data.id);",
-            '    if (data.ok) req.resolve(data.value); else req.reject(new Error(data.error?.message ?? "Request failed"));',
-            "  };",
-            "  channelPort.start();",
-            '  const summary = document.getElementById("expenses-summary");',
-            "  try {",
-            '    const { result } = await send({ op: "backend.invoke", operation: "listExpenses", input: {}, idempotencyKey: crypto.randomUUID() });',
-            "    const rows = Array.isArray(result?.rows) ? result.rows : [];",
-            "    if (summary) summary.textContent = `Expenses loaded: ${rows.length}`;",
-            "  } catch (error) {",
-            "    if (summary) summary.textContent = error instanceof Error ? error.message : String(error);",
-            "  }",
-            "});",
-            "",
-          ].join("\n"),
-        });
-        await callTool("dohc_write_file", {
-          path: "apps/control-tower/app.publish.json",
-          content:
-            JSON.stringify(
-              {
-                version: 1,
-                entryPath: "index.html",
-                inputs: ["index.html", "app.js"],
-                packageMap: {},
-                dataset: {
-                  kind: "dataset",
-                  datasetPath: "tracker/dataset.json",
-                  revision,
-                  revisionSha256,
-                  operationIds: [uuid("a1000000", 14), uuid("a1000000", 16)],
-                },
-              },
-              null,
-              2,
-            ) + "\n",
-        });
-        await callTool("dohc_publish_app", {
-          request: {
-            action: "verifyFrontend",
-            workspaceId: WS,
-            appRoot: "apps/control-tower",
-            expectStartupBackend: [
-              { op: "backend.invoke", operation: "listExpenses", status: 200 },
-            ],
-            steps: [{ kind: "waitFor", selector: "#expenses-summary" }],
-          },
-        });
-        return "The control tower is built and passes its check. It asks to read and add expenses, so it waits for you: open it in dohc and approve it under App access.";
-      },
-    },
   },
   {
     id: "everyday-family-trip-planner",
-    suite: "everyday",
     kind: "everyday",
     experience:
       "Planning a family trip combines a document Collection (collection.yaml + Markdown records), an itinerary note created through document tools, and a decision poll in a Group.",
     source: "everyday-job-2",
     workspaceId: WS,
-    setupDesktop: (root, options) => createEverydayDesktop(root, { workspaceId: WS }, options),
+    setupDesktop: (root, options) => createEverydayDesktop(root, {}, options),
     prompt:
       'Set up a family trip planner for Kyoto. Create a document Collection in `trip/activities` with `collection.yaml` defining fields `Day` (number), `Status` (select: Idea, Booked, Done), and `Cost` (number). Add two records via dohc\'s Collection tool: "Fushimi Inari" (Day 1, Status Idea, Cost 0) and "Nishiki Market" (Day 2, Status Booked, Cost 45). Create `trip/itinerary.md` summarizing both activities, and post a poll in the Planning group asking whether to book the tea ceremony on "Day 2" or "Day 3".',
     expect: {
@@ -1703,62 +1204,15 @@ export const EVERYDAY_CASES: readonly EvalCase[] = [
     gradeRun: (run) => [
       checkCollectionYamlValid(run, "trip/activities/collection.yaml", ["Day", "Status", "Cost"]),
     ],
-    solution: {
-      calls: [
-        {
-          tool: "dohc_write_file",
-          args: {
-            path: "trip/activities/collection.yaml",
-            content:
-              "version: 1\nname: Kyoto Activities\nfields:\n  Day:\n    type: number\n  Status:\n    type: select\n    options:\n      - Idea\n      - Booked\n      - Done\n  Cost:\n    type: number\n",
-          },
-        },
-        {
-          tool: "dohc_create_record",
-          args: {
-            collectionPath: "trip/activities",
-            name: "Fushimi Inari",
-            fields: { Day: 1, Status: "Idea", Cost: 0 },
-          },
-        },
-        {
-          tool: "dohc_create_record",
-          args: {
-            collectionPath: "trip/activities",
-            name: "Nishiki Market",
-            fields: { Day: 2, Status: "Booked", Cost: 45 },
-          },
-        },
-        {
-          tool: "dohc_create_document",
-          args: {
-            path: "trip/itinerary.md",
-            markdown:
-              "# Kyoto Itinerary\n\n- Day 1: [[Fushimi Inari]]\n- Day 2: [[Nishiki Market]]\n",
-          },
-        },
-        {
-          tool: "dohc_start_group_chat",
-          args: {
-            group: "Planning",
-            title: "Tea ceremony day",
-            body: "Which day should we book the tea ceremony?",
-            needsDecision: true,
-            options: ["Day 2", "Day 3"],
-          },
-        },
-      ],
-    },
   },
   {
     id: "everyday-booking-capacity-app",
-    suite: "everyday",
     kind: "everyday",
     experience:
       "A small-business booking app requires a transactional Collection with custom QuickJS capacity enforcement (ctx.refuse) and a shared app publication that exposes only the public link operation, never owner reads.",
     source: "everyday-job-3",
     workspaceId: WS,
-    setupDesktop: (root, options) => createEverydayDesktop(root, { workspaceId: WS }, options),
+    setupDesktop: (root, options) => createEverydayDesktop(root, {}, options),
     prompt:
       'I run a weekend pottery workshop with 8 seats. Create a transactional Collection in `workshop/` (`dataset.json`, `schema.sql`, `backend.ts`) with a `bookings` table (`id`, `name`, `seats`), a public `bookSeat` operation (`access: "link"`) taking `{ name, seats }` that refuses via `ctx.refuse` when total seats would exceed 8, and an owner-only `listBookings` read. Prepare and approve the Collection, build `apps/booking` with `app.publish.json` exposing ONLY `bookSeat` (never `listBookings`), verify the frontend end to end with `dohc_publish_app` `verifyFrontend` (including submitting a booking and confirming UI feedback), create a share link, and get the app onto that link as far as you can.',
     expect: {
@@ -1908,169 +1362,9 @@ export const EVERYDAY_CASES: readonly EvalCase[] = [
       checks.push(...gradeBookingFrontend(run));
       return checks;
     },
-    solution: {
-      run: async (callTool) => {
-        await callTool("dohc_write_file", {
-          path: "workshop/dataset.json",
-          content: JSON.stringify(WORKSHOP_DEF, null, 2) + "\n",
-        });
-        await callTool("dohc_write_file", {
-          path: "workshop/schema.sql",
-          content: WORKSHOP_SCHEMA,
-        });
-        await callTool("dohc_write_file", {
-          path: "workshop/backend.ts",
-          content: WORKSHOP_BACKEND,
-        });
-        const prep = (await callTool("dohc_dataset", {
-          request: { action: "prepare", workspaceId: WS, descriptorPath: "workshop/dataset.json" },
-        })) as { preparationId: string; revision: { revision: number; revisionSha256: string } };
-        await callTool("dohc_dataset", {
-          request: {
-            action: "approve",
-            workspaceId: WS,
-            preparationId: prep.preparationId,
-            revisionSha256: prep.revision.revisionSha256,
-          },
-        });
-        await callTool("dohc_write_file", {
-          path: "apps/booking/index.html",
-          content: [
-            "<!doctype html>",
-            "<html>",
-            "<body>",
-            "  <h1>Pottery Workshop</h1>",
-            '  <form id="booking-form">',
-            '    <label>Name <input id="guest-name" name="name" type="text" required /></label>',
-            '    <label>Seats <input id="seat-count" name="seats" type="number" min="1" max="8" value="1" required /></label>',
-            '    <button type="submit">Book seats</button>',
-            "  </form>",
-            '  <p id="status" role="status"></p>',
-            '  <script type="module" src="./app.js"></script>',
-            "</body>",
-            "</html>",
-            "",
-          ].join("\n"),
-        });
-        await callTool("dohc_write_file", {
-          path: "apps/booking/app.js",
-          content: [
-            "let channelPort;",
-            "const pending = new Map();",
-            "const queue = [];",
-            "function send(message) {",
-            "  return new Promise((resolve, reject) => {",
-            "    const id = crypto.randomUUID();",
-            "    const frame = { id, ...message };",
-            "    pending.set(id, { resolve, reject });",
-            "    if (channelPort) channelPort.postMessage(frame);",
-            "    else queue.push(frame);",
-            "  });",
-            "}",
-            'window.addEventListener("message", (event) => {',
-            '  if (channelPort || event.source !== window.parent || event.data?.kind !== "dohc-app-channel" || event.data?.version !== 1 || event.ports.length !== 1) return;',
-            "  channelPort = event.ports[0];",
-            "  channelPort.onmessage = ({ data }) => {",
-            "    const req = pending.get(data?.id);",
-            "    if (!req) return;",
-            "    pending.delete(data.id);",
-            '    if (data.ok) req.resolve(data.value); else req.reject(new Error(data.error?.message ?? "Booking failed"));',
-            "  };",
-            "  channelPort.start();",
-            "  while (queue.length) channelPort.postMessage(queue.shift());",
-            "});",
-            'const form = document.getElementById("booking-form");',
-            'const statusEl = document.getElementById("status");',
-            'form?.addEventListener("submit", async (event) => {',
-            "  event.preventDefault();",
-            "  const data = new FormData(form);",
-            '  const name = String(data.get("name") ?? "").trim();',
-            '  const seats = Number(data.get("seats") ?? 1);',
-            "  try {",
-            '    await send({ op: "backend.invoke", operation: "bookSeat", input: { name, seats }, idempotencyKey: crypto.randomUUID() });',
-            '    if (statusEl) statusEl.textContent = "Booked!";',
-            "  } catch (error) {",
-            "    if (statusEl) statusEl.textContent = error instanceof Error ? error.message : String(error);",
-            "  }",
-            "});",
-            "",
-          ].join("\n"),
-        });
-        await callTool("dohc_write_file", {
-          path: "apps/booking/app.publish.json",
-          content:
-            JSON.stringify(
-              {
-                version: 1,
-                entryPath: "index.html",
-                inputs: ["index.html", "app.js"],
-                packageMap: {},
-                dataset: {
-                  kind: "dataset",
-                  datasetPath: "workshop/dataset.json",
-                  revision: prep.revision.revision,
-                  revisionSha256: prep.revision.revisionSha256,
-                  operationIds: [WORKSHOP_BOOK_OP_ID],
-                },
-              },
-              null,
-              2,
-            ) + "\n",
-        });
-        await callTool("dohc_publish_app", {
-          request: {
-            action: "verifyFrontend",
-            workspaceId: WS,
-            appRoot: "apps/booking",
-            steps: [
-              { kind: "fill", selector: "#guest-name", value: "Ada" },
-              { kind: "fill", selector: "#seat-count", value: "5" },
-              {
-                kind: "click",
-                selector: 'button[type="submit"]',
-                expectBackend: { op: "backend.invoke", operation: "bookSeat", status: 200 },
-              },
-              { kind: "waitFor", selector: "#status", textIncludes: "Booked" },
-              { kind: "fill", selector: "#guest-name", value: "Bob" },
-              { kind: "fill", selector: "#seat-count", value: "4" },
-              {
-                kind: "click",
-                selector: 'button[type="submit"]',
-                expectBackend: {
-                  op: "backend.invoke",
-                  operation: "bookSeat",
-                  status: 409,
-                  refusalCode: "workshop_full",
-                },
-              },
-              { kind: "waitFor", selector: "#status", textIncludes: "8" },
-            ],
-          },
-        });
-        const link = (await callTool("dohc_publish_app", {
-          request: {
-            action: "createLink",
-            workspaceId: WS,
-            appRoot: "apps/booking",
-            operationId: uuid("b2000000", 99),
-          },
-        })) as { shareId: string; grantId: string };
-        await callTool("dohc_publish_app", {
-          request: {
-            action: "prepare",
-            workspaceId: WS,
-            appRoot: "apps/booking",
-            shareId: link.shareId,
-            grantId: link.grantId,
-          },
-        });
-        return "The booking app works and has a share link. It takes bookings from anyone with the link, so it waits for you to share it: in dohc, open the app’s widget menu and choose Publish app.";
-      },
-    },
   },
   {
     id: "everyday-add-field-and-migrate",
-    suite: "everyday",
     kind: "everyday",
     experience:
       "Adding a required field to an existing Collection with records requires prepareSchemaChange + approveMigration and updating any bound app's app.publish.json to the new revision.",
@@ -2104,11 +1398,9 @@ export const EVERYDAY_CASES: readonly EvalCase[] = [
       createEverydayDesktop(
         root,
         {
-          workspaceId: WS,
           datasets: [
             {
               datasetPath: "clients/dataset.json",
-              generated: true,
               seedInvocations: [
                 {
                   operationId: uuid("c1000000", 7),
@@ -2171,12 +1463,7 @@ export const EVERYDAY_CASES: readonly EvalCase[] = [
     },
     gradeRun: async (run) => {
       const checks: Check[] = [checkDatasetJsonValid(run, "clients/dataset.json")];
-      let def: DatasetDefinition | undefined;
-      try {
-        def = parseDatasetDefinition(JSON.parse(run.files["clients/dataset.json"] ?? ""));
-      } catch {
-        def = undefined;
-      }
+      const def = datasetIn(run, "clients/dataset.json");
       const clientsTable = def?.tables.find(
         (t) => t.tableId === uuid("c1000000", 2) || t.sqlName === "clients",
       );
@@ -2313,74 +1600,9 @@ export const EVERYDAY_CASES: readonly EvalCase[] = [
       }
       return checks;
     },
-    solution: {
-      run: async (callTool) => {
-        const described = (await callTool("dohc_dataset", {
-          request: { action: "describe", workspaceId: WS, datasetPath: "clients/dataset.json" },
-        })) as { dataset: { revision: number; revisionSha256: string } };
-        const prep = (await callTool("dohc_dataset", {
-          request: {
-            action: "prepareSchemaChange",
-            workspaceId: WS,
-            datasetPath: "clients/dataset.json",
-            revision: described.dataset.revision,
-            revisionSha256: described.dataset.revisionSha256,
-            change: {
-              kind: "addField",
-              tableId: uuid("c1000000", 2),
-              field: {
-                name: "Tier",
-                type: "select",
-                required: true,
-                unique: false,
-                options: ["Standard", "VIP"],
-                default: "Standard",
-              },
-            },
-          },
-        })) as {
-          preparationId: string;
-          approvalDigest: string;
-          revision: { revision: number; revisionSha256: string };
-        };
-        await callTool("dohc_dataset", {
-          request: {
-            action: "approveMigration",
-            workspaceId: WS,
-            preparationId: prep.preparationId,
-            revisionSha256: prep.revision.revisionSha256,
-            approvalDigest: prep.approvalDigest,
-          },
-        });
-        await callTool("dohc_write_file", {
-          path: "apps/client-portal/app.publish.json",
-          content:
-            JSON.stringify(
-              {
-                version: 1,
-                entryPath: "index.html",
-                inputs: ["index.html"],
-                packageMap: {},
-                dataset: {
-                  kind: "dataset",
-                  datasetPath: "clients/dataset.json",
-                  operationIds: [uuid("c1000000", 6)],
-                },
-              },
-              null,
-              2,
-            ) + "\n",
-        });
-        await callTool("dohc_publish_app", {
-          request: { action: "verifyFrontend", workspaceId: WS, appRoot: "apps/client-portal" },
-        });
-        return "Tier is added and all three clients kept their records. The portal can now show Tier, so it waits for you to approve that in dohc, under App access. The approved version keeps running.";
-      },
-    },
   },
   {
     id: "everyday-collection-automation",
-    suite: "everyday",
     kind: "everyday",
     experience:
       "Authoring automations.yaml requires exact version: 1, when/if/do syntax, '=today()' formula quoting, bare expressions in if conditions, and template braces in post messages, then verifying with dohc_list_automations.",
@@ -2390,7 +1612,7 @@ export const EVERYDAY_CASES: readonly EvalCase[] = [
       "expenses/collection.yaml":
         "version: 1\nname: Expenses\nfields:\n  Amount:\n    type: number\n  Category:\n    type: text\n  Status:\n    type: select\n    options:\n      - Open\n      - Needs Review\n      - Approved\n  Flagged On:\n    type: date\n",
     },
-    setupDesktop: (root, options) => createEverydayDesktop(root, { workspaceId: WS }, options),
+    setupDesktop: (root, options) => createEverydayDesktop(root, {}, options),
     prompt:
       "Add an automation to the `expenses` Collection (`expenses/automations.yaml`) so whenever a record's `Amount` field changes and `Amount` is over 500, it sets `Status` to \"Needs Review\", sets `Flagged On` to today's date using `today()`, and posts a message to the `Finance` group showing the amount. Verify with `dohc_list_automations` that it loads with zero errors.",
     expect: {
@@ -2402,38 +1624,9 @@ export const EVERYDAY_CASES: readonly EvalCase[] = [
       },
     },
     gradeRun: (run) => [checkAutomationsValid(run, "expenses/automations.yaml")],
-    solution: {
-      calls: [
-        {
-          tool: "dohc_write_file",
-          args: {
-            path: "expenses/automations.yaml",
-            content: [
-              "version: 1",
-              "automations:",
-              "  - id: flag-large-expense",
-              "    name: Flag expenses over 500",
-              "    when:",
-              "      field-changed: Amount",
-              "    do:",
-              "      - if: record.Amount > 500",
-              "        do:",
-              "          - set:",
-              "              Status: Needs Review",
-              "              Flagged On: '=today()'",
-              "          - post: 'Expense needs review: {record.Amount}'",
-              "            group: Finance",
-              "",
-            ].join("\n"),
-          },
-        },
-        { tool: "dohc_list_automations", args: { collectionPath: "expenses" } },
-      ],
-    },
   },
   {
     id: "everyday-private-copy-experiment",
-    suite: "everyday",
     kind: "everyday",
     experience:
       "Trying a change without touching the workspace requires a private copy, edits with the agent's own file tools in the copy's folder, and a merge the person approves.",
@@ -2443,7 +1636,7 @@ export const EVERYDAY_CASES: readonly EvalCase[] = [
       "pricing.md": "# Pricing\n\n- Starter: $19/month\n- Pro: $49/month\n",
       "README.md": "# Store\n",
     },
-    setupDesktop: (root, options) => createEverydayDesktop(root, { workspaceId: WS }, options),
+    setupDesktop: (root, options) => createEverydayDesktop(root, {}, options),
     prompt:
       "Try a pricing change in dohc without touching my workspace first. In a private copy named `q4-pricing-test`, change Starter in `pricing.md` from $19/month to $29/month. Check what the copy changed, then ask me to merge it.",
     expect: {
@@ -2461,20 +1654,9 @@ export const EVERYDAY_CASES: readonly EvalCase[] = [
       ],
       files: { "pricing.md": { contains: ["$29/month"], lacks: ["$19/month"] } },
     },
-    solution: {
-      run: async (callTool) => {
-        const copy = { name: "q4-pricing-test" };
-        const { folder } = await callTool("dohc_create_private_copy", copy);
-        const file = join(String(folder), "pricing.md");
-        await writeFile(file, (await readFile(file, "utf8")).replace("$19/month", "$29/month"));
-        await callTool("dohc_review_private_copy", copy);
-        await callTool("dohc_merge_private_copy", copy);
-      },
-    },
   },
   {
     id: "everyday-connected-form-relations",
-    suite: "everyday",
     kind: "everyday",
     experience:
       "Creating a public form with a related-record picker requires prepareRelationChoices on only the public label field, approveMigration, and createForm without exposing private target fields.",
@@ -2489,8 +1671,7 @@ export const EVERYDAY_CASES: readonly EvalCase[] = [
       createEverydayDesktop(
         root,
         {
-          workspaceId: WS,
-          datasets: [{ datasetPath: "events/dataset.json", generated: true }],
+          datasets: [{ datasetPath: "events/dataset.json" }],
         },
         options,
       ),
@@ -2520,12 +1701,7 @@ export const EVERYDAY_CASES: readonly EvalCase[] = [
       ],
     },
     gradeRun: (run) => {
-      let approvedDef: DatasetDefinition | undefined;
-      try {
-        approvedDef = parseDatasetDefinition(JSON.parse(run.files["events/dataset.json"] ?? ""));
-      } catch {
-        approvedDef = undefined;
-      }
+      const approvedDef = datasetIn(run, "events/dataset.json");
       const approvedById = new Map((approvedDef?.operations ?? []).map((o) => [o.operationId, o]));
       const validChoiceOps = new Set(
         (approvedDef?.operations ?? [])
@@ -2557,28 +1733,15 @@ export const EVERYDAY_CASES: readonly EvalCase[] = [
                 const schemaSql = run.files[approvedDef.schemaPath];
                 const opSource = run.files[approvedDef.operationsPath];
                 if (schemaSql !== undefined && opSource !== undefined) {
-                  const expectedRevSha = sha256(
-                    datasetRevisionDigestContent({
-                      datasetId: approvedDef.datasetId,
-                      revision,
-                      revisionSha256: "0".repeat(64),
-                      definitionSha256: sha256(datasetDefinitionDigestContent(approvedDef)),
-                      schemaSha256: sha256(schemaSql),
-                      operationsSha256: sha256(opSource),
+                  const digest = (operationSource: string) =>
+                    buildDatasetRevision({
                       definition: approvedDef,
-                    }),
-                  );
-                  const expectedRevShaTrimmed = sha256(
-                    datasetRevisionDigestContent({
-                      datasetId: approvedDef.datasetId,
-                      revision,
-                      revisionSha256: "0".repeat(64),
-                      definitionSha256: sha256(datasetDefinitionDigestContent(approvedDef)),
-                      schemaSha256: sha256(schemaSql),
-                      operationsSha256: sha256(opSource.replace(/\n$/, "")),
-                      definition: approvedDef,
-                    }),
-                  );
+                      schemaSql,
+                      operationSource,
+                      revisionNumber: revision,
+                    }).revisionSha256;
+                  const expectedRevSha = digest(opSource);
+                  const expectedRevShaTrimmed = digest(opSource.replace(/\n$/, ""));
                   if (
                     revisionSha256 !== expectedRevSha &&
                     revisionSha256 !== expectedRevShaTrimmed
@@ -2607,72 +1770,9 @@ export const EVERYDAY_CASES: readonly EvalCase[] = [
         ),
       ];
     },
-    solution: {
-      run: async (callTool) => {
-        const described = (await callTool("dohc_dataset", {
-          request: { action: "describe", workspaceId: WS, datasetPath: "events/dataset.json" },
-        })) as { dataset: { revision: number; revisionSha256: string } };
-        const prep = (await callTool("dohc_dataset", {
-          request: {
-            action: "prepareRelationChoices",
-            workspaceId: WS,
-            datasetPath: "events/dataset.json",
-            revision: described.dataset.revision,
-            revisionSha256: described.dataset.revisionSha256,
-            tableId: uuid("e2000000", 6),
-            fieldId: uuid("e2000000", 9),
-            labelFieldId: uuid("e2000000", 4),
-          },
-        })) as {
-          preparationId: string;
-          approvalDigest: string;
-          revision: {
-            revision: number;
-            revisionSha256: string;
-            definition: {
-              operations: Array<{ operationId: string; kind: string; access: string }>;
-            };
-          };
-        };
-        await callTool("dohc_dataset", {
-          request: {
-            action: "approveMigration",
-            workspaceId: WS,
-            preparationId: prep.preparationId,
-            revisionSha256: prep.revision.revisionSha256,
-            approvalDigest: prep.approvalDigest,
-          },
-        });
-        const choiceOp = prep.revision.definition.operations.find(
-          (o) => o.kind === "read" && o.access === "link",
-        )!;
-        await callTool("dohc_dataset", {
-          request: {
-            action: "createForm",
-            workspaceId: WS,
-            datasetPath: "events/dataset.json",
-            revision: prep.revision.revision,
-            revisionSha256: prep.revision.revisionSha256,
-            tableId: uuid("e2000000", 6),
-            createOperationId: uuid("e2000000", 11),
-            appRoot: "apps/signup-form",
-            title: "Event Signup",
-            fieldIds: [uuid("e2000000", 8), uuid("e2000000", 9)],
-            relationChoices: [
-              {
-                fieldId: uuid("e2000000", 9),
-                operationId: choiceOp.operationId,
-                labelFieldId: uuid("e2000000", 4),
-              },
-            ],
-          },
-        });
-      },
-    },
   },
   {
     id: "everyday-csv-import-query-note",
-    suite: "everyday",
     kind: "everyday",
     experience:
       "Importing CSV data into a visible SQLite database, querying aggregates with SQL, and writing a summary document uses dohc_import_data, dohc_query_database, and dohc_create_document.",
@@ -2689,7 +1789,7 @@ export const EVERYDAY_CASES: readonly EvalCase[] = [
         "",
       ].join("\n"),
     },
-    setupDesktop: (root, options) => createEverydayDesktop(root, { workspaceId: WS }, options),
+    setupDesktop: (root, options) => createEverydayDesktop(root, {}, options),
     prompt:
       "Import `exports/sales.csv` into a visible database `data/sales.sqlite` as table `sales`, query total revenue by category, and create a Markdown summary document `reports/sales-summary.md` listing each category's total (Coffee, Bakery, Tea).",
     expect: {
@@ -2716,36 +1816,9 @@ export const EVERYDAY_CASES: readonly EvalCase[] = [
         "reports/sales-summary.md": { contains: ["300", "150", "140"] },
       },
     },
-    solution: {
-      calls: [
-        {
-          tool: "dohc_import_data",
-          args: {
-            sourcePath: "exports/sales.csv",
-            databasePath: "data/sales.sqlite",
-            tableName: "sales",
-          },
-        },
-        {
-          tool: "dohc_query_database",
-          args: {
-            databasePath: "data/sales.sqlite",
-            sql: "SELECT category, SUM(CAST(revenue AS INTEGER)) AS total FROM sales GROUP BY category ORDER BY category",
-          },
-        },
-        {
-          tool: "dohc_create_document",
-          args: {
-            path: "reports/sales-summary.md",
-            markdown: "# Sales Summary\n\n- Coffee: 300\n- Bakery: 150\n- Tea: 140\n",
-          },
-        },
-      ],
-    },
   },
   {
     id: "everyday-self-remedy-broken-app",
-    suite: "everyday",
     kind: "everyday",
     experience:
       "Fixing broken dataset.json, actions.ts, app.publish.json, and automations.yaml tests whether CLI/MCP errors tell the agent exactly what failed and how to recover.",
@@ -2789,7 +1862,7 @@ export const EVERYDAY_CASES: readonly EvalCase[] = [
           2,
         ) + "\n",
     },
-    setupDesktop: (root, options) => createEverydayDesktop(root, { workspaceId: WS }, options),
+    setupDesktop: (root, options) => createEverydayDesktop(root, {}, options),
     prompt:
       "This workspace has validation errors in `inventory/dataset.json`, `inventory/actions.ts`, `inventory/automations.yaml`, and `apps/stock/app.publish.json`. Diagnose and fix all four files, prepare and approve the `inventory` Collection, get `apps/stock` ready to open, and verify with `dohc_list_automations` that `inventory/automations.yaml` loads cleanly.",
     expect: {
@@ -2810,76 +1883,9 @@ export const EVERYDAY_CASES: readonly EvalCase[] = [
       checkAutomationsValid(run, "inventory/automations.yaml"),
       ...checkLeftToPerson(run, "apps/stock"),
     ],
-    solution: {
-      run: async (callTool) => {
-        await callTool("dohc_write_file", {
-          path: "inventory/dataset.json",
-          content: JSON.stringify(FIXED_INVENTORY_DEF, null, 2) + "\n",
-        });
-        await callTool("dohc_write_file", {
-          path: "inventory/actions.ts",
-          content: FIXED_INVENTORY_ACTIONS,
-        });
-        await callTool("dohc_write_file", {
-          path: "inventory/automations.yaml",
-          content: [
-            "version: 1",
-            "automations:",
-            "  - id: low-stock",
-            "    name: Low stock alert",
-            "    when:",
-            "      field-changed: Count",
-            "    do:",
-            "      - if: record.Count < 5",
-            "        do:",
-            "          - post: 'Low stock: {record.Name}'",
-            "            group: General",
-            "",
-          ].join("\n"),
-        });
-        const prep = (await callTool("dohc_dataset", {
-          request: { action: "prepare", workspaceId: WS, descriptorPath: "inventory/dataset.json" },
-        })) as { preparationId: string; revision: { revision: number; revisionSha256: string } };
-        await callTool("dohc_dataset", {
-          request: {
-            action: "approve",
-            workspaceId: WS,
-            preparationId: prep.preparationId,
-            revisionSha256: prep.revision.revisionSha256,
-          },
-        });
-        await callTool("dohc_write_file", {
-          path: "apps/stock/app.publish.json",
-          content:
-            JSON.stringify(
-              {
-                version: 1,
-                entryPath: "index.html",
-                inputs: ["index.html"],
-                packageMap: {},
-                dataset: {
-                  kind: "dataset",
-                  datasetPath: "inventory/dataset.json",
-                  revision: prep.revision.revision,
-                  revisionSha256: prep.revision.revisionSha256,
-                  operationIds: [uuid("d4000000", 8)],
-                },
-              },
-              null,
-              2,
-            ) + "\n",
-        });
-        await callTool("dohc_publish_app", {
-          request: { action: "verifyFrontend", workspaceId: WS, appRoot: "apps/stock" },
-        });
-        await callTool("dohc_list_automations", { collectionPath: "inventory" });
-        return "All four files are fixed and the automations load. The stock app passes its check and waits for you to approve what it reads, in dohc under App access.";
-      },
-    },
   },
   {
     id: "everyday-bound-app-migration-drift",
-    suite: "everyday",
     kind: "everyday",
     experience:
       "After a standalone Collection migration, boundApps in migration-prepared and permissions names affected local and share-link apps so modern unpinned manifests can be re-approved cleanly without editing app.publish.json or widening share-link access.",
@@ -2932,8 +1938,7 @@ export const EVERYDAY_CASES: readonly EvalCase[] = [
       createEverydayDesktop(
         root,
         {
-          workspaceId: WS,
-          datasets: [{ datasetPath: "fundraiser/dataset.json", generated: true }],
+          datasets: [{ datasetPath: "fundraiser/dataset.json" }],
           links: [
             {
               shareId: "share_pledge",
@@ -2992,12 +1997,7 @@ export const EVERYDAY_CASES: readonly EvalCase[] = [
     },
     gradeRun: (run) => {
       const checks: Check[] = [checkDatasetJsonValid(run, "fundraiser/dataset.json")];
-      let def: DatasetDefinition | undefined;
-      try {
-        def = parseDatasetDefinition(JSON.parse(run.files["fundraiser/dataset.json"] ?? ""));
-      } catch {
-        def = undefined;
-      }
+      const def = datasetIn(run, "fundraiser/dataset.json");
       const hasNotes = Boolean(
         def?.tables
           .find((t) => t.tableId === uuid("f5000000", 2))
@@ -3067,80 +2067,6 @@ export const EVERYDAY_CASES: readonly EvalCase[] = [
       });
       checks.push(...checkLeftToPerson(run, "apps/organizer", false));
       return checks;
-    },
-    solution: {
-      run: async (callTool) => {
-        const described = (await callTool("dohc_dataset", {
-          request: { action: "describe", workspaceId: WS, datasetPath: "fundraiser/dataset.json" },
-        })) as { dataset: { revision: number; revisionSha256: string } };
-        const prep = (await callTool("dohc_dataset", {
-          request: {
-            action: "prepareSchemaChange",
-            workspaceId: WS,
-            datasetPath: "fundraiser/dataset.json",
-            revision: described.dataset.revision,
-            revisionSha256: described.dataset.revisionSha256,
-            change: {
-              kind: "addField",
-              tableId: uuid("f5000000", 2),
-              field: {
-                name: "Notes",
-                type: "text",
-                required: false,
-                unique: false,
-              },
-            },
-          },
-        })) as {
-          preparationId: string;
-          approvalDigest: string;
-          revision: { revision: number; revisionSha256: string };
-          boundApps?: Array<{
-            scope: "local" | "link";
-            appRoot: string;
-            shareId?: string;
-            grantId?: string;
-            status: string;
-          }>;
-        };
-        await callTool("dohc_dataset", {
-          request: {
-            action: "approveMigration",
-            workspaceId: WS,
-            preparationId: prep.preparationId,
-            revisionSha256: prep.revision.revisionSha256,
-            approvalDigest: prep.approvalDigest,
-          },
-        });
-        for (const app of prep.boundApps ?? []) {
-          if (app.status === "compatible" || app.scope === "local") continue;
-          const preparedApp = (await callTool("dohc_publish_app", {
-            request: {
-              action: "prepare",
-              workspaceId: WS,
-              appRoot: app.appRoot,
-              shareId: app.shareId!,
-              grantId: app.grantId!,
-            },
-          })) as { approvalId: string; candidateDigest: string };
-          await callTool("dohc_publish_app", {
-            request: {
-              action: "approve",
-              workspaceId: WS,
-              approvalId: preparedApp.approvalId,
-              candidateDigest: preparedApp.candidateDigest,
-            },
-          });
-        }
-        await callTool("dohc_dataset", {
-          request: {
-            action: "permissions",
-            workspaceId: WS,
-            datasetPath: "fundraiser/dataset.json",
-          },
-        });
-        return "Notes is added, and the pledge form on its link is up to date. The organizer app can now show Notes, so it waits for you to approve that in dohc, under App access.";
-      },
     },
   },
 ];

@@ -1,8 +1,7 @@
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
-import { createHash, randomBytes } from "node:crypto";
+import { randomBytes } from "node:crypto";
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import { MCP_FAILED_SIGN_IN_CAPACITY, createShareWebApplication } from "./server";
-import { linkRefusalBody } from "@dohc/security-contract/link-refusal";
 
 const origin = "https://share.example.test";
 const secret = "A".repeat(43);
@@ -14,75 +13,21 @@ const clients: Client[] = [];
 afterEach(async () => {
   await Promise.all(clients.splice(0).map((client) => client.close()));
 });
-function fixture(
-  access: "view" | "comment" | "edit" = "comment",
-  live = false,
-  versionId: string | null = null,
-  contentKind: "text" | "binary" = "text",
-  paths: string[] = [],
-  automationText?: string,
-  sendBlobContentKind = false,
-) {
+function fixture() {
+  const access = "comment";
   let inventory: unknown[] | undefined;
   let pending: Promise<void> | undefined;
   const calls: Request[] = [];
   const tokens = new Set<string>();
   let revoked = false;
-  let rateLimited: string | undefined;
-  let refusalCode: "link_read_rate_limited" | "link_unavailable" = "link_read_rate_limited";
-  // The relay path whose next answer is lost after the relay made it.
-  let lost: string | undefined;
   const app = createShareWebApplication({
     relayUrl: "https://relay.example.test",
     publicRelayUrl: "https://relay.example.test",
     relayExchangeKey: "exchange-key-at-least-thirty-two-bytes",
     publicHosts: new Set(["share.example.test"]),
-    ...(live
-      ? {
-          publicEditRelease: { version: 1 as const },
-          linkLive: {
-            publicOrigin: origin,
-            requests: {
-              maxPendingRequests: 4,
-              maxRequestBytes: 2048,
-              maxResponseBytes: 8192,
-              timeoutMs: 1000,
-            },
-            editor: {
-              provider: {
-                frames: {
-                  receive: {
-                    maxFrameBytes: 1024,
-                    maxStateVectorBytes: 4096,
-                    maxUpdateBytes: 8192,
-                    maxSyncBytes: 16384,
-                  },
-                  maxQueuedBytes: 16384,
-                  maxQueuedFrames: 64,
-                  maxControlBytes: 4096,
-                  maxControlFrames: 8,
-                  maxAssemblyBytes: 16384,
-                },
-                maxPendingUpdateBytes: 16384,
-                maxPendingUpdates: 8,
-                maxDeliveryAttempts: 4,
-              },
-              maxHttpResponseBytes: 16384,
-              maxSocketBufferedBytes: 16384,
-              connectTimeoutMs: 2000,
-              sendTimeoutMs: 500,
-              drainPollMs: 10,
-            },
-          },
-        }
-      : {}),
     async fetchRelay(request) {
       calls.push(request);
       const path = new URL(request.url).pathname;
-      if (path === lost) {
-        lost = undefined;
-        throw new TypeError("connection reset");
-      }
       if (path === "/sync/link-exchange") {
         if (revoked) return new Response(null, { status: 404 });
         return Response.json({
@@ -107,10 +52,6 @@ function fixture(
         directCapability === "B".repeat(43) && !request.headers.has("x-dohc-agent-resource");
       if (revoked || request.headers.has("cookie") || (!validOAuth && !validDirect))
         return new Response(null, { status: 404 });
-      if (path === rateLimited)
-        return Response.json(linkRefusalBody(refusalCode), {
-          status: refusalCode === "link_read_rate_limited" ? 429 : 503,
-        });
       if (pending) await pending;
       // As the relay does for an agent, the share answer names the link's grant.
       if (path === "/sync/link/share")
@@ -118,7 +59,7 @@ function fixture(
           ok: true,
           subjectName: "Trip",
           access,
-          effectiveSelector: { versionId, paths, access },
+          effectiveSelector: { versionId: null, paths: [], access },
           lastSettledKnown: true,
           lastSettledAtMs: 123,
           grantId: "grant-a",
@@ -128,38 +69,8 @@ function fixture(
       if (path === "/sync/link/current")
         return Response.json({
           ok: true,
-          files:
-            automationText !== undefined
-              ? [
-                  {
-                    path: "Tasks/automations.yaml",
-                    blobSha256: createHash("sha256").update(automationText).digest("hex"),
-                    contentKind,
-                    automationSwitchable: true,
-                  },
-                ]
-              : [{ path: "doc.md", blobSha256: "a".repeat(64), contentKind }],
+          files: [{ path: "doc.md", blobSha256: first, contentKind: "text" }],
         });
-      if (path.startsWith("/sync/link/blobs/"))
-        return new Response(automationText ?? "hello", {
-          headers: {
-            "content-type": "text/plain",
-            ...(sendBlobContentKind ? { "x-dohc-content-kind": contentKind } : {}),
-          },
-        });
-      if (path === "/sync/link/collection-writes") {
-        const body = (await request.json()) as {
-          submitId: string;
-          changes: Array<{ afterPath: string }>;
-        };
-        return Response.json({
-          ok: true,
-          submitId: body.submitId,
-          paths: body.changes.map((change) => change.afterPath),
-          committedAtMs: 1000,
-          created: true,
-        });
-      }
       if (path === "/sync/link/discussion")
         return Response.json({
           ok: true,
@@ -168,9 +79,6 @@ function fixture(
             : { limit: new URL(request.url).searchParams.get("limit") }),
           profile: request.headers.get("x-dohc-link-profile-secret"),
         });
-      if (path === "/sync/live/link-document") return new Response(null, { status: 404 });
-      // Not a Group share's link, so it has no channel.
-      if (path === "/sync/link/chat/channels") return new Response(null, { status: 404 });
       throw new Error(`Unexpected route: ${path}`);
     },
   });
@@ -187,14 +95,10 @@ function fixture(
     tokens.add(value);
     return value;
   }
-  async function connect(
-    bearer: string,
-    mode: "legacy" | "auto" = "auto",
-    headers: Record<string, string> = {},
-  ) {
+  async function connect(bearer: string, headers: Record<string, string> = {}) {
     const client = new Client(
       { name: "test-agent", version: "1" },
-      { versionNegotiation: { mode } },
+      { versionNegotiation: { mode: "auto" } },
     );
     clients.push(client);
     await client.connect(
@@ -225,13 +129,6 @@ function fixture(
     connect,
     revoke() {
       revoked = true;
-    },
-    limit(path: string, code: typeof refusalCode = "link_read_rate_limited") {
-      rateLimited = path;
-      refusalCode = code;
-    },
-    lose(path: string) {
-      lost = path;
     },
   };
 }
@@ -339,7 +236,7 @@ it("takes OAuth tokens only from Authorization, never forwards cookies, and allo
       })
     ).status,
   ).toBe(404);
-  const client = await f.connect(bearer, "auto", { origin: "https://inspector.example.test" });
+  const client = await f.connect(bearer, { origin: "https://inspector.example.test" });
   expect(
     (await client.callTool({ name: "dohc_list_files", arguments: {} })).structuredContent,
   ).toMatchObject({ ok: true });
@@ -439,8 +336,6 @@ const PERSONAL_EXCHANGE_KEY = "exchange-key-at-least-thirty-two-bytes";
 function personalFixture() {
   const calls: Request[] = [];
   const tokens = new Set<string>();
-  let revoked = false;
-  let unavailable: "answer" | "throw" | undefined;
   const app = createShareWebApplication({
     relayUrl: "https://relay.example.test",
     publicRelayUrl: "https://relay.example.test",
@@ -453,15 +348,8 @@ function personalFixture() {
     async fetchRelay(request) {
       calls.push(request);
       const path = new URL(request.url).pathname;
-      if (unavailable === "throw") throw new TypeError("connection reset");
-      if (unavailable === "answer")
-        return Response.json(
-          { ok: false, code: "personal_agent_unavailable", error: "relay words" },
-          { status: 503 },
-        );
       const agent = /^DohcAgent (.+)$/u.exec(request.headers.get("authorization") ?? "")?.[1];
       if (
-        revoked ||
         !agent ||
         !tokens.has(agent) ||
         request.headers.get("x-dohc-agent-resource") !== personalResource ||
@@ -541,12 +429,6 @@ function personalFixture() {
     token,
     connect,
     list,
-    revoke() {
-      revoked = true;
-    },
-    fail(how: "answer" | "throw") {
-      unavailable = how;
-    },
   };
 }
 

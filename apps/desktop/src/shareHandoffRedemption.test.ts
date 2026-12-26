@@ -231,7 +231,7 @@ describe("a canvas invitation", () => {
     h.coordinator.accept("status-1");
     h.coordinator.retry();
     expect(h.fetchImpl).not.toHaveBeenCalled();
-    expect(h.intent.pending()).not.toBeNull();
+    expect(h.intent.snapshot().intent).not.toBeNull();
   });
 
   it("stays put while a session is read again, and ends when the person dismisses it", async () => {
@@ -243,7 +243,7 @@ describe("a canvas invitation", () => {
     expect(h.statuses).toHaveLength(shown);
     h.coordinator.dismiss("status-1");
     expect(h.coordinator.status()).toEqual({ status: "idle" });
-    expect(h.intent.pending()).toBeNull();
+    expect(h.intent.snapshot().intent).toBeNull();
     h.setCredentials({ ...CREDENTIALS_A });
     expect(h.coordinator.status()).toEqual({ status: "idle" });
   });

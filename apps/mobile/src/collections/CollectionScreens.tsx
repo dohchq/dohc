@@ -39,7 +39,7 @@ import { useAccountStores, useSignIn } from "../account/AccountProvider";
 import { useCanvasSession } from "../canvas/CanvasSession";
 import { useLatest } from "../useLatest";
 import { ProblemLine } from "../account/ProblemLine";
-import { outsideLink } from "../apps/appNavigation";
+import { outsideLink } from "@dohc/workspace-contracts/browser-url";
 import { openWebLink } from "../openWebLink";
 import { useBackCloses } from "../backCloses";
 import { choose, confirm } from "../confirm";

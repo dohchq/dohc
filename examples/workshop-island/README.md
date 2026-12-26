@@ -21,7 +21,7 @@ On a phone or tablet, tap where you want to go, and tap an item to walk over and
 
 Light the lamp to unlock **Your list** beside **Field guide**. Open the line for your light in **Things**. Change its Word to another light and watch the lamp change.
 
-On your computer, click the three dots next to **Apps** in the Files sidebar. Choose **New app**, then **New list and form**. Try making a signup list for a club. Each answer adds a row.
+On your computer, open a canvas. Select **+** at the bottom of the canvas, then **Table** and **New table**. Name the table and press Enter. Open its menu and choose **Create form**. Try making a signup list for a club. Each answer adds a row.
 
 To get help, write what you keep track of under **Or ask your agent**. You can copy the request or choose **Ask Tock** and read it before sending. **Send request** uses the first agent ready in dohc. If you need to set one up, come back to the island afterward to send the request.
 

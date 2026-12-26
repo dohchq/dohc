@@ -1,3 +1,4 @@
+import { threadRoute } from "../workspace/threadRoute";
 import { accountWords, type ServerProblemKind } from "@dohc/interface-words/account";
 import { chatWords, noticesWords } from "@dohc/interface-words/notices";
 import * as Notifications from "expo-notifications";
@@ -96,16 +97,12 @@ export function AlertTaps() {
         return router.navigate("/home");
       }
       chooseWorkspace(target.workspaceId);
-      router.push({
-        pathname: "/chat/[id]",
-        params: {
-          id: target.threadId,
-          thread: "1",
-          workspace: target.workspaceId,
+      router.push(
+        threadRoute(target.workspaceId, target.threadId, {
           message: target.messageId,
           ...(unsent === null ? {} : { answer: target.messageId }),
-        },
-      });
+        }),
+      );
     })();
   }, [
     tap,

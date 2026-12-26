@@ -380,9 +380,7 @@ export function Composer({
             />
           </SpringPressable>
         ) : null}
-        <View
-          style={[styles.field, { backgroundColor: theme.field, borderColor: theme.fieldLine }]}
-        >
+        <View style={[styles.field, { backgroundColor: theme.field }]}>
           <ChatComposerField
             placeholder={placeholder}
             fieldLabel={fieldLabel}
@@ -559,6 +557,7 @@ const styles = StyleSheet.create({
   },
   clip: { overflow: "hidden" },
   field: {
+    borderColor: "transparent",
     flex: 1,
     minHeight: FIELD_MIN,
     borderRadius: 22,

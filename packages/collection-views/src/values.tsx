@@ -13,6 +13,7 @@ import {
 } from "lucide-react";
 import {
   chosenOptionColor,
+  type CollectionValue,
   type FieldDefinition,
   type OptionColor,
 } from "@dohc/workspace-contracts";
@@ -21,7 +22,13 @@ import { ACTOR_HUES, actorHueSlot } from "@dohc/workspace-contracts/actor-presen
 // How values look in every view: option pills, people, dates, and field
 // type icons. Class names are literal so the host's Tailwind scan sees them.
 
-const TONES: Record<OptionColor, { pill: string; dot: string; column: string }> = {
+// Preserve large integers, including nested ones, without equating them to text.
+export const valueKey = (value: CollectionValue) =>
+  JSON.stringify(value, (_key, raw: unknown) =>
+    typeof raw === "bigint" ? "i" + raw : typeof raw === "string" ? "s" + raw : raw,
+  );
+
+export const TONES: Record<OptionColor, { pill: string; dot: string; column: string }> = {
   gray: { pill: "bg-muted/12 text-muted", dot: "bg-muted", column: "bg-muted/[0.06]" },
   rust: { pill: "bg-hue-rust/15 text-hue-rust", dot: "bg-hue-rust", column: "bg-hue-rust/[0.06]" },
   amber: {
@@ -39,10 +46,6 @@ const TONES: Record<OptionColor, { pill: string; dot: string; column: string }> 
   plum: { pill: "bg-hue-plum/15 text-hue-plum", dot: "bg-hue-plum", column: "bg-hue-plum/[0.06]" },
   rose: { pill: "bg-hue-rose/15 text-hue-rose", dot: "bg-hue-rose", column: "bg-hue-rose/[0.06]" },
 };
-
-export function optionTone(color: OptionColor) {
-  return TONES[color];
-}
 
 /** The color an option shows: the one the schema chose, else gray. */
 export function optionColor(field: FieldDefinition, option: string): OptionColor {

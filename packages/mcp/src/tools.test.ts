@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { withWorkspace as withTestWorkspace } from "./testWorkspace";
 import {
   mkdtemp,
   mkdir,
@@ -16,6 +16,8 @@ import { describe, expect, it } from "vitest";
 import {
   createWorkspaceDirectory,
   createApp,
+  detectApps,
+  listWorkspaces,
   deleteWorkspacePath,
   importData,
   listWorkspaceFiles,
@@ -40,18 +42,6 @@ const fileRequest: NonNullable<ToolContext["request"]> = async (request) => {
     const written: string[] = [];
     for (const file of request.args.files) {
       const target = join(request.args.cwd, file.path);
-      const previous = await readFile(target).catch(() => null);
-      const currentSha256 = createHash("sha256")
-        .update(previous ?? Buffer.alloc(0))
-        .digest("hex");
-      if (file.expectedSha256 !== undefined && file.expectedSha256 !== currentSha256)
-        return {
-          ok: false,
-          reason: "expectedSha256 does not match current file",
-          written,
-          currentSha256,
-        };
-      if (file.createOnly && previous) return { ok: false, reason: "File already exists", written };
       await mkdir(dirname(target), { recursive: true });
       await writeFile(target, Buffer.from(file.contentBase64, "base64"));
       written.push(file.path);
@@ -86,21 +76,8 @@ const fileRequest: NonNullable<ToolContext["request"]> = async (request) => {
   throw new Error(`unexpected CLI verb in file-tools suite: ${request.verb}`);
 };
 
-async function withWorkspace<T>(fn: (ctx: ToolContext) => Promise<T>): Promise<T> {
-  const base = await mkdtemp(join(tmpdir(), "dohc-mcp-test-"));
-  const root = join(base, "ws");
-  const home = join(base, "home");
-  await mkdir(root, { recursive: true });
-  await mkdir(home, { recursive: true });
-  try {
-    return await fn({
-      root,
-      home,
-      request: fileRequest,
-    });
-  } finally {
-    await rm(base, { recursive: true, force: true });
-  }
+function withWorkspace(fn: (ctx: ToolContext) => Promise<void>) {
+  return withTestWorkspace((ctx) => fn({ ...ctx, request: fileRequest }));
 }
 
 const TRAVERSALS = [
@@ -112,6 +89,53 @@ const TRAVERSALS = [
 ];
 
 describe("mcp tool path containment", () => {
+  it("distinguishes an unreadable registry from a first launch", async () => {
+    await withWorkspace(async (ctx) => {
+      expect(await listWorkspaces(ctx)).toEqual({ workspaces: [] });
+      await writeFile(join(ctx.home, "dohc-workspaces.json"), "{");
+      await expect(listWorkspaces(ctx)).rejects.toThrow("workspace registry");
+    });
+  });
+
+  it("uses the current canvas listing for app discovery, entry checks and database reads", async () => {
+    await withWorkspace(async (ctx) => {
+      const folder = "canvas-311cc01e-efad-4dd1-8f21-78ed4ec9492f";
+      const appRoot = folder + "/site";
+      const entry = appRoot + "/index.html";
+      const databasePath = folder + "/data.sqlite";
+      await mkdir(join(ctx.root, appRoot), { recursive: true });
+      await writeFile(join(ctx.root, entry), "<title>Plans</title>");
+      await writeFile(join(ctx.root, databasePath), "");
+      const shareView = {
+        shareId: "received",
+        grantedSelector: { paths: [folder], access: "view", versionId: null },
+      };
+      await writeFile(
+        join(ctx.home, "dohc-workspaces.json"),
+        JSON.stringify({ workspaces: [{ rootPath: ctx.root, workspaceId: "ws", shareView }] }),
+      );
+      const calls: string[] = [];
+      const shared: ToolContext = {
+        ...ctx,
+        shareAccess: "view",
+        agentId: "helper",
+        request: async (request) => {
+          calls.push(request.verb);
+          return { paths: [entry, databasePath] };
+        },
+      };
+      expect(await detectApps(shared)).toMatchObject({
+        ok: true,
+        apps: [{ root: appRoot, entry }],
+      });
+      expect(await testApp(shared, { appRoot })).toMatchObject({ ok: true, app: { entry } });
+      expect(
+        await queryDatabase(shared, { databasePath, sql: "SELECT 1 AS number -- one" }),
+      ).toMatchObject({ ok: true, rows: [{ number: 1 }] });
+      expect(calls).toEqual(["fileList", "fileList", "fileList"]);
+    });
+  });
+
   it("uses the live desktop file list for every received canvas read, search and listing", async () => {
     await withWorkspace(async (ctx) => {
       const folder = "canvas-311cc01e-efad-4dd1-8f21-78ed4ec9492f";
@@ -316,12 +340,10 @@ describe("mcp tool path containment", () => {
       // filesystems — the guard must hold for them too, not just the
       // canonical casing.
       for (const appRoot of ["shared-with-me/alex/site", "Shared-With-Me/alex/site"]) {
-        for (const run of [() => testApp(ctx, { appRoot })]) {
-          await expect(run()).resolves.toMatchObject({
-            ok: false,
-            reason: expect.stringContaining("mounted share"),
-          });
-        }
+        await expect(testApp(ctx, { appRoot })).resolves.toMatchObject({
+          ok: false,
+          reason: expect.stringContaining("mounted share"),
+        });
       }
     });
   });
@@ -410,6 +432,28 @@ describe("mcp tools operate on allowed paths", () => {
       await expect(readWorkspaceFile(ctx, { path: "environment.md" })).resolves.toMatchObject({
         ok: true,
       });
+    });
+  });
+
+  it("resolves a built entry under its app and prefers configured output, then dist, before build", async () => {
+    await withWorkspace(async (ctx) => {
+      for (const dir of ["site", "build", "dist"]) {
+        await mkdir(join(ctx.root, "site", dir), { recursive: true });
+        await writeFile(join(ctx.root, "site", dir, "index.html"), "<title>Plans</title>");
+      }
+      const check = async (config: object, entry: string) => {
+        await writeFile(
+          join(ctx.root, "site/dohc.json"),
+          JSON.stringify({ type: "app", ...config }),
+        );
+        await expect(testApp(ctx, { appRoot: "site" })).resolves.toMatchObject({
+          ok: true,
+          app: { entry },
+        });
+      };
+      await check({ build: { output: "site" } }, "site/site/index.html");
+      await check({}, "site/dist/index.html");
+      await check({ preview: { entry: "site/build/index.html" } }, "site/build/index.html");
     });
   });
 
@@ -502,32 +546,19 @@ describe("a symlink cannot alias a reserved area", () => {
     privacy: { confirmExternalLinks: false },
   });
 
-  async function withDohcAlias<T>(fn: (ctx: ToolContext) => Promise<T>): Promise<T> {
-    return withWorkspace(async (ctx) => {
+  it("refuses the write, and the settings file is untouched", async () => {
+    await withWorkspace(async (ctx) => {
       await mkdir(join(ctx.root, ".dohc", "local"), { recursive: true });
       await writeFile(settingsPath(ctx.root), SETTINGS);
       await symlink(join(ctx.root, ".dohc"), join(ctx.root, "meta"), "dir");
-      return fn(ctx);
-    });
-  }
-
-  // The refusal has to name the constraint an agent hit, and the resolved
-  // WORKSPACE-RELATIVE path is what names it -- an absolute host path would
-  // say where the workspace lives, which no agent asked for.
-  function expectsReservedRefusal(reason: string) {
-    expect(reason).toMatch(/reserved/i);
-    expect(reason).toContain(".dohc");
-    expect(reason).not.toContain(tmpdir());
-  }
-
-  it("refuses the write, and the settings file is untouched", async () => {
-    await withDohcAlias(async (ctx) => {
       const written = await writeWorkspaceFile(ctx, {
         path: "meta/local/settings.local.json",
         content: JSON.stringify(DEFAULT_WORKSPACE_SETTINGS),
       });
-      expect(written.ok).toBe(false);
-      expectsReservedRefusal(refusalReason(written));
+      const reason = refusalReason(written);
+      expect(reason).toMatch(/reserved/i);
+      expect(reason).toContain(".dohc");
+      expect(reason).not.toContain(tmpdir());
 
       expect(await readFile(settingsPath(ctx.root), "utf8")).toBe(SETTINGS);
     });
@@ -564,17 +595,6 @@ describe("a symlink cannot alias a reserved area", () => {
 describe("a guard that decides authority reads the resolved path", () => {
   const marker = "MCP_ALIAS_LEAK_31";
 
-  async function importedDatabase(ctx: ToolContext, path: string): Promise<Buffer> {
-    await writeFile(join(ctx.root, "people.csv"), `id,name\n1,${marker}\n`);
-    const imported = await importData(ctx, {
-      sourcePath: "people.csv",
-      databasePath: path,
-      tableName: "people",
-    });
-    expect(imported).toMatchObject({ ok: true });
-    return readFile(join(ctx.root, path));
-  }
-
   it("refuses an import whose source really is a secret file", async () => {
     await withWorkspace(async (ctx) => {
       await writeFile(join(ctx.root, ".env.csv"), `k,v\nAPI_KEY,${marker}\n`);
@@ -595,7 +615,14 @@ describe("a guard that decides authority reads the resolved path", () => {
 
   it("refuses a query whose database really is a secret file", async () => {
     await withWorkspace(async (ctx) => {
-      const bytes = await importedDatabase(ctx, "people.sqlite");
+      await writeFile(join(ctx.root, "people.csv"), `id,name\n1,${marker}\n`);
+      const imported = await importData(ctx, {
+        sourcePath: "people.csv",
+        databasePath: "people.sqlite",
+        tableName: "people",
+      });
+      expect(imported).toMatchObject({ ok: true });
+      const bytes = await readFile(join(ctx.root, "people.sqlite"));
       await writeFile(join(ctx.root, ".env.sqlite"), bytes);
       await symlink(join(ctx.root, ".env.sqlite"), join(ctx.root, "records.sqlite"));
 

@@ -23,13 +23,16 @@ import {
   shareSenderLabel,
 } from "@dohc/security-contract/share-labels";
 import { sha256Hex } from "@dohc/workspace-core/hash";
-import { appTitleFromRoot, planNewApp } from "@dohc/workspace-core/app-source";
+import { planNewApp } from "@dohc/workspace-core/app-source";
 import { isRecord } from "@dohc/workspace-core/records";
+import { appPublishVersionError } from "@dohc/workspace-contracts/file-version";
 import {
-  appPublishVersionError,
-  fileVersionError,
-  fileVersionReason,
-} from "@dohc/workspace-contracts/file-version";
+  BUILD_OUTPUT_DIRS,
+  discoverSites,
+  parseDohcSiteConfig,
+  SITE_DISCOVERY_FILE_NAMES,
+  type WorkspaceSiteSource,
+} from "@dohc/workspace-core/sites";
 // Pure MCP tool implementations. Each operates on a workspace ROOT dir and a
 // state HOME (the desktop registry/state location). Every workspace-relative
 // write path is validated through validateUserMaterializePath (reads through
@@ -42,27 +45,16 @@ import {
 import {
   databaseSyncStrategy,
   DOHC_METADATA_GUARD,
-  frameworkConfigName,
   hasIgnoredSegment,
-  hasWebDependency,
-  hasWebScript,
   isDatabaseSidecar,
   mediaTypeForPath,
   notARealFolderRefusal,
   outsideWorkspaceRefusal,
-  packageManagerFromFiles,
   validateUserMaterializePath,
   validateUserReadPath,
   type DohcPathGuard,
-  type DohcSiteConfig,
-  type PackageJson,
-  type SiteConfidence,
-  type SiteDiagnostic,
-  type SiteKind,
-  type SiteScripts,
   type WorkspaceSite,
   isSharedWithMePath,
-  safeRelativeConfigPath,
 } from "@dohc/workspace-core";
 import {
   BINARY_SKIP,
@@ -696,20 +688,6 @@ async function safeMetadataDir(ctx: ToolContext): Promise<string> {
 }
 
 const requireFromHere = createRequire(import.meta.url);
-interface SqliteStatement {
-  all(...params: unknown[]): Array<Record<string, unknown>>;
-}
-interface SqliteDb {
-  prepare(sql: string): SqliteStatement;
-  close(): void;
-}
-interface SqliteModule {
-  DatabaseSync: new (path: string, options?: { readOnly?: boolean }) => SqliteDb;
-}
-function nodeSqlite(): SqliteModule {
-  return requireFromHere("node:sqlite") as SqliteModule;
-}
-
 async function readJson<T>(path: string): Promise<T | null> {
   try {
     return JSON.parse(await readFile(path, "utf8")) as T;
@@ -861,7 +839,11 @@ export async function listWorkspaceFiles(
         Array.from({ length: workers }, async () => {
           while (nextFile < filesToStat.length) {
             const item = filesToStat[nextFile++]!;
-            const fileInfo = await stat(item.child);
+            const fileInfo = await lstat(item.child).catch((error) => {
+              if (errnoCode(error) === "ENOENT") return null;
+              throw error;
+            });
+            if (!fileInfo?.isFile()) continue;
             entries.push({
               path: item.rel,
               kind: "file",
@@ -873,7 +855,7 @@ export async function listWorkspaceFiles(
       );
     }
   } else if (info.isFile()) {
-    const file = await stat(root.absolute);
+    const file = info;
     entries.push({
       path: root.normalized,
       kind: "file",
@@ -1100,16 +1082,9 @@ export async function searchWorkspaceFiles(
   let limitHit = false;
 
   function pushMatch(match: WorkspaceSearchMatch): boolean {
-    if (matches.length >= maxResults) {
-      limitHit = true;
-      return false;
-    }
     matches.push(match);
-    if (matches.length >= maxResults) {
-      limitHit = true;
-      return false;
-    }
-    return true;
+    limitHit = matches.length >= maxResults;
+    return !limitHit;
   }
 
   // Names a file in the search, or gives its entry if it isn't to be read.
@@ -1436,7 +1411,6 @@ interface RegistryWorkspace {
   workspaceId: string;
   rootPath: string;
   kind: string;
-  mode?: string;
   remote?: RemoteIdentity;
   pausedRemote?: RemoteIdentity;
   syncPause?: import("@dohc/workspace-contracts/workspace-sync").WorkspaceSyncPause;
@@ -1444,7 +1418,6 @@ interface RegistryWorkspace {
 }
 
 interface RegistryFile {
-  version?: number;
   workspaces?: RegistryWorkspace[];
 }
 
@@ -1456,11 +1429,10 @@ interface SyncManifest {
 type CloudCredentialLoad =
   | {
       ok: true;
-      status: "available";
       serverUrl: string;
       userId: string;
     }
-  | { ok: false; status: "missing" | "encrypted" | "invalid"; reason: string };
+  | { ok: false; status: "missing" | "encrypted" | "invalid" };
 
 function nonEmptyString(value: unknown): value is string {
   return typeof value === "string" && value.length > 0;
@@ -1471,7 +1443,21 @@ function normalizeServerUrl(serverUrl: string): string {
 }
 
 async function readRegistry(ctx: ToolContext): Promise<RegistryFile | null> {
-  return readJson<RegistryFile>(join(ctx.home, "dohc-workspaces.json"));
+  let registry: unknown;
+  try {
+    registry = JSON.parse(await readFile(join(ctx.home, "dohc-workspaces.json"), "utf8"));
+  } catch (error) {
+    if (errnoCode(error) === "ENOENT") return null;
+    throw new Error("Could not read the dohc workspace registry. Check dohc-workspaces.json.");
+  }
+  if (
+    !isRecord(registry) ||
+    !Array.isArray(registry.workspaces) ||
+    !registry.workspaces.every((entry) => isRecord(entry) && nonEmptyString(entry.rootPath))
+  ) {
+    throw new Error("Invalid dohc workspace registry. Check dohc-workspaces.json.");
+  }
+  return { workspaces: registry.workspaces };
 }
 
 async function readSyncManifest(ctx: ToolContext): Promise<SyncManifest | null> {
@@ -1527,32 +1513,26 @@ async function loadCloudCredentials(ctx: ToolContext): Promise<CloudCredentialLo
     !nonEmptyString(credentials.userId) ||
     !nonEmptyString(credentials.token)
   ) {
-    return { ok: false, status: "missing", reason: "Sign in to your server first." };
+    return { ok: false, status: "missing" };
   }
 
   if (credentials.token.startsWith("plain:")) {
     const token = credentials.token.slice("plain:".length);
     if (!token) {
-      return { ok: false, status: "invalid", reason: "server session token is empty." };
+      return { ok: false, status: "invalid" };
     }
     return {
       ok: true,
-      status: "available",
       serverUrl: credentials.serverUrl,
       userId: credentials.userId,
     };
   }
 
   if (credentials.token.startsWith("enc:")) {
-    return {
-      ok: false,
-      status: "encrypted",
-      reason:
-        "server session is encrypted by Desktop safeStorage; open dohc Desktop or use a desktop-brokered MCP session to sync.",
-    };
+    return { ok: false, status: "encrypted" };
   }
 
-  return { ok: false, status: "invalid", reason: "server session token has an unknown format." };
+  return { ok: false, status: "invalid" };
 }
 
 function credentialStatusFor(
@@ -1751,9 +1731,6 @@ export async function workspaceStatus(ctx: ToolContext) {
   };
 }
 
-// Cloud sync is automatic per workspace via the sync relay. Workspace history
-// is read through dohc_list_changes (engine moments) below.
-
 const LIST_CHANGES_HARD_LIMIT = 500;
 
 export async function listChanges(
@@ -1779,8 +1756,6 @@ export async function readChange(ctx: ToolContext, args: { id: string }) {
   return requestCli(ctx, "moment", args);
 }
 
-type RawDohcSiteConfig = Partial<Record<keyof DohcSiteConfig, unknown>> & Record<string, unknown>;
-
 type SiteCheck = {
   name: string;
   ok: boolean;
@@ -1802,7 +1777,6 @@ const SITE_SCAN_IGNORED_NAMES = new Set([
   "coverage",
   "node_modules",
 ]);
-const SITE_BUILD_OUTPUT_NAMES = ["dist", "build", "out"];
 
 function relativeJoin(prefix: string, name: string): string {
   return prefix && prefix !== "." ? `${prefix}/${name}` : name;
@@ -1817,60 +1791,6 @@ function isIgnoredSitePath(path: string): boolean {
     .some((segment) => SITE_SCAN_IGNORED_NAMES.has(segment.toLowerCase()));
 }
 
-function readPackageScripts(pkg: PackageJson | null): SiteScripts {
-  if (!pkg || !isRecord(pkg.scripts)) return {};
-  const scripts: SiteScripts = {};
-  for (const key of [
-    "predev",
-    "dev",
-    "postdev",
-    "prestart",
-    "start",
-    "poststart",
-    "build",
-  ] as const) {
-    const value = pkg.scripts[key];
-    if (typeof value === "string" && value.trim()) scripts[key] = value;
-  }
-  return scripts;
-}
-
-function configString(value: unknown, key: string): string | undefined {
-  if (!isRecord(value)) return undefined;
-  const found = value[key];
-  return typeof found === "string" && found.trim() ? found : undefined;
-}
-
-// Reads and validates config.preview.entry the same way workspace-core's
-// parsePreview does, so a site with a configured entry is detected with the
-// same value regardless of which detector runs — safeRelativeConfigPath is
-// the same relative/no-traversal/no-NUL/no-Windows-alias-suffix validator
-// build.output uses below, so the two dohc.json fields are rejected on the
-// same unsafe input the same way.
-function configuredPreviewEntry(
-  config: RawDohcSiteConfig | null,
-  path: string,
-  diagnostics: SiteDiagnostic[],
-): string | undefined {
-  const preview = config?.preview;
-  if (!isRecord(preview) || preview.entry === undefined) return undefined;
-  const raw = preview.entry;
-  const normalized = typeof raw === "string" ? safeRelativeConfigPath(raw) : undefined;
-  if (normalized === undefined) {
-    diagnostics.push({
-      severity: "warning",
-      code: "invalid-preview-entry",
-      path,
-      message:
-        typeof raw === "string" && raw.trim() !== ""
-          ? "dohc.json preview.entry must be a relative workspace path, not '.', './', or an empty path."
-          : "dohc.json preview.entry must be a non-empty string.",
-    });
-    return undefined;
-  }
-  return normalized;
-}
-
 // Joins a configured entry under the site root, mirroring desktop's
 // entryPathFor (apps/desktop/src/workspaces/sitePackage.ts): a value the
 // author already spelled starting with the site root is used as-is instead
@@ -1880,339 +1800,83 @@ function siteEntryPathFor(root: string, entry: string): string {
   return relativeJoin(root, entry);
 }
 
-// A healthy dohc.json or package.json, even a large monorepo root listing
-// hundreds of dependencies, measures in the tens of kilobytes — mirrors
-// desktop's own MAX_METADATA_FILE_BYTES (apps/desktop/src/workspaces/
-// sitePackage.ts), so both detectors bound the same files the same way.
-// dohc_detect_apps calls this for every discovered dohc.json/package.json with
-// no per-call concurrency cap; without a size check first, a single very
-// large or sparse metadata file could stall or exhaust the MCP process.
 const MAX_SITE_METADATA_FILE_BYTES = 1024 * 1024;
+type FileScope = Extract<Awaited<ReturnType<typeof canvasFileScope>>, { ok: true }> | null;
 
-async function readJsonDetailed<T>(
-  absolute: string,
-): Promise<{ ok: true; value: T } | { ok: false; reason: string }> {
+async function siteMetadata(absolute: string, path: string): Promise<WorkspaceSiteSource> {
   try {
     const info = await stat(absolute);
     if (info.size > MAX_SITE_METADATA_FILE_BYTES) {
-      return {
-        ok: false,
-        reason: `exceeds the ${MAX_SITE_METADATA_FILE_BYTES / (1024 * 1024)} MiB metadata read limit (${info.size} bytes observed) and was not read`,
-      };
+      throw new Error(
+        `exceeds the ${MAX_SITE_METADATA_FILE_BYTES / (1024 * 1024)} MiB metadata read limit (${info.size} bytes observed) and was not read`,
+      );
     }
-    return { ok: true, value: JSON.parse(await readFile(absolute, "utf8")) as T };
+    return { path, body: await readFile(absolute, "utf8") };
   } catch (error) {
-    return { ok: false, reason: failureReason(error, "invalid JSON") };
+    return {
+      path,
+      diagnostics: [
+        {
+          severity: "error",
+          code: path.endsWith("dohc.json") ? "invalid_dohc_json" : "invalid_package_json",
+          path,
+          message: failureReason(error, "invalid JSON"),
+        },
+      ],
+    };
   }
 }
 
-async function detectSiteAt(
-  ctx: ToolContext,
-  absolute: string,
-  root: string,
-): Promise<{ site: WorkspaceSite; realBuildOutputs: readonly string[] } | null> {
-  let dirents;
-  try {
-    dirents = await readdir(absolute, { withFileTypes: true });
-  } catch {
-    return null;
-  }
-
-  const files = new Set(dirents.filter((dirent) => dirent.isFile()).map((dirent) => dirent.name));
-  const directories = new Set(
-    dirents.filter((dirent) => dirent.isDirectory()).map((dirent) => dirent.name),
-  );
-  const allNames = new Set([...files, ...directories]);
-  const diagnostics: SiteDiagnostic[] = [];
-  const configPath = files.has("dohc.json") ? relativeJoin(root, "dohc.json") : undefined;
-  let config: RawDohcSiteConfig | null = null;
-  if (configPath) {
-    const parsed = await readJsonDetailed<RawDohcSiteConfig>(join(ctx.root, configPath));
-    if (!parsed.ok) {
-      diagnostics.push({
-        severity: "error",
-        code: "invalid_dohc_json",
-        path: configPath,
-        message: parsed.reason,
-      });
-    } else if (!isRecord(parsed.value)) {
-      // Valid JSON, but not an object (e.g. `[]`) — matches workspace-core's
-      // parseDohcSiteConfig shape check (packages/workspace-core/src/sites.ts),
-      // same code and message, so both detectors agree on this input. A bare
-      // JSON.parse cast would otherwise accept this as a well-formed config
-      // with no diagnostic at all.
-      diagnostics.push({
-        severity: "error",
-        code: "invalid-config",
-        path: configPath,
-        message: "dohc.json must contain a JSON object.",
-      });
-    } else {
-      const versionError = fileVersionError(parsed.value.version, configPath);
-      const versionReason = fileVersionReason(parsed.value.version);
-      if (versionError && versionReason) {
-        diagnostics.push({
-          severity: "error",
-          code: versionReason,
-          path: configPath,
-          message: versionError,
-        });
-      } else {
-        config = parsed.value;
-      }
+// Discover one directory at a time so maxDepth limits descent, while a site's
+// own build outputs still count at the depth boundary.
+async function detectSiteAt(ctx: ToolContext, absolute: string, root: string, scope: FileScope) {
+  const dirents = await readdir(absolute, { withFileTypes: true }).catch(() => []);
+  const sources: WorkspaceSiteSource[] = [];
+  const outputs = new Set<string>();
+  let previewEntry: string | undefined;
+  for (const dirent of dirents) {
+    const name = dirent.name;
+    const path = relativeJoin(root, name);
+    if (
+      !dirent.isFile() ||
+      !SITE_DISCOVERY_FILE_NAMES.includes(name) ||
+      (scope && !scope.paths.has(path))
+    )
+      continue;
+    const source: WorkspaceSiteSource =
+      name === "dohc.json" || name === "package.json"
+        ? await siteMetadata(join(absolute, name), path)
+        : { path };
+    sources.push(source);
+    if (name === "dohc.json" && source.body) {
+      const { config } = parseDohcSiteConfig(source.body, path);
+      previewEntry = config?.preview?.entry;
+      if (config?.build?.output) outputs.add(config.build.output);
     }
   }
-
-  let pkg: PackageJson | null = null;
-  if (files.has("package.json")) {
-    const parsed = await readJsonDetailed<PackageJson>(join(absolute, "package.json"));
-    if (!parsed.ok) {
-      diagnostics.push({
-        severity: "error",
-        code: "invalid_package_json",
-        path: relativeJoin(root, "package.json"),
-        message: parsed.reason,
-      });
-    } else if (!isRecord(parsed.value)) {
-      // Mirrors workspace-core's parsePackageJson shape check — same code and
-      // message as the shared parser's non-object case.
-      diagnostics.push({
-        severity: "error",
-        code: "invalid-package-json",
-        path: relativeJoin(root, "package.json"),
-        message: "package.json must contain a JSON object.",
-      });
-    } else {
-      pkg = parsed.value;
-    }
+  // The detector chooses the first built entry. Prefer the configured output, then dist, build, out.
+  for (const name of BUILD_OUTPUT_DIRS) {
+    if (dirents.some((dir) => dir.isDirectory() && dir.name === name)) outputs.add(name);
   }
-
-  const scripts = readPackageScripts(pkg);
-  const configPreviewCommand = configString(config?.preview, "command");
-  const configPreviewMode = configString(config?.preview, "mode");
-  const configuredPreviewMode =
-    configPreviewMode === "static" || configPreviewMode === "dev" || configPreviewMode === "build"
-      ? configPreviewMode
-      : undefined;
-  // Same code and message as workspace-core's parseDohcSiteConfig (packages/
-  // workspace-core/src/sites.ts) for the identical malformed input — a
-  // dohc.json preview.mode that isn't one of the three valid values must
-  // surface the same diagnostic here as it does for the desktop detector,
-  // or dohc_test_app can silently pass a config the desktop Explorer flags.
-  if (configPreviewMode !== undefined && configuredPreviewMode === undefined) {
-    diagnostics.push({
-      severity: "warning",
-      code: "invalid-preview-mode",
-      path: configPath ?? relativeJoin(root, "dohc.json"),
-      message: "dohc.json preview.mode must be static, dev, or build.",
-    });
+  for (const output of outputs) {
+    const path = relativeJoin(root, output + "/index.html");
+    if (scope && !scope.paths.has(path)) continue;
+    const file = await safeResolve(ctx, path, "read");
+    if (!file.ok || file.normalized !== path || (scope && file.realRelative !== path)) continue;
+    if ((await lstat(file.absolute).catch(() => null))?.isFile()) sources.push({ path });
   }
-  if (configPreviewCommand) {
-    if (configPreviewMode === "static" || configPreviewMode === "build") {
-      diagnostics.push({
-        severity: "warning",
-        code: "unsupported-preview-command-mode",
-        path: configPath ?? relativeJoin(root, "dohc.json"),
-        message:
-          "Configured preview commands run only in dev mode. Static and build previews use the app's entry file or build output.",
-      });
-    } else {
-      scripts.dev = configPreviewCommand;
-    }
+  const site = discoverSites(sources).find((candidate) => candidate.root === root);
+  if (!site) return null;
+  // MCP returns workspace-relative entries and also lists the planned output.
+  const realBuildOutputs = site.buildOutputs;
+  if (site.entry)
+    site.entry = previewEntry
+      ? siteEntryPathFor(root, previewEntry)
+      : relativeJoin(root, site.entry);
+  if (site.configuredBuildOutput) {
+    site.buildOutputs = [...new Set([site.configuredBuildOutput, ...realBuildOutputs])];
   }
-  const configBuildCommand = configString(config?.build, "command");
-  if (configBuildCommand) scripts.build = configBuildCommand;
-  const configuredEntry = configuredPreviewEntry(
-    config,
-    configPath ?? relativeJoin(root, "dohc.json"),
-    diagnostics,
-  );
-
-  const frameworkConfig = frameworkConfigName(files);
-  const hasIndex = files.has("index.html");
-  const hasPublishManifest = files.has("app.publish.json");
-  // Whether any script exists is a materially looser test than whether
-  // one actually names a web dependency or a recognizable web-tool token —
-  // the shared hasWebScript predicate is the same one desktop's own
-  // discoverSites already applies, so both sites views agree on the same
-  // package.json.
-  const hasPackageSignal =
-    files.has("package.json") &&
-    (hasWebScript(pkg ?? undefined) || Boolean(frameworkConfig) || hasWebDependency(pkg));
-  // A directory actually found on disk vs. the configured build.output PATH
-  // (a claim, whether or not anything was ever built there) are different
-  // signals — workspace-core's hasIndependentWebsiteSignal only accepts the
-  // former as the independent signal that overrides an explicit non-site
-  // type declaration; its own doc comment explains why (an explicitly
-  // non-site config's own build.output claim can't override its own type).
-  // Both detectors have to agree on that rule for the same input. A bare
-  // directory presence isn't enough either: workspace-core only counts a
-  // build output as detected when it holds a real <output>/index.html
-  // artifact, the same check builtEntry (below) needs — one pass computes
-  // both instead of two separate stat sweeps.
-  const detectedBuildOutputs: string[] = [];
-  let builtEntry: string | undefined;
-  for (const name of SITE_BUILD_OUTPUT_NAMES) {
-    if (!directories.has(name)) continue;
-    const candidate = join(absolute, name, "index.html");
-    // stat() alone is truthy for a directory too — workspace-core's own
-    // detector only ever sees real FILES (it works from a file listing, not
-    // raw stat), so a directory literally named "index.html" must not pass
-    // here either, or the two detectors disagree on the identical input.
-    const info = await stat(candidate).catch(() => null);
-    if (!info?.isFile()) continue;
-    detectedBuildOutputs.push(name);
-    if (builtEntry === undefined) builtEntry = relativeJoin(relativeJoin(root, name), "index.html");
-  }
-  // Same safe-relative-path validation as workspace-core's parseBuild — an
-  // absolute path, a traversal, or a Windows-alias traversal in
-  // build.output gets the same invalid-build-output diagnostic and is
-  // dropped, not returned as an unsafe planned output for dohc_test_app
-  // to act on.
-  const rawConfiguredBuildOutput = configString(config?.build, "output");
-  const configuredBuildOutput = rawConfiguredBuildOutput
-    ? safeRelativeConfigPath(rawConfiguredBuildOutput)
-    : undefined;
-  if (rawConfiguredBuildOutput && !configuredBuildOutput) {
-    diagnostics.push({
-      severity: "warning",
-      code: "invalid-build-output",
-      path: configPath ?? relativeJoin(root, "dohc.json"),
-      message:
-        "dohc.json build.output must be a relative workspace path, not '.', './', or an empty path.",
-    });
-  }
-  // The conventional-names loop above only ever checks "dist"/"build"/
-  // "out" — a configured output can be nested or custom-named
-  // ("public/dist"), so it needs its own verification, independent of
-  // whether a conventional one was also found. A real configured artifact
-  // has priority over a real conventional one whenever both exist, or an
-  // agent building through the configured output sees MCP reporting (and
-  // dohc_test_app acting on) a stale conventional artifact left
-  // over from an earlier build. So this check is unconditional, and its
-  // result overrides whatever the conventional loop already set.
-  // Every entry `detectedBuildOutputs` already required a passing isFile()
-  // check above; a configured output only joins them once its own check
-  // here passes too — so realBuildOutputs never needs a second stat of a
-  // path this function already confirmed.
-  const realBuildOutputs = [...detectedBuildOutputs];
-  if (configuredBuildOutput) {
-    const configuredIndexInfo = await stat(
-      join(absolute, configuredBuildOutput, "index.html"),
-    ).catch(() => null);
-    if (configuredIndexInfo?.isFile()) {
-      builtEntry = relativeJoin(relativeJoin(root, configuredBuildOutput), "index.html");
-      realBuildOutputs.push(configuredBuildOutput);
-    }
-  }
-  const buildOutputs = [configuredBuildOutput, ...detectedBuildOutputs].filter(
-    (output): output is string => typeof output === "string" && output.length > 0,
-  );
-  const uniqueBuildOutputs = [...new Set(buildOutputs)];
-  // A malformed type ({ "type": 42 }, or an empty string) is invalid
-  // CONFIG, not a legitimate declaration of some other dohc feature —
-  // workspace-core's own parser leaves declaredType unset for exactly this
-  // case (an "invalid-type" diagnostic, the candidate stays visible)
-  // rather than treating it as an explicit non-site type that can suppress
-  // the whole candidate.
-  const validType =
-    typeof config?.type === "string" && config.type.trim() !== "" ? config.type : undefined;
-  if (config?.type !== undefined && validType === undefined) {
-    diagnostics.push({
-      severity: "warning",
-      code: "invalid-type",
-      path: configPath ?? relativeJoin(root, "dohc.json"),
-      message: 'dohc.json type should be "app".',
-    });
-  }
-  const explicitNonSite = validType !== undefined && validType !== "app";
-
-  if (
-    explicitNonSite &&
-    !hasIndex &&
-    !hasPublishManifest &&
-    !hasPackageSignal &&
-    !frameworkConfig &&
-    detectedBuildOutputs.length === 0
-  ) {
-    return null;
-  }
-  if (explicitNonSite) {
-    diagnostics.push({
-      severity: "warning",
-      code: "unexpected_dohc_type",
-      path: configPath ?? relativeJoin(root, "dohc.json"),
-      message: 'dohc.json has website signals but its type is not "app".',
-    });
-  }
-
-  if (
-    !configPath &&
-    !hasIndex &&
-    !hasPublishManifest &&
-    !hasPackageSignal &&
-    !frameworkConfig &&
-    uniqueBuildOutputs.length === 0
-  ) {
-    return null;
-  }
-
-  // Mirrors workspace-core's siteKind/siteConfidence (packages/workspace-
-  // core/src/sites.ts) branch-for-branch: a dohc.json config OR a
-  // framework config file (vite.config.ts, ...) is "configured", and
-  // either one is a high-confidence signal on its own, same as an actual
-  // index.html file — the desktop Explorer's Apps section and MCP's dohc_detect_apps must
-  // describe the same project the same way.
-  const kind: SiteKind =
-    configPath || hasPublishManifest || frameworkConfig
-      ? "configured"
-      : hasPackageSignal
-        ? "package"
-        : "static";
-  // Mirrors workspace-core's own siteConfidence exactly: a dohc.json only
-  // counts toward high confidence when it explicitly declares type: "app"
-  // — a valid-but-empty config ({}) or one for another dohc feature isn't
-  // itself a high-confidence website signal, even though it parsed
-  // cleanly. The two detectors have to agree on the same dohc.json.
-  // Mirrors workspace-core's own siteConfidence exactly, including its
-  // medium branch: hasWebPackageSignal || hasBuildOutputSignal. A folder
-  // detected only because a real build output exists (dist/index.html,
-  // say, with no package.json signal at all) still needs medium, not low
-  // — omitting uniqueBuildOutputs here left the two detectors disagreeing
-  // on exactly that input despite this branch's own parity comment.
-  const confidence: SiteConfidence =
-    validType === "app"
-      ? "high"
-      : hasIndex || hasPublishManifest || frameworkConfig
-        ? "high"
-        : hasPackageSignal || uniqueBuildOutputs.length > 0
-          ? "medium"
-          : "low";
-  const configuredTitle =
-    typeof config?.title === "string" && config.title.trim() ? config.title : undefined;
-  const entry = configuredEntry
-    ? siteEntryPathFor(root, configuredEntry)
-    : hasIndex
-      ? relativeJoin(root, "index.html")
-      : builtEntry;
-  const packageManager = packageManagerFromFiles(allNames, pkg);
-
-  return {
-    site: {
-      root,
-      title: configuredTitle ?? appTitleFromRoot(root),
-      kind,
-      confidence,
-      ...(entry ? { entry } : {}),
-      ...(packageManager ? { packageManager } : {}),
-      scripts,
-      ...(configuredPreviewMode ? { configuredPreviewMode } : {}),
-      buildOutputs: uniqueBuildOutputs,
-      ...(configPath ? { configPath } : {}),
-      diagnostics,
-    },
-    realBuildOutputs: [...new Set(realBuildOutputs)],
-  };
+  return { site, realBuildOutputs };
 }
 
 export async function detectApps(
@@ -2222,10 +1886,7 @@ export async function detectApps(
   | { ok: true; apps: WorkspaceSite[]; count: number; detector: "mcp-local" }
   | { ok: false; reason: string }
 > {
-  const start =
-    args.path && args.path.trim().length > 0
-      ? await safeResolve(ctx, args.path, "read")
-      : { ok: true as const, absolute: ctx.root, normalized: "", realRelative: "" };
+  const start = await fileReadRoot(ctx, args.path);
   if (!start.ok) return { ok: false as const, reason: start.reason };
 
   const info = await lstat(start.absolute).catch(() => null);
@@ -2235,29 +1896,12 @@ export async function detectApps(
 
   const maxDepth = Math.min(12, Math.max(0, Math.floor(args.maxDepth ?? 5)));
   const apps: WorkspaceSite[] = [];
-  // A directory an already-visited ancestor reported as its own real build
-  // artifact (conventional dist/build/out, or an explicitly configured
-  // build.output path, single- or multi-segment — either way, backed by an
-  // actual <output>/index.html file on disk) is that site's own output,
-  // not an independent site — matches workspace-core's discoverSites,
-  // which never promotes a build output's own index.html into a separate
-  // site root. A merely configured build.output with no real artifact
-  // there yet must not suppress the path: an independent site (its own
-  // package.json-based project, say) can genuinely live at a path a
-  // sibling's dohc.json only claims as a future build output, and
-  // workspace-core's own configuredOutputArtifacts crediting is likewise
-  // gated on a real index.html existing at the exact claimed path, never
-  // on the claim alone. detectSiteAt already confirmed each of its own
-  // realBuildOutputs against the filesystem (a configured-only claim with
-  // no real artifact never joins that list), so nothing here re-stats a
-  // path detectSiteAt already checked. The walk visits a parent before its
-  // children, so a site's real outputs are always known before recursion
-  // reaches them.
   const knownBuildOutputPaths = new Set<string>();
+  const { scope } = start;
   async function walk(absolute: string, root: string, depth: number): Promise<void> {
     if (isIgnoredSitePath(root)) return;
     if (!knownBuildOutputPaths.has(root)) {
-      const detected = await detectSiteAt(ctx, absolute, root);
+      const detected = await detectSiteAt(ctx, absolute, root, scope);
       if (detected) {
         apps.push(detected.site);
         for (const output of detected.realBuildOutputs) {
@@ -2276,7 +1920,7 @@ export async function detectApps(
     for (const dirent of dirents) {
       if (!dirent.isDirectory() || dirent.isSymbolicLink()) continue;
       const childRoot = relativeJoin(root, dirent.name);
-      if (isIgnoredSitePath(childRoot)) continue;
+      if (scope && !scope.folders.has(childRoot)) continue;
       await walk(join(absolute, dirent.name), childRoot, depth + 1);
     }
   }
@@ -2339,18 +1983,10 @@ export async function createApp(
 }
 
 async function resolveAppRoot(ctx: ToolContext, appRoot: string) {
-  const root = await safeResolve(ctx, appRoot, "read");
+  if (!appRoot.trim()) return { ok: false as const, reason: "An app root is required." };
+  const root = await fileReadRoot(ctx, appRoot);
   if (!root.ok) return root;
-  // Mounted shares (shared-with-me/) are readable, but app tools execute
-  // or mutate the app (test/build/preview/publish) — running
-  // someone else's shared code with workspace access is refused. Copying
-  // the app into the user's own files makes it runnable. The check is the
-  // shared case-insensitive/alias-normalizing predicate, not a literal
-  // compare: normalized paths preserve casing, and "Shared-With-Me/…" names
-  // the same directory on case-insensitive filesystems. Both
-  // gates read the resolved path: reads may enter shared-with-me, so
-  // safeResolve lets an alias of it through, and judging the spelling would
-  // let `mine -> shared-with-me/alex` run someone else's shared code.
+  // Mounted apps must be copied first, even when reached through a local alias.
   if (isSharedWithMePath(root.realRelative)) {
     return {
       ok: false as const,
@@ -2367,7 +2003,7 @@ async function resolveAppRoot(ctx: ToolContext, appRoot: string) {
 export async function testApp(ctx: ToolContext, args: { appRoot: string }) {
   const root = await resolveAppRoot(ctx, args.appRoot);
   if (!root.ok) return root;
-  const detected = await detectSiteAt(ctx, root.absolute, root.normalized);
+  const detected = await detectSiteAt(ctx, root.absolute, root.normalized, root.scope);
   if (!detected)
     return {
       ok: false as const,
@@ -2391,14 +2027,24 @@ export async function testApp(ctx: ToolContext, args: { appRoot: string }) {
     });
   }
 
-  const manifestPath = join(root.absolute, "app.publish.json");
-  const manifest = (await lstat(manifestPath).catch(() => null))?.isFile()
-    ? await readJsonDetailed<{ entryPath?: unknown; version?: unknown }>(manifestPath)
+  const manifestPath = relativeJoin(root.normalized, "app.publish.json");
+  let manifest: unknown;
+  if (!root.scope || root.scope.paths.has(manifestPath)) {
+    const absolute = join(root.absolute, "app.publish.json");
+    if ((await lstat(absolute).catch(() => null))?.isFile()) {
+      const source = await siteMetadata(absolute, manifestPath);
+      if (source.body) {
+        try {
+          manifest = JSON.parse(source.body);
+        } catch {
+          /* No manifest entry to check. */
+        }
+      }
+    }
+  }
+  const versionError = isRecord(manifest)
+    ? appPublishVersionError(manifest.version, root.normalized)
     : null;
-  const versionError =
-    manifest?.ok && isRecord(manifest.value)
-      ? appPublishVersionError(manifest.value.version, root.normalized)
-      : null;
   if (versionError)
     checks.push({
       name: "app-version",
@@ -2408,12 +2054,16 @@ export async function testApp(ctx: ToolContext, args: { appRoot: string }) {
     });
   const entryPath =
     app.entry ??
-    (manifest?.ok && isRecord(manifest.value) && typeof manifest.value.entryPath === "string"
-      ? posix.normalize(relativeJoin(root.normalized, manifest.value.entryPath))
+    (isRecord(manifest) && typeof manifest.entryPath === "string"
+      ? posix.normalize(relativeJoin(root.normalized, manifest.entryPath))
       : undefined);
   if (entryPath) {
     const entry = await safeResolve(ctx, entryPath, "read");
-    const exists = entry.ok && Boolean((await lstat(entry.absolute).catch(() => null))?.isFile());
+    const exists =
+      entry.ok &&
+      (!root.scope ||
+        (entry.normalized === entry.realRelative && root.scope.paths.has(entry.normalized))) &&
+      Boolean((await lstat(entry.absolute).catch(() => null))?.isFile());
     checks.push({
       name: "entry-file",
       ok: exists,
@@ -2503,7 +2153,7 @@ const MAX_QUERY_ROWS = 1000;
 export async function queryDatabase(ctx: ToolContext, args: { databasePath: string; sql: string }) {
   // Registered read-only (SELECT enforcement below): a mounted share's
   // database is queryable like any other readable file.
-  const dbRel = await safeResolve(ctx, args.databasePath, "read");
+  const dbRel = await fileReadRoot(ctx, args.databasePath, true);
   if (!dbRel.ok) return { ok: false as const, reason: dbRel.reason };
   // Secret floor before any bytes open: a secret-classified database name
   // (".env.sqlite", mounted or local) is denied like any other secret read.
@@ -2525,19 +2175,20 @@ export async function queryDatabase(ctx: ToolContext, args: { databasePath: stri
         "only a single read-only SELECT is allowed. Remove extra statements or write clauses (INSERT, UPDATE, DELETE, PRAGMA).",
     };
   }
-  const { DatabaseSync } = nodeSqlite();
-  const db = new DatabaseSync(dbRel.absolute, { readOnly: true });
+  let db: import("node:sqlite").DatabaseSync | undefined;
   try {
+    const { DatabaseSync } = requireFromHere("node:sqlite") as typeof import("node:sqlite");
+    db = new DatabaseSync(dbRel.absolute, { readOnly: true });
     // Bound the work the DB does, not just the result we keep: wrap the SELECT
     // so SQLite stops after MAX_QUERY_ROWS rather than materializing a huge or
     // unbounded result (e.g. a giant join or randomblob) before we slice.
-    const bounded = `select * from (${stripTrailingSemicolon(args.sql)}) limit ${MAX_QUERY_ROWS}`;
+    const bounded = `select * from (${stripTrailingSemicolon(args.sql)}\n) limit ${MAX_QUERY_ROWS}`;
     const rows = db.prepare(bounded).all();
     return { ok: true as const, rows };
   } catch (cause) {
     return { ok: false as const, reason: cause instanceof Error ? cause.message : "query failed" };
   } finally {
-    db.close();
+    db?.close();
   }
 }
 
@@ -2759,15 +2410,11 @@ export async function resolveVersionConflict(
   return requestCli(ctx, "versionResolve", args);
 }
 
-function formatRequestValidationError(error: z.ZodError, prefix: string, fallback: string): string {
-  const details = error.issues
-    .slice(0, 3)
-    .map((issue) => {
-      const path = issue.path.map(String).join(".");
-      return path ? `${path}: ${issue.message}` : issue.message;
-    })
-    .filter((entry) => entry.length > 0);
-  if (details.length === 0) return fallback;
+function formatRequestValidationError(error: z.ZodError, prefix: string): string {
+  const details = error.issues.slice(0, 3).map((issue) => {
+    const path = issue.path.map(String).join(".");
+    return path ? `${path}: ${issue.message}` : issue.message;
+  });
   return `${prefix}: ${details.join("; ")}`;
 }
 
@@ -2778,11 +2425,7 @@ export async function getShareCopyDetails(ctx: ToolContext, input: unknown) {
   if (!parsed.success)
     return {
       ok: false as const,
-      reason: formatRequestValidationError(
-        parsed.error,
-        "Invalid share copy request",
-        "Invalid share copy request.",
-      ),
+      reason: formatRequestValidationError(parsed.error, "Invalid share copy request"),
     };
   return requestCli(ctx, "shareCopy", parsed.data);
 }
@@ -2796,11 +2439,7 @@ export async function listLinkAgents(ctx: ToolContext, input: unknown) {
   if (!parsed.success)
     return {
       ok: false as const,
-      reason: formatRequestValidationError(
-        parsed.error,
-        "Invalid link agents request",
-        "Invalid link agents request.",
-      ),
+      reason: formatRequestValidationError(parsed.error, "Invalid link agents request"),
     };
   return requestCli(ctx, "shareAgents", parsed.data);
 }
@@ -2815,11 +2454,7 @@ export async function disconnectLinkAgent(ctx: ToolContext, input: unknown) {
   if (!parsed.success)
     return {
       ok: false as const,
-      reason: formatRequestValidationError(
-        parsed.error,
-        "Invalid disconnect request",
-        "Invalid disconnect request.",
-      ),
+      reason: formatRequestValidationError(parsed.error, "Invalid disconnect request"),
     };
   return requestCli(ctx, "shareDisconnect", parsed.data);
 }
@@ -2842,11 +2477,7 @@ export async function changeShare(
   if (!parsed.success)
     return {
       ok: false as const,
-      reason: formatRequestValidationError(
-        parsed.error,
-        "Invalid share request",
-        "Invalid share request.",
-      ),
+      reason: formatRequestValidationError(parsed.error, "Invalid share request"),
     };
   return requestCli(ctx, verb, parsed.data);
 }
@@ -2857,11 +2488,7 @@ export async function publishApp(ctx: ToolContext, input: unknown) {
   if (!parsed.success)
     return {
       ok: false as const,
-      reason: formatRequestValidationError(
-        parsed.error,
-        "Invalid app publication request",
-        "Invalid app publication request.",
-      ),
+      reason: formatRequestValidationError(parsed.error, "Invalid app publication request"),
     };
   if (ctx.shareAccess !== undefined && !PERSONAL_APP_ACTIONS.has(parsed.data.action))
     return { ok: false as const, reason: "App publication requires the owning workspace." };
@@ -2884,11 +2511,7 @@ export async function dataset(
       ok: false as const,
       reason:
         datasetPathIssue?.message ??
-        formatRequestValidationError(
-          parsed.error,
-          "Invalid Collection request",
-          "Invalid Collection request. Use a supported action and its required fields.",
-        ),
+        formatRequestValidationError(parsed.error, "Invalid Collection request"),
     };
   }
   if (parsed.data.action === "prepareRecovery" && !parsed.data.sourcePath)

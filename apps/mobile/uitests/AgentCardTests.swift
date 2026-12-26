@@ -35,8 +35,7 @@ final class AgentCardTests: XCTestCase {
   }
 
   private func waitGone(_ element: XCUIElement, _ message: String) {
-    let gone = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: element)
-    XCTAssertEqual(XCTWaiter().wait(for: [gone], timeout: 15), .completed, message)
+    XCTAssertTrue(element.waitForNonExistence(timeout: 15), message)
   }
 
   @MainActor

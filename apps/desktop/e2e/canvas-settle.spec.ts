@@ -1,10 +1,8 @@
 import { expect, test, type Page } from "@playwright/test";
 import { readdir, readFile, writeFile } from "node:fs/promises";
-import { join, resolve } from "node:path";
-import { DEFAULT_USER_SETTINGS, type DesktopUserSettings } from "../src/settings/userSettings";
-import { USER_SETTINGS_FILE } from "../src/settings/userSettingsStore";
-import { askInRoom } from "./helpers/agentTools";
-import { desktopRoot, launchDesktopApp, type LaunchedDesktopApp } from "./helpers/desktopApp";
+import { join } from "node:path";
+import { seedRunnerSettings, askInRoom } from "./helpers/agentTools";
+import { launchDesktopApp, type LaunchedDesktopApp } from "./helpers/desktopApp";
 import {
   cleanupDesktopWorkspace,
   createCanvas,
@@ -14,7 +12,6 @@ import {
   placeCanvasFile,
   seedWorkspaceManifest,
   setCanvasTheme,
-  type TempWorkspace,
 } from "./helpers/workspace";
 
 const canvasTab = (page: Page, title: string) =>
@@ -144,24 +141,6 @@ test("a settled canvas opens, takes edits and survives a restart without coming 
   }
 });
 
-async function seedRunner(temp: TempWorkspace, mode: string, ...args: string[]) {
-  const runner = resolve(desktopRoot, "e2e/fixtures/fakeChatRunner.mjs");
-  const settings: DesktopUserSettings = {
-    ...DEFAULT_USER_SETTINGS,
-    agents: {
-      default: {
-        name: "Nova",
-        hue: "olive",
-        launch: { command: [`node "${runner}" ${mode}`, ...args.map((a) => `"${a}"`)].join(" ") },
-        changesFiles: true,
-        enabled: true,
-        timeoutMinutes: 5,
-      },
-    },
-  };
-  await writeFile(join(temp.homeDir, USER_SETTINGS_FILE), JSON.stringify(settings));
-}
-
 for (const [mode, words] of [
   ["hold", "Canvas settled. An agent is still working there."],
   ["ask", "Canvas settled. An agent there is waiting for you."],
@@ -173,7 +152,11 @@ for (const [mode, words] of [
     try {
       await seedWorkspaceManifest(temp, `canvas-settle-${mode}-e2e`);
       const held = join(temp.baseDir, "held-run.json");
-      await seedRunner(temp, mode, ...(mode === "hold" ? [held] : []));
+      await seedRunnerSettings(temp, mode, {
+        timeoutMinutes: 5,
+        preferredName: null,
+        args: mode === "hold" ? [held] : [],
+      });
       desktop = await launchDesktopApp({ workspace: temp });
       const { page } = desktop;
       await openWorkspaceFromFirstRun(page, temp);

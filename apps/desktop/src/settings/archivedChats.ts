@@ -1,9 +1,5 @@
 import type { SetChatArchivedPayload } from "../ipc/bridgeContract";
-import {
-  DEFAULT_SIDEBAR_SETTINGS,
-  MAX_ARCHIVED_CHATS,
-  type DesktopUserSettings,
-} from "./userSettings";
+import { MAX_ARCHIVED_CHATS, type DesktopUserSettings } from "./userSettings";
 
 /**
  * Where one chat sits in this person's sidebar: in its list, in Archived, or
@@ -16,7 +12,7 @@ export function archivedChatsFor(
   settings: DesktopUserSettings | null | undefined,
   workspaceId: string,
 ): readonly string[] {
-  return (settings?.sidebar ?? DEFAULT_SIDEBAR_SETTINGS).archivedChats[workspaceId] ?? [];
+  return settings?.sidebar.archivedChats[workspaceId] ?? [];
 }
 
 /** The removed agents' chats this person took off Archived in one workspace, by chat id. */
@@ -24,7 +20,7 @@ export function hiddenChatsFor(
   settings: DesktopUserSettings | null | undefined,
   workspaceId: string,
 ): readonly string[] {
-  return (settings?.sidebar ?? DEFAULT_SIDEBAR_SETTINGS).hiddenChats[workspaceId] ?? [];
+  return settings?.sidebar.hiddenChats[workspaceId] ?? [];
 }
 
 /**

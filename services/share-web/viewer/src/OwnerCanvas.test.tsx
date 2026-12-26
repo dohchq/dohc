@@ -14,7 +14,7 @@ import { rememberCanvas } from "./lastCanvas";
 import { liveSession } from "./liveTesting";
 import { memberDocument, openMemberPage } from "./memberLive";
 import "./MemberLivePage";
-import { jsonResponse, setControlValue, settle } from "./testing";
+import { jsonResponse, setControlValue, settle, stubDialogs, stubLayout } from "./testing";
 import { ownerCanvasPath, workspaceTarget } from "./workspaceTarget";
 
 // An owner's canvases in a browser: what each widget shows, opening one, and what happens when a read fails,
@@ -90,6 +90,7 @@ let host: HTMLDivElement,
   signOutFails: boolean,
   texts: Record<string, string>;
 
+beforeEach(stubDialogs);
 beforeEach(() => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
   host = document.createElement("div");
@@ -107,34 +108,7 @@ beforeEach(() => {
   signOutFails = accountFails = false;
   holdAccount = null;
   texts = { ["a".repeat(64)]: "# Plan\n\nLeave at nine." };
-  vi.stubGlobal("matchMedia", (query: string) => ({
-    matches: query.includes("max-width") ? narrow : false,
-    media: query,
-    addEventListener() {},
-    removeEventListener() {},
-  }));
-  vi.stubGlobal(
-    "ResizeObserver",
-    class {
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-    },
-  );
-  Object.defineProperties(HTMLDialogElement.prototype, {
-    showModal: {
-      configurable: true,
-      value: function (this: HTMLDialogElement) {
-        this.open = true;
-      },
-    },
-    close: {
-      configurable: true,
-      value: function (this: HTMLDialogElement) {
-        this.open = false;
-      },
-    },
-  });
+  stubLayout(() => narrow);
   vi.stubGlobal("fetch", vi.fn(answer));
 });
 afterEach(async () => {
@@ -147,8 +121,6 @@ afterEach(async () => {
   history.replaceState(null, "", "/");
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
-  Reflect.deleteProperty(HTMLDialogElement.prototype, "showModal");
-  Reflect.deleteProperty(HTMLDialogElement.prototype, "close");
 });
 
 const held = <T,>(
@@ -168,11 +140,6 @@ async function answer(input: RequestInfo | URL, init?: RequestInit): Promise<Res
       if (holdAccount) await held<void>(init?.signal, holdAccount);
       if (accountFails) return jsonResponse({ ok: false }, 503);
       return jsonResponse({ user });
-    case "/api/account/sign-in":
-      user = { id: "ana", name: "Ana" };
-      return jsonResponse({ ok: true });
-    case "/api/workspaces":
-      return jsonResponse({ ok: true, owned: [{ workspaceId: HOME, name: "Trips" }], joined: [] });
     case "/api/account/sign-out":
       if (signOutFails) return jsonResponse({ ok: false }, 503);
       user = null;
@@ -302,8 +269,6 @@ async function answer(input: RequestInfo | URL, init?: RequestInit): Promise<Res
         ],
       });
     }
-    case "/api/named-chat/wakes":
-      return jsonResponse({ ...body, wakes: [] });
   }
   if (url.pathname.startsWith("/api/view/blob/"))
     return new Response(texts[url.pathname.slice("/api/view/blob/".length)] ?? "", {

@@ -1,3 +1,4 @@
+import { boundedLinkPage } from "./links";
 import { z } from "zod";
 const id = z.string().min(1).max(500);
 const path = z.string().min(1).max(4096);
@@ -63,12 +64,7 @@ export const ChatFileMentionsPage = z
     nextCursor: z.string().max(32768).nullable(),
   })
   .strict()
-  .superRefine((page, ctx) => {
-    if (page.entries.length + page.unchecked.length > 100)
-      ctx.addIssue({ code: "custom", message: "Mention page exceeds 100 records." });
-    if (new TextEncoder().encode(JSON.stringify(page)).byteLength > 64 * 1024)
-      ctx.addIssue({ code: "custom", message: "Mention page exceeds 64 KiB." });
-  })
+  .superRefine(boundedLinkPage("Mention"))
   .nullable();
 export type ChatFileMentionsInput = z.infer<typeof ChatFileMentionsInput>;
 export type ChatFileMentionEntry = z.infer<typeof ChatFileMentionEntry>;

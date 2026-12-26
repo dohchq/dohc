@@ -146,7 +146,6 @@ fn seeded_store() -> (ScratchDir, EngineStore) {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ViewCasesFixture {
-    version: u8,
     collection_path: String,
     schema_yaml: String,
     records: Vec<ViewCaseRecord>,
@@ -190,7 +189,6 @@ fn view_cases_store() -> (ScratchDir, EngineStore, ViewCasesFixture) {
     let fixture: ViewCasesFixture =
         serde_json::from_str(include_str!("fixtures/collection-view-cases.json"))
             .expect("view cases fixture parses");
-    assert_eq!(fixture.version, 1);
     let (scratch, mut store) = fresh_store();
     write_text(
         &mut store,

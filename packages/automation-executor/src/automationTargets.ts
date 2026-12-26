@@ -3,6 +3,21 @@ import type { DatasetRevision } from "@dohc/security-contract/dataset";
 import { isSharedWithMePath } from "@dohc/workspace-core";
 import type { ReachCollection, ReachDatasetGrants } from "./automationReach";
 
+export function datasetIdIn(text: string | null): string | null {
+  if (text === null) return null;
+  try {
+    const value: unknown = JSON.parse(text);
+    return typeof value === "object" &&
+      value !== null &&
+      "datasetId" in value &&
+      typeof value.datasetId === "string"
+      ? value.datasetId
+      : null;
+  } catch {
+    return null;
+  }
+}
+
 export type AutomationTarget =
   | { kind: "document"; collection: ReachCollection; fields: ReadonlySet<string> | null }
   | {
@@ -63,25 +78,13 @@ export function createAutomationTargets(
     const collection = { path, name: path.split("/").at(-1) ?? path };
     const descriptor = await dependencies.readText(`${path}/dataset.json`);
     if (descriptor !== null) {
-      let value: unknown;
-      try {
-        value = descriptor.truncated ? null : JSON.parse(descriptor.text);
-      } catch {
-        value = null;
-      }
-      if (
-        typeof value !== "object" ||
-        value === null ||
-        !("datasetId" in value) ||
-        typeof value.datasetId !== "string" ||
-        value.datasetId.length === 0
-      ) {
+      const datasetId = descriptor.truncated ? null : datasetIdIn(descriptor.text);
+      if (!datasetId) {
         return problem(
           "invalid-descriptor",
           `dohc cannot read ${path}/dataset.json. Fix that file, then try again.`,
         );
       }
-      const datasetId = value.datasetId;
       const resolved = await dependencies.withHost((host): TargetResolution => {
         const approved = host.revision(datasetId);
         if (

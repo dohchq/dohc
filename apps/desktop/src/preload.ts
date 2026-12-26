@@ -12,10 +12,11 @@ import type {
   DohcDesktopBridge,
   ListSitesPayload,
   SitePackagePayload,
-  WorkspaceActivityEvent,
 } from "./ipc/bridgeContract";
 import {
   AppViewEvent,
+  AutomationRunSettledEvent,
+  AutomationRunWaitingEvent,
   BrowserViewEvent,
   DesktopUserSettingsResult,
   AgentColorChangedEvent,
@@ -138,8 +139,6 @@ const bridge: DohcDesktopBridge = {
   getCollection: (payload) => ipcRenderer.invoke(CHANNELS.getCollection, payload),
   queryCollectionRecords: (payload) => ipcRenderer.invoke(CHANNELS.queryCollectionRecords, payload),
   createCollectionRecord: (payload) => ipcRenderer.invoke(CHANNELS.createCollectionRecord, payload),
-  getCollectionRecordHistory: (payload) =>
-    ipcRenderer.invoke(CHANNELS.getCollectionRecordHistory, payload),
   // OS drag-in: sandboxed renderers lost File.path in Electron 32+;
   // webUtils.getPathForFile in the preload is the sanctioned resolver.
   // TRUST DELTA flagged in the contract: these paths are renderer-supplied
@@ -173,11 +172,7 @@ const bridge: DohcDesktopBridge = {
   cloudLogout: () => ipcRenderer.invoke(CHANNELS.cloudLogout),
   onShareHandoffStatus: (listener) =>
     onEvent(CHANNELS.shareHandoffStatus, ShareHandoffStatus, listener),
-  onConnectServerRequest: (listener) => {
-    const handler = () => listener();
-    ipcRenderer.on(CHANNELS.connectServerRequest, handler);
-    return () => ipcRenderer.removeListener(CHANNELS.connectServerRequest, handler);
-  },
+  onConnectServerRequest: (listener) => subscribe(CHANNELS.connectServerRequest, () => listener()),
   cloudEnableSync: (payload) => ipcRenderer.invoke(CHANNELS.cloudEnableSync, payload),
   cloudJoinWorkspace: (payload) => ipcRenderer.invoke(CHANNELS.cloudJoinWorkspace, payload),
   publishOwnerApp: async (payload: OwnerAppPublicationRequest) =>
@@ -230,35 +225,10 @@ const bridge: DohcDesktopBridge = {
   findDatasetCollection: (payload) => ipcRenderer.invoke(CHANNELS.findDatasetCollection, payload),
   onHistoryNamesChanged: (listener) =>
     onEvent(CHANNELS.historyNamesChanged, WorkspaceIdPayload, listener),
-  onAutomationRunSettled: (listener) => {
-    const handler = (_event: unknown, payload: unknown) => {
-      if (typeof payload !== "object" || payload === null) return;
-      const { workspaceId, claimId, outcome, error } = payload as Record<string, unknown>;
-      if (typeof workspaceId !== "string" || typeof claimId !== "string") return;
-      if (
-        outcome !== "done" &&
-        outcome !== "skipped" &&
-        outcome !== "failed" &&
-        outcome !== "ended"
-      )
-        return;
-      if (error !== null && typeof error !== "string") return;
-      listener({ workspaceId, claimId, outcome, error });
-    };
-    ipcRenderer.on(CHANNELS.automationRunSettled, handler);
-    return () => ipcRenderer.removeListener(CHANNELS.automationRunSettled, handler);
-  },
-  onAutomationRunWaiting: (listener) => {
-    const handler = (_event: unknown, payload: unknown) => {
-      if (typeof payload !== "object" || payload === null) return;
-      const { workspaceId, claimId, reason } = payload as Record<string, unknown>;
-      if (typeof workspaceId !== "string" || typeof claimId !== "string") return;
-      if (reason !== "roster" && reason !== "held" && reason !== "busy") return;
-      listener({ workspaceId, claimId, reason });
-    };
-    ipcRenderer.on(CHANNELS.automationRunWaiting, handler);
-    return () => ipcRenderer.removeListener(CHANNELS.automationRunWaiting, handler);
-  },
+  onAutomationRunSettled: (listener) =>
+    onEvent(CHANNELS.automationRunSettled, AutomationRunSettledEvent, listener),
+  onAutomationRunWaiting: (listener) =>
+    onEvent(CHANNELS.automationRunWaiting, AutomationRunWaitingEvent, listener),
   onShareDirectWritesPushed: (listener, workspaceId) => {
     const subscriptionId = crypto.randomUUID();
     const identity = { workspaceId, rendererDocumentId, subscriptionId };
@@ -332,14 +302,10 @@ const bridge: DohcDesktopBridge = {
     onEvent(CHANNELS.agentColorChanged, AgentColorChangedEvent, listener),
   onUserSettingsChanged: (listener) =>
     onEvent(CHANNELS.userSettingsChanged, DesktopUserSettingsResult, listener),
-  onWorkspaceActivity: (listener: (event: WorkspaceActivityEvent) => void) => {
-    // Degrades to the payload-free global ping on a malformed payload; an
-    // activity notification is never dropped (see the parser's contract).
-    const handler = (_event: unknown, raw: unknown) =>
-      listener(parseWorkspaceActivityEventForIpc(raw));
-    ipcRenderer.on(CHANNELS.workspaceActivity, handler);
-    return () => ipcRenderer.removeListener(CHANNELS.workspaceActivity, handler);
-  },
+  onWorkspaceActivity: (listener) =>
+    subscribe(CHANNELS.workspaceActivity, (raw) =>
+      listener(parseWorkspaceActivityEventForIpc(raw)),
+    ),
   onMenuCommand: (listener) => {
     menuCommandListeners.add(listener);
     for (const command of heldMenuCommands.splice(0)) listener(command);

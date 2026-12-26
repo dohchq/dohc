@@ -45,6 +45,18 @@ const joined: JoinedSharedChannel = {
 
 type Pause = "channel" | "wire" | "warm" | "attachments" | "reactions";
 
+function threadReader(
+  lane: "chat" | "posts",
+  channel: ChatChannelSummary | null = null,
+  messageCount = 0,
+): ChatWriteStore["getThread"] {
+  return async ({ workspaceId, threadId }) => ({
+    thread: { id: threadId, workspaceId, title: "", createdAtMs: 1, updatedAtMs: 1, lane },
+    channel,
+    messageCount,
+  });
+}
+
 function fixture() {
   const events: string[] = [];
   const holds = new Map<Pause, { entered: Deferred; held: Deferred }>();
@@ -100,18 +112,7 @@ function fixture() {
       throw Error("missing message");
     }),
     listChannelThreads: vi.fn<ChatWriteStore["listChannelThreads"]>(async () => []),
-    getThread: vi.fn<ChatWriteStore["getThread"]>(async (input) => ({
-      thread: {
-        id: input.threadId,
-        workspaceId: input.workspaceId,
-        title: "",
-        createdAtMs: 1,
-        updatedAtMs: 1,
-        lane: "posts",
-      },
-      channel: null,
-      messageCount: 0,
-    })),
+    getThread: vi.fn<ChatWriteStore["getThread"]>(threadReader("posts")),
     listMessagesPage: vi.fn<ChatWriteStore["listMessagesPage"]>(async () => ({
       messages: [],
       nextAfterMessageOrder: 0,
@@ -188,7 +189,6 @@ function fixture() {
   // The credential cache bumps its generation whenever it replaces a session.
   let generation = 1;
   const session: { key: string | null; changing: boolean } = { key: "user-1", changing: false };
-  let displayName = "Sam";
   const warmCredentials = vi.fn(async () => {
     await reach("warm");
   });
@@ -215,15 +215,10 @@ function fixture() {
     list: async (_workspaceId: string, _signal?: AbortSignal): Promise<{ kind: string } | void> =>
       undefined,
   };
-  const room: { now: LinkedRoom | null | Error } = { now: null };
-  const linkedRoomFor = vi.fn(async () => {
-    if (room.now instanceof Error) throw room.now;
-    return room.now;
-  });
-  const roomPostQueued = vi.fn();
+  const room: { now: LinkedRoom | null } = { now: null };
+  const linkedRoomFor = vi.fn(async () => room.now);
   const writes = createChatWrites({
     linkedRoomFor,
-    roomPostQueued,
     readRoomAgents: async () => [
       { id: "codex", ...testAgent({ launch: { tool: "codex", executable: "/bin/codex" } }) },
       { id: "default", ...testAgent({ enabled: false }) },
@@ -237,7 +232,7 @@ function fixture() {
     currentCredentialGeneration: () => generation,
     currentSessionKey: () => session.key,
     sessionChanging: () => session.changing,
-    localUserDisplayName: () => displayName,
+    localUserDisplayName: () => "Sam",
     agentDisplayName: async (agentId?: string) =>
       agentId === "codex" ? "Codex" : agentId === "terminal" ? "Terminal" : "Nova",
     // The person's agents: Nova, the default, and Codex, which dohc starts,
@@ -274,11 +269,9 @@ function fixture() {
   return {
     room,
     linkedRoomFor,
-    roomPostQueued,
     events,
     row,
     rooms,
-    reactions,
     store,
     warmCredentials,
     effects,
@@ -288,9 +281,6 @@ function fixture() {
     channel,
     currentPathOf,
     session,
-    setDisplayName: (name: string) => {
-      displayName = name;
-    },
     setCredentials: (value: CloudCredentials | null) => {
       credentials = value;
       generation += 1;
@@ -346,6 +336,15 @@ function fixture() {
         }),
     },
   };
+}
+
+function post(test: ReturnType<typeof fixture>, body = "Hi") {
+  return test.writes.sendMessage(test.place, {
+    writer: PERSON,
+    threadId: "thread",
+    body,
+    resolveAttachments: test.attachments,
+  });
 }
 
 // `roomSetAside`: the refusal found the Room closed or read-only, so it asks
@@ -565,7 +564,7 @@ describe("chat writes", () => {
       access: "read-write",
       grant: { grantId: "room-grant", generation: 1 },
     };
-    function recipient(room: LinkedRoom | Error | null = ROOM) {
+    function recipient(room: LinkedRoom | null = ROOM) {
       const test = fixture();
       delete test.row.remote;
       test.row.shareView = {
@@ -579,27 +578,9 @@ describe("chat writes", () => {
       };
       test.room.now = room;
       test.channel.type = "chat";
-      test.store.getThread.mockImplementation(async (input) => ({
-        thread: {
-          id: input.threadId,
-          workspaceId: input.workspaceId,
-          title: "",
-          createdAtMs: 1,
-          updatedAtMs: 1,
-          lane: "chat",
-        },
-        channel: null,
-        messageCount: 0,
-      }));
+      test.store.getThread.mockImplementation(threadReader("chat"));
       return test;
     }
-    const post = (test: ReturnType<typeof fixture>, body = "Hi") =>
-      test.writes.sendMessage(test.place, {
-        writer: PERSON,
-        threadId: "thread",
-        body,
-        resolveAttachments: test.attachments,
-      });
 
     it("posts and starts threads there as the recipient, waking no agent", async () => {
       const test = recipient();
@@ -622,6 +603,34 @@ describe("chat writes", () => {
     });
 
     type Test = ReturnType<typeof fixture>;
+    function roomWrites(writer: PersonWriter) {
+      return {
+        reply: (test: Test) =>
+          test.writes.sendMessage(test.place, {
+            writer,
+            threadId: "thread",
+            parentMessageId: "message",
+            body: "Done",
+            resolveAttachments: test.attachments,
+          }),
+        thread: (test: Test) =>
+          test.writes.startThread(test.place, {
+            writer,
+            channelId: "channel",
+            lane: "chat",
+            body: "Done",
+            resolveAttachments: test.attachments,
+          }),
+        reaction: (test: Test) =>
+          test.writes.setReaction(test.place, {
+            writer,
+            threadId: "thread",
+            messageId: "message",
+            emoji: "👍",
+            state: "added",
+          }),
+      };
+    }
 
     it.each([
       ["the relay can't confirm the Room", null, ROOM_ENDED],
@@ -681,18 +690,7 @@ describe("chat writes", () => {
       const test = recipient();
       test.channel.type = type;
       test.channel.kind = kind;
-      test.store.getThread.mockImplementation(async (input) => ({
-        thread: {
-          id: input.threadId,
-          workspaceId: input.workspaceId,
-          title: "",
-          createdAtMs: 1,
-          updatedAtMs: 1,
-          lane,
-        },
-        channel: null,
-        messageCount: 0,
-      }));
+      test.store.getThread.mockImplementation(threadReader(lane));
       await expect(post(test)).rejects.toThrow(ROOM_CLOSED);
       expectNothingWritten(test);
     });
@@ -713,7 +711,7 @@ describe("chat writes", () => {
     });
 
     it("refuses an agent on this computer there, whose post, reply, thread and reaction send nothing", async () => {
-      const agentWrites = {
+      for (const [kind, write] of Object.entries({
         post: (test: Test) =>
           test.writes.sendMessage(test.place, {
             writer: AGENT,
@@ -721,41 +719,13 @@ describe("chat writes", () => {
             body: "Done",
             resolveAttachments: test.attachments,
           }),
-        reply: (test: Test) =>
-          test.writes.sendMessage(test.place, {
-            writer: AGENT,
-            threadId: "thread",
-            parentMessageId: "message",
-            body: "Done",
-            resolveAttachments: test.attachments,
-          }),
-        thread: (test: Test) =>
-          test.writes.startThread(test.place, {
-            writer: AGENT,
-            channelId: "channel",
-            lane: "chat",
-            body: "Done",
-            resolveAttachments: test.attachments,
-          }),
-        reaction: (test: Test) =>
-          test.writes.setReaction(test.place, {
-            writer: AGENT,
-            threadId: "thread",
-            messageId: "message",
-            emoji: "👍",
-            state: "added",
-          }),
-      };
-      for (const [kind, write] of Object.entries(agentWrites)) {
+        ...roomWrites(AGENT),
+      })) {
         const test = recipient();
         const listed = vi.spyOn(test.rooms, "list");
         test.channel.folderPath = CANVAS;
         // As this device's copy has it: the thread sits in the Room's channel.
-        const thread = test.store.getThread.getMockImplementation()!;
-        test.store.getThread.mockImplementation(async (input) => ({
-          ...(await thread(input)),
-          channel: test.channel,
-        }));
+        test.store.getThread.mockImplementation(threadReader("chat", test.channel));
         await expect(write(test), kind).rejects.toThrow("Agent doesn't take part in shared Rooms.");
         expectNothingWritten(test);
         // The Room's grant says it's shared, so no listing of this home's shares is asked.
@@ -768,33 +738,7 @@ describe("chat writes", () => {
         ["person", PERSON],
         ["agent", AGENT],
       ] as const) {
-        const writes = {
-          reply: (test: Test) =>
-            test.writes.sendMessage(test.place, {
-              writer,
-              threadId: "thread",
-              parentMessageId: "message",
-              body: "Done",
-              resolveAttachments: test.attachments,
-            }),
-          thread: (test: Test) =>
-            test.writes.startThread(test.place, {
-              writer,
-              channelId: "channel",
-              lane: "chat",
-              body: "Done",
-              resolveAttachments: test.attachments,
-            }),
-          reaction: (test: Test) =>
-            test.writes.setReaction(test.place, {
-              writer,
-              threadId: "thread",
-              messageId: "message",
-              emoji: "👍",
-              state: "added",
-            }),
-        };
-        for (const [kind, write] of Object.entries(writes)) {
+        for (const [kind, write] of Object.entries(roomWrites(writer))) {
           const test = recipient({ ...ROOM, channelWireId: "room-wire" });
           await expect(write(test), `${who} ${kind}`).rejects.toThrow(ROOM_CLOSED);
           expectNothingWritten(test);
@@ -930,37 +874,23 @@ describe("chat writes", () => {
     expect(answered).toMatchObject({ message: { id: "message" }, decision: { state: "resolved" } });
   });
 
-  describe("answering with a reply that saved", () => {
-    // The reply as the store holds it, written through the module so it
-    // carries the key the writer's session gives it.
-    async function savedReply(test: ReturnType<typeof fixture>, writer: PersonWriter = PERSON) {
-      const reply = await test.writes.sendMessage(test.place, {
-        writer,
-        threadId: "thread",
-        body: "Monday",
-        resolveAttachments: async () => [],
-      });
-      vi.clearAllMocks();
-      test.events.length = 0;
-      return reply;
-    }
-
-    it("refuses the writer's agent's reply, which has the agent's key", async () => {
-      const test = fixture();
-      const reply = await savedReply(test, AGENT);
-      test.store.getMessage.mockResolvedValue(reply);
-      await expect(test.writeEach.answerWith()).rejects.toThrow(
-        "Only your own reply in this thread can answer its question.",
-      );
-      expectNothingWritten(test);
+  it("refuses the writer's agent's reply, which has the agent's key", async () => {
+    const test = fixture();
+    const reply = await test.writes.sendMessage(test.place, {
+      writer: AGENT,
+      threadId: "thread",
+      body: "Monday",
+      resolveAttachments: async () => [],
     });
+    vi.clearAllMocks();
+    test.store.getMessage.mockResolvedValue(reply);
+    await expect(test.writeEach.answerWith()).rejects.toThrow(
+      "Only your own reply in this thread can answer its question.",
+    );
+    expectNothingWritten(test);
   });
 
-  const groupGrant = (
-    paths: string[],
-    fileScope: "served" | "not-served" = "served",
-    channelWireId = "wire",
-  ): ListedGrant => ({
+  const groupGrant = (paths: string[]): ListedGrant => ({
     granterUserId: "user-1",
     granterEmail: null,
     subjectName: null,
@@ -971,9 +901,9 @@ describe("chat writes", () => {
     status: "active",
     recipientUserId: "user-2",
     recipientEmail: null,
-    selector: { kind: "group", channelWireId, paths, versionId: null },
+    selector: { kind: "group", channelWireId: "wire", paths, versionId: null },
     access: "read-write",
-    fileScope,
+    fileScope: "served",
   });
   const sharedRow = (test: ReturnType<typeof fixture>, grants: ListedGrant[]) => {
     test.row.shareRoster = {
@@ -990,18 +920,7 @@ describe("chat writes", () => {
   const inRoom = (test: ReturnType<typeof fixture>) => {
     test.channel.type = "chat";
     test.channel.folderPath = roomFolder;
-    test.store.getThread.mockImplementation(async (input) => ({
-      thread: {
-        id: input.threadId,
-        workspaceId: input.workspaceId,
-        title: "",
-        createdAtMs: 1,
-        updatedAtMs: 1,
-        lane: "chat",
-      },
-      channel: test.channel,
-      messageCount: 1,
-    }));
+    test.store.getThread.mockImplementation(threadReader("chat", test.channel, 1));
   };
 
   it("routes a plain room message once, deduplicating mentions", async () => {
@@ -1167,13 +1086,7 @@ describe("chat writes", () => {
       if (reads === 2) sharedRow(test, [groupGrant([roomFolder])]);
       return testRoomHome(row);
     };
-    const send = () =>
-      test.writes.sendMessage(test.place, {
-        writer: PERSON,
-        threadId: "thread",
-        body: "Hello @codex",
-        resolveAttachments: test.attachments,
-      });
+    const send = () => post(test, "Hello @codex");
     await expect(send()).rejects.toThrow("canvas is shared");
     expect(test.store.sendMessage).not.toHaveBeenCalled();
     await send();
@@ -1188,14 +1101,7 @@ describe("chat writes", () => {
   it("refuses a file link the Group's share does not cover, and posts a covered one", async () => {
     const test = fixture();
     sharedRow(test, [groupGrant(["Trip"])]);
-    await expect(
-      test.writes.sendMessage(test.place, {
-        writer: PERSON,
-        threadId: "thread",
-        body: "See @[Budget/plan.md]",
-        resolveAttachments: test.attachments,
-      }),
-    ).rejects.toThrow(SHARE_REFUSAL);
+    await expect(post(test, "See @[Budget/plan.md]")).rejects.toThrow(SHARE_REFUSAL);
     await expect(
       test.writes.startThread(test.place, {
         writer: AGENT,
@@ -1217,36 +1123,19 @@ describe("chat writes", () => {
     ).rejects.toThrow(SHARE_REFUSAL);
     expectNothingWritten(test);
     expect(test.attachments).not.toHaveBeenCalled();
-    await expect(
-      test.writes.sendMessage(test.place, {
-        writer: PERSON,
-        threadId: "thread",
-        body: "See @[Trip/plan.md] and `@[Budget/plan.md]`",
-        resolveAttachments: test.attachments,
-      }),
-    ).resolves.toMatchObject({ body: "See @[Trip/plan.md] and `@[Budget/plan.md]`" });
+    await expect(post(test, "See @[Trip/plan.md] and `@[Budget/plan.md]`")).resolves.toMatchObject({
+      body: "See @[Trip/plan.md] and `@[Budget/plan.md]`",
+    });
   });
 
   it("refuses a file link outside a joined Group's folder, and posts one inside it", async () => {
     const test = fixture();
     test.row.sharedChannels = [joined];
-    await expect(
-      test.writes.sendMessage(test.place, {
-        writer: PERSON,
-        threadId: "thread",
-        body: "See @[Budget/plan.md]",
-        resolveAttachments: test.attachments,
-      }),
-    ).rejects.toThrow(SHARE_REFUSAL);
+    await expect(post(test, "See @[Budget/plan.md]")).rejects.toThrow(SHARE_REFUSAL);
     expectNothingWritten(test);
-    await expect(
-      test.writes.sendMessage(test.place, {
-        writer: PERSON,
-        threadId: "thread",
-        body: "See @[Trip/plan.md]",
-        resolveAttachments: test.attachments,
-      }),
-    ).resolves.toMatchObject({ body: "See @[Trip/plan.md]" });
+    await expect(post(test, "See @[Trip/plan.md]")).resolves.toMatchObject({
+      body: "See @[Trip/plan.md]",
+    });
   });
 });
 

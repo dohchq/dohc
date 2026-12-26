@@ -1,3 +1,4 @@
+import { isRecord } from "@dohc/workspace-core/records";
 import { APP_BACKEND_INPUT_BYTES, parseAppBackendJson, type AppBackendJson } from "./appBackend.js";
 
 export interface DatasetPendingAttempt {
@@ -13,8 +14,6 @@ export type DatasetAttemptRequest =
 export type DatasetAttemptResult =
   | { attempt: DatasetPendingAttempt | null; committedToken?: never }
   | { attempt: null; committedToken: string };
-const isRecord = (v: unknown): v is Record<string, unknown> =>
-  !!v && typeof v === "object" && !Array.isArray(v);
 const keyPattern = /^[A-Za-z0-9._:-]{1,128}$/;
 const tokenPattern = /^[A-Za-z0-9_-]{43}$/;
 export function parseDatasetAttemptRequest(value: unknown): DatasetAttemptRequest {
@@ -26,7 +25,6 @@ export function parseDatasetAttemptRequest(value: unknown): DatasetAttemptReques
     value.action === "clear" &&
     keys === "action,token" &&
     typeof value.token === "string" &&
-    value.token.length === 43 &&
     tokenPattern.test(value.token)
   )
     return { action: "clear", token: value.token };
@@ -34,7 +32,6 @@ export function parseDatasetAttemptRequest(value: unknown): DatasetAttemptReques
     value.action === "save" &&
     keys === "action,idempotencyKey,input" &&
     typeof value.idempotencyKey === "string" &&
-    !/[\r\n]/.test(value.idempotencyKey) &&
     keyPattern.test(value.idempotencyKey)
   )
     return {
@@ -55,7 +52,6 @@ export function parseDatasetAttemptResult(
     Object.keys(value).sort().join() === "attempt,committedToken" &&
     value.attempt === null &&
     typeof value.committedToken === "string" &&
-    value.committedToken.length === 43 &&
     tokenPattern.test(value.committedToken)
   )
     return { attempt: null, committedToken: value.committedToken };
@@ -67,7 +63,6 @@ export function parseDatasetAttemptResult(
     !isRecord(row) ||
     Object.keys(row).sort().join() !== "idempotencyKey,input,token" ||
     typeof row.token !== "string" ||
-    row.token.length !== 43 ||
     !tokenPattern.test(row.token)
   )
     throw new Error("Invalid pending submission result.");

@@ -25,112 +25,56 @@ type KindGlyphId =
   | "database"
   | "globe";
 
-type FileKindAction =
-  | "open"
-  | "move-tab-to-new-group"
-  | "copy-path"
-  | "show-in-explorer"
-  | "open-history"
-  | "rename"
-  | "delete"
-  | "pin"
-  | "unpin"
-  | "share"
-  | "export-zip"
-  | "open-externally"
-  | "copy-markdown"
-  | "export-markdown"
-  | "export-html"
-  | "export-pdf";
-
 export interface FileKindRecord {
   readonly displayKind: FileDisplayKind;
   readonly name: string;
   readonly glyphId: KindGlyphId;
-  readonly displayNameRule: "basename" | "stem";
   readonly extensions: readonly string[];
   readonly opens: {
-    readonly surface: "tab";
     readonly content: "text" | "asset" | "database" | "unsupported";
   };
-  /** Candidate actions; handlers and menus still decide availability and authority. */
-  readonly actions: readonly FileKindAction[];
-  /** References carry workspaceId and path as a locator, not durable identity or authority. */
-  readonly reference: { readonly shape: "workspace-path" };
 }
-
-const FILE_ACTIONS = [
-  "open",
-  "move-tab-to-new-group",
-  "copy-path",
-  "show-in-explorer",
-  "open-history",
-  "rename",
-  "delete",
-  "pin",
-  "unpin",
-  "share",
-  "export-zip",
-  "open-externally",
-] as const satisfies readonly FileKindAction[];
-const FILE_REFERENCE = { shape: "workspace-path" } as const;
 
 export const FILE_KIND_RECORDS = {
   markdown: {
     displayKind: "markdown",
     name: "Document",
     glyphId: "file-text",
-    displayNameRule: "stem",
     extensions: ["md", "markdown"],
-    opens: { surface: "tab", content: "text" },
-    actions: [...FILE_ACTIONS, "copy-markdown", "export-markdown", "export-html", "export-pdf"],
-    reference: FILE_REFERENCE,
+    opens: { content: "text" },
   },
   drawing: {
     displayKind: "drawing",
     name: "Sketch",
     glyphId: "pen-tool",
-    displayNameRule: "basename",
     extensions: ["excalidraw"],
-    opens: { surface: "tab", content: "text" },
-    actions: FILE_ACTIONS,
-    reference: FILE_REFERENCE,
+    opens: { content: "text" },
   },
   csv: {
     displayKind: "csv",
     name: "CSV table",
     glyphId: "file-spreadsheet",
-    displayNameRule: "basename",
     extensions: ["csv", "tsv", "tab"],
-    opens: { surface: "tab", content: "text" },
-    actions: FILE_ACTIONS,
-    reference: FILE_REFERENCE,
+    opens: { content: "text" },
   },
   json: {
     displayKind: "json",
     name: "Data",
     glyphId: "file-braces",
-    displayNameRule: "basename",
     extensions: ["json", "xml", "yaml", "yml", "toml", "ini", "env"],
-    opens: { surface: "tab", content: "text" },
-    actions: FILE_ACTIONS,
-    reference: FILE_REFERENCE,
+    opens: { content: "text" },
   },
   text: {
     displayKind: "text",
     name: "Text",
     glyphId: "file-type",
-    displayNameRule: "basename",
     extensions: ["txt", "log"],
-    opens: { surface: "tab", content: "text" },
-    actions: FILE_ACTIONS,
-    reference: FILE_REFERENCE,
+    opens: { content: "text" },
   },
   code: {
     displayKind: "code",
     name: "Code",
     glyphId: "file-code",
-    displayNameRule: "basename",
     extensions: [
       "css",
       "scss",
@@ -159,59 +103,42 @@ export const FILE_KIND_RECORDS = {
       "html",
       "htm",
     ],
-    opens: { surface: "tab", content: "text" },
-    actions: FILE_ACTIONS,
-    reference: FILE_REFERENCE,
+    opens: { content: "text" },
   },
   image: {
     displayKind: "image",
     name: "Image",
     glyphId: "image",
-    displayNameRule: "basename",
     extensions: ["png", "jpg", "jpeg", "webp", "gif", "svg"],
-    opens: { surface: "tab", content: "asset" },
-    actions: FILE_ACTIONS,
-    reference: FILE_REFERENCE,
+    opens: { content: "asset" },
   },
   audio: {
     displayKind: "audio",
     name: "Audio",
     glyphId: "file-headphone",
-    displayNameRule: "basename",
     extensions: ["m4a", "mp3", "wav", "ogg"],
-    opens: { surface: "tab", content: "asset" },
-    actions: FILE_ACTIONS,
-    reference: FILE_REFERENCE,
+    opens: { content: "asset" },
   },
   pdf: {
     displayKind: "pdf",
     name: "PDF",
     glyphId: "file",
-    displayNameRule: "basename",
     extensions: ["pdf"],
-    opens: { surface: "tab", content: "asset" },
-    actions: FILE_ACTIONS,
-    reference: FILE_REFERENCE,
+    opens: { content: "asset" },
   },
   database: {
     displayKind: "database",
     name: "Database",
     glyphId: "database",
-    displayNameRule: "basename",
     extensions: ["sqlite", "sqlite3", "db"],
-    opens: { surface: "tab", content: "database" },
-    actions: FILE_ACTIONS,
-    reference: FILE_REFERENCE,
+    opens: { content: "database" },
   },
   binary: {
     displayKind: "binary",
     name: "File",
     glyphId: "file",
-    displayNameRule: "basename",
     extensions: [],
-    opens: { surface: "tab", content: "unsupported" },
-    actions: FILE_ACTIONS,
-    reference: FILE_REFERENCE,
+    opens: { content: "unsupported" },
   },
 } as const satisfies {
   [Kind in FileDisplayKind]: FileKindRecord & {
@@ -240,9 +167,9 @@ export function fileKindForPath(path: string): FileKindRecord {
   return KIND_BY_EXTENSION.get(extension) ?? FILE_KIND_RECORDS.binary;
 }
 
-/** A file's name as every list, tab, palette, and graph shows it, by its kind's `displayNameRule`. */
+/** A file's name as every list, tab, palette, and graph shows it. */
 export function fileDisplayName(path: string): string {
   const name = path.slice(path.lastIndexOf("/") + 1);
-  if (fileKindForPath(name).displayNameRule === "basename") return name;
+  if (fileKindForPath(name).displayKind !== "markdown") return name;
   return name.slice(0, name.lastIndexOf(".")) || name;
 }

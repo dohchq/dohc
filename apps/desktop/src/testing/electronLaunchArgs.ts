@@ -24,14 +24,12 @@ export function electronLaunchArgs(input: {
   switches?: string[];
   /** A dohc:// link to open, passed as the OS passes one to an app it starts. */
   link?: string;
-  platform?: NodeJS.Platform;
 }): string[] {
-  const platform = input.platform ?? process.platform;
   return [
     `--user-data-dir=${input.userDataDir}`,
     "--dohc-isolated-test",
     // Chromium's sandbox needs privileges the CI containers do not grant.
-    ...(platform === "linux" ? ["--no-sandbox"] : []),
+    ...(process.platform === "linux" ? ["--no-sandbox"] : []),
     ...(input.switches ?? []),
     // Electron takes the first non-switch argument as the app to run, so only
     // the link follows the entry.

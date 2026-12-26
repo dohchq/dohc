@@ -4,6 +4,8 @@ The root README uses the website's day and night valley artwork, dohc mark and I
 
 To regenerate the artwork, install Google Chrome, run `pnpm install` at the repository root and run `./_render.sh` from this directory on Linux. The script renders the README banners at 1920 × 912 along with the social preview, marks and avatars.
 
+[mark.html](mark.html) renders the avatars and transparent marks. It shares [mark.svg](mark.svg) with [the social preview](banner.html). The [dark preview](banner.html#dark) keeps its original filename, `dohc-readme-banner-dark.png`.
+
 Upload the avatars for the organization profile and `dohc-social-banner.png` for the repository social preview through GitHub's settings pages.
 
 ## Desktop screenshots

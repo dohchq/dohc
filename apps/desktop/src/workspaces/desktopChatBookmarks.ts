@@ -73,6 +73,7 @@ export function createDesktopChatBookmarks<
     DesktopLinkedChatStore,
     | "findBookmark"
     | "getThread"
+    | "getMessage"
     | "listMessages"
     | "markBookmarkReady"
     | "markBookmarkFailed"
@@ -80,8 +81,7 @@ export function createDesktopChatBookmarks<
     | "archiveBookmark"
     | "markBookmarkPending"
     | "retryFailedBookmark"
-  > &
-    Partial<Pick<DesktopLinkedChatStore, "getMessage">>;
+  >;
   warmCredentialCache(): Promise<void>;
   localUserId(): string;
   sharedViewOf(workspaceId: string): unknown;
@@ -198,7 +198,7 @@ export function createDesktopChatBookmarks<
         }
         const { thread, channel } = found;
         let selectedMessages;
-        if (bookmark.messageId && store.getMessage) {
+        if (bookmark.messageId) {
           let selected;
           try {
             selected = await store.getMessage({
@@ -228,19 +228,10 @@ export function createDesktopChatBookmarks<
           }
           selectedMessages = parent ? [parent, selected] : [selected];
         } else {
-          const allMessages = await store.listMessages({
+          selectedMessages = await store.listMessages({
             workspaceId: workspace.workspaceId,
             threadId: bookmark.threadId,
           });
-          selectedMessages = allMessages;
-          if (bookmark.messageId) {
-            const selected = allMessages.find((message) => message.id === bookmark.messageId);
-            if (!selected) throw new Error("The bookmarked message no longer exists.");
-            const parent = selected.parentMessageId
-              ? allMessages.find((message) => message.id === selected.parentMessageId)
-              : undefined;
-            selectedMessages = parent ? [parent, selected] : [selected];
-          }
         }
         const text = formatChatBookmarkProjection({
           bookmarkId: bookmark.bookmarkId,
@@ -252,8 +243,6 @@ export function createDesktopChatBookmarks<
           updatedAtMs: Date.now(),
           ...(bookmark.mode === "snapshot" ? { snapshotAtMs: bookmark.createdAtMs } : {}),
           messages: selectedMessages.map((message) => ({
-            id: message.id,
-            authorKind: message.author.kind,
             authorDisplayName: message.author.displayName,
             body: message.body,
             createdAtMs: message.createdAtMs,

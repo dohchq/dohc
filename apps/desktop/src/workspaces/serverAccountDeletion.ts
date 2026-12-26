@@ -1,3 +1,4 @@
+import { serverUrlsMatch } from "./chatRelayIdentity";
 import { z } from "zod";
 import {
   ServerAccountDeletionPreview,
@@ -42,18 +43,9 @@ const Deleted = z.union([
   z.object({ finished: z.literal(false), pending: z.literal(true) }),
 ]);
 
-function sameServer(left: string, right: string): boolean {
-  return left.replace(/\/+$/u, "") === right.replace(/\/+$/u, "");
-}
-
 // The folder name, as the workspace list shows it.
 function workspaceName(rootPath: string): string {
-  return (
-    rootPath
-      .replace(/[\\/]+$/u, "")
-      .split(/[\\/]/u)
-      .pop() || "workspace"
-  );
+  return rootPath.split(/[\\/]/u).filter(Boolean).at(-1) ?? "workspace";
 }
 
 async function errorBody(response: Response): Promise<{ code?: string; message?: string }> {
@@ -146,8 +138,6 @@ export function createServerAccountDeletion(options: ServerAccountDeletionOption
       const ids = scope.workspaceIds;
       if (
         scope.passwordRequired !== true ||
-        typeof scope.email !== "string" ||
-        typeof scope.previewToken !== "string" ||
         !Array.isArray(ids) ||
         !ids.every((id): id is string => typeof id === "string")
       ) {
@@ -197,7 +187,7 @@ export function createServerAccountDeletion(options: ServerAccountDeletionOption
     async delete(input: ServerAccountDeleteRequest): Promise<ServerAccountDeleteResult> {
       const credentials = await session();
       // The password goes only to the server and account the person reviewed.
-      if (!sameServer(input.server, credentials.serverUrl)) {
+      if (!serverUrlsMatch(input.server, credentials.serverUrl)) {
         return {
           ok: false,
           code: "preview-changed",
@@ -213,7 +203,7 @@ export function createServerAccountDeletion(options: ServerAccountDeletionOption
         };
       }
       if (
-        !sameServer(review.serverUrl, credentials.serverUrl) ||
+        !serverUrlsMatch(review.serverUrl, credentials.serverUrl) ||
         review.userId !== credentials.userId
       ) {
         return {

@@ -38,6 +38,7 @@ import {
   storagePath,
   testHandler,
   testStorage,
+  TEST_BROWSER_SESSION_LIMITS,
 } from "./testing";
 
 // A share of a canvas folder leaves out every list folder inside it: a folder
@@ -120,14 +121,7 @@ function editHandler(storage: SyncRelayStorage) {
   return testHandler(storage, {
     relayExchangeKey: RELAY_EXCHANGE_KEY,
     publicEditRelease: { version: 1 },
-    namedBrowserSessionLimits: {
-      maxSessions: 8,
-      retentionMs: 60_000,
-      maxPendingRequests: 4,
-      maxRequestBytes: 8192,
-      maxResponseBytes: 16384,
-      timeoutMs: 1000,
-    },
+    namedBrowserSessionLimits: TEST_BROWSER_SESSION_LIMITS,
   });
 }
 async function seedCanvas(

@@ -1,18 +1,17 @@
 import type { CliShowMessage, CliShowThreadResult, CliStreamPosition } from "./protocol";
-import { renderAuthorDisplayName } from "./chatIdentity";
 
 type ThreadMarkdownInput = Omit<CliShowThreadResult, "dispatch"> &
   Partial<Pick<CliShowThreadResult, "dispatch">>;
 
-function swapEnginePrefix(id: string, enginePrefix: string, displayPrefix: string): string {
-  return id.startsWith(enginePrefix) ? `${displayPrefix}${id.slice(enginePrefix.length)}` : id;
+export function swapEnginePrefix(id: string, from: string, to: string): string {
+  return id.startsWith(from) ? `${to}${id.slice(from.length)}` : id;
 }
 
 export function formatMessageHandle(id: string): string {
   return swapEnginePrefix(id, "message-", "msg_");
 }
 
-function formatThreadHandle(id: string): string {
+export function formatThreadHandle(id: string): string {
   return swapEnginePrefix(id, "thread-", "th_");
 }
 
@@ -22,7 +21,11 @@ function attachmentLabel(
   return attachment.pathHint ?? attachment.objectId ?? "attachment";
 }
 
-function decisionCount(count: number): string {
+export function counted(count: number, one: string, many = `${one}s`): string {
+  return `${count} ${count === 1 ? one : many}`;
+}
+
+export function decisionCount(count: number): string {
   return count === 0 ? "none" : String(count);
 }
 
@@ -52,7 +55,7 @@ function workReportLabel(work: CliShowMessage["work"]): string[] {
 /** A message's author, what its agent reported, how it came, when, and what its agents are doing. */
 export function messageMetadata(message: CliShowMessage, handle: string): string[] {
   return [
-    `**${renderAuthorDisplayName(message.author)}**`,
+    `**${message.author.displayName}**`,
     ...reportedAgentLabel(message.authorReported),
     ...workReportLabel(message.work),
     // An automation's message says so, so an agent it woke knows no
@@ -74,7 +77,7 @@ export function renderThreadMarkdown(result: ThreadMarkdownInput): string {
   const { thread, messages } = result;
   const lines = [
     `# ${thread.title}`,
-    `thread: ${formatThreadHandle(thread.id)} · #${thread.group.slug} · ${thread.commentCount} comments · open decisions: ${decisionCount(thread.openDecisionCount)}${thread.ownerOnly ? " · only its owner can read it" : ""}`,
+    `thread: ${formatThreadHandle(thread.id)} · #${thread.group.slug} · ${counted(thread.commentCount, "comment")} · open decisions: ${decisionCount(thread.openDecisionCount)}${thread.ownerOnly ? " · only its owner can read it" : ""}`,
     ...(result.dispatch ? [`dispatch: ${JSON.stringify(result.dispatch)}`] : []),
   ];
   for (const message of messages) {

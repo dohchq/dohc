@@ -586,9 +586,6 @@ const named = (island: Island, thing: Thing | undefined) =>
 // Crate 1's map, out of the nest but written into something else, the way the key got out.
 const mapChanged = (island: Island, map: Thing | undefined) =>
   !!map && map.where !== "nest" && named(island, map) !== "map";
-// Anything hot on the ledge is Gull Rock's fire, and anything tasty there has fed the gull.
-const rockLit = (island: Island) => island.at("ledge").some((thing) => island.is(thing, "hot"));
-const gullFed = (island: Island) => island.at("ledge").some((thing) => island.is(thing, "tasty"));
 // A piece still what it was packed as, where it was packed: the hints speak for it.
 type Packed = readonly unknown[];
 const untouched = (island: Island, piece: Thing, packed?: Packed) =>
@@ -597,7 +594,7 @@ const untouched = (island: Island, piece: Thing, packed?: Packed) =>
 // Where stones float, a stone off Gull Rock comes up in reach; elsewhere it takes an anchor and a plank.
 const stoneFloats = (island: Island) => has(kindOf(island.world, "stone"), "floats");
 const offRock = (island: Island, word: string) =>
-  !rockLit(island)
+  !island.rockLit
     ? `The ${word}'s stuck on Gull Rock, and the fire's out. Change it to feather so it flies to the beach.`
     : `The ${word}'s stuck on Gull Rock. Change it to ${stoneFloats(island) ? "stone so it drops into the bay and floats" : "anchor so it drops into the bay"}.`;
 
@@ -608,12 +605,12 @@ function wayHome(island: Island, piece: Thing | undefined, want: string, packed?
   if (!piece || untouched(island, piece, packed)) return null;
   const word = named(island, piece);
   const kind = kindOf(island.world, want);
-  const up = has(kind, "tasty") || (has(kind, "shiny") && !gullFed(island));
+  const up = has(kind, "tasty") || (has(kind, "shiny") && !island.gullFed);
   const rise = up
     ? `plank so it floats up and drifts ashore, then to ${want}`
     : `${want} so it floats up and drifts ashore`;
   if (piece.where === "ledge")
-    return `${offRock(island, word)} Then ${!rockLit(island) ? `change it to ${want}` : stoneFloats(island) ? `carry it to the beach and change it to ${want}` : `change it to ${rise}`}.`;
+    return `${offRock(island, word)} Then ${!island.rockLit ? `change it to ${want}` : stoneFloats(island) ? `carry it to the beach and change it to ${want}` : `change it to ${rise}`}.`;
   if (isFloor(piece.where))
     return `The ${word}'s down on the ${piece.where === "bay-floor" ? "bay" : "strait"} floor. Change it to ${rise}.`;
   if (isShore(piece.where))
@@ -721,7 +718,7 @@ export const CRATE_LINES: readonly CrateLines[] = [
           ? "Change the ash to something heavy so it drops off Gull Rock into the bay."
           : null,
     wrong: ([coin], island) =>
-      coin?.where === "ledge" && named(island, coin) === "ash" && rockLit(island)
+      coin?.where === "ledge" && named(island, coin) === "ash" && island.rockLit
         ? "Poof, ash! On Gull Rock, the fire catches flammable things before the wind can blow them."
         : null,
     solved: (where) => [
@@ -847,7 +844,7 @@ export const CRATE_LINES: readonly CrateLines[] = [
     ],
     stuck: ([coin, other, bread], island) => {
       const coins = [coin, other];
-      const fed = gullFed(island);
+      const fed = island.gullFed;
       const away = coins.find(
         (each) => each && isShore(each.where) && named(island, each) !== "coin",
       );
@@ -864,7 +861,7 @@ export const CRATE_LINES: readonly CrateLines[] = [
         : `Both coins are up there and the gull's still hungry! ${food}, then drop one coin into the bay as something heavy and turn it back.`;
     },
     wrong: ([, , bread], island) =>
-      bread?.where === "ledge" && named(island, bread) === "ash" && rockLit(island)
+      bread?.where === "ledge" && named(island, bread) === "ash" && island.rockLit
         ? "Ash on Gull Rock! Bread catches fire next to the flame, so the gull is still hungry."
         : null,
     solved: (where) => `One coin on ${where}, one with the gull. Another chart piece in trade!`,
@@ -878,7 +875,7 @@ export const CRATE_LINES: readonly CrateLines[] = [
     ],
     stuck: ([coin], island) => {
       if (!coin || named(island, coin) !== "coin") return null;
-      const fed = gullFed(island);
+      const fed = island.gullFed;
       if (isShore(coin.where) || coin.where === "pack")
         return fed
           ? "The gull needs to be hungry. Change every fish on Gull Rock to something else, then toss the coin in."
@@ -888,7 +885,7 @@ export const CRATE_LINES: readonly CrateLines[] = [
         : null;
     },
     wrong: ([coin], island) =>
-      coin && isShore(coin.where) && named(island, coin) === "coin" && gullFed(island)
+      coin && isShore(coin.where) && named(island, coin) === "coin" && island.gullFed
         ? "The coin floated ashore! The gull's full right now, so it ignored anything shiny."
         : null,
     solved: (where) => `Coin's on ${where} with the gull, and it paid up with a chart piece!`,
@@ -980,7 +977,7 @@ export const CRATE_LINES: readonly CrateLines[] = [
       if (!coin || coin.where === "ledge") return null;
       if (!isShore(coin.where) && coin.where !== "pack")
         return wayHome(island, coin, "coin", ["coin", "nest"]);
-      return gullFed(island)
+      return island.gullFed
         ? "The compass is safe ashore! The gull's full, so change its food on Gull Rock, then toss the coin in."
         : "The compass is safe ashore! Toss the coin in the water for the hungry gull.";
     },
@@ -989,7 +986,7 @@ export const CRATE_LINES: readonly CrateLines[] = [
       [bread, compass].every(
         (piece) => piece?.where === "ledge" && named(island, piece) === "ash",
       ) &&
-      rockLit(island)
+      island.rockLit
         ? "The coin's with the gull, and the bread and compass turned to ash by the fire! Bread goes up in smoke before the compass drops."
         : null,
     solved: () =>
@@ -1051,10 +1048,10 @@ export const CRATE_LINES: readonly CrateLines[] = [
   },
   {
     read: (island) =>
-      `A map by the barrel. Wren's note: "Gull Rock's fire looks like a harbor light to a boat. Put it out and leave the map up there instead."${rockLit(island) ? "" : " Looks like you already put that fire out!"}`,
+      `A map by the barrel. Wren's note: "Gull Rock's fire looks like a harbor light to a boat. Put it out and leave the map up there instead."${island.rockLit ? "" : " Looks like you already put that fire out!"}`,
     hints: (island) => [
       "Take a look at what's currently on Gull Rock.",
-      rockLit(island)
+      island.rockLit
         ? "Paper catches fire next to flames! You'll need Gull Rock's fire out first."
         : "Gull Rock's fire is out, so paper is safe up there now.",
       "The gull grabs food off open water. With the fire out, send the map up as food, then turn it back into a map.",
@@ -1062,14 +1059,14 @@ export const CRATE_LINES: readonly CrateLines[] = [
     stuck: ([map], island) =>
       map?.where !== "ledge" || named(island, map) === "map"
         ? null
-        : rockLit(island)
+        : island.rockLit
           ? "It's up there next to the fire. Change Gull Rock's fire to something else first."
           : "It's up on Gull Rock and the fire's out. Change it back to map.",
     wrong: ([map], island) =>
       !(map?.where === "ledge" && named(island, map) === "map") &&
       island.at("ledge").some((thing) => thing.line !== map?.line && named(island, thing) === "map")
         ? `That map isn't from this crate! This crate needs its own map (line ${map?.line}).`
-        : map?.where === "ledge" && named(island, map) === "ash" && rockLit(island)
+        : map?.where === "ledge" && named(island, map) === "ash" && island.rockLit
           ? "Ash next to Gull Rock's fire! Paper doesn't last long beside open flames."
           : null,
     solved: () =>
@@ -1089,7 +1086,7 @@ export const CRATE_LINES: readonly CrateLines[] = [
       if (crab?.where === "ledge")
         return [
           "Look up on Gull Rock! The gull grabbed the crab as food.",
-          rockLit(island)
+          island.rockLit
             ? "Heavy things fall off Gull Rock into the bay, and floating things drift ashore from there."
             : "With Gull Rock's fire out, anything that flies blows right back to the beach.",
           `${wayHome(island, crab, "fish")} Then carry it into the hearth.`,
@@ -1288,7 +1285,7 @@ export const CRATE_LINES: readonly CrateLines[] = [
     ],
     stuck: ([bottle, coin, , nest], island) => {
       const word = named(island, bottle);
-      if (bottle && bottle.where !== "nest" && !gullFed(island))
+      if (bottle && bottle.where !== "nest" && !island.gullFed)
         return [
           "Look at the gull: nobody's fed it yet.",
           "The gull grabs food off open water, and once it's full it'll leave the coin alone.",
@@ -1315,7 +1312,7 @@ export const CRATE_LINES: readonly CrateLines[] = [
       coin?.where === "ledge" &&
       named(island, coin) === "coin" &&
       laws?.has("water") &&
-      !gullFed(island)
+      !island.gullFed
         ? "The coin flew up to Gull Rock! It dropped before anything fed the gull."
         : null,
     solved: () =>
@@ -1469,7 +1466,6 @@ export function reaction(topic: string, detail?: string): string | null {
 }
 
 function skyLine(name: string): string {
-  if (name === "sun") return "The sun's up!";
   if (name === "moon") return "Moon's back out. Cozy.";
   return `A ${name} in the sky? Fun, though it won't clear the fog.`;
 }
@@ -1517,10 +1513,7 @@ const OWN: Readonly<Record<string, number>> = {
 
 // The keeper says something when a later snapshot shows the island did something worth a word.
 export function noticeChange(before: Island, after: Island): string | null {
-  const word = (island: Island, line: number) => {
-    const thing = island.line(line);
-    return thing ? kindOf(island.world, thing.word).name : "";
-  };
+  const word = (island: Island, line: number) => named(island, island.line(line));
   if (!before.lampLit && after.lampLit)
     return after.at("lamp").some((thing) => word(after, thing.line) === "sun")
       ? "toy-sun"

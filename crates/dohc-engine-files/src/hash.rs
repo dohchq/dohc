@@ -326,17 +326,13 @@ impl HashPool {
 
         // Every slot must be filled — a missing one is an internal accounting
         // bug, surfaced as a pool error rather than a panic.
-        let mut outcomes = Vec::with_capacity(slots.len());
-        for slot in slots {
-            match slot {
-                Some(outcome) => outcomes.push(outcome),
-                None => {
-                    return Err(FilesError::PoolUnavailable {
-                        reason: "hash pool dropped a result",
-                    });
-                }
-            }
-        }
+        let outcomes =
+            slots
+                .into_iter()
+                .collect::<Option<Vec<_>>>()
+                .ok_or(FilesError::PoolUnavailable {
+                    reason: "hash pool dropped a result",
+                })?;
         Ok(HashRun::Completed { outcomes })
     }
 }
@@ -393,54 +389,16 @@ fn worker_main(
     }
 }
 
-/// Test-only panic injection: when set, a hash job whose absolute path contains
-/// this marker panics, exercising the worker's `catch_unwind` wedge defense.
-/// Compiled out entirely in non-test builds (zero production cost).
-#[cfg(test)]
-pub(crate) static TEST_PANIC_ON: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
-
 fn hash_one(job: &Job, buffer: &mut [u8], max_file_bytes: u64) -> HashOutcome {
-    #[cfg(test)]
-    {
-        let marker = TEST_PANIC_ON
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner())
-            .clone();
-        if let Some(marker) = marker
-            && job.abs.to_string_lossy().contains(&marker)
-        {
-            panic!("injected hash worker panic (test)");
-        }
-    }
     let mut file = match std::fs::File::open(&job.abs) {
         Ok(file) => file,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return HashOutcome::Vanished,
         Err(err) => return HashOutcome::Io { kind: err.kind() },
     };
-    let mut hasher = Sha256::new();
-    let mut bytes: u64 = 0;
-    loop {
-        // Cooperative cancellation between buffer reads of a single large file.
-        if job.token.is_cancelled() {
-            return HashOutcome::Cancelled;
-        }
-        let read = match file.read(buffer) {
-            Ok(0) => break,
-            Ok(read) => read,
-            Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return HashOutcome::Vanished,
-            Err(err) => return HashOutcome::Io { kind: err.kind() },
-        };
-        bytes = bytes.saturating_add(read as u64);
-        // Enforce the size cap while streaming: a file that grew past the cap
-        // after enumeration is abandoned at the boundary, never read unbounded.
-        if bytes > max_file_bytes {
-            return HashOutcome::OverCap;
-        }
-        if let Some(chunk) = buffer.get(..read) {
-            hasher.update(chunk);
-        }
-    }
+    let (bytes, sha256) = match hash_open_file(&mut file, buffer, max_file_bytes, &job.token) {
+        Ok(hashed) => hashed,
+        Err(outcome) => return outcome,
+    };
     let stable_mtime_ms = match &job.post_hash {
         None => 0,
         Some(expectation) => {
@@ -465,11 +423,47 @@ fn hash_one(job: &Job, buffer: &mut [u8], max_file_bytes: u64) -> HashOutcome {
         FileIdentity::of_file(&file)
     };
     HashOutcome::Hashed {
-        sha256: dohc_engine_storage::hex(&hasher.finalize()),
+        sha256,
         bytes,
         stable_mtime_ms,
         file_identity,
     }
+}
+
+/// Stream one already-open file. The caller verifies its identity after the read.
+pub(crate) fn hash_open_file(
+    file: &mut std::fs::File,
+    buffer: &mut [u8],
+    max_file_bytes: u64,
+    token: &CancellationToken,
+) -> Result<(u64, String), HashOutcome> {
+    let mut hasher = Sha256::new();
+    let mut bytes: u64 = 0;
+    loop {
+        // Cooperative cancellation between buffer reads of a single large file.
+        if token.is_cancelled() {
+            return Err(HashOutcome::Cancelled);
+        }
+        let read = match file.read(buffer) {
+            Ok(0) => break,
+            Ok(read) => read,
+            Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                return Err(HashOutcome::Vanished);
+            }
+            Err(err) => return Err(HashOutcome::Io { kind: err.kind() }),
+        };
+        bytes = bytes.saturating_add(read as u64);
+        // Enforce the size cap while streaming: a file that grew past the cap
+        // after enumeration is abandoned at the boundary, never read unbounded.
+        if bytes > max_file_bytes {
+            return Err(HashOutcome::OverCap);
+        }
+        if let Some(chunk) = buffer.get(..read) {
+            hasher.update(chunk);
+        }
+    }
+    Ok((bytes, dohc_engine_storage::hex(&hasher.finalize())))
 }
 
 fn metadata_matches(metadata: &std::fs::Metadata, expectation: &PostHashExpectation) -> bool {
@@ -561,6 +555,5 @@ mod tests {
             matches!(outcomes[1], HashOutcome::Hashed { bytes: 4, .. }),
             "under-cap file still hashed"
         );
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }

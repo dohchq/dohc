@@ -1,17 +1,18 @@
 import { parseHostEpoch, type HostEpoch } from "./hostControl.js";
 import {
+  LIVE_OBJECT_BINDING_FIELDS,
   LIVE_OBJECT_BINDING_SELECTOR_PATH_MAX_COUNT,
   parseLiveObjectBinding,
   type LiveObjectBinding,
 } from "./liveObjectBinding.js";
 import {
+  AUTHORITY_FIELDS,
   parseLiveUpdateIdentifier,
   parseServerDerivedLiveUpdateAuthority,
   type ServerDerivedLiveUpdateAuthority,
 } from "./liveUpdateAdmission.js";
 
 export const LIVE_TICKET_ENTROPY_BYTES = 32;
-export const LIVE_TICKET_TOKEN_PATTERN = "^[0-9a-f]{64}$";
 export const LIVE_TICKET_LIFETIME_MS = 30_000;
 
 export interface LiveTicketClaims {
@@ -38,17 +39,6 @@ const CLAIM_FIELDS = [
   "mintedAtMs",
   "expiresAtMs",
 ] as const;
-const AUTHORITY_FIELDS = ["principalKind", "principalId", "grantId", "grantGeneration"] as const;
-const BINDING_FIELDS = [
-  "workspaceId",
-  "mainVersionId",
-  "objectId",
-  "lineageClaimId",
-  "currentPath",
-  "selectorPaths",
-  "restoreFenceGeneration",
-] as const;
-
 function snapshot(value: unknown, fields: readonly string[]): Record<string, unknown> {
   try {
     if (typeof value !== "object" || value === null || Array.isArray(value)) {
@@ -131,7 +121,7 @@ function time(value: unknown): number {
 
 function claims(record: Record<string, unknown>): LiveTicketClaims {
   const rawAuthority = snapshot(record.authority, AUTHORITY_FIELDS);
-  const rawBinding = snapshot(record.binding, BINDING_FIELDS);
+  const rawBinding = snapshot(record.binding, LIVE_OBJECT_BINDING_FIELDS);
   rawBinding.selectorPaths = snapshotSelectors(rawBinding.selectorPaths);
   const authority = parseServerDerivedLiveUpdateAuthority(rawAuthority);
   const mintedAtMs = time(record.mintedAtMs);

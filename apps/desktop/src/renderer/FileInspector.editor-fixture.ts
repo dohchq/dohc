@@ -3,7 +3,6 @@ import { act, screen, waitFor } from "@testing-library/react";
 import { expect, vi } from "vitest";
 import userEvent from "@testing-library/user-event";
 import { AUTOSAVE_DEBOUNCE_MS } from "./useAutosavedTextDraft";
-import { WYSIWYG_MARKDOWN_THRESHOLD_BYTES } from "../workspaces/workspaceTextLimits";
 
 // A text view's test id appears one commit before CodeMirror exists: the view
 // creates its EditorView — and with it `.cm-content` — in a passive effect. A
@@ -68,47 +67,6 @@ export async function typeInMarkdownEditor(
   await user.type(editor, text);
 }
 
-export type CodeEditorTestHost = HTMLElement & {
-  value: string;
-  readOnly: boolean;
-  selectionStart: number;
-  selectionEnd: number;
-  setSelectionRange: (start: number, end: number) => void;
-};
-
-export function codeEditorTestHost(host: HTMLElement): CodeEditorTestHost {
-  Object.defineProperties(host, {
-    value: {
-      configurable: true,
-      get: () => codeEditorText(host),
-      set: (text: string) => {
-        replaceCodeEditorText(host, text);
-      },
-    },
-    readOnly: {
-      configurable: true,
-      get: () => host.querySelector(".cm-content")?.getAttribute("contenteditable") === "false",
-    },
-    selectionStart: {
-      configurable: true,
-      get: () => codeEditorView(host).state.selection.main.from,
-    },
-    selectionEnd: {
-      configurable: true,
-      get: () => codeEditorView(host).state.selection.main.to,
-    },
-    setSelectionRange: {
-      configurable: true,
-      value: (start: number, end: number) => {
-        codeEditorView(host).dispatch({
-          selection: { anchor: start, head: end },
-        });
-      },
-    },
-  });
-  return host as CodeEditorTestHost;
-}
-
 export async function findTextEditorContent(): Promise<HTMLElement> {
   return await textEditorContent(await screen.findByTestId("view-text-editor"));
 }
@@ -123,24 +81,10 @@ export async function advanceAutosaveDebounce(): Promise<void> {
   });
 }
 
-// A few of the tests below still need shouldAdvanceTime rather than a bare
-// vi.useFakeTimers(): verified empirically, not tied to one specific
-// mechanism — removing auto-advance hangs them (React's own effect
-// scheduling or update batching needs real macrotask progress a frozen
-// fake clock never delivers on its own; user-event/editor chrome can too,
-// see settleUserEventAction for the cases that pump instead). The
-// debounce or write each of those tests actually pins still fires from
-// its own explicit advance either way, so auto-advance changes nothing
-// they check.
+// Let React and the editor advance while tests explicitly drive the save timer.
 export function useAutoAdvancingFakeTimers(): void {
   vi.useFakeTimers({ shouldAdvanceTime: true });
 }
-
-// Past the WYSIWYG limit, so the note opens as the read preview.
-export const LARGE_READ_MODE_FILLER = Array.from(
-  { length: Math.ceil(WYSIWYG_MARKDOWN_THRESHOLD_BYTES / 800) },
-  (_, index) => `Paragraph ${index + 1}. ${"body ".repeat(160)}`,
-).join("\n\n");
 
 // The DOM/layout stubs Tiptap + CodeMirror need under jsdom — shared by every
 // describe that renders an editor surface.
@@ -175,22 +119,10 @@ export function stubEditorGlobals() {
     Number(setTimeout(() => callback(performance.now()), 16)),
   );
   vi.stubGlobal("cancelAnimationFrame", (handle: number) => clearTimeout(handle));
-  stubScrollSpy("scrollIntoView");
-}
-
-/** jsdom implements neither scroll method, and the jump seams are only
- *  observable through them — so stub one on every element and hand back the
- *  spy the test asserts against. */
-export function stubScrollSpy(
-  method: "scrollIntoView" | "scrollTo",
-  implementation?: (this: HTMLElement) => void,
-) {
-  const spy = implementation ? vi.fn(implementation) : vi.fn();
-  Object.defineProperty(HTMLElement.prototype, method, {
+  Object.defineProperty(HTMLElement.prototype, "scrollIntoView", {
     configurable: true,
-    value: spy,
+    value: vi.fn(),
   });
-  return spy;
 }
 
 // The edit toggle is `disabled={readOnly || opening}`, and a click on a
@@ -213,7 +145,7 @@ export async function findEnabledMarkdownEditToggle(): Promise<HTMLElement> {
   });
 }
 
-export async function findSourceEditor(): Promise<CodeEditorTestHost> {
+export async function findSourceEditor(): Promise<HTMLElement> {
   return await waitFor(() => {
     const editor = screen.getByTestId("markdown-editor");
     if (!editor.classList.contains("dohc-code-editor")) {
@@ -222,7 +154,7 @@ export async function findSourceEditor(): Promise<CodeEditorTestHost> {
       );
     }
     codeEditorView(editor);
-    return codeEditorTestHost(editor);
+    return editor;
   });
 }
 

@@ -11,11 +11,7 @@ import {
   readNote as readNoteParts,
   yDocToMarkdown,
 } from "@dohc/ydoc-projection";
-import {
-  mountLiveBodyEditor,
-  renderReadOnlyBody,
-  type LinkTap,
-} from "@dohc/ydoc-projection/browser-editor";
+import { renderReadOnlyBody, type LinkTap } from "@dohc/ydoc-projection/browser-editor";
 import {
   frontmatterEditsRefused,
   frontmatterValueFlowYaml,
@@ -32,23 +28,13 @@ import { createEditorToolbar, type EditorToolbar } from "./toolbar";
 export const isHiddenPropertyKey = (key: string, field: FieldDefinition | undefined): boolean =>
   key === RECORD_ID_FRONTMATTER_KEY || (!field && (key === "title" || key === "icon"));
 
-export interface PageProperty {
-  readonly name: string;
-  readonly value: string;
-  readonly opens?: boolean;
-}
 export interface PageConfig {
   readonly title: string;
-  readonly icon?: string;
-  readonly properties: readonly PageProperty[];
   readonly propertyFields?: readonly FieldDefinition[];
   readonly propertiesEditable?: boolean;
   readonly relationLabels?: Readonly<Record<string, string>>;
   readonly emptyPropertyLabel?: string;
   readonly markdown: string;
-  /** Over the 2 MiB limit: the start shows as plain text, read-only. */
-  readonly large: boolean;
-  readonly editable: boolean;
   /** The app opens the page live: the text shows read-only until the live document replaces it (live.ts). */
   readonly live?: boolean;
   /** A heading to open the page at, by its text or its link anchor. */
@@ -171,29 +157,17 @@ export function mountDocument(page: PageConfig) {
     following = undefined;
     root.scrollTo({ top: 0, behavior: "instant" });
   };
-  // A large file shows only its start as text, as the desktop's truncated view does: no title or properties.
-  if (page.icon && !page.large) root.append(element("div", "icon", page.icon));
-  if (!page.large) root.append(element("h1", "title", page.title));
-  let propertyList: HTMLDListElement | null = null;
-  if (page.properties.length > 0 && !page.large) {
-    const list = element("dl", "properties");
-    for (const property of page.properties) {
-      const row = element("div", property.opens ? "property opens" : "property");
-      row.append(element("dt", "", property.name), element("dd", "", property.value));
-      list.append(row);
-    }
-    root.append(list);
-  } else if (!page.large) {
-    propertyList = element("dl", "properties");
-    propertyList.hidden = true;
-    root.append(propertyList);
-  }
+  const icon = element("div", "icon");
+  icon.hidden = true;
+  const title = element("h1", "title", page.title);
+  const propertyList = element("dl", "properties");
+  propertyList.hidden = true;
+  root.append(icon, title, propertyList);
   const body = element("div", "body");
   root.append(body);
   const images = page.images ? createPageImages(root) : null;
   if (images) window.addEventListener("pagehide", images.revokeAll, { once: true });
   const loadImage = images?.load;
-  let editable = page.editable;
   let propertiesEditable = page.propertiesEditable === true;
   let propertyFields: readonly FieldDefinition[] = page.propertyFields ?? [];
   let relationLabels: Readonly<Record<string, string>> = page.relationLabels ?? {};
@@ -202,20 +176,38 @@ export function mountDocument(page: PageConfig) {
   let postedIds = "";
   const emptyLabel = page.emptyPropertyLabel ?? "—";
   let activeDoc: Y.Doc | null = null;
-  let activeLive = false;
-  let typed: readonly number[] = [];
+  // The static read owns its properties document. The live provider owns its own document.
+  let readDoc: Y.Doc | null = null;
+  const releaseRead = () => {
+    readDoc?.destroy();
+    readDoc = null;
+  };
+  window.addEventListener("pagehide", releaseRead, { once: true });
   const endEditing = () => {
     (document.activeElement as HTMLElement | null)?.blur();
     window.getSelection()?.removeAllRanges();
   };
   const renderProperties = (doc: Y.Doc | null) => {
-    if (!propertyList) return;
     if (!doc) {
+      title.textContent = page.title;
+      icon.textContent = "";
+      icon.hidden = true;
       propertyList.replaceChildren();
       propertyList.hidden = true;
       return;
     }
     const values = frontmatterMapValues(doc.getMap("frontmatter"));
+    // Reserved metadata belongs above the body. Named Collection fields stay in the property list.
+    const identity = (key: "title" | "icon") => {
+      if (propertyFields.some((field) => field.name === key && field.type !== "button")) return "";
+      const value = values[key];
+      return typeof value === "boolean"
+        ? String(value)
+        : formatProperty(value, undefined, {}, "").trim();
+    };
+    title.textContent = identity("title") || page.title;
+    icon.textContent = identity("icon");
+    icon.hidden = !icon.textContent;
     const locked = frontmatterEditsRefused(doc);
     const seen = new Set<string>();
     const entries: Array<{ key: string; value: unknown; field: FieldDefinition | undefined }> = [];
@@ -260,7 +252,6 @@ export function mountDocument(page: PageConfig) {
           post("propertyTap", {
             key: entry.key,
             value: entry.value ?? null,
-            live: activeLive,
             editable,
           });
         };
@@ -301,23 +292,6 @@ export function mountDocument(page: PageConfig) {
     if (ctx.linked !== undefined) linked = new Set(ctx.linked);
     renderProperties(activeDoc);
   };
-  // Keystroke to paint: from the browser's `beforeinput` to the frame that shows it. The listener is on the page,
-  // not the body, which the live editor replaces.
-  const samples: number[] = [];
-  let pending: number | null = null;
-  root.addEventListener(
-    "beforeinput",
-    () => {
-      pending ??= performance.now();
-    },
-    { capture: true },
-  );
-  const timeEdit = () => {
-    const started = pending;
-    pending = null;
-    if (started !== null)
-      requestAnimationFrame(() => setTimeout(() => samples.push(performance.now() - started), 0));
-  };
   let revealCaret = () => {};
   let syncKeyboardLayout = () => {};
   const toolbar = createEditorToolbar({
@@ -326,87 +300,36 @@ export function mountDocument(page: PageConfig) {
     onLayout: () => syncKeyboardLayout(),
     onCommand: () => requestAnimationFrame(revealCaret),
   });
-  let readOnly: ReturnType<typeof mountLiveBodyEditor> | null = null;
   // Whether the body shows the note, not its source or nothing: only a note goes live.
   let showsNote = false;
-  let shownMarkdown = page.markdown;
-  // Where the time to first text goes, reported with "painted": reading the Markdown, drawing the body, then the frame
-  // that shows it.
-  const phases = { parse: 0, mount: 0 };
   const showRead = (markdown: string) => {
-    const app = window as Window & {
-      __dohcCopyMarkdown?: () => void;
-      __dohcSetEditable?: (value: boolean) => void;
-    };
+    const app = window as Window & { __dohcCopyMarkdown?: () => void };
     delete app.__dohcCopyMarkdown;
-    delete app.__dohcSetEditable;
     toolbar.detach();
-    readOnly?.destroy();
-    readOnly = null;
     showsNote = false;
-    shownMarkdown = markdown;
+    releaseRead();
     body.replaceChildren();
-    const started = performance.now();
-    // A page that can't be edited here draws its body without writing it into a Y.Doc or mounting an editor:
-    // readNote keeps a properties-only Y.Doc for fit and frontmatter-edit checks; a live page's editor comes
-    // with its live document (live.ts), and any other's when editing turns on.
-    const drawn = page.large
-      ? null
-      : editable && !page.live
-        ? editorNote(markdown)
-        : readNote(markdown);
-    const parsed = performance.now();
-    phases.parse = parsed - started;
-    if (drawn === null) {
+    // Only the live session mounts an editor. A read needs the properties and the static body.
+    const drawn = readNote(markdown);
+    if (!drawn || !opensFormat(drawn.doc)) {
       activeDoc = null;
-      activeLive = false;
       renderProperties(null);
+      if (drawn) {
+        drawn.doc.destroy();
+        return refuseFormat();
+      }
       body.append(element("pre", "source", markdown));
-      phases.mount = performance.now() - parsed;
       return;
     }
-    if (!opensFormat(drawn.doc)) return refuseFormat();
-    activeDoc = drawn.doc;
-    activeLive = false;
+    readDoc = activeDoc = drawn.doc;
     showsNote = true;
     renderProperties(drawn.doc);
-    // The app turns editing off when the page goes read-only (offline, deleted, access ended), and on again. A page
-    // drawn without an editor gets one when editing turns on.
-    app.__dohcSetEditable = (value) => {
-      editable = value;
-      if (editable && !readOnly && !page.live) return showRead(shownMarkdown);
-      readOnly?.refresh();
-      toolbar.refresh();
-    };
-    if (drawn.body) {
-      // Nobody can edit the page while it shows this way, so its Markdown is the text it was read from.
-      app.__dohcCopyMarkdown = () => post("markdown", { markdown: copiedMarkdown(markdown) });
-      renderReadOnlyBody(body, drawn.body, {
-        label: page.title,
-        onLinkTap,
-        ...(loadImage ? { loadImage } : {}),
-      });
-      phases.mount = performance.now() - parsed;
-      return;
-    }
-    const doc = drawn.doc;
-    // Copy as Markdown copies the page as it is now, with the person's edits.
-    app.__dohcCopyMarkdown = () => post("markdown", { markdown: yDocToMarkdown(doc) });
-    readOnly = mountLiveBodyEditor(body, {
-      phone: true,
-      doc,
+    app.__dohcCopyMarkdown = () => post("markdown", { markdown: copiedMarkdown(markdown) });
+    renderReadOnlyBody(body, drawn.body, {
       label: page.title,
       onLinkTap,
       ...(loadImage ? { loadImage } : {}),
-      canEdit: () => editable,
-      edit(change) {
-        change();
-        timeEdit();
-        return true;
-      },
     });
-    if (!page.live) toolbar.attach(readOnly, () => editable);
-    phases.mount = performance.now() - parsed;
   };
   showRead(page.markdown);
   (window as Window & { __dohcReplaceRead?: (markdown: string) => void }).__dohcReplaceRead =
@@ -434,58 +357,29 @@ export function mountDocument(page: PageConfig) {
       following = undefined;
       scrollToHeading(root, heading);
     };
-  if (showsNote) {
-    if (page.live)
-      followLive({
-        body,
-        readOnly: { destroy: () => readOnly?.destroy() },
-        label: page.title,
-        onLinkTap,
-        ...(loadImage ? { loadImage } : {}),
-        onShown: openAtHeading,
-        endEditing,
-        toolbar,
-        onPropertiesDoc(doc) {
-          activeDoc = doc;
-          activeLive = doc !== null;
-          renderProperties(doc);
-        },
-        getPropertyField: (key) => propertyFields.find((f) => f.name === key),
-        onEdit: timeEdit,
-      });
-    typed = samples;
-  }
-  // "Done" in the app's header ends editing: the caret goes, and with it the keyboard.
-  (window as Window & { __dohcEndEditing?: () => void }).__dohcEndEditing = () => {
-    endEditing();
-    // Typing done through the keyboard reports its keystroke-to-paint times when editing ends.
-    if (typed.length > 0) post("typing", typingSummary(typed));
-  };
+  if (showsNote && page.live)
+    followLive({
+      body,
+      label: page.title,
+      onLinkTap,
+      ...(loadImage ? { loadImage } : {}),
+      onShown: openAtHeading,
+      endEditing,
+      toolbar,
+      onPropertiesDoc(doc) {
+        releaseRead();
+        activeDoc = doc;
+        renderProperties(doc);
+      },
+      getPropertyField: (key) => propertyFields.find((f) => f.name === key),
+    });
+  // Done in the header dismisses the keyboard.
+  (window as Window & { __dohcEndEditing?: () => void }).__dohcEndEditing = endEditing;
   const keyboard = followCaretAboveKeyboard(toolbar);
   revealCaret = keyboard.reveal;
   syncKeyboardLayout = keyboard.syncLayout;
   // First text on screen: after the frame that paints it.
-  const drawn = performance.now();
-  requestAnimationFrame(() =>
-    setTimeout(
-      () =>
-        post("painted", {
-          at: Date.now(),
-          phases: {
-            parse: Math.round(phases.parse),
-            mount: Math.round(phases.mount),
-            paint: Math.round(performance.now() - drawn),
-          },
-        }),
-      0,
-    ),
-  );
-}
-
-function typingSummary(samples: readonly number[]) {
-  const sorted = [...samples].sort((x, y) => x - y);
-  const at = (q: number) => sorted[Math.min(sorted.length - 1, Math.floor(q * sorted.length))] ?? 0;
-  return { count: sorted.length, median: at(0.5), p95: at(0.95), max: sorted.at(-1) ?? 0 };
+  requestAnimationFrame(() => setTimeout(() => post("painted"), 0));
 }
 
 // The page scrolls inside #editor, so the focus scroll in WebKit can't move it, and the app tells the page how
@@ -504,8 +398,7 @@ function followCaretAboveKeyboard(toolbar: EditorToolbar) {
   };
   const keyboardInset = () => {
     if (covered === 0) return 0;
-    const clientHeight = document.documentElement.clientHeight;
-    return clientHeight > 0 ? Math.max(covered, clientHeight - keyboardTop()) : covered;
+    return document.documentElement.clientHeight - keyboardTop();
   };
   const reveal = () => {
     if (covered === 0) return;
@@ -554,16 +447,6 @@ function followCaretAboveKeyboard(toolbar: EditorToolbar) {
 function readNote(markdown: string): ReturnType<typeof readNoteParts> | null {
   try {
     return readNoteParts(markdown, CURRENT_READING);
-  } catch (error) {
-    if (error instanceof NoteDoesNotFitError) return null;
-    throw error;
-  }
-}
-
-/** The note as a document an editor edits, or null for Markdown a note can't hold. */
-function editorNote(markdown: string): { readonly doc: Y.Doc; readonly body?: undefined } | null {
-  try {
-    return { doc: markdownToYDoc(markdown, CURRENT_READING) };
   } catch (error) {
     if (error instanceof NoteDoesNotFitError) return null;
     throw error;
