@@ -28,18 +28,15 @@ const mountPorts = {
   retireTarget: async () => undefined,
 };
 type RefreshPorts = Pick<
-  Parameters<ReturnType<typeof createShareViewLifecycle>["refreshOnce"]>[0],
+  Parameters<ReturnType<typeof createShareViewLifecycle>["refreshCaptured"]>[0],
   "pull" | "recordRefusals"
 >;
 function refreshPorts(
   input: RefreshPorts,
 ): Pick<Parameters<typeof createShareViewFiles>[0], "pull" | "recordRefusals"> {
   return {
-    pull: async (current, relay, pullInput) =>
+    pull: async (current, _relay, pullInput) =>
       input.pull({
-        rootDir: current.rootPath,
-        workspaceId: current.storeWorkspaceId,
-        relay,
         shareId: current.shareId,
         ...pullInput,
       }),

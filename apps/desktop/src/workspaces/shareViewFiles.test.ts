@@ -441,7 +441,7 @@ describe("ShareViewFiles", () => {
         relativePath: "notes/existing.md",
         text: "forged\n",
         expectedContentHash: "not-the-current-hash",
-        shareViewStore: () => store,
+        store,
         assertAdmitted: () => undefined,
       }),
     ).rejects.toThrow("ownership admission is inactive");

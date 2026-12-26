@@ -81,7 +81,7 @@ export function lookAlikeSpelling(name: string): string {
   return name.replaceAll(";", "\u037e").replaceAll("`", "\u1fef").replaceAll("K", "\u212a");
 }
 
-function swapAsciiCase(name: string): string {
+export function swapAsciiCase(name: string): string {
   return name.replace(/[A-Za-z]/gu, (letter) =>
     letter === letter.toLowerCase() ? letter.toUpperCase() : letter.toLowerCase(),
   );

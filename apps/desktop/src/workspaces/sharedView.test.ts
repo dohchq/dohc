@@ -86,7 +86,7 @@ const testLifecycle = createShareViewLifecycle({} as ShareViewFilesOwnerCapabili
 const captureStandaloneShareViewDivergence = testLifecycle.captureStandalone;
 const captureStandaloneShareViewRefresh = testLifecycle.captureStandaloneRefresh;
 const reconcileStandaloneShareView = testLifecycle.reconcileStandalone;
-const refreshSharedViewOnceWithPull = testLifecycle.refreshOnce;
+const refreshCapturedShareView = testLifecycle.refreshCaptured;
 
 let failRenameToPathOnce: { path: string; error: Error } | null = null;
 let beforeOpen: ((path: string) => Promise<void>) | null = null;
@@ -194,7 +194,8 @@ async function refreshSharedViewOnce(
   const pull = harness.pullFor(target);
   const store = harness.openStore(target);
   try {
-    return await refreshSharedViewOnceWithPull({
+    return await refreshCapturedShareView({
+      captured: { capturedPaths: 0, repairedPaths: 0, unjournalablePaths: [] },
       rootDir: input.rootDir,
       workspaceId: input.workspaceId,
       relay: harness.relay,
@@ -215,7 +216,9 @@ async function materializeSharedViewPaths(
   changedPaths: PullShareViewResult["changedPaths"],
   store: CaptureVersionedTextStore,
 ): Promise<void> {
-  await refreshSharedViewOnceWithPull({
+  await mkdir(join(rootDir, ".dohc", "local"), { recursive: true });
+  await refreshCapturedShareView({
+    captured: { capturedPaths: 0, repairedPaths: 0, unjournalablePaths: [] },
     rootDir,
     workspaceId,
     relay: new FakeShareRelay().connection(),
@@ -712,7 +715,7 @@ describe("a shared view refresh that stops partway", () => {
       ...preserved
     }: {
       preservedPaths?: readonly string[] | null;
-      pull?: Parameters<typeof refreshSharedViewOnceWithPull>[0]["pull"];
+      pull?: Parameters<typeof refreshCapturedShareView>[0]["pull"];
     } = {}) =>
       withShareViewRefreshLifecycleLock(rootDir, async () => {
         const captured = await captureStandaloneShareViewRefresh({ ...input, ...preserved });
