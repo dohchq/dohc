@@ -158,8 +158,7 @@ impl ActorHandle {
         })
     }
 
-    /// Secret materialize with the cap decided in the same turn — an
-    /// over-cap tip is never decrypted.
+    /// Authenticate the tip and apply the response cap in one actor turn.
     pub async fn materialize_secret_inband(
         &self,
         workspace_id: String,

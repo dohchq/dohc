@@ -195,8 +195,7 @@ pub struct InbandText {
     pub metadata_correlation_id: Option<String>,
 }
 
-/// A secret whose plaintext hydrates only under the caller's in-band cap
-/// (an over-cap tip is never decrypted).
+/// An authenticated tip with text omitted above the caller's in-band cap.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InbandSecret {
     pub text: Option<String>,

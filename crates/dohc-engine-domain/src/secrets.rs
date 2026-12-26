@@ -5,10 +5,9 @@
 //!   [`dohc_engine_crypto`] and stores only the IV, tag, and ciphertext (base64
 //!   TEXT) plus the plaintext byte length. No column, journal entry, or blob
 //!   ever holds cleartext. The plaintext-never-leaks scan proves it.
-//! - **One plaintext accessor.** [`SecretFileStore::materialize_secret_file`] is
-//!   the sole method that decrypts, returning a zeroizing
-//!   [`SecretPlaintext`](dohc_engine_crypto::SecretPlaintext). Every other method
-//!   is metadata-only by type: [`SecretMomentRecord`] has no content field.
+//! - [`SecretFileStore::materialize_secret_file`] returns zeroizing bytes and
+//!   [`SecretFileStore::materialize_secret_file_inband`] can return text.
+//!   Comparisons and re-sealing keep plaintext internal.
 //! - **Fail closed.** A tampered ciphertext/tag, wrong key, or AAD mismatch
 //!   surfaces as `decrypt-failed`, never garbage plaintext.
 //! - **Durable materialization intent.** A write records its materialization
@@ -18,8 +17,7 @@
 //!   (capture) records a completed marker instead, because the plaintext came
 //!   from disk, and the marker lets the staleness gate supersede older pending
 //!   jobs. The row references the ciphertext blob as its integrity anchor.
-//!   Plaintext is produced only at execution time by
-//!   `materialize_secret_file` and lives only on disk.
+//!   The executor calls `materialize_secret_file` when it writes to disk.
 //!
 //! The platform-independent path floor is enforced at every caller-supplied
 //! path entry point. The gate fails closed in both directions: this encrypted
@@ -667,15 +665,8 @@ impl<'a> SecretFileStore<'a> {
         committed(outcome)
     }
 
-    /// The single authorized plaintext accessor. Decrypts the current tip for a
-    /// secret path, returning a zeroizing [`SecretPlaintext`], or `None` when no
-    /// tip exists. Fails closed (`decrypt-failed`) on tamper/wrong-key/AAD. The
-    /// secret-aware materialization pipeline calls this to obtain the bytes it
-    /// writes to disk.
-    /// Materialize with the in-band cap decided IN this read: an over-cap
-    /// tip answers its recorded length without decrypting — no window
-    /// where the secret can grow between a size probe and the decrypt,
-    /// and over-cap plaintext never exists on the heap.
+    /// Authenticate the tip even when the caller's cap withholds its text.
+    /// Only convert the zeroizing buffer to a string when it fits.
     pub fn materialize_secret_file_inband(
         &self,
         workspace_id: &str,
@@ -683,40 +674,29 @@ impl<'a> SecretFileStore<'a> {
         path: &str,
         cap: usize,
     ) -> Result<Option<InbandSecret>, DomainError> {
-        let path = validate_secret_path(path)?;
-        let key = self.key;
-        self.store.read_with(|conn| {
-            require_version(conn, workspace_id, version_id)?;
-            let Some(tip) = select_tip(conn, workspace_id, version_id, &path)? else {
-                return Ok(None);
-            };
-            let byte_length = tip.byte_length() as i64;
-            if tip.byte_length() > cap {
-                // Authenticate even what we withhold: a wrong key,
-                // tampered ciphertext/tag, or AAD-spliced row must fail
-                // closed, never read as a valid over-cap secret. The
-                // plaintext is decrypted into a zeroizing buffer and
-                // dropped immediately — bounded by the 1 MiB domain cap,
-                // never converted to an ordinary String.
-                let _verified = aead::open(key, workspace_id, &path, &tip)?;
-                return Ok(Some(InbandSecret {
-                    text: None,
-                    byte_length,
-                }));
-            }
-            let plaintext = aead::open(key, workspace_id, &path, &tip)?;
-            let text = plaintext
-                .into_utf8()
-                .map_err(|_| DomainError::StateCorrupt {
-                    reason: "secret plaintext is not utf-8",
-                })?;
-            Ok(Some(InbandSecret {
-                byte_length,
-                text: Some(text),
-            }))
-        })
+        let Some(plaintext) = self.materialize_secret_file(workspace_id, version_id, path)? else {
+            return Ok(None);
+        };
+        let byte_length = plaintext.len();
+        let text = if byte_length <= cap {
+            Some(
+                plaintext
+                    .into_utf8()
+                    .map_err(|_| DomainError::StateCorrupt {
+                        reason: "secret plaintext is not utf-8",
+                    })?,
+            )
+        } else {
+            None
+        };
+        Ok(Some(InbandSecret {
+            byte_length: byte_length as i64,
+            text,
+        }))
     }
 
+    /// Return the current tip as zeroizing [`SecretPlaintext`] for disk
+    /// materialization, or `None` if absent. Authentication failures propagate.
     pub fn materialize_secret_file(
         &self,
         workspace_id: &str,
@@ -1059,28 +1039,10 @@ pub fn get_secret_moment_keyless(
     })
 }
 
-/// One page of a protected-file comparison: each path in either version, in
-/// path order, with its row from each side. The primary key covers path, so
-/// the page's paths come from two ordered index walks and each row from one
-/// key lookup. A `FULL OUTER JOIN` of the two sides compared every pair of
-/// rows on each page.
+/// Walk each version's path index in order, then look up both tips per path.
+/// Binding NULL for ?6 excludes base rows when drift is not requested
+/// or the versions do not form a merge pair.
 const COMPARE_SECRET_FILES_PAGE_SQL: &str = "WITH page(path) AS ( \
-        SELECT path FROM secret_files \
-        WHERE workspace_id = ?1 AND version_id = ?2 AND path > ?4 \
-        UNION \
-        SELECT path FROM secret_files \
-        WHERE workspace_id = ?1 AND version_id = ?3 AND path > ?4 \
-        ORDER BY 1 LIMIT ?5) \
-     SELECT page.path, t.path, t.iv_base64, t.auth_tag_base64, t.ciphertext_base64, t.byte_length, \
-            s.path, s.iv_base64, s.auth_tag_base64, s.ciphertext_base64, s.byte_length \
-     FROM page \
-     LEFT JOIN secret_files AS t \
-       ON t.workspace_id = ?1 AND t.version_id = ?2 AND t.path = page.path \
-     LEFT JOIN secret_files AS s \
-       ON s.workspace_id = ?1 AND s.version_id = ?3 AND s.path = page.path \
-     ORDER BY page.path";
-
-const COMPARE_SECRET_FILES_WITH_DRIFT_SQL: &str = "WITH page(path) AS ( \
         SELECT path FROM secret_files WHERE workspace_id = ?1 AND version_id = ?2 AND path > ?4 \
         UNION SELECT path FROM secret_files WHERE workspace_id = ?1 AND version_id = ?3 AND path > ?4 \
         UNION SELECT path FROM secret_fork_bases WHERE workspace_id = ?1 AND version_id = ?6 AND path > ?4 \
@@ -1158,26 +1120,8 @@ pub fn compare_secret_files_page_with_drift(
                 row.get::<_, Option<i64>>(10)?,
             ))
         };
-        let mapped = if let Some((named, _)) = &pair {
-            let mut stmt = conn
-                .prepare_cached(COMPARE_SECRET_FILES_WITH_DRIFT_SQL)
-                .map_err(DomainError::sql_corrupt)?;
-            let rows = stmt
-                .query_map(
-                    params![
-                        workspace_id,
-                        target_version_id,
-                        source_version_id,
-                        after,
-                        limit as i64,
-                        named
-                    ],
-                    map_row,
-                )
-                .map_err(DomainError::sql_corrupt)?;
-            rows.collect::<Result<Vec<_>, _>>()
-                .map_err(DomainError::sql_corrupt)?
-        } else {
+        let mapped = {
+            let named = pair.as_ref().map(|(named, _)| named.as_str());
             let mut stmt = conn
                 .prepare_cached(COMPARE_SECRET_FILES_PAGE_SQL)
                 .map_err(DomainError::sql_corrupt)?;
@@ -1188,7 +1132,8 @@ pub fn compare_secret_files_page_with_drift(
                         target_version_id,
                         source_version_id,
                         after,
-                        limit as i64
+                        limit as i64,
+                        named
                     ],
                     map_row,
                 )
@@ -1231,11 +1176,6 @@ pub fn compare_secret_files_page_with_drift(
         let rows_fetched = mapped.len();
         let last_scanned_path = mapped.last().map(|row| row.0.clone());
         for (path, t_path, t_iv, t_tag, t_ct, t_len, s_path, s_iv, s_tag, s_ct, s_len) in mapped {
-            if path.is_empty() {
-                return Err(DomainError::StateCorrupt {
-                    reason: "secret comparison row has no path",
-                });
-            }
             let status = match (&t_path, &s_path) {
                 (None, Some(_)) => Some(VersionFileChangeStatus::Added),
                 (Some(_), None) => Some(VersionFileChangeStatus::Deleted),
@@ -1953,40 +1893,42 @@ pub fn secret_tip_capture_owned(
     .map_err(DomainError::sql_corrupt)
 }
 
-/// Read the encrypted tip for a secret path. Free-standing (no key borrow) so
-/// keyless flows — deletes, capture retires — can share it.
+/// Tips and bases share the same four stored fields in projection order.
+fn select_sealed(
+    conn: &Connection,
+    sql: &str,
+    params: impl rusqlite::Params,
+    length_error: &'static str,
+) -> Result<Option<SealedSecret>, DomainError> {
+    let row: Option<(String, String, String, i64)> = conn
+        .query_row(sql, params, |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+        })
+        .optional()
+        .map_err(DomainError::sql_corrupt)?;
+    row.map(|(iv, tag, ciphertext, byte_length)| {
+        let byte_length = usize::try_from(byte_length).map_err(|_| DomainError::StateCorrupt {
+            reason: length_error,
+        })?;
+        SealedSecret::from_base64(&iv, &tag, &ciphertext, byte_length).map_err(DomainError::from)
+    })
+    .transpose()
+}
+
+/// Read the encrypted tip without a key so deletes and capture retires can share it.
 fn select_tip(
     conn: &Connection,
     workspace_id: &str,
     version_id: &str,
     path: &str,
 ) -> Result<Option<SealedSecret>, DomainError> {
-    let row = conn
-        .query_row(
-            "SELECT iv_base64, auth_tag_base64, ciphertext_base64, byte_length \
-             FROM secret_files WHERE workspace_id = ?1 AND version_id = ?2 AND path = ?3",
-            params![workspace_id, version_id, path],
-            |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, String>(2)?,
-                    row.get::<_, i64>(3)?,
-                ))
-            },
-        )
-        .optional()
-        .map_err(DomainError::sql_corrupt)?;
-    match row {
-        None => Ok(None),
-        Some((iv, tag, ct, len)) => {
-            let byte_length = usize::try_from(len).map_err(|_| DomainError::StateCorrupt {
-                reason: "secret tip has a negative byte length",
-            })?;
-            let sealed = SealedSecret::from_base64(&iv, &tag, &ct, byte_length)?;
-            Ok(Some(sealed))
-        }
-    }
+    select_sealed(
+        conn,
+        "SELECT iv_base64, auth_tag_base64, ciphertext_base64, byte_length \
+         FROM secret_files WHERE workspace_id = ?1 AND version_id = ?2 AND path = ?3",
+        params![workspace_id, version_id, path],
+        "secret tip has a negative byte length",
+    )
 }
 
 fn select_fork_base(
@@ -1995,29 +1937,13 @@ fn select_fork_base(
     version_id: &str,
     path: &str,
 ) -> Result<Option<SealedSecret>, DomainError> {
-    let row = conn
-        .query_row(
-            "SELECT iv_base64, auth_tag_base64, ciphertext_base64, byte_length \
-             FROM secret_fork_bases WHERE workspace_id = ?1 AND version_id = ?2 AND path = ?3",
-            params![workspace_id, version_id, path],
-            |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, String>(2)?,
-                    row.get::<_, i64>(3)?,
-                ))
-            },
-        )
-        .optional()
-        .map_err(DomainError::sql_corrupt)?;
-    row.map(|(iv, tag, ciphertext, byte_length)| {
-        let byte_length = usize::try_from(byte_length).map_err(|_| DomainError::StateCorrupt {
-            reason: "secret fork base has a negative byte length",
-        })?;
-        SealedSecret::from_base64(&iv, &tag, &ciphertext, byte_length).map_err(DomainError::from)
-    })
-    .transpose()
+    select_sealed(
+        conn,
+        "SELECT iv_base64, auth_tag_base64, ciphertext_base64, byte_length \
+         FROM secret_fork_bases WHERE workspace_id = ?1 AND version_id = ?2 AND path = ?3",
+        params![workspace_id, version_id, path],
+        "secret fork base has a negative byte length",
+    )
 }
 
 /// The secret base a merge between a named version and its fork parent
@@ -2070,28 +1996,14 @@ fn select_secret_merge_base(
         "iv_base64, auth_tag_base64, ciphertext_base64, byte_length \
          FROM secret_merge_bases WHERE base_exists = 1"
     };
-    let row: Option<(String, String, String, i64)> = conn
-        .query_row(
-            &format!(
-                "SELECT {columns} AND workspace_id = ?1 AND version_id = ?2 AND path = ?3 AND merged_into = ?4"
-            ),
-            params![workspace_id, named_version_id, path, chosen_dir],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
-        )
-        .optional()
-        .map_err(DomainError::sql_corrupt)?;
-    let Some((iv, tag, ciphertext, byte_length)) = row else {
-        return Ok(None);
-    };
-    let byte_length = usize::try_from(byte_length).map_err(|_| DomainError::StateCorrupt {
-        reason: "secret merge base has a negative byte length",
-    })?;
-    Ok(Some(SealedSecret::from_base64(
-        &iv,
-        &tag,
-        &ciphertext,
-        byte_length,
-    )?))
+    select_sealed(
+        conn,
+        &format!(
+            "SELECT {columns} AND workspace_id = ?1 AND version_id = ?2 AND path = ?3 AND merged_into = ?4"
+        ),
+        params![workspace_id, named_version_id, path, chosen_dir],
+        "secret merge base has a negative byte length",
+    )
 }
 
 fn secret_identity(sealed: &Option<SealedSecret>) -> Option<String> {
@@ -2363,13 +2275,8 @@ fn map_moment_row(
         }),
     )
 }
-/// Keyless tip listing: the metadata never touches the AEAD, so a caller
-/// without the data key (the RPC surface of a workspace that has never
-/// minted one) can still enumerate. One query definition — the keyed store
-/// method delegates here.
-/// One secret tip's recorded byte length — keyless, no ciphertext read, no
-/// decrypt. The RPC's in-band cap check runs on this so an over-cap secret
-/// is never decrypted into a heap String just to be discarded.
+
+/// Read one tip's recorded byte length without a key.
 pub fn secret_file_len_keyless(
     store: &EngineStore,
     workspace_id: &str,
@@ -2390,9 +2297,18 @@ pub fn secret_file_len_keyless(
     })
 }
 
-/// One PAGE of secret-file tips (metadata only), ordered by path, keyset
-/// after `after_path` — the listing RPC pages here so a many-secret
-/// workspace never loads every tip per request.
+fn map_secret_file_stat(row: &rusqlite::Row<'_>) -> rusqlite::Result<SecretFileStat> {
+    Ok(SecretFileStat {
+        workspace_id: row.get(0)?,
+        version_id: row.get(1)?,
+        path: row.get(2)?,
+        byte_length: row.get(3)?,
+        updated_at_ms: row.get(4)?,
+        latest_moment_id: row.get(5)?,
+    })
+}
+
+/// List a page of tip metadata in path order after the cursor.
 pub fn list_secret_files_keyless_page(
     store: &EngineStore,
     workspace_id: &str,
@@ -2418,23 +2334,11 @@ pub fn list_secret_files_keyless_page(
                     after_path.unwrap_or(""),
                     limit as i64
                 ],
-                |row| {
-                    Ok(SecretFileStat {
-                        workspace_id: row.get(0)?,
-                        version_id: row.get(1)?,
-                        path: row.get(2)?,
-                        byte_length: row.get(3)?,
-                        updated_at_ms: row.get(4)?,
-                        latest_moment_id: row.get(5)?,
-                    })
-                },
+                map_secret_file_stat,
             )
             .map_err(DomainError::sql_corrupt)?;
-        let mut out = Vec::new();
-        for row in rows {
-            out.push(row.map_err(DomainError::sql_corrupt)?);
-        }
-        Ok(out)
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(DomainError::sql_corrupt)
     })
 }
 
@@ -2453,21 +2357,9 @@ pub fn list_secret_files_keyless(
             )
             .map_err(DomainError::sql_corrupt)?;
         let rows = stmt
-            .query_map(params![workspace_id, version_id], |row| {
-                Ok(SecretFileStat {
-                    workspace_id: row.get(0)?,
-                    version_id: row.get(1)?,
-                    path: row.get(2)?,
-                    byte_length: row.get(3)?,
-                    updated_at_ms: row.get(4)?,
-                    latest_moment_id: row.get(5)?,
-                })
-            })
+            .query_map(params![workspace_id, version_id], map_secret_file_stat)
             .map_err(DomainError::sql_corrupt)?;
-        let mut out = Vec::new();
-        for row in rows {
-            out.push(row.map_err(DomainError::sql_corrupt)?);
-        }
-        Ok(out)
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(DomainError::sql_corrupt)
     })
 }
