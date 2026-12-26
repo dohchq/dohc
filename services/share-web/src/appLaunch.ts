@@ -467,7 +467,13 @@ export function createAppLaunchHandler(options: {
       if (response.status >= 500) throw new RelayUnavailable();
       if (response.status !== 200 || response.redirected || response.headers.has("location"))
         throw new Error("Unavailable publication.");
-      const value = await readBoundedJson(response, 4096, signal);
+      // A connection can drop after the success headers. Keep an incomplete
+      // transfer retryable without accepting an oversized or malformed descriptor.
+      const bytes = await readBoundedBytes(response, 4096, signal).catch((error) => {
+        if (error instanceof RangeError || !response.body) throw error;
+        throw new RelayUnavailable();
+      });
+      const value: unknown = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
       if (
         !(
           exact(value, "authorityRevision,files,publicationId") ||

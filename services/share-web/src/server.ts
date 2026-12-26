@@ -65,7 +65,6 @@ import {
 } from "./linkSessions";
 import {
   createNamedLiveBrowserClient,
-  parseNamedLiveBrowserClientLimits,
   type NamedLiveBrowserClientLimits,
   type NamedLiveBrowserSessionContext,
 } from "./namedLiveBrowserClient";
@@ -1054,7 +1053,7 @@ export function createShareWebApplication({
         relayUrl,
         publicOrigin: accountAuth!.publicOrigin,
         exchangeKey: relayExchangeKey!,
-        limits: parseNamedLiveBrowserClientLimits(namedBrowserSessionLimits),
+        limits: namedBrowserSessionLimits,
         fetchRelay,
       }
     : undefined;

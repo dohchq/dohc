@@ -1,3 +1,4 @@
+import { parseNamedLiveBrowserClientLimits } from "./namedLiveBrowserClient";
 import {
   type NamedClientOptions,
   createAccountDoor,
@@ -18,7 +19,7 @@ const headers = { "cache-control": "private, no-store" };
 
 /** Searches a workspace the signed-in browser's account owns. The relay decides what the account may find. */
 export function createWorkspaceSearchClient(options: NamedClientOptions) {
-  const limits = options.limits,
+  const limits = parseNamedLiveBrowserClientLimits(options.limits),
     door = createAccountDoor(options, "Invalid workspace search configuration.");
   const refusal = (status: number, code: string) =>
     Response.json({ ok: false, code }, { status, headers });

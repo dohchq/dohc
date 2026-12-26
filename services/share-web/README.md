@@ -76,7 +76,7 @@ It needs the Public Edit release, not the document host. The relay names the lin
 An MCP request that carries a write may be up to 9 MiB, room for 4 MiB of text that JSON escapes in two bytes. A file can go as base64 instead of text, as the viewer sends it in a request of up to 7 MiB.
 A write goes in an MCP request of its own, never in a batch.
 share-web holds one such body per link, for its browsers and agents together, and four in all. Other MCP requests stay at 32 KiB.
-Settled file reads can lag live documents. File reads are limited to 256 KiB; other tool results are limited to 1 MiB. On a share link, pass the `nextOffset` from `dohc_list_files` as `offset` to read another page. Start over if the log cursor changes between pages.
+Settled file reads can lag live documents. File reads are limited to 256 KiB; other tool results are limited to 1 MiB. On a share link, pass the `nextOffset` from `dohc_list_files` as `offset` to read another page. Start over if the log cursor changes between pages. The relay’s full inventory must still fit within the 2 MiB proxy limit before share-web splits it into pages.
 
 share-web keeps no agent token. Browser cookies cannot authenticate MCP requests, and share-web refuses a token in the query string.
 A token never contains the relay workload key or a browser account credential.

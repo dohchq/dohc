@@ -1,3 +1,4 @@
+import { parseNamedLiveBrowserClientLimits } from "./namedLiveBrowserClient";
 import {
   type NamedClientOptions,
   createAccountDoor,
@@ -21,7 +22,7 @@ import { namedAccountCookie } from "./namedAccountCookie";
 import { isSessionDiscriminator } from "./sessionDiscriminator";
 
 export function createNamedLiveTicketClient(options: NamedClientOptions) {
-  const limits = options.limits,
+  const limits = parseNamedLiveBrowserClientLimits(options.limits),
     door = createAccountDoor(options, "Invalid named live ticket transport.");
   const calls = createNamedRelayCalls({
     maxPending: limits.maxPendingRequests,

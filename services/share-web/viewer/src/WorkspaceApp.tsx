@@ -65,6 +65,7 @@ import {
   Opening,
   TooManyFilesError,
   useBlobPreviewCache,
+  useFileHeading,
   useNarrow,
   VersionMismatchError,
   VIEW_LOG_HOLD_MS,
@@ -1076,6 +1077,7 @@ function MemberWorkspace({
       ? JSON.stringify([session, files.meta.access, files.meta.reach, files.epochLogFloor])
       : null;
   const blobCache = useBlobPreviewCache(previewScope);
+  const heading = useFileHeading(previewScope);
   const name = files?.meta.subjectName ?? (owner ? "Unnamed workspace" : "Shared workspace");
   // An ended membership reads nothing more, so its page names the workspace as it was last read.
   const lastName = useRef<string | null>(null);
@@ -1308,8 +1310,9 @@ function MemberWorkspace({
     selected !== undefined &&
     selected.contentKind === "text" &&
     isMarkdown(selected.path);
-  const choose = (path: string) => {
+  const choose = (path: string, hash?: string) => {
     const go = () => {
+      heading.select(path, hash);
       setSelectedCollection(null);
       setSelectedPath(path);
       if (narrow) setTab("page");
@@ -1333,6 +1336,7 @@ function MemberWorkspace({
       files={files.files}
       cache={blobCache}
       onSelect={choose}
+      takeHeading={() => heading.take(selected.path)}
       onStaleBlob={refreshStale}
     />
   ) : null;

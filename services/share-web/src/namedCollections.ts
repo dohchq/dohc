@@ -1,3 +1,4 @@
+import { parseNamedLiveBrowserClientLimits } from "./namedLiveBrowserClient";
 import { isRecord } from "@dohc/workspace-core/records";
 import {
   type NamedClientOptions,
@@ -31,7 +32,7 @@ const OPERATIONS = [
  * the relay, which decides who the person is, which invitation is theirs, and what the owner lets them read and change.
  */
 export function createNamedCollectionsClient(options: NamedClientOptions) {
-  const limits = options.limits,
+  const limits = parseNamedLiveBrowserClientLimits(options.limits),
     door = createAccountDoor(options, "Invalid named Collections configuration.");
   const calls = createNamedRelayCalls({
     maxPending: limits.maxPendingRequests,

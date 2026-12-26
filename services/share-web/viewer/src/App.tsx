@@ -53,6 +53,7 @@ import {
   loadMeta,
   untilVisible,
   useBlobPreviewCache,
+  useFileHeading,
   useNarrow,
   versionMismatch,
   waitForRetry,
@@ -428,6 +429,7 @@ export function App() {
       ? JSON.stringify([state.session, state.meta.access, state.epochLogFloor])
       : null;
   const blobCache = useBlobPreviewCache(previewScope);
+  const heading = useFileHeading(previewScope);
   const [loadAttempt, setLoadAttempt] = useState(0);
   const pendingExchange = useRef<{ secret: string | null }>({ secret: null });
   const agentLink = useRef<{ secret: string | null }>({ secret: null });
@@ -894,7 +896,8 @@ export function App() {
   const tree = withoutCanvasFolder(fullTree);
   const several = files.length > 1;
   const filesShown = several && !editing && !appLanding && (narrow ? filesToggled : !filesToggled);
-  const selectFile = (path: string) => {
+  const selectFile = (path: string, hash?: string) => {
+    heading.select(path, hash);
     if (path !== selected?.path) history.pushState({ file: path }, "", location.href);
     setSelectedPath(path);
     if (narrow) setFilesToggled(false);
@@ -1244,6 +1247,7 @@ export function App() {
                       files={files}
                       cache={blobCache}
                       onSelect={selectFile}
+                      takeHeading={() => heading.take(selected.path)}
                       onStaleBlob={refreshStaleBlob}
                     />
                   ) : !editing && apps === "none" ? (

@@ -1,3 +1,4 @@
+import { parseNamedLiveBrowserClientLimits } from "./namedLiveBrowserClient";
 import {
   type NamedClientOptions,
   createAccountDoor,
@@ -20,7 +21,7 @@ const REFUSAL_CODE = /^[a-z][a-z_-]{0,63}$/u;
  * owner's live socket. The relay finds the person from the account cookie.
  */
 export function createOwnerLiveClient(options: NamedClientOptions) {
-  const limits = options.limits;
+  const limits = parseNamedLiveBrowserClientLimits(options.limits);
   const door = createAccountDoor(options, "Invalid owner live transport.");
   const calls = createNamedRelayCalls({
     maxPending: limits.maxPendingRequests,

@@ -1,3 +1,4 @@
+import { parseNamedLiveBrowserClientLimits } from "./namedLiveBrowserClient";
 import {
   type NamedClientOptions,
   createAccountDoor,
@@ -24,7 +25,7 @@ const contentType = (response: Response) =>
  * anything the browser names.
  */
 export function createWorkspaceListClient(options: NamedClientOptions) {
-  const limits = options.limits;
+  const limits = parseNamedLiveBrowserClientLimits(options.limits);
   const door = createAccountDoor(options, "Invalid workspace list configuration.");
   const refuse = () => Response.json({ ok: false, error: "not found" }, { status: 404, headers });
   const calls = createNamedRelayCalls({

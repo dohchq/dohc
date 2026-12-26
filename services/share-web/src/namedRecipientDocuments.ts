@@ -1,3 +1,4 @@
+import { parseNamedLiveBrowserClientLimits } from "./namedLiveBrowserClient";
 import {
   type NamedClientOptions,
   createAccountDoor,
@@ -17,7 +18,7 @@ import {
 export function createNamedRecipientDocumentsClient(
   options: NamedClientOptions & { browserLimits: NamedLiveBrowserLimits },
 ) {
-  const limits = options.limits,
+  const limits = parseNamedLiveBrowserClientLimits(options.limits),
     browserLimits = parseNamedLiveBrowserLimits(options.browserLimits);
   const door = createAccountDoor(options, "Invalid named navigation configuration.");
   const calls = createNamedRelayCalls({

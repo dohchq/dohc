@@ -1,3 +1,4 @@
+import { parseNamedLiveBrowserClientLimits } from "./namedLiveBrowserClient";
 import {
   type NamedClientOptions,
   createAccountDoor,
@@ -34,7 +35,7 @@ const contentType = (response: Response) =>
  * session cookie, never from anything the browser names.
  */
 export function createAccountDevicesClient(options: NamedClientOptions) {
-  const limits = options.limits;
+  const limits = parseNamedLiveBrowserClientLimits(options.limits);
   const door = createAccountDoor(options, "Invalid account devices configuration.");
   const calls = createNamedRelayCalls({
     maxPending: limits.maxPendingRequests,

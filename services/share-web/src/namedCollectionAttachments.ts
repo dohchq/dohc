@@ -1,3 +1,4 @@
+import { parseNamedLiveBrowserClientLimits } from "./namedLiveBrowserClient";
 import { isRecord } from "@dohc/workspace-core/records";
 import {
   type NamedClientOptions,
@@ -64,7 +65,7 @@ function contentDispositionAttachment(filename: string): string {
  * download headers (`Content-Disposition: attachment`, `nosniff`, `CSP: sandbox`).
  */
 export function createNamedCollectionAttachmentsClient(options: NamedClientOptions) {
-  const limits = options.limits;
+  const limits = parseNamedLiveBrowserClientLimits(options.limits);
   const door = createAccountDoor(options, "Invalid named Collection attachments configuration.");
   let pending = 0;
 

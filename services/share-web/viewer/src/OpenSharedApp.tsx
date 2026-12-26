@@ -479,7 +479,7 @@ export function SwitchAccount({
         className="handoff-button secondary"
         type="button"
         disabled={pending}
-        onClick={signOut}
+        onClick={() => signOut()}
       >
         {pending ? "Signing out…" : "Switch account"}
       </button>

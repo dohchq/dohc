@@ -111,7 +111,10 @@ export function createNamedRelayCalls<T = Response>(options: {
     ): Promise<T> {
       pending++;
       const controller = new AbortController(),
-        abort = () => controller.abort();
+        abort = () => {
+          clearTimeout(timer);
+          controller.abort();
+        };
       const { unavailable } = options;
       const cancelledResponse = () => (request.signal.aborted ? options.refuse() : unavailable());
       const cancelled = new Promise<T>((resolve) =>
@@ -119,9 +122,9 @@ export function createNamedRelayCalls<T = Response>(options: {
           once: true,
         }),
       );
+      const timer = setTimeout(abort, timeoutMs);
       request.signal.addEventListener("abort", abort, { once: true });
       if (request.signal.aborted) abort();
-      const timer = setTimeout(abort, timeoutMs);
       let upstream: Response | undefined,
         relayFailed = false;
       const relay = async (input: Request) => {

@@ -1,3 +1,4 @@
+import { parseNamedLiveBrowserClientLimits } from "./namedLiveBrowserClient";
 import {
   type NamedClientOptions,
   createAccountDoor,
@@ -15,7 +16,7 @@ const headers = { "cache-control": "private, no-store" };
 
 /** Opens one canvas of a workspace the signed-in browser's account owns. */
 export function createNamedCanvasesClient(options: NamedClientOptions) {
-  const limits = options.limits,
+  const limits = parseNamedLiveBrowserClientLimits(options.limits),
     door = createAccountDoor(options, "Invalid named canvases configuration.");
   const refusal = (status: number, error: string, code?: string) =>
     Response.json({ ok: false, error, ...(code ? { code } : {}) }, { status, headers });

@@ -75,7 +75,7 @@ export function createNamedLiveBrowserClient(
     checkIntervalMs?: number;
   },
 ) {
-  const { limits } = options;
+  const limits = parseNamedLiveBrowserClientLimits(options.limits);
   const door = createAccountDoor(
     options,
     "Named browser sessions require an HTTPS origin and relay exchange key.",

@@ -142,6 +142,7 @@ function server(
     history?: Record<string, unknown[]>;
     deleteFails?: number;
     postFails?: number;
+    pages?: Record<string, string>;
     user?: string;
     // The view session the page must send, where it is not the member's.
     session?: string;
@@ -246,7 +247,9 @@ function server(
               },
             );
       const sha = url.pathname.slice("/api/view/blob/".length);
-      return new Response(TEXT[sha] ?? "", { headers: { "content-type": "text/plain" } });
+      return new Response(options.pages?.[sha] ?? TEXT[sha] ?? "", {
+        headers: { "content-type": "text/plain" },
+      });
     }
     if (url.pathname === "/api/named-chat/channels")
       return jsonResponse({
@@ -540,6 +543,44 @@ const ADMITTED = {
   token: "ab".repeat(32),
   limits: {},
 } as const;
+
+it("follows a heading between settled pages while the Edit member cannot open live editing", async () => {
+  server({
+    level: "edit",
+    pages: {
+      ["a".repeat(64)]: "[Fuel](to-pack.md#fuel)",
+      ["b".repeat(64)]: "# Packing\n\n## Fuel",
+    },
+  });
+  vi.mocked(openMemberPage).mockResolvedValue({
+    kind: "refused",
+    code: "live_hosting_unsupported",
+  });
+  const reached: string[] = [];
+  const prior = Object.getOwnPropertyDescriptor(Element.prototype, "scrollIntoView");
+  Object.defineProperty(Element.prototype, "scrollIntoView", {
+    configurable: true,
+    value(this: Element) {
+      reached.push(this.id);
+    },
+  });
+  try {
+    await render();
+    await settle(
+      () =>
+        !!container.querySelector("article.markdown a") &&
+        vi.mocked(openMemberPage).mock.calls.length > 0,
+    );
+    await act(async () =>
+      container.querySelector<HTMLAnchorElement>("article.markdown a")!.click(),
+    );
+    await settle(() => !!container.querySelector("article.markdown #h-fuel"));
+    expect(reached).toContain("h-fuel");
+  } finally {
+    if (prior) Object.defineProperty(Element.prototype, "scrollIntoView", prior);
+    else Reflect.deleteProperty(Element.prototype, "scrollIntoView");
+  }
+});
 
 it("opens a page in the live editor at Edit, as the signed-in account", async () => {
   server({ level: "edit" });

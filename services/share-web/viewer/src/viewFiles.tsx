@@ -752,6 +752,22 @@ export function FileTree(props: {
   );
 }
 
+// The selected page can remount when a member switches between live notes.
+// Keep the destination with the selection, and consume it only on that page.
+export function useFileHeading(scope: string | null) {
+  const [destination, setDestination] = useState<{ scope: string; path: string; hash: string }>();
+  return {
+    select(path: string, hash?: string) {
+      setDestination(scope && hash ? { scope, path, hash } : undefined);
+    },
+    take(path: string) {
+      if (!destination || scope !== destination.scope || destination.path !== path) return;
+      setDestination(undefined);
+      return destination.hash;
+    },
+  };
+}
+
 interface FileViewProps {
   /** Null while a reset has invalidated the file list and the next one hasn't arrived. */
   scope: string | null;
@@ -759,14 +775,14 @@ interface FileViewProps {
   file: SharedFile;
   files: SharedFile[];
   cache?: BlobPreviewCache;
-  onSelect: (path: string) => void;
+  onSelect: (path: string, hash?: string) => void;
+  takeHeading?: () => string | undefined;
   onStaleBlob: (path: string, blobSha256: string) => Promise<boolean>;
   /** The page names a file that `files` lacks, as when only this file has been read. */
   onMissingFile?: () => void;
 }
 
 export function FileView(props: FileViewProps) {
-  const [heading, setHeading] = useState<{ path: string; hash: string; session: string }>();
   if (props.scope === null) return <FileLoading />;
   // A new object at the same path is a different file. Without an object ID
   // we can't distinguish a save from a replacement, so reset on each hash.
@@ -776,15 +792,6 @@ export function FileView(props: FileViewProps) {
     <FilePreview
       key={JSON.stringify([props.scope, session, file.path, identity, file.contentKind])}
       {...props}
-      onNavigate={(path, hash) => {
-        setHeading(hash ? { path, hash, session } : undefined);
-        props.onSelect(path);
-      }}
-      takeHeading={() => {
-        if (!heading) return;
-        setHeading(undefined);
-        if (heading.session === session && heading.path === file.path) return heading.hash;
-      }}
     />
   );
 }
@@ -794,12 +801,7 @@ type Preview =
   | { status: "drawing"; scene: PublicExcalidrawScene }
   | { status: "refreshing" | "unavailable" };
 
-function FilePreview(
-  props: FileViewProps & {
-    onNavigate: (path: string, hash: string) => void;
-    takeHeading: () => string | undefined;
-  },
-) {
+function FilePreview(props: FileViewProps) {
   const missing = useRef(false);
   const cacheKey = `${props.session}:${props.file.blobSha256}`;
   const [preview, setPreview] = useState<Preview>();
@@ -902,7 +904,7 @@ function FilePreview(
         resolveLink={(href) =>
           found(href, resolveSharedFile(href, props.file.path, fileMap)?.path ?? null)
         }
-        onNavigate={props.onNavigate}
+        onNavigate={props.onSelect}
         takeHeading={props.takeHeading}
         collapseProperties
       />

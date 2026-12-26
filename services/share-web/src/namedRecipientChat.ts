@@ -1,3 +1,4 @@
+import { parseNamedLiveBrowserClientLimits } from "./namedLiveBrowserClient";
 import { isRecord } from "@dohc/workspace-core/records";
 import {
   type NamedClientOptions,
@@ -182,7 +183,7 @@ function resultMatches(
 }
 
 export function createNamedRecipientChatClient(options: NamedClientOptions) {
-  const limits = options.limits,
+  const limits = parseNamedLiveBrowserClientLimits(options.limits),
     door = createAccountDoor(options, "Invalid named chat configuration.");
   const calls = createNamedRelayCalls({
     maxPending: limits.maxPendingRequests,
