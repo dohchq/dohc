@@ -1,10 +1,12 @@
 import { randomUUID } from "node:crypto";
-import { CHATS_METHOD, ChatsLiveAdapter } from "@dohc/workspace-engine-client";
-import type {
-  AgentDispatchClaim,
-  AgentRunRecord,
-  ThreadDispatchPauseState,
-} from "@dohc/workspace-contracts/engine";
+import {
+  CHATS_METHOD,
+  ChatsLiveAdapter,
+  type ChatDispatchClaim,
+  type ChatRecoveriesPage,
+  type ChatRunMessagesPage,
+} from "@dohc/workspace-engine-client";
+import type { AgentRunRecord, ThreadDispatchPauseState } from "@dohc/workspace-contracts/engine";
 import type {
   EngineWorkspace,
   EngineWorkspaceSessions,
@@ -112,7 +114,7 @@ export function createLiveAgentDispatchStore(
     workspaceId: string,
     claimOptions: Parameters<AwaitableAgentDispatchStore["claimNextPending"]>[1],
     unresolvedOnly = false,
-  ): Promise<AgentDispatchClaim | null> => {
+  ): Promise<ChatDispatchClaim | null> => {
     assertWorkspaceId(workspaceId);
     if (unresolvedOnly && !unresolvedRunId) return null;
     const runId = unresolvedRunId ?? createRunId();
@@ -137,7 +139,7 @@ export function createLiveAgentDispatchStore(
     if (unresolvedRunId === runId) {
       unresolvedRunId = undefined;
     }
-    return claim as AgentDispatchClaim | null;
+    return claim;
   };
 
   const store: AwaitableAgentDispatchStore = {
@@ -244,7 +246,7 @@ export function createLiveAgentDispatchStore(
     listRunMessages: async (workspaceId, runId) =>
       requestFor(workspaceId, (adapter) =>
         collect(
-          pages((input) =>
+          pages<ChatRunMessagesPage>((input) =>
             adapter.request(CHATS_METHOD.dispatchListRunMessages, { runId, ...input }, deadline),
           ),
           (page) => page.messageIds,
@@ -326,7 +328,7 @@ export function createLiveAgentDispatchStore(
     listFailedRunRecoveries: async (workspaceId, threadId) =>
       requestFor(workspaceId, (adapter) =>
         collect(
-          pages((input) =>
+          pages<ChatRecoveriesPage>((input) =>
             adapter.request(
               CHATS_METHOD.dispatchListFailedRunRecoveries,
               { ...(threadId !== undefined ? { threadId } : {}), ...input },
