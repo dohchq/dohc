@@ -179,17 +179,23 @@ impl<S: EngineService + 'static> Supervisor<S> {
         let (respond, receiver) = oneshot::channel();
         let semaphore = self.semaphore.clone();
         let service = self.service.clone();
-        let mut answer = Some(Answer {
-            respond,
-            before_cancel_release,
-            registration,
-        });
-        // A read may be answered at its deadline or cancel, before its handler ends.
-        let mut early = None;
-        if self.service.reads_only(&request) {
-            early = answer.take();
-        }
+        let mut pending = Pending {
+            admission,
+            answer: Some(Answer {
+                registration,
+                before_cancel_release,
+                respond,
+            }),
+        };
+        let reads_only = self.service.reads_only(&request);
         self.runtime.spawn(async move {
+            // Only reads may answer before their handler ends.
+            let mut no_early_answer = None;
+            let early = if reads_only {
+                &mut pending.answer
+            } else {
+                &mut no_early_answer
+            };
             let outcome = acquire_and_run(
                 semaphore,
                 service.as_ref(),
@@ -201,13 +207,10 @@ impl<S: EngineService + 'static> Supervisor<S> {
                 connection,
                 input,
                 progress,
-                &mut early,
+                early,
             )
             .await;
-            drop(admission);
-            if let Some(answer) = answer.or(early) {
-                answer.send(outcome);
-            }
+            pending.finish(outcome);
         });
         Ok(receiver)
     }
@@ -225,12 +228,26 @@ impl<S: EngineService + 'static> Supervisor<S> {
     }
 }
 
-/// A request's one answer: the transport's hook, then the registry release,
-/// then the reply.
+// Field order matters on unwind. Release admission and the request id
+// before dropping the sender, which can wake a caller retrying immediately.
+struct Pending<F> {
+    admission: Admission,
+    answer: Option<Answer<F>>,
+}
+
+impl<F: FnOnce(&RequestOutcome)> Pending<F> {
+    fn finish(self, outcome: RequestOutcome) {
+        drop(self.admission);
+        if let Some(answer) = self.answer {
+            answer.send(outcome);
+        }
+    }
+}
+
 struct Answer<F> {
-    respond: oneshot::Sender<RequestOutcome>,
-    before_cancel_release: F,
     registration: Registration,
+    before_cancel_release: F,
+    respond: oneshot::Sender<RequestOutcome>,
 }
 
 // Reads can answer early. Their request id is free as soon as they answer,
@@ -384,10 +401,42 @@ mod tests {
             }
         }
 
+        // Capture the exact state a different worker could see when the
+        // reply channel closes, before this task gets scheduled again.
+        struct OnClose {
+            cancels: CancelRegistry,
+            admitted: Arc<AtomicUsize>,
+            observed: Mutex<Option<(bool, usize)>>,
+            ready: Notify,
+        }
+        impl std::task::Wake for OnClose {
+            fn wake(self: Arc<Self>) {
+                let registered = lock(&self.cancels).contains_key(&7);
+                let count = self.admitted.load(Ordering::SeqCst);
+                *self.observed.lock().unwrap() = Some((registered, count));
+                self.ready.notify_one();
+            }
+        }
+
         let supervisor = Supervisor::new(config(1, 0), Arc::new(PanicOnce));
         let mut first = request(7);
         first.method = "test.panic".into();
-        assert!(supervisor.try_submit(first).unwrap().await.is_err());
+        let on_close = Arc::new(OnClose {
+            cancels: supervisor.cancels.clone(),
+            admitted: supervisor.admitted.clone(),
+            observed: Mutex::new(None),
+            ready: Notify::new(),
+        });
+        let mut reply = supervisor.try_submit(first).unwrap();
+        let waker = std::task::Waker::from(on_close.clone());
+        assert!(
+            std::pin::Pin::new(&mut reply)
+                .poll(&mut std::task::Context::from_waker(&waker))
+                .is_pending()
+        );
+        on_close.ready.notified().await;
+        assert_eq!(*on_close.observed.lock().unwrap(), Some((false, 0)));
+        assert!(reply.await.is_err());
         assert!(!supervisor.cancel(7));
         assert!(
             supervisor
