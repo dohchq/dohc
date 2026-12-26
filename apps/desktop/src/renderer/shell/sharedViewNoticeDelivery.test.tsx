@@ -110,7 +110,6 @@ async function pendingBurst(rootPath?: string) {
     granterEmail: "owner@test",
     genericChatWritable: false,
     selector: { paths: ["docs"], access: "edit", versionId: null },
-    createdAtMs: 1,
   });
   f.h.reconcile.mockImplementation(async (_lease, _target, _mode, onPullCommitted) => {
     onPullCommitted?.({ cursor: 42, changes: [] });
