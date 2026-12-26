@@ -36,6 +36,31 @@ fn stats(mut values: Vec<f64>) -> Value {
     json!({"p50Ms":values[values.len()/2],"p95Ms":values[(values.len()*95/100).min(values.len()-1)],"samples":values.len()})
 }
 
+// Either checkout can already have the unified History cursor. The measurement
+// label controls index setup, while the reply determines how to advance.
+fn next_page_params(page: &Value) -> Value {
+    let (key, cursor) = match page.get("textMomentPage") {
+        Some(text) => ("beforeMomentOrder", &text["nextBeforeMomentOrder"]),
+        None => ("cursor", &page["nextCursor"]),
+    };
+    assert!(!cursor.is_null(), "fixture exhausted before the next page");
+    json!({"workspaceId":"history-benchmark","limit":50,(key):cursor})
+}
+
+#[test]
+fn continue_history_from_the_cursor_returned_by_the_engine() {
+    let legacy = json!({"textMomentPage":{"moments":[{}],"nextBeforeMomentOrder":17}});
+    assert_eq!(
+        next_page_params(&legacy),
+        json!({"workspaceId":"history-benchmark","limit":50,"beforeMomentOrder":17})
+    );
+    let page = json!({"moments":[],"nextCursor":{"textFence":123,"after":50}});
+    assert_eq!(
+        next_page_params(&page),
+        json!({"workspaceId":"history-benchmark","limit":50,"cursor":{"textFence":123,"after":50}})
+    );
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "manual benchmark; see tools/perf-profiling/README.md"]
 async fn history_page_benchmark() {
@@ -111,35 +136,21 @@ async fn history_page_benchmark() {
     let mut sparse_prefix = Vec::new();
     let mut later_text = Vec::new();
     let mut id = 10;
-    let later_text_params = if mode == "baseline" {
-        let first = call(
-            &transport,
-            &handle,
-            id,
-            "history.page",
-            json!({"workspaceId":"history-benchmark","limit":50}),
-        )
-        .await;
+    let mut params = json!({"workspaceId":"history-benchmark","limit":50});
+    let mut saw_protected = false;
+    let mut saw_markers = false;
+    let (later_text_params, legacy) = loop {
+        let page = call(&transport, &handle, id, "history.page", params).await;
         id += 1;
-        json!({"workspaceId":"history-benchmark","limit":50,"beforeMomentOrder":first["textMomentPage"]["nextBeforeMomentOrder"]})
-    } else {
-        let mut params = json!({"workspaceId":"history-benchmark","limit":50});
-        let mut saw_protected = false;
-        let mut saw_markers = false;
-        loop {
-            let page = call(&transport, &handle, id, "history.page", params.clone()).await;
-            id += 1;
-            saw_protected |= !page["protectedMoments"].as_array().unwrap().is_empty();
-            saw_markers |= !page["versionMarkers"].as_array().unwrap().is_empty();
-            assert!(
-                !page["nextCursor"].is_null(),
-                "fixture exhausted before reaching text"
-            );
-            params["cursor"] = page["nextCursor"].clone();
-            if !page["moments"].as_array().unwrap().is_empty() {
-                assert!(saw_protected && saw_markers);
-                break params;
-            }
+        params = next_page_params(&page);
+        if page.get("textMomentPage").is_some() {
+            break (params, true);
+        }
+        saw_protected |= !page["protectedMoments"].as_array().unwrap().is_empty();
+        saw_markers |= !page["versionMarkers"].as_array().unwrap().is_empty();
+        if !page["moments"].as_array().unwrap().is_empty() {
+            assert!(saw_protected && saw_markers);
+            break (params, false);
         }
     };
     for iteration in 0..110 {
@@ -169,26 +180,28 @@ async fn history_page_benchmark() {
         if iteration >= 10 {
             object.push(start.elapsed().as_secs_f64() * 1000.0);
         }
-        let count = if mode == "baseline" {
+        let count = if legacy {
             &object_page["textMomentPage"]["moments"]
         } else {
             &object_page["moments"]
         };
         assert_eq!(count.as_array().unwrap().len(), 3);
-        let start = Instant::now();
-        let prefix_page = call(
-            &transport,
-            &handle,
-            id,
-            "history.page",
-            json!({"workspaceId":"history-benchmark","pathPrefix":"sparse","limit":50}),
-        )
-        .await;
-        id += 1;
-        if iteration >= 10 {
-            sparse_prefix.push(start.elapsed().as_secs_f64() * 1000.0);
+        if !legacy {
+            let start = Instant::now();
+            let prefix_page = call(
+                &transport,
+                &handle,
+                id,
+                "history.page",
+                json!({"workspaceId":"history-benchmark","pathPrefix":"sparse","limit":50}),
+            )
+            .await;
+            id += 1;
+            if iteration >= 10 {
+                sparse_prefix.push(start.elapsed().as_secs_f64() * 1000.0);
+            }
+            assert_eq!(prefix_page["moments"].as_array().unwrap().len(), 3);
         }
-        assert_eq!(prefix_page["moments"].as_array().unwrap().len(), 3);
         let start = Instant::now();
         let page = call(
             &transport,
@@ -202,11 +215,7 @@ async fn history_page_benchmark() {
         if iteration >= 10 {
             first.push(start.elapsed().as_secs_f64() * 1000.0);
         }
-        let params = if mode == "baseline" {
-            json!({"workspaceId":"history-benchmark","limit":50,"beforeMomentOrder":page["textMomentPage"]["nextBeforeMomentOrder"]})
-        } else {
-            json!({"workspaceId":"history-benchmark","limit":50,"cursor":page["nextCursor"]})
-        };
+        let params = next_page_params(&page);
         let start = Instant::now();
         call(&transport, &handle, id, "history.page", params).await;
         id += 1;
@@ -311,8 +320,9 @@ async fn history_page_benchmark() {
         "every imported envelope must append a moment"
     );
     drop(store);
+    let sparse_prefix = (!legacy).then(|| stats(sparse_prefix));
     println!(
         "HISTORY_BENCH {}",
-        json!({"mode":mode,"entries":entries,"limit":50,"build":if cfg!(debug_assertions) {"debug"} else {"release"},"protectedRows":1000,"versionMarkers":100,"objectFirst":stats(object),"sparsePathPrefix":stats(sparse_prefix),"settledLaterText":stats(later_text),"firstLaunchMs":first_launch_ms,"settledFirst":stats(first),"settledLater":stats(later),"captureEnabledSettled":stats(flush_inclusive),"settledFlush":stats(flush_only),"save":stats(saves),"importPerMoment":stats(import_per_moment),"importBatchSize":import_batch_size,"importTransactions":"one per moment"})
+        json!({"mode":mode,"entries":entries,"limit":50,"build":if cfg!(debug_assertions) {"debug"} else {"release"},"protectedRows":1000,"versionMarkers":100,"objectFirst":stats(object),"sparsePathPrefix":sparse_prefix,"settledLaterText":stats(later_text),"firstLaunchMs":first_launch_ms,"settledFirst":stats(first),"settledLater":stats(later),"captureEnabledSettled":stats(flush_inclusive),"settledFlush":stats(flush_only),"save":stats(saves),"importPerMoment":stats(import_per_moment),"importBatchSize":import_batch_size,"importTransactions":"one per moment"})
     );
 }

@@ -605,7 +605,8 @@ Run both arms and report which one each number came from.
 
 The ignored Rust test `history_page_benchmark` measures first pages, later pages, and a three-edit object in a 100,000-moment version.
 The fixture also contains 1,000 protected rows and 100 version markers.
-The candidate drains those streams before timing a later text cursor, so the benchmark exercises a text position as well as marker positions.
+On engines with a unified History cursor, both arms drain those streams before timing a later text cursor.
+They also measure a path prefix that matches just the three edits. Older engines with a separate text page lack that query, so their `sparsePathPrefix` result is `null`. Compare this metric only when both arms report samples.
 It reports capture-inclusive reads and the first reopen after removing the candidate's History index migration.
 The reopen builds both History indexes.
 After the reads, it times 100 saves through `versionedText.write`, following ten warmup saves.
@@ -617,7 +618,8 @@ Both paths append to the same 100,000-moment fixture. Compare their baseline and
 Prepare separate base and candidate checkouts before the admitted measurement window.
 Copy `crates/dohc-workspace-engine/tests/history_page_benchmark.rs` from the candidate into the base checkout.
 If the base uses a separate benchmark target, replace `use crate::common;` with `mod common;` in that copy.
-The harness chooses the old page cursor when `HISTORY_BENCH_MODE=baseline`.
+Use `baseline` for the base and `candidate` for the build that measures the index migration.
+The harness reads the cursor format from the first `history.page` reply, so a baseline can use either format.
 Keep both checkouts and build outputs within their registered task worktrees.
 
 Read the repository's `rust-gate` skill and build each executable through its build budget with these arguments:
