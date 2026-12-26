@@ -1,7 +1,7 @@
 import { emojiKey, unfinished, type OutboxState } from "../server/outbox";
 import type { ChatReaction } from "../server/workspaceReads";
 import type { OutboxRecord } from "./conversationWrites";
-import { localMark, localState, type OutboxScope } from "./outboxMessages";
+import { here, localMark, localState, type OutboxScope } from "./outboxMessages";
 import type { Message, Reaction, ReactionMark } from "./types";
 
 // A message's reactions as the phone shows them: the server's, with this phone's own reactions over them in the order
@@ -46,13 +46,7 @@ export function reactionRecords(
 ): ReadonlyMap<string, readonly OutboxRecord[]> {
   const byMessage = new Map<string, OutboxRecord[]>();
   for (const record of state.records) {
-    if (
-      record.origin !== scope.origin ||
-      record.accountId !== scope.accountId ||
-      record.workspaceId !== scope.workspaceId ||
-      record.write.operation !== "react"
-    )
-      continue;
+    if (!here(record, scope) || record.write.operation !== "react") continue;
     const { messageId } = record.write.args;
     byMessage.set(messageId, [...(byMessage.get(messageId) ?? []), record]);
   }

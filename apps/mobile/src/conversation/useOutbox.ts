@@ -39,10 +39,9 @@ export type JustSent = Pick<Set<string>, "has" | "delete">;
  * The messages the outbox keeps while the screen is open, each for a moment after it's kept. One already there when
  * the outbox or the screen opens isn't among them, nor is one kept withheld.
  */
-export function useJustSent(outbox: WriteOutbox | null): JustSent {
+export function useJustSent(outbox: WriteOutbox): JustSent {
   const [sent] = useState(() => new Set<string>());
   useLayoutEffect(() => {
-    if (!outbox) return;
     let before = outbox.state();
     return outbox.subscribe(() => {
       const now = outbox.state();
@@ -61,7 +60,7 @@ export function useJustSent(outbox: WriteOutbox | null): JustSent {
  * the screen still shows the account and workspace it was made for.
  */
 export function useConversationWrites(
-  outbox: WriteOutbox | null,
+  outbox: WriteOutbox,
   isCurrent: () => boolean,
   paused?: () => boolean,
 ): ConversationWrites {
@@ -225,9 +224,9 @@ export interface AnswerActions {
   /** Sends a poll's choice as its answer; resolves false when nothing was kept. */
   choose(message: Message, option: string): Promise<boolean> | void;
   /** Sends a free-form answer to a poll without picking a preset choice; resolves false when nothing was kept. */
-  answerFreeForm?(message: Message, body: string): Promise<boolean> | void;
+  answerFreeForm(message: Message, body: string): Promise<boolean> | void;
   /** Declines an open poll; resolves false when nothing was kept. */
-  decline?(message: Message): Promise<boolean> | void;
+  decline(message: Message): Promise<boolean> | void;
   /** Starts a reply that answers a question without choices, in the composer. */
   answer(message: Message): void;
 }

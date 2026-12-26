@@ -135,7 +135,6 @@ export interface Message {
   readonly replies?: {
     readonly count: number;
     readonly last: string;
-    readonly people: readonly Author[];
   };
   /** The question or poll it asks, with this phone's answer over the server's state. */
   readonly decision?: Decision;

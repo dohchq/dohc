@@ -1,3 +1,4 @@
+import { threadRoute } from "../workspace/threadRoute";
 import { documentWords } from "@dohc/interface-words/documents";
 import { chatWords, noticesWords, relativeTime } from "@dohc/interface-words/notices";
 import { useRouter } from "expo-router";
@@ -24,7 +25,7 @@ import { useVisible } from "../conversation/useVisible";
 import { SheetModal } from "../home/FileNameSheet";
 import { ActionPill } from "../notices/ActionPill";
 import { views } from "../server/workspaceData";
-import { useTheme, workspaceMarkFills } from "../theme";
+import { useTheme } from "../theme";
 import { pressFill, ripple, TOUCH } from "../touch";
 import { EmptyLine, HoldRow } from "../workspace/ListStates";
 import { useView } from "../workspace/useView";
@@ -61,7 +62,7 @@ export function FileCommentsSheet(props: {
     [outboxState, blocked, outbox],
   );
   const accountName = useAccountName(signIn);
-  const you = useMemo(() => localAuthor(accountName, workspaceMarkFills), [accountName]);
+  const you = useMemo(() => localAuthor(accountName), [accountName]);
   const [draftObjectId, setDraftObjectId] = useState<string | null>(null);
 
   useEffect(() => {
@@ -116,10 +117,7 @@ export function FileCommentsSheet(props: {
   const openThread = (threadId: string) => {
     if (!workspaceId) return;
     onClose();
-    router.push({
-      pathname: "/chat/[id]",
-      params: { id: threadId, thread: "1", workspace: workspaceId },
-    });
+    router.push(threadRoute(workspaceId, threadId));
   };
   const onText = useCallback(
     (next: string) => {

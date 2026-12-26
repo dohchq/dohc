@@ -1,3 +1,4 @@
+import { threadRoute } from "../workspace/threadRoute";
 import { accountWords } from "@dohc/interface-words/account";
 import { noticeStorageWords, noticesWords } from "@dohc/interface-words/notices";
 import { useRouter } from "expo-router";
@@ -210,15 +211,13 @@ export function NoticesProvider({ children }: { children: ReactNode }) {
       chooseWorkspace(target.workspaceId);
       if (target.kind === "page" || target.kind === "sketch" || target.kind === "file")
         return router.push(fileRoute(target.kind, target.workspaceId, target.path));
-      router.push({
-        pathname: "/chat/[id]",
-        params: {
-          id: target.threadId,
-          thread: "1",
-          workspace: target.workspaceId,
-          ...(target.messageId === null ? {} : { message: target.messageId }),
-        },
-      });
+      router.push(
+        threadRoute(
+          target.workspaceId,
+          target.threadId,
+          target.messageId === null ? {} : { message: target.messageId },
+        ),
+      );
     },
     [store, router, chooseWorkspace],
   );
@@ -240,16 +239,7 @@ export function NoticesProvider({ children }: { children: ReactNode }) {
       const { workspaceId, threadId, messageId } = action.target;
       if (record.readAtMs === null) void store?.mark(record.noticeId, "read");
       chooseWorkspace(workspaceId);
-      router.push({
-        pathname: "/chat/[id]",
-        params: {
-          id: threadId,
-          thread: "1",
-          workspace: workspaceId,
-          message: messageId,
-          reply: messageId,
-        },
-      });
+      router.push(threadRoute(workspaceId, threadId, { message: messageId, reply: messageId }));
     },
     [signIn, targets, open, store, chooseWorkspace, router],
   );

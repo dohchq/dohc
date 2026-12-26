@@ -1,6 +1,6 @@
 import { chatWords } from "@dohc/interface-words/notices";
 import { ScrollView, StyleSheet, Text, useWindowDimensions, View } from "react-native";
-import { useTheme, workspaceMarkFills } from "../theme";
+import { useTheme } from "../theme";
 import type { PhoneMention } from "./mentionDraft";
 import { Avatar } from "./MessageRow";
 import { personAuthor } from "./serverMessages";
@@ -62,7 +62,7 @@ export function MentionMenu({
             <Avatar
               author={
                 person
-                  ? personAuthor(candidate.id, candidate.label, workspaceMarkFills)
+                  ? personAuthor(candidate.id, candidate.label)
                   : {
                       id: candidate.id,
                       name: candidate.label,

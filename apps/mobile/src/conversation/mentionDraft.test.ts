@@ -3,10 +3,10 @@ import type { FieldChange } from "../../modules/chat-composer";
 import {
   acceptsReport,
   activeMention,
-  latestSnapshot,
   mentionMatches,
   phoneMentions,
   replaceRequest,
+  snapshotOf,
   type FieldSnapshot,
 } from "./mentionDraft";
 
@@ -28,16 +28,16 @@ const report = (
 });
 
 const snap = (text: string, fields: Partial<FieldChange> = {}): FieldSnapshot =>
-  latestSnapshot(null, report(text, 4, 9, fields));
+  snapshotOf(report(text, 4, 9, fields));
 
 it("keeps the typed text and caret when a clear arrives late", () => {
   const cleared = report("", 5, 10, { cleared: 1 });
   const typed = report("AB", 6, 11, { selectionStart: 1, selectionEnd: 1 });
-  expect(acceptsReport(10, typed)).toBe(true);
-  expect(acceptsReport(11, typed)).toBe(false);
-  expect(acceptsReport(11, cleared)).toBe(false);
-  const current = latestSnapshot(latestSnapshot(null, cleared), typed);
-  expect(latestSnapshot(current, cleared)).toEqual({
+  expect(acceptsReport(cleared.sequence, typed)).toBe(true);
+  const current = snapshotOf(typed);
+  expect(acceptsReport(current.sequence, typed)).toBe(false);
+  expect(acceptsReport(current.sequence, cleared)).toBe(false);
+  expect(current).toEqual({
     text: "AB",
     revision: 6,
     sequence: 11,
