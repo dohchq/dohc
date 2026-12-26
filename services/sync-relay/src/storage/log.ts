@@ -573,13 +573,6 @@ export function appendLogBatchInTransaction(
       op.opKind === "moment.append" ? objectMomentFromMomentPayload(op.payloadJson) : null;
     if (moment) {
       if (moment.versionId === "main") objectSeenStmt.run(input.workspaceId, moment.objectId);
-      updateWorkReferenceScopes(
-        storage,
-        input.workspaceId,
-        moment.objectId,
-        moment.versionId,
-        moment.path,
-      );
       if (moment.versionId === "main" && moment.path !== null)
         notifyDesktopReadiness(storage, { workspaceId: input.workspaceId, path: moment.path });
       if (moment.versionId === "main") forgetCollectionFilePresence(storage, input.workspaceId);
@@ -616,6 +609,12 @@ export function appendLogBatchInTransaction(
         }
       }
     }
+    // A share can have passed this reference while the file was too large.
+    // Compare with what the relay actually held, even for a conflict resolution.
+    const previous =
+      moment?.path && storage.largeFiles.wasLarge(input.workspaceId, moment.objectId)
+        ? currentFileStmt.get.get(input.workspaceId, moment.versionId, moment.path)?.blob_sha256
+        : null;
     const did = applyCurrentFileOp(
       currentFileStmt,
       input.workspaceId,
@@ -625,6 +624,22 @@ export function appendLogBatchInTransaction(
       storage.largeFiles,
       replacesStoredFile,
     );
+    if (moment) {
+      const becameShareable =
+        !did?.refused &&
+        typeof previous === "string" &&
+        moment.blobSha256 !== null &&
+        storage.largeFiles.holds(input.workspaceId, previous) &&
+        !storage.largeFiles.holds(input.workspaceId, moment.blobSha256);
+      updateWorkReferenceScopes(
+        storage,
+        input.workspaceId,
+        moment.objectId,
+        moment.versionId,
+        moment.path,
+        becameShareable,
+      );
+    }
     if (did?.taken) {
       const { left, at, objectId } = did.taken;
       for (const path of [left, at])

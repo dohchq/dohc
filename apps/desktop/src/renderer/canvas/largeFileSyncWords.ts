@@ -6,6 +6,8 @@ export function largeFileNote(sync: LargeFileSync): string {
   switch (sync.state) {
     case "local":
       return "Only on this computer.";
+    case "paused":
+      return "Sync is paused. Changes stay on this computer.";
     case "unknown":
       return "Can’t check sync right now.";
     case "moving":
@@ -26,6 +28,8 @@ export function largeFileNote(sync: LargeFileSync): string {
 /** In place of a file that another computer added. */
 export function missingFileNote(sync: LargeFileSync): string {
   switch (sync.state) {
+    case "paused":
+      return "Sync is paused. Resume sync to check for this file.";
     case "sent":
       return "This file is on its way to this computer.";
     case "moving":

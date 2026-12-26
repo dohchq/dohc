@@ -290,6 +290,7 @@ export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyn
   // not bypass a refusal.
   let largeFilesPending = !!operations.sendLargeFiles;
   let largeFilesSent: LargeFilesSent | undefined;
+  let referenceRevision = 0;
   // The pull a quiet engine makes on its own after `idlePullMs`.
   let idlePullTimer: ReturnType<typeof setTimeout> | undefined;
   // The cursor a reported change was past, until a pass starts to pull it.
@@ -749,6 +750,8 @@ export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyn
         retryMs =
           !sent.accepted || (!sent.hasMore && sent.refused.length > 0) ? LARGE_FILES_REFUSED_MS : 0;
       } catch (error) {
+        // A retry may have made progress before it was interrupted.
+        largeFilesSent = undefined;
         if (error instanceof Error && endsPass(error)) throw error;
         console.error(`[desktop] sending large files failed for ${options.rootDir}:`, error);
       }
@@ -856,6 +859,7 @@ export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyn
       pullResult = await pull();
     }
     if (!pullResult) return skipPull();
+    if (pullResult.referencesChanged) referenceRevision += 1;
     // Only a fully successful pull (materialized + cursor committed inside
     // runRelaySync) completes the bootstrap; a throw above leaves the next
     // retry pull-only.
@@ -972,6 +976,7 @@ export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyn
       sharingDeclined,
       ownerAdmissionPending,
       largeFilesSent,
+      referenceRevision,
     ]);
   }
 

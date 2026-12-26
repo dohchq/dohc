@@ -14399,7 +14399,7 @@ function registerIpcHandlers(): AgentDoors {
       const empty = { files: [], missing: [] };
       if (shareViewIsPresent(workspace.shareView)) return empty;
       const placed = new Set(paths);
-      if (!testsLargeFileSync() || !workspace.remote) {
+      if (!testsLargeFileSync() || (!workspace.remote && !workspace.pausedRemote)) {
         if (!placed.size) return empty;
         const local = await withEngineAdapter(workspace, (adapter) => adapter.largeFiles(), signal);
         return {
@@ -14420,6 +14420,15 @@ function registerIpcHandlers(): AgentDoors {
       );
       const missing = found.missing.filter((file) => file.versionId === versionId);
       if (!unsent.length && !missing.length) return empty;
+      // Pausing keeps the copies already delivered. Only a new edit has to wait.
+      if (!workspace.remote)
+        return {
+          files: unsent.map(({ path }) => ({ path, sync: { state: "paused" as const } })),
+          missing: missing.map(({ reference }) => ({
+            reference,
+            sync: { state: "paused" as const },
+          })),
+        };
       const session = await relayAccountSession();
       signal?.throwIfAborted();
       const relay =

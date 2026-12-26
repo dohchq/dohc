@@ -957,7 +957,12 @@ export async function listWorkReferences(
   return page;
 }
 
-function refreshScope(storage: StorageContext, reference: string, current: Scope): void {
+function refreshScope(
+  storage: StorageContext,
+  reference: string,
+  current: Scope,
+  republish = false,
+): void {
   const stored = storage.db
     .prepare(
       `SELECT version_id,object_id,last_path,deleted FROM sync_relay_work_reference_scopes WHERE reference=?`,
@@ -966,6 +971,7 @@ function refreshScope(storage: StorageContext, reference: string, current: Scope
   if (!stored) throw notFound();
   const path = current.path ?? stored.last_path;
   if (
+    !republish &&
     stored.version_id === current.versionId &&
     stored.object_id === current.objectId &&
     stored.last_path === path &&
@@ -990,6 +996,7 @@ export function updateWorkReferenceScopes(
   objectId: string,
   versionId: string,
   path: string | null,
+  becameShareable: boolean,
 ): void {
   const rows = storage.db
     .prepare(
@@ -997,10 +1004,15 @@ export function updateWorkReferenceScopes(
     )
     .all(workspaceId, versionId, objectId);
   for (const row of rows)
-    refreshScope(storage, String(row.reference), {
-      versionId,
-      objectId,
-      path,
-      live: path !== null,
-    });
+    refreshScope(
+      storage,
+      String(row.reference),
+      {
+        versionId,
+        objectId,
+        path,
+        live: path !== null,
+      },
+      becameShareable,
+    );
 }

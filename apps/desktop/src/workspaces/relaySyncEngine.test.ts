@@ -273,6 +273,19 @@ describe("large files", () => {
     expect(sendLargeFilesMock).toHaveBeenCalledTimes(4);
   });
 
+  it("forgets a storage refusal when the next attempt is interrupted", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    sendLargeFilesMock
+      .mockResolvedValueOnce(refused)
+      .mockRejectedValueOnce(new RelayUnreachableError());
+    const sync = engine({ capture: capture() });
+    await sync.start();
+    expect(sync.snapshot().largeFiles).toEqual(refused);
+    await sync.retryNow({ countsAsAttempt: true });
+    expect(sync.snapshot().largeFiles).toBeUndefined();
+    await sync.stop();
+  });
+
   it("go on past one that is refused", async () => {
     sendLargeFilesMock
       .mockResolvedValueOnce({ ...refused, hasMore: true })
@@ -1599,6 +1612,10 @@ describe("relaySyncEngine", () => {
     pullMock.mockResolvedValueOnce(pullResult({ fetched: 1, skipped: 1, refetched: true }));
     expect(await quietPull()).toEqual([true]);
     pullMock.mockResolvedValueOnce(pullResult({ fetched: 1, skipped: 1 }));
+    expect(await quietPull()).toEqual([]);
+    // The file behind a missing widget can become known without a file changing.
+    pullMock.mockResolvedValueOnce(pullResult({ referencesChanged: true }));
+    expect(await quietPull()).toEqual([false]);
     expect(await quietPull()).toEqual([]);
 
     // Recovering the origin can open conflicts before the pass gives up its pull.

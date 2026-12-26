@@ -570,18 +570,22 @@ describe("access", () => {
     });
     expect(await status()).toMatchObject({ pending: ["new"], sent: [] });
     const read = () => h(request("view", `/sync/work-references/${reference}`));
-    const list = async () =>
-      json(await h(request("view", `/sync/shares/${shares.view}/work-references`)));
+    const list = async (after?: string) => {
+      const query = after ? `?after=${encodeURIComponent(after)}` : "";
+      return json(await h(request("view", `/sync/shares/${shares.view}/work-references${query}`)));
+    };
     expect((await read()).status).toBe(404);
-    expect(await list()).toMatchObject({ references: [] });
+    const pending = await list();
+    expect(pending).toMatchObject({ references: [] });
     await write("docs/new.mov", null, file.sha256, "new");
     expect(await status()).toMatchObject({ pending: [], sent: ["new"] });
     expect((await read()).status).toBe(404);
-    expect(await list()).toMatchObject({ references: [] });
+    const large = await list(String(pending.nextAfter));
+    expect(large).toMatchObject({ references: [] });
     await write("docs/new.mov", file.sha256, last, "new");
     expect(await status()).toMatchObject({ pending: [], sent: [] });
     expect((await read()).status).toBe(200);
-    expect(await list()).toMatchObject({ references: [{ reference }] });
+    expect(await list(String(large.nextAfter))).toMatchObject({ references: [{ reference }] });
   });
 
   it("scopes delivery to the current file in the requested home and version", async () => {

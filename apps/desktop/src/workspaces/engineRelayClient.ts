@@ -946,6 +946,7 @@ export class EngineRelayClient {
         let previousCursor: number | null = null;
         let refetches = 0;
         let refetched = false;
+        let referencesChanged = false;
         const fetchAgain = (error: unknown) => {
           if (!isSpentPullToken(error) || refetches >= MAX_PULL_REFETCHES) throw error;
           refetches += 1;
@@ -1011,6 +1012,7 @@ export class EngineRelayClient {
             return page;
           });
           if (result.status === "retry") continue;
+          referencesChanged ||= result.referencesChanged === true;
           const { nextCursor: pageCursor, hasMore } = result;
           previousCursor = pageCursor;
           nextCursor = pageCursor;
@@ -1027,6 +1029,7 @@ export class EngineRelayClient {
           skipped,
           conflictsOpened,
           refetched,
+          ...(referencesChanged ? { referencesChanged } : {}),
           sharingDeclined: declines,
           fastForwardedPaths: [...changed.values()],
           nextCursor,

@@ -1266,6 +1266,11 @@ pub struct PreparedOrdinaryPull {
 }
 
 impl PreparedOrdinaryPull {
+    /// A page can identify a widget without changing any files.
+    pub fn has_work_references(&self) -> bool {
+        !self.reference_page.0.is_empty()
+    }
+
     pub fn pull_token(&self) -> &str {
         &self.pull_token
     }

@@ -7971,6 +7971,7 @@ export type CurrentWorkTarget = z.infer<typeof CurrentWorkTarget>;
 /** Where a file over 10 MB is on its way between computers. */
 export const LargeFileSync = z.discriminatedUnion("state", [
   z.object({ state: z.literal("local") }).strict(),
+  z.object({ state: z.literal("paused") }).strict(),
   z.object({ state: z.literal("unknown") }).strict(),
   // The relay has no upload for this file yet.
   z.object({ state: z.literal("waiting") }).strict(),

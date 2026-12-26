@@ -1435,6 +1435,7 @@ function Desk({
     key: JSON.stringify([
       "large-files",
       workspaceId,
+      workspace.sync,
       openId,
       account.revision,
       id,
@@ -1467,27 +1468,36 @@ function Desk({
   );
   // A sync pass can bring a new binding or acknowledge an edit without a path change.
   const largeRevision = useRef(revision);
-  const recheck = !!workspace.sync && (missingWidgets.length > 0 || largeFiles.size > 0);
+  const recheck = workspace.sync === "on" && (missingWidgets.length > 0 || largeFiles.size > 0);
   useEffect(() => {
     if (largeRevision.current === revision || large.pending) return;
     largeRevision.current = revision;
     if (recheck) void large.retry();
   }, [revision, large.pending, large.retry, recheck]);
-  const moving = [...largeFiles.values(), ...missingFiles.values()].some(
-    (sync) => sync.state === "moving" || sync.state === "waiting",
-  );
+  const transfers = [...largeFiles.values(), ...missingFiles.values()];
+  const moving = transfers.some((sync) => sync.state === "moving");
+  const waiting = transfers.some((sync) => sync.state === "waiting");
+  // An early reference can outlive a file never uploaded. After a minute
+  // without an upload, wait for activity, Try again or a return to the app.
+  const waitingSince = useRef(0);
   useEffect(() => {
-    if (!moving || large.pending) return;
+    waitingSince.current = Date.now();
+  }, [large.retry, waiting, moving]);
+  useEffect(() => {
+    if ((!moving && !waiting) || large.pending) return;
     const refresh = () => {
       if (!document.hidden) void large.retry();
     };
-    const timer = setTimeout(refresh, LARGE_FILES_POLL_MS);
+    const timer =
+      moving || Date.now() - waitingSince.current < 60_000
+        ? setTimeout(refresh, LARGE_FILES_POLL_MS)
+        : undefined;
     document.addEventListener("visibilitychange", refresh);
     return () => {
       clearTimeout(timer);
       document.removeEventListener("visibilitychange", refresh);
     };
-  }, [moving, large.pending, large.retry]);
+  }, [moving, waiting, large.pending, large.retry]);
   // Only the canvas on screen keeps asking: a missing widget on a hidden warm
   // canvas shouldn't poll while someone works on another one.
   const unresolved =
@@ -4578,13 +4588,25 @@ const CanvasLayer = memo(function CanvasLayer({
           </span>
         );
       const { source } = p;
-      if (!source)
+      if (!source) {
+        const card = cards.find((c) => c.id === p.id);
+        const status = card && missingFiles.get(card.reference)?.state;
+        const arriving = status === "sent" || status === "moving";
         return (
           <span className="cv-heading">
             <FileQuestion size={16} />
-            <span>{opening ? "Opening…" : "Unavailable"}</span>
+            <span>
+              {opening
+                ? "Opening…"
+                : arriving
+                  ? "Syncing…"
+                  : status === "waiting"
+                    ? "Waiting to sync"
+                    : "Unavailable"}
+            </span>
           </span>
         );
+      }
       const Icon =
         source.kind === "room"
           ? MessageCircle
@@ -4610,7 +4632,7 @@ const CanvasLayer = memo(function CanvasLayer({
         </span>
       );
     },
-    [canvas, threadsByKey, opening, runningKeys, canvasNames, roomRunning],
+    [canvas, threadsByKey, opening, runningKeys, canvasNames, roomRunning, cards, missingFiles],
   );
   const renderBody = useCallback(
     (p: Placement) => {
@@ -4648,7 +4670,7 @@ const CanvasLayer = memo(function CanvasLayer({
                         : "Not in this version."
                       : arriving
                         ? missingFileNote(arriving)
-                        : "This item is unavailable. If you moved or renamed it, choose it again in the Library."}
+                        : "This item is unavailable. A file over 10 MB may still be on the computer that added it. If you moved or renamed this item, choose it again in the Library."}
                 </p>
                 <button className="cv-btn" onClick={() => void deskRef.current.retryLookup()}>
                   Try again
