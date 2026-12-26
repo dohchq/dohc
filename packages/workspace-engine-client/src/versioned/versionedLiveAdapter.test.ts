@@ -16,7 +16,8 @@ import { VersionedLoopbackEngine } from "../testing/versionedLoopbackEngine";
 const WORKSPACE = "workspace";
 const SENTINEL = new Error("captured");
 
-function loopbackAdapter(loopback = new VersionedLoopbackEngine()) {
+function loopbackAdapter() {
+  const loopback = new VersionedLoopbackEngine();
   return new VersionedLiveAdapter(
     { sendRequest: (request) => loopback.sendRequest(request), close: () => undefined },
     WORKSPACE,
