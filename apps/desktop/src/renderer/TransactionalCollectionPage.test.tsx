@@ -883,8 +883,16 @@ it.each([
   "older page first",
   "older page last",
   "older page after app edit",
+  "older page started during app edit",
+  "newer page before app edit",
+  "newer page after lookup",
+  "another record selected",
 ])("keeps an open record lookup independent of a background refresh (%s)", async (scenario) => {
-  const lookupFirst = scenario === "failed refresh";
+  const lookupFirst =
+    scenario === "failed refresh" ||
+    scenario === "newer page before app edit" ||
+    scenario === "older page started during app edit";
+  const newerPage = scenario.startsWith("newer page");
   const answer = deferred<{ result: AppBackendJson }>(),
     refresh = deferred<{ result: AppBackendJson }>();
   const data = dataset();
@@ -908,14 +916,14 @@ it.each([
   });
   const view = setup({ dataset: data, datasetPath: path, invoke });
   await screen.findByText("Alice");
-  const open = () =>
+  const open = (recordKey = "2") =>
     act(() =>
       requestTransactionalRecordFocus({
         workspaceId: view.props.workspaceId,
         datasetPath: path,
         tableId: id(2),
-        lookup: { kind: "key", recordKey: "2" },
-        edit: scenario === "older page after app edit",
+        lookup: { kind: "key", recordKey },
+        edit: scenario.endsWith("app edit"),
       }),
     );
   const reload = () =>
@@ -928,9 +936,10 @@ it.each([
     open();
   }
   await waitFor(() => expect(invoke).toHaveBeenCalledTimes(3));
+  if (scenario === "another record selected") open("1");
   const completePage = () =>
     act(async () => {
-      if (lookupFirst) refresh.reject(Error("Offline"));
+      if (scenario === "failed refresh") refresh.reject(Error("Offline"));
       else
         refresh.resolve({
           result: {
@@ -938,13 +947,23 @@ it.each([
               { id: 1, version: 3, values: { [name]: "Alicia", [amount]: 1 } },
               ...(scenario === "different rows"
                 ? []
-                : [{ id: 2, version: 2, values: { [name]: "Older", [amount]: 2 } }]),
+                : [
+                    {
+                      id: 2,
+                      version: newerPage ? 4 : 2,
+                      values: { [name]: newerPage ? "Beatrice" : "Older", [amount]: 2 },
+                    },
+                  ]),
             ],
             nextCursor: null,
           },
         });
     });
-  if (scenario === "older page first" || lookupFirst) await completePage();
+  const pageFirst =
+    scenario === "older page first" ||
+    scenario === "newer page before app edit" ||
+    scenario === "failed refresh";
+  if (pageFirst) await completePage();
   await act(async () =>
     answer.resolve({
       result: {
@@ -953,20 +972,25 @@ it.each([
       },
     }),
   );
-  if (!lookupFirst && scenario !== "older page first") await completePage();
-  if (!lookupFirst) await screen.findByText("Alicia");
-  await screen.findByRole("complementary", { name: "Bea" });
-  if (scenario.startsWith("older page")) {
+  if (!pageFirst) await completePage();
+  if (scenario === "another record selected") {
+    await screen.findByRole("complementary", { name: "Alicia" });
+    return;
+  }
+  if (scenario !== "failed refresh") await screen.findByText("Alicia");
+  await screen.findByRole("complementary", { name: newerPage ? "Beatrice" : "Bea" });
+  if (scenario.startsWith("older page") || newerPage) {
     fireEvent.click(within(within(panel()).getByRole("heading")).getByRole("button"));
     const input = within(panel()).getByRole("textbox", { name: "Name" });
-    fireEvent.change(input, { target: { value: "Older" } });
+    const updated = newerPage ? "Bea" : "Older";
+    fireEvent.change(input, { target: { value: updated } });
     fireEvent.keyDown(input, { key: "Enter" });
     await waitFor(
       () =>
         expect(sent(invoke, edit)[0]?.input).toEqual({
           id: 2,
-          expectedVersion: 3,
-          values: { [name]: "Older" },
+          expectedVersion: newerPage ? 4 : 3,
+          values: { [name]: updated },
         }),
       { timeout: 1200 },
     );

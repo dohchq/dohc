@@ -895,20 +895,26 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
       : null;
   }, []);
   const openRecordRead = useRef<AbortController | null>(null);
-  const latestLookup = useRef<{ row?: TransactionalRow }>({});
+  type RecordLookup = { key: string; row?: TransactionalRow; page?: TransactionalPage };
+  const latestLookup = useRef<RecordLookup | null>(null);
   // Keep the grid and the panel's edit base on the same version, whichever
   // answer arrives first. A lookup never adds a row to a filtered page.
   function reconcile(loaded: TransactionalPage, row?: TransactionalRow) {
     if (!row || !loaded.rows.some((r) => r.id === row.id && r.version < row.version)) return loaded;
     return { ...loaded, rows: loaded.rows.map((r) => (r.id === row.id ? row : r)) };
   }
-  function beginLookup() {
-    const lookup: { row?: TransactionalRow } = {};
+  function beginLookup(key: string) {
+    const lookup: RecordLookup = { key };
     latestLookup.current = lookup;
     return (row: TransactionalRow) => {
-      if (latestLookup.current !== lookup) return;
+      if (latestLookup.current !== lookup) return row;
+      const visible = lookup.page?.rows.find((r) => r.id === row.id);
+      if (visible && visible.version > row.version) row = visible;
+      lookup.page = undefined;
+      lookup.key = JSON.stringify(row.id);
       lookup.row = row;
       setPage((current) => current && reconcile(current, row));
+      return row;
     };
   }
   const draftPanel = useRef<HTMLElement | null>(null);
@@ -1439,7 +1445,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
     const abort = new AbortController();
     readActive.current = abort;
     const mine = ++sequence.current,
-      recordAtStart = latestLookup.current,
+      recordAtStart = latestLookup.current?.row,
       { query: next, previous: history } = currentQuery.current,
       shows = view.readStarted(),
       since = keptRows?.start() ?? 0;
@@ -1447,20 +1453,29 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
       const asked = request(read, pageInput(next), crypto.randomUUID());
       const response = await invoke(asked, abort.signal);
       if (sequence.current !== mine) return;
-      const current = recordAtStart === latestLookup.current;
+      const lookup = latestLookup.current;
+      const overlap =
+        lookup && (lookup.row !== recordAtStart || readingOpenKey.current === lookup.key);
       const loaded = reconcile(
         readRows(response, read.fieldIds, mine),
-        current ? undefined : latestLookup.current.row,
+        overlap ? lookup?.row : undefined,
       );
+      // A pending app edit need not have opened a panel yet.
+      if (lookup && !lookup.row) lookup.page = loaded;
       nowShows(asked, response, JSON.stringify(asked.input));
       setPage(loaded);
       underOldRules.current = false;
       keepRows(next, loaded, since);
       setPageReadVersion((value) => value + 1);
       settle();
-      // A lookup started later owns the panel, even if this page also
-      // contains an older copy of that record.
-      if (current) showOpenRecord(loaded.rows);
+      // Leave an overlapping lookup in charge only of its own row. If
+      // both reads have answered, the higher version wins in both places.
+      if (
+        !overlap ||
+        lookup.key !== openKeyRef.current ||
+        (lookup.row && loaded.rows.some((row) => row.id === lookup.row?.id))
+      )
+        showOpenRecord(loaded.rows);
       showRead(response.copy?.offline ? -1 : shows, loaded.rows);
     } catch (cause) {
       // Otherwise nothing to say: the change happened elsewhere, and the page still shows its last read.
@@ -1606,7 +1621,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
     }
     const abort = new AbortController();
     openRecordRead.current = abort;
-    const remember = beginLookup();
+    const remember = beginLookup(key);
     readingOpenKey.current = key;
     // A lookup and a background read can both finish. A successful page
     // refresh reconciles the open record in showOpenRecord.
@@ -1622,7 +1637,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
       if (!current()) return;
       const rowsFound = parsePage(response.result, lookupOp.fieldIds).rows;
       nowShows(asked, response);
-      const found = resolvingField
+      let found = resolvingField
         ? rowsFound.find((row) => row.values[lookup.fieldId] === lookup.value)
         : rowsFound.find((row) => JSON.stringify(row.id) === key);
       setPendingLookup(null);
@@ -1630,7 +1645,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
         setDetailsUnavailable({ id: key, text: "This record is no longer in this Collection." });
         return;
       }
-      remember(found);
+      found = remember(found);
       if (resolvingField) {
         const realKey = JSON.stringify(found.id);
         rememberFieldLookup(
@@ -2904,7 +2919,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
     let row = (live.current?.rows ?? rows).get(key);
     if (!row) {
       if (!byKey || !fieldId) return;
-      const remember = beginLookup();
+      const remember = beginLookup(key);
       try {
         const filters = [{ fieldId, value: JSON.parse(key) as string | number }];
         const reply = await invoke(
@@ -2919,7 +2934,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
       }
       if (!row || !alive.current || editAsked.current !== mine) return;
       if (openKeyRef.current !== before || editorRef.current !== null) return;
-      remember(row);
+      row = remember(row);
     }
     openPanel(row, null, () => showEdit((shown) => shown + 1));
   }
