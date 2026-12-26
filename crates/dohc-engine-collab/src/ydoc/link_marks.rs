@@ -5,17 +5,189 @@ use super::*;
 use std::ops::Range;
 use yrs::types::Attrs;
 
-type LinkProjection = (String, Vec<(Range<usize>, usize)>);
+pub(super) type LinkProjection = (String, Vec<(Range<usize>, usize)>);
 type LinkAttrs = Arc<HashMap<String, Any>>;
 
-#[derive(Clone)]
-enum Holder {
-    Sequence(yrs::TextRef),
-    Xml(yrs::XmlTextRef),
+// Restaging a destination can widen or narrow its whole table column.
+// Match all surrounding text, allowing only the writer's cell padding
+// and separator widths to differ. Return offsets in the original bytes.
+fn rendered_tables(markdown: &str) -> Vec<Range<usize>> {
+    let mut tables: Vec<Range<usize>> = Vec::new();
+    let mut previous_row = None;
+    let mut start = 0;
+    for line in markdown.split_inclusive('\n') {
+        let end = start + line.len();
+        // Quoted and indented tables may have a prefix before the opening pipe.
+        let row = line
+            .trim_end()
+            .split_once("| ")
+            .map(|(_, row)| row)
+            .filter(|row| row.ends_with(" |"));
+        if let (Some(header), Some(row)) = (previous_row, row) {
+            if let Some(table) = tables.last_mut().filter(|table| table.end == start) {
+                table.end = end;
+            } else if table_delimiter_candidate(row) && parse_table_delimiter(row, true).is_some() {
+                tables.push(header..end);
+            }
+        }
+        previous_row = row.map(|_| start);
+        start = end;
+    }
+    tables
+}
+
+fn advance_gap(
+    original: &mut &str,
+    mut gap: &str,
+    in_table: &impl Fn(usize) -> bool,
+) -> Option<()> {
+    if let Some(rest) = original.strip_prefix(gap) {
+        *original = rest;
+        return Some(());
+    }
+    while !gap.is_empty() {
+        let common = original
+            .bytes()
+            .zip(gap.bytes())
+            .take_while(|(a, b)| a == b)
+            .count();
+        if !original.is_char_boundary(common) || !gap.is_char_boundary(common) {
+            return None;
+        }
+        let matched = &gap[..common];
+        *original = &original[common..];
+        gap = &gap[common..];
+        if gap.is_empty() {
+            break;
+        }
+        if !in_table(original.len()) {
+            return None;
+        }
+        if matched.ends_with(' ')
+            && original.trim_start_matches(' ').starts_with('|')
+            && gap.trim_start_matches(' ').starts_with('|')
+        {
+            *original = original.trim_start_matches(' ');
+            gap = gap.trim_start_matches(' ');
+        } else if matched.ends_with("---")
+            && original
+                .trim_start_matches('-')
+                .trim_start_matches(':')
+                .starts_with(" |")
+            && gap
+                .trim_start_matches('-')
+                .trim_start_matches(':')
+                .starts_with(" |")
+        {
+            *original = original.trim_start_matches('-');
+            gap = gap.trim_start_matches('-');
+        } else {
+            return None;
+        }
+    }
+    Some(())
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum SpanKind {
+    Letters,
+    Destination,
+    Wikilink,
+}
+
+pub(super) fn projected_spans<'a>(
+    original: String,
+    marked: &str,
+    prefix: &str,
+    replacements: impl IntoIterator<Item = (usize, std::borrow::Cow<'a, str>)>,
+    kind: SpanKind,
+) -> Result<LinkProjection, CollabError> {
+    let name = match kind {
+        SpanKind::Letters => "typed letters",
+        SpanKind::Destination => "link",
+        SpanKind::Wikilink => "wikilink",
+    };
+    let changed = || CollabError::Corrupt {
+        reason: format!("{name} projection changed"),
+    };
+    let written: Vec<_> = replacements.into_iter().collect();
+    let mut hits = Vec::new();
+    for (ordinal, value) in &written {
+        let marker = format!("{prefix}{ordinal}End");
+        for (n, (at, _)) in marked.match_indices(&marker).enumerate() {
+            // Opening a second mark can close a link, then reopen it.
+            if n != 0 {
+                match kind {
+                    SpanKind::Destination => {}
+                    SpanKind::Letters => {
+                        return Err(CollabError::Corrupt {
+                            reason: "ambiguous typed letters".into(),
+                        })
+                    }
+                    SpanKind::Wikilink => {
+                        return Err(CollabError::Corrupt {
+                            reason: "ambiguous wikilink element".into(),
+                        })
+                    }
+                }
+            }
+            hits.push((at..at + marker.len(), *ordinal, value.as_ref()));
+        }
+    }
+    hits.sort_by_key(|(range, ..)| range.start);
+    let tables = rendered_tables(&original);
+    let in_table = |left: usize| {
+        let at = original.len() - left;
+        tables
+            .get(tables.partition_point(|table| table.end <= at))
+            .is_some_and(|table| table.contains(&at))
+    };
+    let mut remaining = original.as_str();
+    let mut cursor = 0;
+    let mut spans = Vec::with_capacity(hits.len());
+    for (range, ordinal, written) in hits {
+        advance_gap(&mut remaining, &marked[cursor..range.start], &in_table).ok_or_else(changed)?;
+        let start = original.len() - remaining.len();
+        if let Some(rest) = remaining.strip_prefix(written) {
+            remaining = rest;
+        } else {
+            if !in_table(remaining.len()) {
+                return Err(changed());
+            }
+            let cell = prepare_rendered_table_cell(written)?;
+            remaining = remaining.strip_prefix(&cell).ok_or_else(changed)?;
+        }
+        let end = original.len() - remaining.len();
+        cursor = range.end;
+        if matches!(kind, SpanKind::Letters) && written.ends_with(is_js_whitespace) {
+            // Only the table writer collapses the marker's two spaces. A
+            // paragraph or code sample can look exactly like a padded table.
+            let tail = &marked[cursor..];
+            if let Some(rest) = tail.strip_prefix(LETTER_SUFFIX) {
+                cursor = marked.len() - rest.len();
+            } else {
+                let rest = tail.strip_prefix(" T").ok_or_else(changed)?;
+                cursor = marked.len() - rest.len();
+                // The cell was trimmed before padding. Those final spaces
+                // have no corresponding letters in the displayed text.
+                if original[start..end].ends_with(' ')
+                    && remaining.trim_start_matches(' ').starts_with('|')
+                {
+                    return Err(changed());
+                }
+            }
+        }
+        spans.push((start..end, ordinal));
+    }
+    advance_gap(&mut remaining, &marked[cursor..], &in_table).ok_or_else(changed)?;
+    if !remaining.is_empty() {
+        return Err(changed());
+    }
+    Ok((original, spans))
 }
 
 pub(super) struct LinkMark {
-    holder: Holder,
+    holder: yrs::TextRef,
     /// The run's place in its text, in the UTF-16 units a wire doc counts.
     units: Range<u32>,
     attrs: LinkAttrs,
@@ -35,10 +207,7 @@ impl LinkMark {
         attrs.insert("href".to_owned(), Any::from(href));
         let formatting = Attrs::from([(Arc::from("link"), Any::Map(Arc::new(attrs)))]);
         let (start, len) = (self.units.start, self.units.end - self.units.start);
-        match &self.holder {
-            Holder::Sequence(text) => text.format(txn, start, len, formatting),
-            Holder::Xml(text) => text.format(txn, start, len, formatting),
-        }
+        self.holder.format(txn, start, len, formatting);
     }
 }
 
@@ -54,10 +223,13 @@ fn visit_runs<T: ReadTxn, X: Text>(txn: &T, text: &X, mut visit: impl FnMut(u32,
     });
 }
 
+// Probe how the writer treats spaces only when a run can end in padding.
+const LETTER_SUFFIX: &str = "  T";
+
 /// Letters a note holds as text, such as a link someone typed that the editor
 /// keeps as letters.
 pub(super) struct Letters {
-    holder: Holder,
+    holder: yrs::TextRef,
     /// The holder's place among the note's texts.
     text: usize,
     /// The run's place in its text, in the UTF-16 units a wire doc counts.
@@ -69,16 +241,9 @@ impl Letters {
     /// Replace the run with `letters` under the same formatting.
     pub(super) fn replace(&self, txn: &mut yrs::TransactionMut, letters: &str) {
         let (start, len) = (self.units.start, self.units.end - self.units.start);
-        match &self.holder {
-            Holder::Sequence(text) => {
-                text.remove_range(txn, start, len);
-                text.insert_with_attributes(txn, start, letters, self.attrs.clone());
-            }
-            Holder::Xml(text) => {
-                text.remove_range(txn, start, len);
-                text.insert_with_attributes(txn, start, letters, self.attrs.clone());
-            }
-        }
+        self.holder.remove_range(txn, start, len);
+        self.holder
+            .insert_with_attributes(txn, start, letters, self.attrs.clone());
     }
 }
 
@@ -124,7 +289,7 @@ fn find_letters<T: ReadTxn, X: Text>(
     }
 }
 
-fn collect<T: ReadTxn>(txn: &T, holder: Holder, links: &mut Vec<LinkMark>) {
+fn collect<T: ReadTxn>(txn: &T, holder: yrs::TextRef, links: &mut Vec<LinkMark>) {
     let mut at = 0;
     let mut found: Vec<(Range<u32>, LinkAttrs)> = Vec::new();
     let mut visit = |units: u32, attributes: &Attrs| {
@@ -136,10 +301,7 @@ fn collect<T: ReadTxn>(txn: &T, holder: Holder, links: &mut Vec<LinkMark>) {
         }
         at += units;
     };
-    match &holder {
-        Holder::Sequence(text) => visit_runs(txn, text, &mut visit),
-        Holder::Xml(text) => visit_runs(txn, text, &mut visit),
-    }
+    visit_runs(txn, &holder, &mut visit);
     links.extend(found.into_iter().map(|(units, attrs)| LinkMark {
         holder: holder.clone(),
         units,
@@ -161,10 +323,10 @@ impl Ydoc {
     }
 
     /// The note's texts in body order.
-    fn body_texts(&self) -> Vec<Holder> {
+    fn body_texts(&self) -> Vec<yrs::TextRef> {
         let body = self.doc.get_or_insert_xml_fragment(ROOT_BODY);
         if let Some((sequence, _)) = self.body_roots(&body) {
-            return vec![Holder::Sequence(sequence)];
+            return vec![sequence];
         }
         let txn = self.doc.transact();
         let mut texts = Vec::new();
@@ -172,7 +334,7 @@ impl Ydoc {
         pending.reverse();
         while let Some(child) = pending.pop() {
             match child {
-                XmlOut::Text(text) => texts.push(Holder::Xml(text)),
+                XmlOut::Text(text) => texts.push(AsRef::<yrs::TextRef>::as_ref(&text).clone()),
                 XmlOut::Element(element) => {
                     let children: Vec<_> = element.children(&txn).collect();
                     pending.extend(children.into_iter().rev());
@@ -202,10 +364,7 @@ impl Ydoc {
                     attrs: attrs.clone(),
                 });
             };
-            match &holder {
-                Holder::Sequence(sequence) => find_letters(&txn, sequence, letters, &mut found),
-                Holder::Xml(xml) => find_letters(&txn, xml, letters, &mut found),
-            }
+            find_letters(&txn, &holder, letters, &mut found);
         }
         runs
     }
@@ -251,42 +410,23 @@ impl Ydoc {
         }
         {
             let mut txn = staged.doc.transact_mut();
+            let suffix = if letters.ends_with(is_js_whitespace) {
+                LETTER_SUFFIX
+            } else {
+                ""
+            };
             for (i, run) in runs.iter().enumerate().rev() {
-                run.replace(&mut txn, &format!("{prefix}{i}End"));
+                run.replace(&mut txn, &format!("{prefix}{i}End{suffix}"));
             }
         }
         let marked = staged.project_richdoc()?;
-        let mut occurrences = Vec::new();
-        for i in 0..runs.len() {
-            let marker = format!("{prefix}{i}End");
-            let Some(start) = marked.find(&marker) else {
-                continue;
-            };
-            if marked[start + marker.len()..].contains(&marker) {
-                return Err(CollabError::Corrupt {
-                    reason: "ambiguous typed letters".into(),
-                });
-            }
-            occurrences.push((start..start + marker.len(), i));
-        }
-        occurrences.sort_by_key(|(range, _)| range.start);
-        let mut rebuilt = String::new();
-        let mut spans = Vec::new();
-        let mut cursor = 0;
-        for (range, ordinal) in occurrences {
-            rebuilt.push_str(&marked[cursor..range.start]);
-            let start = rebuilt.len();
-            rebuilt.push_str(letters);
-            spans.push((start..rebuilt.len(), ordinal));
-            cursor = range.end;
-        }
-        rebuilt.push_str(&marked[cursor..]);
-        if rebuilt != original {
-            return Err(CollabError::Corrupt {
-                reason: "typed letters projection changed".into(),
-            });
-        }
-        Ok((original, spans))
+        projected_spans(
+            original,
+            &marked,
+            &prefix,
+            (0..runs.len()).map(|i| (i, letters.into())),
+            SpanKind::Letters,
+        )
     }
 
     /// Locate link destinations in the projection without searching their
@@ -311,42 +451,18 @@ impl Ydoc {
                 if matches!(link.attrs.get("spelling"), Some(Any::String(_))) {
                     continue;
                 }
-                hrefs.push((i, href.to_owned()));
+                let titled = matches!(link.attrs.get("title"), Some(Any::String(title)) if !title.is_empty());
+                let written = if href.is_empty() && titled {
+                    "<>".to_owned()
+                } else {
+                    super::inline_marks::link_destination(href)
+                };
+                hrefs.push((i, written.into()));
                 link.set_href(&mut txn, &format!("{prefix}{i}End"));
             }
         }
         let marked = staged.project_richdoc()?;
-        let mut occurrences = Vec::new();
-        for (i, href) in hrefs {
-            let marker = format!("{prefix}{i}End");
-            if let Some(start) = marked.find(&marker) {
-                if marked[start + marker.len()..].contains(&marker) {
-                    return Err(CollabError::Corrupt {
-                        reason: "ambiguous link mark".into(),
-                    });
-                }
-                let written = super::inline_marks::link_destination(&href);
-                occurrences.push((start..start + marker.len(), i, written));
-            }
-        }
-        occurrences.sort_by_key(|(range, _, _)| range.start);
-        let mut rebuilt = String::new();
-        let mut spans = Vec::new();
-        let mut cursor = 0;
-        for (range, ordinal, written) in occurrences {
-            rebuilt.push_str(&marked[cursor..range.start]);
-            let start = rebuilt.len();
-            rebuilt.push_str(&written);
-            spans.push((start..rebuilt.len(), ordinal));
-            cursor = range.end;
-        }
-        rebuilt.push_str(&marked[cursor..]);
-        if rebuilt != original {
-            return Err(CollabError::Corrupt {
-                reason: "link projection changed".into(),
-            });
-        }
-        Ok((original, spans))
+        projected_spans(original, &marked, &prefix, hrefs, SpanKind::Destination)
     }
 }
 
