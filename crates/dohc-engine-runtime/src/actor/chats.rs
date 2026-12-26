@@ -304,7 +304,7 @@ impl ActorHandle {
         &self,
         workspace_id: String,
         token: CancellationToken,
-    ) -> Result<i64, RuntimeError> {
+    ) -> Result<(), RuntimeError> {
         self.run_chats(move |chats| {
             if token.is_cancelled() {
                 Err(RuntimeError::Cancelled)

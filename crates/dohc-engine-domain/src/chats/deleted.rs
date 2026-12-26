@@ -182,16 +182,9 @@ pub fn insert_deleted_message(
     let order = previous.checked_add(1).ok_or(DomainError::StateCorrupt {
         reason: "deleted chat message order overflowed",
     })?;
-    let parent_exists = if let Some(parent) = line.parent_message_id {
-        tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM chat_messages \
-             WHERE workspace_id=?1 AND thread_id=?2 AND message_id=?3)",
-            params![workspace_id, line.thread_id, parent],
-            |row| row.get::<_, bool>(0),
-        )
-        .map_err(DomainError::sql_corrupt)?
-    } else {
-        false
+    let parent_exists = match line.parent_message_id {
+        Some(parent) => super::thread_has_message(tx, workspace_id, line.thread_id, parent)?,
+        None => false,
     };
     // The relay drops a link message's link from its tombstone. The schema
     // asks a link message to name one, and an empty one names none.

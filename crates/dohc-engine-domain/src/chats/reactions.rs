@@ -4,7 +4,7 @@ use super::{
     follow_thread_implicitly, insert_local_replication_op, is_agent_id, is_js_trim_ws,
     local_replication_coordinate, lookup_request, map_reaction_row, nfc, non_empty,
     normalize_display_name, normalize_replicated_chat_id, persisted_safe_integer, receipts,
-    record_request, relay_log_has_authored_message, requested_name, require_thread,
+    record_chat_request, relay_log_has_authored_message, requested_name, require_thread,
     thread_has_message, validate_message_id,
 };
 use crate::error::DomainError;
@@ -360,7 +360,7 @@ pub fn normalize_reaction_author_id(author_id: &str) -> Result<String, DomainErr
 }
 
 #[allow(clippy::too_many_arguments)]
-fn upsert_reaction_lww(
+fn upsert_local_reaction(
     tx: &Transaction<'_>,
     workspace_id: &str,
     reaction_id: &str,
@@ -386,14 +386,7 @@ fn upsert_reaction_lww(
            reaction_id=excluded.reaction_id,thread_id=excluded.thread_id,\
            author_display_name=excluded.author_display_name,\
            state=excluded.state,at_ms=excluded.at_ms,origin_id=excluded.origin_id,\
-           origin_seq=excluded.origin_seq \
-         WHERE excluded.at_ms > chat_reactions.at_ms \
-            OR (excluded.at_ms = chat_reactions.at_ms AND \
-                (excluded.state > chat_reactions.state OR \
-                 (excluded.state = chat_reactions.state AND \
-                  (excluded.origin_id > chat_reactions.origin_id OR \
-                   (excluded.origin_id = chat_reactions.origin_id AND \
-                    excluded.origin_seq > chat_reactions.origin_seq)))))",
+           origin_seq=excluded.origin_seq",
         params![
             workspace_id,
             reaction_id,
@@ -505,7 +498,7 @@ impl<'a> LinkedChatStore<'a> {
             .store
             .read_with(|conn| lookup_request(conn, &input.request_id))?
         {
-            if recorded != payload_hash {
+            if recorded.payload_hash != payload_hash {
                 return Err(DomainError::IdempotencyKeyReuseMismatch);
             }
             let kept = self.store.read_with(|conn| {
@@ -581,6 +574,7 @@ impl<'a> LinkedChatStore<'a> {
                 })
                 .transpose()?
                 .unwrap_or(i64::MIN);
+            // This local write always wins against the same cell read above.
             let at_ms = input.now_ms.max(bumped);
             if !persisted_safe_integer(at_ms) {
                 return Err(DomainError::StateCorrupt {
@@ -596,7 +590,7 @@ impl<'a> LinkedChatStore<'a> {
             );
             let (origin_id, origin_seq) =
                 local_replication_coordinate(tx, &input.workspace_id, at_ms)?;
-            upsert_reaction_lww(
+            upsert_local_reaction(
                 tx,
                 &input.workspace_id,
                 &reaction_id,
@@ -650,7 +644,7 @@ impl<'a> LinkedChatStore<'a> {
                     at_ms,
                 )?;
             }
-            record_request(tx, Some(&input.request_id), &payload_hash, at_ms)?;
+            record_chat_request(tx, Some(&input.request_id), &payload_hash, at_ms)?;
             let reaction = require_reaction_cell(
                 tx,
                 &input.workspace_id,
