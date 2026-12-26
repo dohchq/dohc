@@ -320,9 +320,6 @@ impl ActorHandle {
 
     async fn run_undo_turn<R: Send + 'static>(
         &self,
-        request: String,
-        phase: &'static str,
-        member: Option<usize>,
         work: impl FnOnce(
             &mut EngineStore,
             &mut dohc_engine_collab::WriterDocCache,
@@ -332,13 +329,9 @@ impl ActorHandle {
     ) -> Result<R, RuntimeError> {
         self.run(move |store, cache| {
             #[cfg(test)]
-            let probe = tests::TurnProbe::new(&request, phase, member);
-            #[cfg(not(test))]
-            let _ = (request, phase, member);
-            let outcome = crate::actor::store_root::check_root().and_then(|()| work(store, cache));
-            #[cfg(test)]
-            probe.finish();
-            outcome
+            tests::begin_turn();
+            crate::actor::store_root::check_root()?;
+            work(store, cache)
         })
         .await
     }
@@ -401,10 +394,8 @@ impl ActorHandle {
         token: crate::CancellationToken,
     ) -> Result<HistoryUndoResult, RuntimeError> {
         let _stop = self.stop_link_rewrites(&operation);
-        let _undo = tokio::select! {
-            () = token.cancelled() => return Err(RuntimeError::Cancelled),
-            guard = Arc::clone(&self.link_rewrites.undo_gate).lock_owned() => guard,
-        };
+        let _undo =
+            crate::actor::lock_unless_cancelled(&self.link_rewrites.undo_gate, &token).await?;
         dohc_engine_domain::validate_moment_metadata(
             "restore",
             Some("Undo"),
@@ -418,7 +409,7 @@ impl ActorHandle {
             author.clone(),
         );
         let checkpoint = self
-            .run_undo_turn(request.clone(), "admission", None, move |store, _| {
+            .run_undo_turn(move |store, _| {
                 if store.is_passive() {
                     return Err(DomainError::InvalidInput {
                         reason: "Undo needs the owner",
@@ -473,34 +464,29 @@ impl ActorHandle {
                 let (w, root, recorder) = (ws.clone(), root.clone(), recorder.clone());
                 let capture = gates[0].clone().lock_owned().await;
                 let sessions = gates[1].clone().lock_owned().await;
-                self.run_undo_turn(
-                    request.clone(),
-                    "write-publication",
-                    None,
-                    move |store, _| {
-                        let _guards = (capture, sessions);
-                        store.with_materialization_status_batch(|store| {
-                            replay_pending_materializations(
-                                store,
-                                &root,
-                                MaterializationReplayScope {
-                                    holds: None,
-                                    workspace_id: &w,
-                                    self_writes: Some(recorder.as_ref()),
-                                    progress: None,
-                                    file_outcomes_settled: false,
-                                    released_hold_paths: None,
-                                    planned_against_active_heads: false,
-                                },
-                                now,
-                                &dohc_engine_storage::NoFaults,
-                                Some(&jobs),
-                                false,
-                            )
-                        })?;
-                        Ok(())
-                    },
-                )
+                self.run_undo_turn(move |store, _| {
+                    let _guards = (capture, sessions);
+                    store.with_materialization_status_batch(|store| {
+                        replay_pending_materializations(
+                            store,
+                            &root,
+                            MaterializationReplayScope {
+                                holds: None,
+                                workspace_id: &w,
+                                self_writes: Some(recorder.as_ref()),
+                                progress: None,
+                                file_outcomes_settled: false,
+                                released_hold_paths: None,
+                                planned_against_active_heads: false,
+                            },
+                            now,
+                            &dohc_engine_storage::NoFaults,
+                            Some(&jobs),
+                            false,
+                        )
+                    })?;
+                    Ok(())
+                })
                 .await?;
             }
             let (w, o, r, a) = (
@@ -584,14 +570,10 @@ impl ActorHandle {
                 })?;
                 let guards = loop {
                     let guards = if member.effect.operation == "write" {
-                        let capture = tokio::select! {
-                            () = token.cancelled() => return Err(RuntimeError::Cancelled),
-                            guard = gates[0].clone().lock_owned() => guard,
-                        };
-                        let sessions = tokio::select! {
-                            () = token.cancelled() => return Err(RuntimeError::Cancelled),
-                            guard = gates[1].clone().lock_owned() => guard,
-                        };
+                        let capture =
+                            crate::actor::lock_unless_cancelled(&gates[0], &token).await?;
+                        let sessions =
+                            crate::actor::lock_unless_cancelled(&gates[1], &token).await?;
                         Some((capture, sessions))
                     } else {
                         None
@@ -650,8 +632,6 @@ impl ActorHandle {
                         }
                         Err(error) if error.code() == "file-locked" => {
                             drop(guards);
-                            #[cfg(test)]
-                            tests::checkpoint_wait(&request).await;
                             Self::wait_undo_checkpoint(
                                 &token,
                                 &mut locked_since,
@@ -708,7 +688,7 @@ impl ActorHandle {
             let body = Arc::new(body);
             loop {
                 let (p, body, f) = (prepared.clone(), body.clone(), faults.clone());
-                let outcome = self.run_undo_turn(request.clone(), "persist-plan", None, move |store,_| {
+                let outcome = self.run_undo_turn(move |store,_| {
                 let existing = store.read_with(|conn| -> Result<_,RuntimeError> {
                     let row: Option<(String,i64)> = conn.query_row("SELECT payload_hash,result_seq FROM engine_requests WHERE request_id=?1",[&p.request],|r|Ok((r.get(0)?,r.get(1)?))).optional().map_err(StorageError::corrupt_public)?;
                     if let Some((hash,cursor))=row {
@@ -790,12 +770,12 @@ impl ActorHandle {
                 ));
                 let capture = gates[0].clone().lock_owned().await;
                 let sessions = gates[1].clone().lock_owned().await;
-                let placed = self.run_undo_turn(request.clone(), "rename-placement", Some(placement_cursor), move |store,_| {
+                let placed = self.run_undo_turn(move |store,_| {
                     let _guards=(capture,sessions);
                     let exists: bool = store.read_with(|conn| conn.query_row("SELECT EXISTS(SELECT 1 FROM moments WHERE workspace_id=?1 AND moment_id=?2)",params![p.workspace,inverse.moment_id],|r|r.get(0))).map_err(StorageError::corrupt_public)?;
                     if exists {
                         // Parked jobs remain available to final placement or Retry held.
-                        place_undo_members(store,&p.workspace,&p.version,&[inverse],&root,recorder.as_ref(),&dohc_engine_storage::NoFaults,now)?;
+                        place_undo_members(store,&p.workspace,&p.version,&[inverse],&root,recorder.as_ref(),now)?;
                     }
                     Ok(())
                 }).await;
@@ -871,19 +851,12 @@ impl ActorHandle {
             let _capture = gates[0].clone().lock_owned().await;
             let _sessions = gates[1].clone().lock_owned().await;
             let (p, f) = (plan.clone(), faults.clone());
-            let phase = if plan.members[prepared_cursor].effect.operation == "rename" {
-                "rename-inverse"
-            } else if prepared_cursor + 1 == plan.members.len() {
-                "member-inverse+complete-ledger"
-            } else {
-                "member-inverse"
-            };
             let turn_token = token.clone();
             let turn_budget = std::time::Duration::from_millis(5);
             #[cfg(test)]
             let turn_budget = tests::turn_budget(&request).unwrap_or(turn_budget);
             let turn_open = open_documents.clone();
-            let next = self.run_undo_turn(request.clone(),phase,Some(prepared_cursor),move |store,cache| {
+            let next = self.run_undo_turn(move |store,cache| {
                 let _guards = (_capture,_sessions);
                 if turn_token.is_cancelled() { return Err(RuntimeError::Cancelled); }
                 with_local_file_mutation_cache_reset(cache, || {

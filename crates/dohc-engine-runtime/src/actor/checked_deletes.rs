@@ -98,15 +98,14 @@ fn recover_exported_in_tx(
         .into());
     }
     let target = read_publication_target(root, &path)?;
-    let disk_sha256 = match &target {
-        PublicationTarget::Bytes(bytes) => Some(hex_sha256(bytes)),
-        PublicationTarget::Absent | PublicationTarget::Untracked => None,
+    let disk_matches = match &target {
+        PublicationTarget::Bytes(bytes) => hex_sha256(bytes) == snapshot_sha,
+        PublicationTarget::Absent => true,
+        PublicationTarget::Untracked => false,
     };
     let recreated =
         job.status == JobStatus::Complete && !matches!(target, PublicationTarget::Absent);
     let prepared = path == job.target_path && snapshot_sha == job.content_sha256;
-    let disk_matches = matches!(target, PublicationTarget::Absent)
-        || disk_sha256.as_deref() == Some(snapshot_sha.as_str());
     if prepared && disk_matches && !recreated {
         // The materializer rechecks the preimage before it can remove the file.
         tx.execute(
@@ -153,18 +152,16 @@ fn recover_exported_in_tx(
     };
     // Ordinary replay runs first. A parked write, an uncaptured disk edit, or
     // an absent projection of a newer head must not retire canonical state.
-    if disk_sha256.is_none() || !disk_matches {
+    let Some(bytes) = bytes.filter(|_| disk_matches) else {
         return Err(DomainError::WritePreconditionFailed {
             current_sha256: Some(snapshot_sha),
         }
         .into());
-    }
+    };
     // D is immutable on peers. Apply it in history, then record the agreed
     // later state after D, without deleting assets or changing disk.
     super::versioned::settle_checked_delete_in_tx(tx, workspace_id, moment_id, true, false)?;
-    if let Some(bytes) = bytes {
-        capture_current_bytes_in_tx(tx, root, workspace_id, &version_id, &path, bytes, now_ms)?;
-    }
+    capture_current_bytes_in_tx(tx, root, workspace_id, &version_id, &path, bytes, now_ms)?;
     Ok(ExportedDeleteRecovery::Settled)
 }
 

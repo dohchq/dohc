@@ -1,97 +1,17 @@
 use super::*;
-use std::sync::mpsc::Receiver;
+use std::sync::OnceLock;
 
-#[derive(Default)]
-struct Probe {
-    turns: Vec<(usize, u128)>,
-    pause: Option<(Arc<tokio::sync::Notify>, Receiver<()>)>,
-    faults: Option<Arc<dyn FaultInjector>>,
-    work: Vec<StoreWork>,
-    before_attempt: Option<Arc<dyn Fn(usize) + Send + Sync>>,
+fn turns() -> &'static Mutex<HashMap<String, usize>> {
+    static TURNS: OnceLock<Mutex<HashMap<String, usize>>> = OnceLock::new();
+    TURNS.get_or_init(Mutex::default)
 }
-fn placements() -> &'static Mutex<HashMap<String, Probe>> {
-    static DATA: OnceLock<Mutex<HashMap<String, Probe>>> = OnceLock::new();
-    DATA.get_or_init(Mutex::default)
+pub(in crate::actor) fn count_turn(ws: &str) {
+    *turns().lock().unwrap().entry(ws.to_owned()).or_default() += 1;
 }
-pub(in crate::actor) struct Turn {
-    ws: String,
-    start: Instant,
-    paused_ns: u128,
-    staging_before: u64,
-    pub(in crate::actor) jobs: usize,
+pub(super) fn remove(ws: &str) {
+    turns().lock().unwrap().remove(ws);
 }
-impl Turn {
-    pub(in crate::actor) fn start(ws: &str) -> Self {
-        STORE_WORK.with(|cell| cell.set(Some(StoreWork::default())));
-        Self {
-            ws: ws.into(),
-            start: Instant::now(),
-            paused_ns: 0,
-            staging_before: dohc_engine_storage::capture_phase::snapshot()
-                .count("publication_staging_entries"),
-            jobs: 0,
-        }
-    }
-    pub(in crate::actor) fn ready(&mut self) {
-        let (hook, attempt) = {
-            let mut data = placements().lock().unwrap();
-            let probe = data.entry(self.ws.clone()).or_default();
-            (
-                probe.before_attempt.clone(),
-                probe.turns.iter().map(|(n, _)| n).sum::<usize>() + 1,
-            )
-        };
-        if let Some(hook) = hook {
-            hook(attempt);
-        }
-        let pause = placements()
-            .lock()
-            .unwrap()
-            .entry(self.ws.clone())
-            .or_default()
-            .pause
-            .take();
-        if let Some((entered, release)) = pause {
-            let start = Instant::now();
-            entered.notify_one();
-            release.recv().unwrap();
-            self.paused_ns += start.elapsed().as_nanos();
-        }
-    }
-}
-impl Drop for Turn {
-    fn drop(&mut self) {
-        let mut work = STORE_WORK.with(|cell| cell.take()).unwrap();
-        work.staging_entries = dohc_engine_storage::capture_phase::snapshot()
-            .count("publication_staging_entries")
-            - self.staging_before;
-        placements()
-            .lock()
-            .unwrap()
-            .entry(self.ws.clone())
-            .or_default()
-            .work
-            .push(work);
-        placements()
-            .lock()
-            .unwrap()
-            .entry(self.ws.clone())
-            .or_default()
-            .turns
-            .push((self.jobs, self.start.elapsed().as_nanos() - self.paused_ns));
-    }
-}
-pub(in crate::actor) fn faults(ws: &str) -> Arc<dyn FaultInjector> {
-    placements()
-        .lock()
-        .unwrap()
-        .get(ws)
-        .and_then(|p| p.faults.clone())
-        .unwrap_or_else(|| Arc::new(NoFaults))
-}
-pub(in crate::actor) fn remove(ws: &str) {
-    placements().lock().unwrap().remove(ws);
-}
+
 impl Fixture {
     async fn wait_disk(&self, sources: usize) {
         // A busy machine slows publication down without stopping it, so only a
@@ -142,11 +62,11 @@ impl Fixture {
         if stalled {
             // The actor may be the thing that stopped, so report the last list it gave.
             let pending = pending.map_or_else(|| "never read".into(), |jobs| format!("{jobs:?}"));
-            let turns = placements()
+            let attempts = turns()
                 .lock()
                 .unwrap()
                 .get(&self.ws)
-                .map(|p| p.turns.clone())
+                .copied()
                 .unwrap_or_default();
             let remaining: Vec<_> = (0..sources)
                 .filter(|i| {
@@ -157,8 +77,7 @@ impl Fixture {
                 })
                 .collect();
             panic!(
-                "automatic publication stalled: pending={pending}, remaining={remaining:?}, turns={}",
-                turns.len()
+                "automatic publication stalled: pending={pending}, remaining={remaining:?}, turns={attempts}"
             );
         }
         tokio::time::timeout(quiet, self.actor.run(|_, _| Ok(())))
@@ -214,15 +133,4 @@ async fn completed_receipt_restarts_unpublished_work_after_actor_restart() {
     );
     f.wait_disk(3).await;
     f.close().await;
-}
-
-#[derive(Clone, Copy, Default, Debug, PartialEq, Eq, serde::Serialize)]
-struct StoreWork {
-    reads: usize,
-    writes: usize,
-    rows: usize,
-    staging_entries: u64,
-}
-thread_local! {
-    static STORE_WORK: std::cell::Cell<Option<StoreWork>> = const { std::cell::Cell::new(None) };
 }

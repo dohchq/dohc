@@ -22,38 +22,19 @@ pub(in crate::actor) fn begin_turn() {
     SOURCES.set(0);
 }
 
-#[derive(Default)]
-struct Probe {
-    turn_budget: Option<Duration>,
-    checkpoint: Option<[Arc<tokio::sync::Notify>; 2]>,
+fn turn_budgets() -> &'static Mutex<std::collections::HashMap<String, Duration>> {
+    static BUDGETS: OnceLock<Mutex<std::collections::HashMap<String, Duration>>> = OnceLock::new();
+    BUDGETS.get_or_init(Mutex::default)
 }
-fn probes() -> &'static Mutex<std::collections::HashMap<String, Probe>> {
-    static PROBES: OnceLock<Mutex<std::collections::HashMap<String, Probe>>> = OnceLock::new();
-    PROBES.get_or_init(Mutex::default)
-}
-// Override only the elapsed-time cutoff; the production 16-member cap still applies.
+// Override only the elapsed-time cutoff. The production 16-member cap still applies.
 fn set_turn_budget(request: &str, budget: Duration) {
-    probes()
+    turn_budgets()
         .lock()
         .unwrap()
-        .entry(request.into())
-        .or_default()
-        .turn_budget = Some(budget);
+        .insert(request.into(), budget);
 }
 pub(super) fn turn_budget(request: &str) -> Option<Duration> {
-    probes()
-        .lock()
-        .unwrap()
-        .get(request)
-        .and_then(|p| p.turn_budget)
-}
-pub(super) struct TurnProbe;
-impl TurnProbe {
-    pub(super) fn new(_request: &str, _phase: &'static str, _member: Option<usize>) -> Self {
-        begin_turn();
-        Self
-    }
-    pub(super) fn finish(self) {}
+    turn_budgets().lock().unwrap().get(request).copied()
 }
 
 struct CrashAfter(AtomicUsize);
@@ -126,24 +107,6 @@ async fn run(
         .await
 }
 
-pub(in crate::actor) type MaterializationFault = Arc<
-    dyn Fn(&dohc_engine_storage::MaterializationJob) -> Option<dohc_engine_files::MaterializeError>
-        + Send
-        + Sync,
->;
-fn materialization_faults()
--> &'static Mutex<std::collections::HashMap<PathBuf, MaterializationFault>> {
-    static FAULTS: OnceLock<Mutex<std::collections::HashMap<PathBuf, MaterializationFault>>> =
-        OnceLock::new();
-    FAULTS.get_or_init(Mutex::default)
-}
-pub(in crate::actor) fn materialization_error(
-    root: &Path,
-    job: &dohc_engine_storage::MaterializationJob,
-) -> Option<dohc_engine_files::MaterializeError> {
-    let fault = materialization_faults().lock().unwrap().get(root).cloned();
-    fault.and_then(|fault| fault(job))
-}
 #[tokio::test(flavor = "multi_thread")]
 async fn refuses_every_member_before_any_compensation() {
     let (root, supervisor, actor) = setup(3);
@@ -308,15 +271,4 @@ async fn crash_resumes_the_remaining_members_and_replay_writes_nothing() {
         ))
     ));
     close(supervisor).await;
-}
-pub(in crate::actor) async fn checkpoint_wait(request: &str) {
-    let hook = probes()
-        .lock()
-        .unwrap()
-        .get_mut(request)
-        .and_then(|p| p.checkpoint.take());
-    if let Some([entered, release]) = hook {
-        entered.notify_one();
-        release.notified().await;
-    }
 }

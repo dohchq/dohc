@@ -1,7 +1,7 @@
 use super::ActorHandle;
 use super::journal::{
     journal_secret_delete_outbound_in_tx, journal_secret_fork_outbound_in_tx,
-    journal_secret_moment_outbound_in_tx, journal_secret_put_outbound_in_tx,
+    journal_secret_moment_outbound_in_tx,
 };
 use super::versions::projection_preimage;
 use crate::error::RuntimeError;
@@ -263,7 +263,7 @@ impl ActorHandle {
                 };
                 SecretFileStore::new(store, &key)
                     .write_secret_file_with(&input, disk_intent, faults.as_ref(), |tx, result| {
-                        journal_secret_put_outbound_in_tx(tx, result)
+                        journal_secret_moment_outbound_in_tx(tx, result.moment.as_ref())
                     })
                     .map_err(RuntimeError::from)
             }

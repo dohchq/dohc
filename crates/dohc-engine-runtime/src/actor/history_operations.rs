@@ -1,6 +1,6 @@
 use super::{
     ActorHandle, HeldReader,
-    journal::journal_moment_outbound_with_batch_in_tx,
+    journal::journal_moment_outbound_in_tx,
     materialization::{
         MaterializationReplayScope, SelfWriteRecorder, replay_pending_materializations,
     },
@@ -378,7 +378,6 @@ impl ActorHandle {
                             &selected,
                             &root,
                             recorder.as_ref(),
-                            &dohc_engine_storage::NoFaults,
                             now,
                         )
                     })
@@ -397,8 +396,6 @@ impl ActorHandle {
                         let deadline = *busy_deadline.get_or_insert_with(|| {
                             tokio::time::Instant::now() + std::time::Duration::from_secs(10)
                         });
-                        #[cfg(test)]
-                        turns::tests::checkpoint_wait(&result.compensation_operation_id).await;
                         // Committed placement keeps its leases while waiting outside the actor.
                         let checkpoint = Arc::clone(&checkpoint);
                         if !matches!(
@@ -615,7 +612,6 @@ fn rename_head_sha(
     .map_err(RuntimeError::from)
 }
 
-#[allow(clippy::too_many_arguments)]
 fn place_undo_members(
     store: &mut EngineStore,
     ws: &str,
@@ -623,7 +619,6 @@ fn place_undo_members(
     members: &[OperationMoment],
     root: &Path,
     recorder: &dyn SelfWriteRecorder,
-    faults: &dyn FaultInjector,
     now: i64,
 ) -> Result<bool, RuntimeError> {
     if VersionedTextStore::new(store)
@@ -651,7 +646,7 @@ fn place_undo_members(
                 planned_against_active_heads: false,
             },
             now,
-            faults,
+            &dohc_engine_storage::NoFaults,
             Some(&jobs),
             false,
         )
@@ -674,15 +669,6 @@ fn place_undo_members(
 }
 
 #[cfg(test)]
-type FixtureHook = Box<dyn FnOnce(&mut EngineStore) + Send>;
-#[cfg(test)]
-fn fixture_hooks() -> &'static std::sync::Mutex<std::collections::HashMap<PathBuf, FixtureHook>> {
-    static HOOKS: std::sync::OnceLock<
-        std::sync::Mutex<std::collections::HashMap<PathBuf, FixtureHook>>,
-    > = std::sync::OnceLock::new();
-    HOOKS.get_or_init(Default::default)
-}
-#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub(super) fn test_undo_in_turns(
     store: &mut EngineStore,
@@ -701,21 +687,10 @@ pub(super) fn test_undo_in_turns(
     let supervisor = crate::WorkspaceSupervisor::new();
     let actor = supervisor.open(&db, now)?.actor;
     let link_drain = actor.hold_link_drain();
-    // Keyed by the fixture's path: on a Mac the actor's store opens by its
-    // folder's ID.
-    let hook = fixture_hooks().lock().unwrap().remove(&db);
     let outcome = std::thread::scope(|scope| {
         scope
             .spawn(|| {
                 tokio::runtime::Runtime::new().unwrap().block_on(async {
-                    actor
-                        .run(|store, _| {
-                            if let Some(hook) = hook {
-                                hook(store);
-                            }
-                            Ok(())
-                        })
-                        .await?;
                     let result = actor
                         .history_undo_in_turns(
                             ws.into(),
@@ -910,7 +885,6 @@ fn publish_undo_member(
     now: i64,
     live: bool,
 ) -> Result<(), DomainError> {
-    let mut journal_eligibility = None;
     if m.operation == dohc_engine_domain::MomentOp::Delete {
         let sha = m
             .before_binary_sha256
@@ -942,13 +916,7 @@ fn publish_undo_member(
                 now_ms: now,
             },
         )?;
-        journal_moment_outbound_with_batch_in_tx(
-            tx,
-            ws,
-            &m.moment_id,
-            false,
-            &mut journal_eligibility,
-        )?;
+        journal_moment_outbound_in_tx(tx, ws, &m.moment_id, false)?;
         return Ok(());
     }
     let (path, text, kind, sha): (String, Option<String>, String, String) = tx
@@ -1040,13 +1008,7 @@ fn publish_undo_member(
         )?;
     }
     if !live {
-        journal_moment_outbound_with_batch_in_tx(
-            tx,
-            ws,
-            &m.moment_id,
-            false,
-            &mut journal_eligibility,
-        )?;
+        journal_moment_outbound_in_tx(tx, ws, &m.moment_id, false)?;
     }
     Ok(())
 }

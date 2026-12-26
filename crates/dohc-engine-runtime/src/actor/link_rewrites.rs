@@ -42,6 +42,12 @@ pub(super) struct RewriteState {
     deferred: Mutex<HashMap<String, DeferredPass>>,
 }
 
+impl RewriteState {
+    fn stopped(&self, operation: &str) -> bool {
+        self.stops.lock().unwrap().contains_key(operation)
+    }
+}
+
 #[derive(Clone)]
 struct RewriteRequest {
     workspace: String,
@@ -167,13 +173,7 @@ fn alias_names(conn: &Connection, ws: &str, plan: &Plan) -> Result<String, Runti
 }
 
 fn valid(conn: &Connection, ws: &str, plan: &Plan, actor: bool) -> Result<bool, RuntimeError> {
-    if plan
-        .state
-        .stops
-        .lock()
-        .unwrap()
-        .contains_key(&plan.operation)
-    {
+    if plan.state.stopped(&plan.operation) {
         plan.paused.store(true, Ordering::Relaxed);
         return Ok(false);
     }
@@ -345,14 +345,7 @@ impl ActorHandle {
             .values_mut()
             .filter(|pass| pass.input.workspace == workspace)
             .filter_map(|pass| {
-                if !pass.offered
-                    || self
-                        .link_rewrites
-                        .stops
-                        .lock()
-                        .unwrap()
-                        .contains_key(&pass.input.operation)
-                {
+                if !pass.offered || self.link_rewrites.stopped(&pass.input.operation) {
                     return None;
                 }
                 pass.offered = false;
@@ -410,19 +403,9 @@ impl ActorHandle {
                 }
             }
         } else {
-            tokio::select! {
-                () = token.cancelled() => return Err(RuntimeError::Cancelled),
-                guard = Arc::clone(&self.link_rewrites.gate).lock_owned() => guard,
-            }
+            crate::actor::lock_unless_cancelled(&self.link_rewrites.gate, &token).await?
         };
-        if selected_paths.is_some()
-            && self
-                .link_rewrites
-                .stops
-                .lock()
-                .unwrap()
-                .contains_key(&operation)
-        {
+        if selected_paths.is_some() && self.link_rewrites.stopped(&operation) {
             reoffer(&self.link_rewrites, &request);
             return Ok(Value::Null);
         }
@@ -449,18 +432,13 @@ impl ActorHandle {
             binding: hex_sha256(json!([workspace, operation, author]).to_string().as_bytes()),
         });
         let (ws, op, r) = (workspace.clone(), operation.clone(), receipt.clone());
-        #[cfg(test)]
-        let admission_ws = workspace.clone();
-        let serial = tokio::select! {
-            () = token.cancelled() => return Err(RuntimeError::Cancelled),
-            guard = session_ops.clone().lock_owned() => guard,
-        };
+        let serial = crate::actor::lock_unless_cancelled(&session_ops, &token).await?;
         let (journal_ws, journal_op) = (workspace.clone(), operation.clone());
         let (external, checkpoint) = self
             .run(move |store, _| {
                 let _admission = serial;
                 #[cfg(test)]
-                let _turn = tests::Turn::start(&admission_ws, "admission");
+                tests::begin_turn();
                 if store.is_passive() {
                     return Err(DomainError::InvalidInput {
                         reason: "link rewrites need the owner",
@@ -489,8 +467,6 @@ impl ActorHandle {
             store
                 .read_with(|conn| conn.execute_batch("BEGIN"))
                 .map_err(StorageError::corrupt_public)?;
-            #[cfg(test)]
-            let _turn = tests::Turn::start(&ws, "plan");
             let prior = store.read_with(|conn| r.read(conn))?;
             if let Some((true, reply)) = prior {
                 return Ok((None, reply));
@@ -622,17 +598,12 @@ impl ActorHandle {
         let mut reserve_locked_since = None;
         loop {
             let (r, f, initial) = (receipt.clone(), faults.clone(), result.clone());
-            #[cfg(test)]
-            let reserve_ws = workspace.clone();
-            let serial = tokio::select! {
-                () = token.cancelled() => return Err(RuntimeError::Cancelled),
-                guard = session_ops.clone().lock_owned() => guard,
-            };
+            let serial = crate::actor::lock_unless_cancelled(&session_ops, &token).await?;
             let outcome = self
                 .run(move |store, _| {
                     let _admission = serial;
                     #[cfg(test)]
-                    let _turn = tests::Turn::start(&reserve_ws, "reserve");
+                    tests::begin_turn();
                     save(store, &r, false, &initial, f.as_ref())
                 })
                 .await;
@@ -690,10 +661,7 @@ impl ActorHandle {
             if token.is_cancelled() {
                 return Err(RuntimeError::Cancelled);
             }
-            let serial = tokio::select! {
-                () = token.cancelled() => return Err(RuntimeError::Cancelled),
-                guard = session_ops.clone().lock_owned() => guard,
-            };
+            let serial = crate::actor::lock_unless_cancelled(&session_ops, &token).await?;
             let (ws, p, open, read_root, read_token, read_recorder, check_before, check_after) = (
                 workspace.clone(),
                 plan.clone(),
@@ -710,7 +678,7 @@ impl ActorHandle {
             let (remaining, sources, skipped, admitted, locked) = self
                 .run_with_reader_retry(move |store, cache| {
                     #[cfg(test)]
-                    let _turn = tests::Turn::start(&ws, "read");
+                    tests::begin_turn();
                     let _admission = &serial;
                     let mut pending = pending.clone();
                     let started = Instant::now();
@@ -797,8 +765,6 @@ impl ActorHandle {
                         if usable {
                             let source = store.read_with(|conn| {
                                 let source = incoming::read_source(conn, &ws, &p.version, &object)?;
-                                #[cfg(test)]
-                                tests::after_read(conn, &ws, &object);
                                 let live = if open(&key) {
                                     dohc_engine_collab::read_marker_in(conn, &key)?
                                         .map(|marker| {
@@ -825,8 +791,6 @@ impl ActorHandle {
                 .await?;
             pending = remaining;
             if locked {
-                #[cfg(test)]
-                super::history_operations::turns::tests::checkpoint_wait(&workspace).await;
                 Self::wait_undo_checkpoint(&token, &mut locked_since, checkpoint.clone()).await?;
             } else {
                 locked_since = None;
@@ -843,13 +807,12 @@ impl ActorHandle {
                 let mut skipped = Vec::new();
                 for (object, path, source, live) in sources {
                     let original_text = source.text().unwrap_or("").to_owned();
-                    let text = original_text.clone();
                     let parsed = source.parse()?;
                     let edit = if parsed.reason.is_some() {
                         None
                     } else {
                         rewrite::forward(
-                            &text,
+                            &original_text,
                             &path,
                             p.rename.before_path.as_deref().unwrap_or(""),
                             &p.rename.path,
@@ -887,10 +850,7 @@ impl ActorHandle {
             .map_err(|_| RuntimeError::ActorUnavailable)??;
             unchecked.extend(skipped);
             while !prepared.is_empty() {
-                let serial = tokio::select! {
-                    () = token.cancelled() => return Err(RuntimeError::Cancelled),
-                    guard = Arc::clone(&session_ops).lock_owned() => guard,
-                };
+                let serial = crate::actor::lock_unless_cancelled(&session_ops, &token).await?;
                 let (ws, op, author, root, p, r, turn_token, f, leases, resync, mut next_result) = (
                     workspace.clone(),
                     operation.clone(),
@@ -908,7 +868,7 @@ impl ActorHandle {
                 let committed = self
                 .run(move |store, cache| {
                     #[cfg(test)]
-                    let _turn = tests::Turn::start(&ws, "commit");
+                    tests::begin_turn();
                     let _admission = serial;
                     let started = Instant::now();
                     let mut skipped = Vec::new();
@@ -948,7 +908,6 @@ impl ActorHandle {
                     if current
                         .as_ref()
                         .is_none_or(|h| h.object_id != object || h.blob_sha256 != head.hash)
-                        || head.path.starts_with("shared-with-me/")
                     {
                         return Ok(false);
                     }
@@ -977,9 +936,7 @@ impl ActorHandle {
                     {
                         return Ok(false);
                     }
-                    let live = if lease.is_none() {
-                        match live { Some(edit) => Some(edit), None => return Ok(false) }
-                    } else { None };
+                    let live = if lease.is_none() { live } else { None };
                     let input = WriteText {
                         workspace_id: ws.clone(),
                         version_id: p.version.clone(),
@@ -1059,8 +1016,6 @@ impl ActorHandle {
                 stopped = committed.3;
                 pending.extend(committed.4);
                 if committed.5 {
-                    #[cfg(test)]
-                    super::history_operations::turns::tests::checkpoint_wait(&workspace).await;
                     Self::wait_undo_checkpoint(
                         &token,
                         &mut commit_locked_since,
@@ -1103,22 +1058,17 @@ impl ActorHandle {
         let reply = result.clone();
         let mut reply_locked_since = None;
         loop {
-            #[cfg(test)]
-            let reply_ws = workspace.clone();
             let (receipt, result, faults) = (receipt.clone(), result.clone(), faults.clone());
             let state = self.link_rewrites.clone();
             let full_unchecked = unchecked.clone();
             let selected_sources = selected_sources.clone();
             let deferred_sources = deferred_sources.clone();
-            let serial = tokio::select! {
-                () = token.cancelled() => return Err(RuntimeError::Cancelled),
-                guard = session_ops.clone().lock_owned() => guard,
-            };
+            let serial = crate::actor::lock_unless_cancelled(&session_ops, &token).await?;
             let outcome = self
                 .run(move |store, _| {
                     let _admission = serial;
                     #[cfg(test)]
-                    let _turn = tests::Turn::start(&reply_ws, "reply");
+                    tests::begin_turn();
                     save(
                         store,
                         &receipt,

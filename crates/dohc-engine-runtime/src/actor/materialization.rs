@@ -1593,18 +1593,8 @@ fn replay_materializations(
             if let Some(recorder) = scope.self_writes {
                 recorder.record(scope.workspace_id, &job.target_path, &job.content_sha256);
             }
-            #[cfg(test)]
-            let injected =
-                super::history_operations::turns::tests::materialization_error(root_dir, job);
-            #[cfg(not(test))]
-            let injected: Option<dohc_engine_files::MaterializeError> = None;
-            let outcome = injected.map_or_else(
-                || {
-                    dohc_engine_files::materialize::materialize_one_ordinary_prepared(
-                        store, root_dir, job, &options, &prepared,
-                    )
-                },
-                Err,
+            let outcome = dohc_engine_files::materialize::materialize_one_ordinary_prepared(
+                store, root_dir, job, &options, &prepared,
             );
             if !matches!(
                 outcome,

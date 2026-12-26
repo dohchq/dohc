@@ -3,67 +3,8 @@ use super::*;
 use dohc_engine_domain::{RenameTextFile, write_text_in_tx};
 use dohc_engine_storage::{FaultAction, FaultPoint, NoFaults};
 use dohc_engine_testkit::{ScratchDir, engine_db_path};
-use std::{
-    collections::HashMap,
-    sync::{Mutex, OnceLock},
-    time::Instant,
-};
+pub(super) use undo_probe::{begin_turn, source};
 
-type ReadHook = Arc<dyn Fn(&Connection, &str) + Send + Sync>;
-#[derive(Default)]
-struct Probe {
-    turns: Vec<(&'static str, u128)>,
-    hook: Option<ReadHook>,
-    committed: Option<Arc<tokio::sync::Notify>>,
-}
-static PROBES: OnceLock<Mutex<HashMap<String, Probe>>> = OnceLock::new();
-fn probes() -> &'static Mutex<HashMap<String, Probe>> {
-    PROBES.get_or_init(Mutex::default)
-}
-pub(super) struct Turn {
-    ws: String,
-    phase: &'static str,
-    start: Instant,
-}
-impl Turn {
-    pub(super) fn start(ws: &str, phase: &'static str) -> Self {
-        if phase != "plan" {
-            undo_probe::begin_turn();
-        }
-        Self {
-            ws: ws.into(),
-            phase,
-            start: Instant::now(),
-        }
-    }
-}
-impl Drop for Turn {
-    fn drop(&mut self) {
-        if let Some(probe) = probes().lock().unwrap().get_mut(&self.ws) {
-            probe
-                .turns
-                .push((self.phase, self.start.elapsed().as_nanos()));
-            if self.phase == "commit"
-                && let Some(committed) = &probe.committed
-            {
-                committed.notify_one();
-            }
-        }
-    }
-}
-pub(super) fn after_read(conn: &Connection, ws: &str, object: &str) {
-    let hook = probes()
-        .lock()
-        .unwrap()
-        .get(ws)
-        .and_then(|p| p.hook.clone());
-    if let Some(hook) = hook {
-        hook(conn, object);
-    }
-}
-pub(super) fn source() {
-    undo_probe::source();
-}
 struct Fixture {
     actor: ActorHandle,
     supervisor: Arc<crate::WorkspaceSupervisor>,
@@ -75,7 +16,7 @@ struct Fixture {
 }
 const OP: &str = "dohc-operation:rename";
 const BODY: &str = "[[old#part|label]] [[./old.md]] [old](old.md)\n";
-async fn retry_undo<T, F>(ws: &str, mut operation: impl FnMut() -> F) -> Result<T, RuntimeError>
+async fn retry_undo<T, F>(mut operation: impl FnMut() -> F) -> Result<T, RuntimeError>
 where
     F: std::future::Future<Output = Result<T, RuntimeError>>,
 {
@@ -86,14 +27,8 @@ where
     let budget = Duration::from_millis(policy["engineStoreBusyRetryMs"].as_u64().unwrap());
     let mut deadline = None;
     let mut backoff = Duration::from_millis(5);
-    let mut attempts = Vec::new();
     loop {
-        let start = Instant::now();
-        let result = operation().await;
-        attempts.push(start.elapsed().as_nanos());
-        let retries = attempts.len() - 1;
-        eprintln!("LINK_UNDO_RETRIES request={ws}-undo retries={retries} attempt_ns={attempts:?}");
-        match result {
+        match operation().await {
             Err(error) if error.is_file_locked() => {
                 let deadline = *deadline.get_or_insert_with(|| Instant::now() + budget);
                 let remaining = deadline.saturating_duration_since(Instant::now());
@@ -213,10 +148,6 @@ impl Fixture {
             .open(&engine_db_path(&root).unwrap(), 3)
             .unwrap()
             .actor;
-        probes()
-            .lock()
-            .unwrap()
-            .insert(ws.clone(), Probe::default());
         let leases = LeaseRegistry::new().scoped(&root);
         Self {
             actor,
@@ -238,13 +169,7 @@ impl Fixture {
         loop {
             let completed = self.actor.checkpoints_completed_for_test().await?;
             match operation().await {
-                Err(
-                    RuntimeError::Storage(StorageError::FileLocked)
-                    | RuntimeError::Domain(DomainError::Storage(StorageError::FileLocked))
-                    | RuntimeError::Collab(dohc_engine_collab::CollabError::Storage(
-                        StorageError::FileLocked,
-                    )),
-                ) => {
+                Err(error) if error.is_file_locked() => {
                     self.actor
                         .wait_for_checkpoint_completion_for_test(completed)
                         .await?;
@@ -312,7 +237,6 @@ impl Fixture {
             .await
             .unwrap()
             .unwrap();
-        probes().lock().unwrap().remove(&self.ws);
         publication::remove(&self.ws);
     }
 }
@@ -389,7 +313,6 @@ struct CrashAfterDocuments {
     store: Mutex<EngineStore>,
     request: String,
     documents: i64,
-    done: bool,
     point: FaultPoint,
 }
 impl FaultInjector for CrashAfterDocuments {
@@ -409,7 +332,7 @@ impl FaultInjector for CrashAfterDocuments {
                 |row| Ok((row.get(0)?, row.get(1)?)),
             ).optional()
         }).unwrap();
-        if progress == Some((self.done, self.documents)) {
+        if progress == Some((false, self.documents)) {
             FaultAction::Crash
         } else {
             FaultAction::Continue
@@ -429,7 +352,6 @@ async fn crashes_keep_the_write_and_request_progress_atomic_and_resume_once() {
                 EngineStore::open_read_only(&engine_db_path(&f.root).unwrap()).unwrap(),
             ),
             request: "crash-rewrite".into(),
-            done: false,
             documents: if point == FaultPoint::StorageBeforePersist {
                 1
             } else {
