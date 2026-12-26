@@ -1315,13 +1315,17 @@ function Desk({
   const runFor = (r: CanvasRecord) => runs.get(r.channel.id);
   const previous = useRef<string | null>(null);
   useLayoutEffect(() => {
-    if (!pendingPlan) return;
-    const saved = initial.records.find(({ layout }) => layout.id === pendingPlan.id);
+    if (!pending || creatingPlan.current !== pending) return;
+    // A lost final reply can leave the marker and its matching Room already
+    // open. Finish the local copy once without recreating or reopening the Room.
+    const saved = initial.records.find(({ layout }) => layout.id === pending.plan.id);
     if (!saved) return;
     creatingPlan.current = null;
     setPending(undefined);
     localStorage.removeItem(pendingKey);
-  }, [pendingKey, pendingPlan]);
+    if (!saved.layout.deleted && saved.layout.channelName === pending.plan.channelName)
+      copyAppearance(pending);
+  }, [pendingKey, pending]);
   const existing = useWorkspaceQuery(session, {
     key: "files",
     manual: true,
@@ -2082,6 +2086,25 @@ function Desk({
     settling.current.delete(canvas);
     setPrefs((p) => ({ ...p, settled: p.settled.filter((i) => i !== canvas) }));
   }
+  function copyAppearance({ plan, sourceId }: Creation) {
+    if (!sourceId) return;
+    const background = backgroundOf(sourceId);
+    if (background && !backgroundOf(plan.id))
+      void copyCanvasBackground(workspaceId, background, canvasFolder(plan.id)).catch((cause) => {
+        if (live.current) report("Couldn’t copy the background to " + plan.title + ".", cause);
+      });
+    setPrefs((p) => {
+      const style = p.styles?.[sourceId];
+      return {
+        ...p,
+        styles: style ? { ...p.styles, [plan.id]: style } : p.styles,
+        plain:
+          p.plain?.includes(sourceId) && !p.plain.includes(plan.id)
+            ? [...p.plain, plan.id]
+            : p.plain,
+      };
+    });
+  }
   async function create(source?: Layout) {
     if (inFlight.current || !live.current) return;
     inFlight.current = true;
@@ -2102,18 +2125,8 @@ function Desk({
       creatingPlan.current = null;
       setPending(undefined);
       insert(result);
-      const style = sourceId && prefs.styles?.[sourceId];
-      const background = sourceId && backgroundOf(sourceId);
-      if (background)
-        void copyCanvasBackground(workspaceId, background, canvasFolder(plan.id)).catch((cause) => {
-          if (live.current) report("Couldn’t copy the background to " + plan.title + ".", cause);
-        });
-      setPrefs((p) => ({
-        ...p,
-        order: [...(p.order ?? []), plan.id],
-        styles: style ? { ...p.styles, [plan.id]: style } : p.styles,
-        plain: sourceId && p.plain?.includes(sourceId) ? [...p.plain, plan.id] : p.plain,
-      }));
+      copyAppearance(creation);
+      setPrefs((p) => ({ ...p, order: [...(p.order ?? []), plan.id] }));
       if (navigateOnCreate.current) {
         select(plan.id);
         if (room) {

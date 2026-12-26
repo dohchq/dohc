@@ -139,6 +139,7 @@ async function openHome(
     lookup?: Promise<void>;
     place?: Promise<void>;
     write?: Promise<void> | undefined;
+    loseRoomReply?: boolean;
     // What the next item placed is given.
     reference?: string;
     // Refused with its batch once more, as recording ends between two batches.
@@ -207,6 +208,12 @@ async function openHome(
       writes.push(write);
       await held.write;
       texts.set(write.relativePath, write.text);
+      if (held.loseRoomReply) {
+        held.loseRoomReply = false;
+        const layout = JSON.parse(write.text) as Layout;
+        if (layout.roomId) layouts.push({ ...layout, roomId: layout.roomId });
+        throw new Error("lost reply");
+      }
       return { status: "written", contentHash: write.text };
     },
     describeWorkReferences: async ({ references }: { references: string[] }) => {
@@ -1003,52 +1010,60 @@ it("saves several widgets moved or removed together into the open version", asyn
   expect(home.writes.every(({ expectedVersionId }) => expectedVersionId === "v1")).toBe(true);
 });
 
-it("resumes a duplicate with its own copy of the background and the chosen style after restart", async () => {
-  const home = await openHome();
-  const source = home.ids[0]!;
-  const picture = canvasFolder(source) + "/canvas.background.svg";
-  home.texts.set(picture, "<svg/>");
-  await home.after(() =>
-    home.notifyRenderer({ workspaceId: "home", paths: [picture], pathSetChanged: true }),
-  );
-  const menu = async (name: string) => {
-    fireEvent.contextMenu(screen.getByRole("button", { name: "Fair" }));
-    fireEvent.click(await screen.findByRole("menuitem", { name, hidden: true }));
-  };
-  await menu("Canvas style");
-  fireEvent.click(await screen.findByRole("button", { name: "Dusk", hidden: true }));
-  home.named.createWorkspaceFolder = vi
-    .fn()
-    .mockRejectedValueOnce(new Error("interrupted"))
-    .mockResolvedValue({});
-  await menu("Duplicate layout");
-  const resume = { name: "Resume creating Fair copy" };
-  await screen.findAllByRole("button", resume);
-  await home.restart();
-  const copy = vi.fn().mockResolvedValue({});
-  home.named.writeWorkspaceAsset = copy;
-  home.named.createWorkspaceFile = async ({
-    relativePath,
-    initialText,
-  }: {
-    relativePath: string;
-    initialText: string;
-  }) => home.texts.set(relativePath, initialText);
-  home.named.createChatChannel = async () => ({ channel: { id: "new-room" } });
-  fireEvent.click((await screen.findAllByRole("button", resume))[0]!);
-  await home.settle();
-  const layout = JSON.parse(home.writes.at(-1)!.text) as Layout;
-  expect(layout.title).toBe("Fair copy");
-  expect(JSON.stringify(layout)).not.toContain(source);
-  expect(copy).toHaveBeenCalledWith({
-    workspaceId: "home",
-    relativePath: canvasFolder(layout.id) + "/canvas.background.svg",
-    copyOf: picture,
-  });
-  const prefs = JSON.parse(localStorage.getItem("dohc:canvas:home")!);
-  expect(prefs.styles[layout.id]).toBe("Dusk");
-  expect(prefs.plain).toContain(layout.id);
-});
+it.each(["before creating the folder", "after saving the Room"])(
+  "resumes a duplicate with its background and style after a restart when interrupted %s",
+  async (when) => {
+    const home = await openHome();
+    const source = home.ids[0]!;
+    const picture = canvasFolder(source) + "/canvas.background.svg";
+    home.texts.set(picture, "<svg/>");
+    await home.after(() =>
+      home.notifyRenderer({ workspaceId: "home", paths: [picture], pathSetChanged: true }),
+    );
+    const menu = async (name: string) => {
+      fireEvent.contextMenu(screen.getByRole("button", { name: "Fair" }));
+      fireEvent.click(await screen.findByRole("menuitem", { name, hidden: true }));
+    };
+    await menu("Canvas style");
+    fireEvent.click(await screen.findByRole("button", { name: "Dusk", hidden: true }));
+    const saved = when === "after saving the Room";
+    const createFolder = vi.fn().mockResolvedValue({});
+    if (!saved) createFolder.mockRejectedValueOnce(new Error("interrupted"));
+    home.named.createWorkspaceFolder = createFolder;
+    const copy = vi.fn().mockResolvedValue({});
+    home.named.writeWorkspaceAsset = copy;
+    home.named.createWorkspaceFile = async ({
+      relativePath,
+      initialText,
+    }: {
+      relativePath: string;
+      initialText: string;
+    }) => home.texts.set(relativePath, initialText);
+    home.named.createChatChannel = async () => ({ channel: { id: "new-room" } });
+    home.held.loseRoomReply = saved;
+    await menu("Duplicate layout");
+    const resume = { name: "Resume creating Fair copy" };
+    await screen.findAllByRole("button", resume);
+    await home.restart();
+    if (!saved) fireEvent.click((await screen.findAllByRole("button", resume))[0]!);
+    await home.settle();
+    const layout = JSON.parse(home.writes.at(-1)!.text) as Layout;
+    expect(layout.title).toBe("Fair copy");
+    expect(JSON.stringify(layout)).not.toContain(source);
+    expect(copy).toHaveBeenCalledWith({
+      workspaceId: "home",
+      relativePath: canvasFolder(layout.id) + "/canvas.background.svg",
+      copyOf: picture,
+    });
+    const prefs = JSON.parse(localStorage.getItem("dohc:canvas:home")!);
+    expect(prefs.styles[layout.id]).toBe("Dusk");
+    expect(prefs.plain).toContain(layout.id);
+    await home.restart();
+    expect(copy).toHaveBeenCalledOnce();
+    expect(screen.queryAllByRole("button", resume)).toHaveLength(0);
+    expect(createFolder).toHaveBeenCalledTimes(saved ? 1 : 2);
+  },
+);
 
 it("offers a canvas whose creation was interrupted only in the version it was started in", async () => {
   const plan = JSON.stringify(newCanvas("Copy of Fair"));
