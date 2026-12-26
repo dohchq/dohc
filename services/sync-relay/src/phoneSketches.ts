@@ -38,7 +38,7 @@ import { isCanvasDrawing } from "./canvasPaths";
 import { badRequest, notFound } from "./errors";
 import { untilAborted } from "./namedLiveFrameHost";
 import type { CopyVisitor, ServerCopies } from "./serverCopies";
-import { MAX_SHARE_PATH_CHARS } from "./shareFilter";
+import { MAX_SHARE_PATH_CHARS } from "@dohc/security-contract/share-selector";
 import type { SyncRelayStorage } from "./storage";
 
 export const SAVE_SKETCH_MAX_BODY_BYTES = 4 * 1024 * 1024;
@@ -414,10 +414,7 @@ export const isFileExistsError = (e: unknown) =>
     (e.wireCode === "CONFLICT" ||
       (e.wireCode === "INVALID_PARAMS" && e.message === "target-path-exists")));
 const isConflictOpenError = (e: unknown) =>
-  (e instanceof DaemonRefusalError &&
-    e.wireCode === "INVALID_PARAMS" &&
-    e.message === "ydoc-conflict-open") ||
-  (e instanceof Error && e.message === "ydoc-conflict-open");
+  e instanceof Error && e.message === "ydoc-conflict-open";
 const isInvalidSceneOpenError = (e: unknown) =>
   (e instanceof DaemonRefusalError &&
     e.wireCode === "INVALID_PARAMS" &&
@@ -518,17 +515,24 @@ async function readPortableFile(
   return parsePortableSketch(path, objectId, file.text, file.sha256);
 }
 
-async function hasOpenTextConflict(
+export async function hasOpenTextConflict(
   files: VersionedLiveAdapter,
   workspaceId: string,
   versionId: string,
   path: string,
 ) {
-  const conflicts = await files
-    .listTextConflicts({ workspaceId, status: "open" })
-    .then((r) => r.conflicts)
-    .catch(() => []);
-  return conflicts.some((c) => c.targetVersionId === versionId && c.path === path);
+  let afterConflictId: string | undefined;
+  do {
+    const page = await files.listTextConflicts({
+      workspaceId,
+      status: "open",
+      bodies: "withheld",
+      afterConflictId,
+    });
+    if (page.conflicts.some((c) => c.targetVersionId === versionId && c.path === path)) return true;
+    afterConflictId = page.nextAfterConflictId ?? undefined;
+  } while (afterConflictId);
+  return false;
 }
 
 async function readSketchInCopy(
@@ -566,17 +570,10 @@ async function readSketchInCopy(
   return conflicted ? { ...fallback, readOnly: true } : fallback;
 }
 
-export const EMPTY_SKETCH_DOCUMENT = JSON.stringify(
-  {
-    type: "excalidraw",
-    version: 2,
-    source: "https://excalidraw.com",
-    elements: [],
-    appState: (JSON.parse(EMPTY_EXCALIDRAW_DOCUMENT) as { appState: JsonObject }).appState,
-    files: {},
-  },
-  null,
-  2,
+export const EMPTY_SKETCH_DOCUMENT = canonicalPortableScene(
+  [],
+  (JSON.parse(EMPTY_EXCALIDRAW_DOCUMENT) as { appState: JsonObject }).appState,
+  {},
 );
 
 async function ensureClaimedSceneLineage(
