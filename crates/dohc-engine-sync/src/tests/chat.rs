@@ -573,6 +573,128 @@ fn group_message(
 }
 
 #[test]
+fn imported_message_ids_fit_the_same_feed_cursor_as_local_ones() {
+    for (length, accepted) in [(256, true), (257, false)] {
+        let message = group_message(
+            "peer",
+            3,
+            &"m".repeat(length),
+            "thread-imported",
+            "human",
+            "Hello",
+        );
+        assert_eq!(
+            crate::apply::carries_a_message(&message),
+            accepted,
+            "id length {length}"
+        );
+    }
+}
+
+#[test]
+fn fresh_tombstones_must_also_fit_the_feed_cursor() {
+    let (_scratch, _path, mut engine) = open_store();
+    imported_chat_fixture(&mut engine, "peer");
+    let tombstone = |seq, len| {
+        envelope(
+            "peer",
+            seq,
+            "chat.message.tombstone",
+            message_tombstone(&"m".repeat(len), "thread-imported"),
+        )
+    };
+    let valid = tombstone(3, 256);
+    assert!(crate::apply::carries_a_message(&valid));
+    apply_chat_envelope(&mut engine, &valid, &NoFaults).unwrap();
+    assert_eq!(stored_message(&engine, &"m".repeat(256)).1, Some(50));
+    let invalid = tombstone(4, 257);
+    assert_invalid_refusal!(apply_chat_envelope(&mut engine, &invalid, &NoFaults));
+    assert!(!crate::apply::carries_a_message(&invalid));
+}
+
+#[test]
+fn a_tombstone_can_still_erase_an_older_message_with_a_long_id() {
+    // A rewind can receive the same tombstone at a new local coordinate.
+    for (seq, expected) in [
+        (2, ApplyDisposition::Skipped),
+        (3, ApplyDisposition::Applied(Vec::new())),
+    ] {
+        let (_scratch, _path, mut engine) = open_store();
+        imported_chat_fixture(&mut engine, "peer");
+        let id = "m".repeat(257);
+        engine
+            .write_with(&NoFaults, |tx| {
+                tx.execute(
+                    "UPDATE chat_messages SET message_id=?1 WHERE message_id='message-imported'",
+                    [&id],
+                ).map_err(SyncError::persist)?;
+                tx.execute(
+                    "UPDATE replication_log SET payload_json=json_set(payload_json, '$.messageId', ?1) \
+                     WHERE origin_id='peer' AND origin_seq=2",
+                    [&id],
+                ).map_err(SyncError::persist)?;
+                Ok::<_, SyncError>(())
+            }).unwrap();
+        let tombstone = envelope(
+            "peer",
+            seq,
+            "chat.message.tombstone",
+            message_tombstone(&id, "thread-imported"),
+        );
+        assert_eq!(
+            apply_chat_envelope(&mut engine, &tombstone, &NoFaults)
+                .unwrap()
+                .primary,
+            expected
+        );
+        assert_eq!(
+            stored_message(&engine, &id),
+            (String::new(), Some(50), 0, 0, 0)
+        );
+    }
+}
+
+#[test]
+fn parked_messages_from_older_builds_must_fit_the_feed_cursor() {
+    let (_scratch, _path, mut engine) = open_store();
+    imported_chat_fixture(&mut engine, "peer");
+    for op in [
+        envelope(
+            "peer",
+            3,
+            "chat.message.append",
+            message_append("first", "late", "Hello"),
+        ),
+        envelope(
+            "peer",
+            4,
+            "chat.message.tombstone",
+            message_tombstone("second", "late"),
+        ),
+    ] {
+        apply_chat_envelope(&mut engine, &op, &NoFaults).unwrap();
+    }
+    assert_eq!(pending_chat_coordinate_count(&engine), 2);
+    // Simulate the IDs a previous version could park before the thread arrived.
+    engine.write_with(&NoFaults, |tx| {
+        let changed = tx.execute(
+            "UPDATE replication_log SET payload_json=json_set(payload_json, '$.messageId', ?1 || origin_seq) WHERE origin_id='peer' AND origin_seq IN (3,4)",
+            ["m".repeat(256)]).map_err(SyncError::persist)?;
+        assert_eq!(changed, 2);
+        Ok::<_, SyncError>(())
+    }).unwrap();
+    let thread = envelope(
+        "peer",
+        5,
+        "chat.thread.create",
+        json!({"threadId":"late", "title":"Late", "createdAtMs":20, "channelSlug":"imported"}),
+    );
+    let result = apply_chat_envelope(&mut engine, &thread, &NoFaults).unwrap();
+    assert_eq!(result.refusals.len(), 2);
+    assert_eq!(pending_chat_coordinate_count(&engine), 0);
+}
+
+#[test]
 fn an_applied_group_message_claims_once_however_it_arrives() {
     use dohc_engine_domain::{AutomationChangeKind, AutomationTrigger, ChangeActorKind};
 
@@ -1035,21 +1157,15 @@ pub(super) fn seed_owner_account(engine: &mut EngineStore, account: &str) {
         .expect("owner account");
 }
 
-fn future_private_op(
-    origin: &str,
-    seq: i64,
-    marker: Option<serde_json::Value>,
-) -> ReplicationEnvelope {
-    let mut payload = json!({
+fn future_private_op(origin: &str, seq: i64) -> ReplicationEnvelope {
+    let payload = json!({
+        "ownerPrivateAccountId": "owner",
         "accountUserId": "owner",
         "threadId": "thread-imported",
         "lastReadCreatedAtMs": 20,
         "lastReadMessageId": "message-imported",
         "atMs": 100 + seq
     });
-    if let Some(marker) = marker {
-        payload["ownerPrivateAccountId"] = marker;
-    }
     envelope(origin, seq, FUTURE_PRIVATE_KIND, payload)
 }
 
@@ -1066,19 +1182,6 @@ fn log_row(engine: &EngineStore, origin: &str, seq: i64) -> Option<(String, Stri
             .map_err(dohc_engine_storage::StorageError::corrupt_public)
         })
         .expect("log row")
-}
-
-fn pending_refusal_count(engine: &EngineStore) -> i64 {
-    engine
-        .read_with(|conn| {
-            conn.query_row(
-                "SELECT COUNT(*) FROM replication_pending_refusals WHERE workspace_id='ws'",
-                [],
-                |row| row.get(0),
-            )
-            .map_err(dohc_engine_storage::StorageError::corrupt_public)
-        })
-        .expect("pending refusals")
 }
 
 /// The fingerprint of the later build these tests stand in for: its one
@@ -1110,7 +1213,7 @@ fn a_marked_private_record_this_build_cannot_read_is_kept_quietly_then_replayed_
     seed_identity(&mut engine);
     imported_chat_fixture(&mut engine, "read-fixture");
     seed_owner_account(&mut engine, "owner");
-    let future = future_private_op("phone", 0, Some(json!("owner")));
+    let future = future_private_op("phone", 0);
     let known = envelope(
         "phone",
         1,
@@ -1189,7 +1292,12 @@ fn a_marked_private_record_this_build_cannot_read_is_kept_quietly_then_replayed_
         read_replication_acked_seq(&engine, "ws", "phone").expect("ack"),
         1
     );
-    assert_eq!(pending_refusal_count(&engine), 0);
+    assert_eq!(
+        engine
+            .table_row_count("replication_pending_refusals")
+            .unwrap(),
+        0
+    );
     assert!(
         list_refusal_notices(&engine, "ws")
             .expect("notices")
@@ -1219,7 +1327,12 @@ fn a_marked_private_record_this_build_cannot_read_is_kept_quietly_then_replayed_
         .expect("redelivery"),
         ApplyOutcome::new(ApplyDisposition::Skipped)
     );
-    assert_eq!(pending_refusal_count(&engine), 0);
+    assert_eq!(
+        engine
+            .table_row_count("replication_pending_refusals")
+            .unwrap(),
+        0
+    );
 
     drop(engine);
     let mut reopened = EngineStore::open(&path, 3_001).expect("reopen");
@@ -1240,7 +1353,12 @@ fn a_marked_private_record_this_build_cannot_read_is_kept_quietly_then_replayed_
         Some((20, "message-imported".to_owned()))
     );
     assert_eq!(log_row(&reopened, "phone", 0).expect("kept").3, "applied");
-    assert_eq!(pending_refusal_count(&reopened), 0);
+    assert_eq!(
+        reopened
+            .table_row_count("replication_pending_refusals")
+            .unwrap(),
+        0
+    );
     assert_eq!(
         replay_as_later_build(&mut reopened, &NoFaults, &applies).expect("again"),
         0
@@ -1253,7 +1371,7 @@ fn a_crash_keeps_neither_a_quiet_record_nor_its_replay() {
     let (_scratch, _path, mut engine) = open_store();
     imported_chat_fixture(&mut engine, "read-fixture");
     seed_owner_account(&mut engine, "owner");
-    let future = future_private_op("phone", 0, Some(json!("owner")));
+    let future = future_private_op("phone", 0);
     let faults = ScriptedFaults::crash_at(FaultPoint::SyncBeforeApplyCommit);
     assert_eq!(
         apply_replication_envelope(
@@ -1331,7 +1449,7 @@ fn a_share_lane_never_takes_a_marked_record() {
             access: ShareAccess::View,
         }),
     };
-    let future = future_private_op("peer", 0, Some(json!("owner")));
+    let future = future_private_op("peer", 0);
     let mut known = thread_read_op("peer", 1, "thread-imported", 20, "message-imported");
     known.payload["ownerPrivateAccountId"] = json!("owner");
     assert!(matches!(
