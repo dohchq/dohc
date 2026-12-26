@@ -3,10 +3,9 @@ use crate::support;
 use dohc_engine_collab::live_object_binding::LiveObjectBinding;
 use dohc_engine_collab::live_update_application::*;
 use dohc_engine_collab::{ContentKind, Ydoc};
-use dohc_engine_domain::AgentDeclaration;
 use dohc_engine_runtime::actor::{ActorLiveApplicationHandle, ActorLiveApplicationOwner};
 use dohc_engine_runtime::{RuntimeError, WorkspaceSupervisor};
-use dohc_engine_storage::{EngineStore, FaultInjector, NoFaults, hex_sha256};
+use dohc_engine_storage::{EngineStore, NoFaults, hex_sha256};
 use dohc_engine_testkit::{ScratchDir, engine_db_path};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -49,23 +48,10 @@ fn vector(name: &str) -> Vec<u8> {
 
 impl Fixture {
     async fn new() -> Self {
-        Self::with_relay(false).await
+        Self::build(false, vector("rich-unicode")).await
     }
-    async fn with_relay(replicates: bool) -> Self {
-        Self::build(
-            replicates,
-            vector("rich-unicode"),
-            "notes/example.md",
-            |_| {},
-        )
-        .await
-    }
-    async fn build(
-        replicates: bool,
-        bytes: Vec<u8>,
-        path: &str,
-        seed: impl FnOnce(&mut EngineStore),
-    ) -> Self {
+    async fn build(replicates: bool, bytes: Vec<u8>) -> Self {
+        let path = "notes/example.md";
         let root = ScratchDir::new().unwrap();
         let db = engine_db_path(&root).unwrap();
         let mut store = EngineStore::open(&db, 0).unwrap();
@@ -102,7 +88,6 @@ impl Fixture {
             )
             .unwrap();
         }
-        seed(&mut store);
         drop(store);
         let supervisor = WorkspaceSupervisor::new();
         let actor = supervisor.open(&db, 1).unwrap().actor;
@@ -139,16 +124,7 @@ impl Fixture {
             restore_fence_generation: 0,
         };
         let handle = owner
-            .register(
-                "relay".into(),
-                ApplicationHostCoordinate {
-                    host_id: "host".into(),
-                    host_epoch: 1,
-                    instance_id: "instance".into(),
-                    connection_id: "connection".into(),
-                },
-                binding.clone(),
-            )
+            .register("relay".into(), restore_coordinate(), binding.clone())
             .await
             .unwrap();
         let input = LiveApplicationBootstrap {
@@ -188,7 +164,6 @@ impl Fixture {
         &self,
         terminal: Option<LiveUpdateReceipt>,
         max: usize,
-        faults: Arc<dyn FaultInjector>,
     ) -> Result<LiveSettlementResult, RuntimeError> {
         self.handle
             .settle(
@@ -196,7 +171,7 @@ impl Fixture {
                 max,
                 self.root.path().to_owned(),
                 10,
-                faults,
+                Arc::new(NoFaults),
                 tokio_util::sync::CancellationToken::new(),
                 dohc_engine_collab::live_update_application::AdmittedNativeHistoryReconstruction {
                     policy:
@@ -226,38 +201,6 @@ impl Fixture {
         authority: ServerDerivedLiveUpdateAuthority,
         received_at_ms: i64,
     ) -> LiveUpdateReceipt {
-        let (receipt, result) = self
-            .apply_declared(cursor, bytes, authority, received_at_ms, None)
-            .await;
-        assert!(matches!(result, ApplicationResult::Applied(..)));
-        receipt
-    }
-    async fn apply_declared(
-        &self,
-        cursor: i64,
-        bytes: Vec<u8>,
-        authority: ServerDerivedLiveUpdateAuthority,
-        received_at_ms: i64,
-        agent_declaration: Option<AgentDeclaration>,
-    ) -> (LiveUpdateReceipt, ApplicationResult) {
-        self.apply_declared_with_content(
-            cursor,
-            bytes,
-            authority,
-            received_at_ms,
-            (agent_declaration, (vec![], vec![])),
-        )
-        .await
-    }
-    async fn apply_declared_with_content(
-        &self,
-        cursor: i64,
-        bytes: Vec<u8>,
-        authority: ServerDerivedLiveUpdateAuthority,
-        received_at_ms: i64,
-        authorship: (Option<AgentDeclaration>, FirstSeen),
-    ) -> (LiveUpdateReceipt, ApplicationResult) {
-        let (agent_declaration, (first_seen, first_seen_deletes)) = authorship;
         self.doc.apply(&bytes).unwrap();
         let receipt = LiveUpdateReceipt {
             delivery_id: format!("delivery-{cursor}"),
@@ -273,15 +216,10 @@ impl Fixture {
                     authority,
                     received_at_ms,
                 },
-                first_seen,
+                first_seen: vec![],
                 canonical_version: Some(2),
-                author_snapshot: Some(
-                    (agent_declaration)
-                        .into_iter()
-                        .map(dohc_engine_collab::live_update_application::LiveAuthorEntry::from)
-                        .collect(),
-                ),
-                first_seen_deletes: Some(first_seen_deletes),
+                author_snapshot: Some(vec![]),
+                first_seen_deletes: Some(vec![]),
                 checkpoint_coverage: None,
             },
             update_bytes: bytes,
@@ -291,7 +229,8 @@ impl Fixture {
             .apply(event, Arc::new(NoFaults), 100_000_000)
             .await
             .unwrap();
-        (receipt, result)
+        assert!(matches!(result, ApplicationResult::Applied(..)));
+        receipt
     }
 
     fn counts(&self) -> (i64, i64) {
@@ -318,9 +257,6 @@ impl Fixture {
     }
 }
 
-/// The struct and delete ranges a delivery adds, as the relay names them.
-type FirstSeen = (Vec<LiveUpdateStructRange>, Vec<LiveUpdateStructRange>);
-
 impl Drop for Fixture {
     fn drop(&mut self) {
         self.supervisor.close(&self.db).unwrap();
@@ -339,11 +275,7 @@ async fn configured_settlement_refuses_missing_receipts_and_foreign_local_update
         let raw = rusqlite::Connection::open(&f.db).unwrap();
         raw.execute(damage, []).unwrap();
         drop(raw);
-        assert!(
-            f.settle(Some(terminal), 4, Arc::new(NoFaults))
-                .await
-                .is_err()
-        );
+        assert!(f.settle(Some(terminal), 4).await.is_err());
         assert_eq!(f.counts(), (0, 1));
     }
 }
@@ -417,7 +349,7 @@ fn summary(samples: &[f64]) -> serde_json::Value {
 /// 64th, never a full-body replacement.
 fn history_edit(doc: &Ydoc, i: usize) -> Vec<u8> {
     if i % 64 == 63 {
-        doc.richdoc_append_paragraph(&format!("Revision {i}: Ã¼nÃ¯cÃ¸dÃ© âœ“ ðŸš€"))
+        doc.richdoc_append_paragraph(&format!("Revision {i}: ünïcødé ✓ 🚀"))
     } else {
         history_status(doc, i)
     }
@@ -684,8 +616,7 @@ impl Fixture {
         &self,
         terminal: Option<LiveUpdateReceipt>,
     ) -> Result<LiveSettlementResult, RuntimeError> {
-        self.settle(terminal, HISTORY_MAX_APPLICATIONS, Arc::new(NoFaults))
-            .await
+        self.settle(terminal, HISTORY_MAX_APPLICATIONS).await
     }
 
     async fn reopen(&mut self) {
@@ -771,11 +702,13 @@ fn copy_dir(from: &std::path::Path, to: &std::path::Path) {
 /// Build the executable once under the repository's cargo budget, then run
 /// it serially. The first run writes the corpus; later runs and other builds
 /// read the same bytes. Scratch fixtures stay under DOHC_TEST_SCRATCH_ROOT
-/// and are removed on drop.
+/// and are removed on drop. Use a new corpus directory if earlier runs
+/// froze the misencoded paragraph. Validation rejects different text and
+/// never overwrites an existing corpus.
 ///
-///   CARGO_BUILD_JOBS=<cores/4> cargo test -p dohc-engine-runtime --release --test live_settlement --no-run
+///   CARGO_BUILD_JOBS=<cores/4> cargo test -p dohc-engine-runtime --release --test integration --no-run
 ///   DOHC_TEST_SCRATCH_ROOT=<task>/scratch DOHC_LIVE_HISTORY_CORPUS_DIR=<task>/corpus \
-///     <live_settlement executable> live_history_publication_and_settlement_benchmark \
+///     <integration executable> live_settlement::live_history_publication_and_settlement_benchmark \
 ///     --ignored --exact --nocapture --test-threads=1
 ///
 /// DOHC_LIVE_HISTORY_SCENARIOS (all five, comma separated),
@@ -861,8 +794,7 @@ async fn live_history_publication_and_settlement_benchmark() {
             continue;
         }
         let started = Instant::now();
-        let mut f =
-            Fixture::build(true, corpus.bootstrap.clone(), "notes/example.md", |_| {}).await;
+        let mut f = Fixture::build(true, corpus.bootstrap.clone()).await;
         // First-bootstrap materialization stays out of the measured interval.
         f.settle_interval(None).await.unwrap();
         let (before, suffix) = corpus.updates.split_at(prior);
