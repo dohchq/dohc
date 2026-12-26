@@ -156,16 +156,19 @@ function wellFormedUnicode(value: string, label: string): string {
   return value;
 }
 
-function identifier(value: unknown, label: string): string {
+function identifier(
+  value: unknown,
+  label: string,
+  limit = MAX_IDENTIFIER_BYTES,
+  bound = "MAX_IDENTIFIER_BYTES",
+): string {
   if (typeof value !== "string" || value.length === 0) {
     invalid(`${label} must be a non-empty string`);
   }
   const parsed = wellFormedUnicode(value, label);
   const observed = utf8Bytes(parsed);
-  if (observed > MAX_IDENTIFIER_BYTES) {
-    invalid(
-      `${label} exceeds MAX_IDENTIFIER_BYTES (${MAX_IDENTIFIER_BYTES} bytes); observed ${observed} bytes`,
-    );
+  if (observed > limit) {
+    invalid(`${label} exceeds ${bound} (${limit} bytes); observed ${observed} bytes`);
   }
   if (ASCII_CONTROL.test(parsed)) invalid(`${label} contains an ASCII control character`);
   return parsed;
@@ -218,18 +221,7 @@ function metadata(value: unknown): Metadata {
 }
 
 function authorField(value: unknown, label: string): string {
-  if (typeof value !== "string" || value.length === 0) {
-    invalid(`${label} must be a non-empty string`);
-  }
-  const parsed = wellFormedUnicode(value, label);
-  const observed = utf8Bytes(parsed);
-  if (observed > MAX_AUTHOR_FIELD_BYTES) {
-    invalid(
-      `${label} exceeds MAX_AUTHOR_FIELD_BYTES (${MAX_AUTHOR_FIELD_BYTES} bytes); observed ${observed} bytes`,
-    );
-  }
-  if (ASCII_CONTROL.test(parsed)) invalid(`${label} contains an ASCII control character`);
-  return parsed;
+  return identifier(value, label, MAX_AUTHOR_FIELD_BYTES, "MAX_AUTHOR_FIELD_BYTES");
 }
 
 function author(value: unknown): AgentAuthor | null {
@@ -462,6 +454,26 @@ function canonicalAuthors(value: AgentAuthor | null): Record<string, unknown>[] 
   ];
 }
 
+function beforeFields(payload: ParsedResolve, before: PresentSide | null) {
+  const path = before === null ? null : payload.paths[before.pathRef];
+  return {
+    payloadBeforeBlobSha256: before?.blobSha256 ?? null,
+    payloadBeforePath: path,
+    payloadBeforeContentKind: before?.contentKind ?? null,
+    payloadBeforeByteLength: before?.byteLength ?? null,
+    beforePresent: before === null ? "null" : "present",
+    beforeObjectId: before?.objectId ?? null,
+    beforeVersionId: before === null ? null : payload.targetVersionId,
+    beforePath: path,
+    beforeBlobSha256: before?.blobSha256 ?? null,
+    beforeContentKind: before?.contentKind ?? null,
+    beforeByteLength: before?.byteLength ?? null,
+    beforeUpdatedAtMs: before?.updatedAtMs ?? null,
+    beforeLatestMomentId: before?.latestMomentId ?? null,
+    beforeMetadata: null,
+  };
+}
+
 function deleteShadow(
   payload: ParsedResolve,
   effect: Effect,
@@ -482,26 +494,13 @@ function deleteShadow(
     path,
     recordedAtMs: payload.effectContext.recordedAtMs,
     operation: "delete",
-    payloadBeforeBlobSha256: current.blobSha256,
-    payloadBeforePath: path,
+    ...beforeFields(payload, current),
     payloadAfterBlobSha256: current.blobSha256,
     payloadAfterPath: path,
-    payloadBeforeContentKind: current.contentKind,
-    payloadBeforeByteLength: current.byteLength,
     payloadAfterContentKind: current.contentKind,
     payloadAfterByteLength: current.byteLength,
     metadata: payload.effectContext.metadata,
     authors: canonicalAuthors(payload.effectContext.author),
-    beforePresent: "present",
-    beforeObjectId: current.objectId,
-    beforeVersionId: payload.targetVersionId,
-    beforePath: path,
-    beforeBlobSha256: current.blobSha256,
-    beforeContentKind: current.contentKind,
-    beforeByteLength: current.byteLength,
-    beforeUpdatedAtMs: current.updatedAtMs,
-    beforeLatestMomentId: current.latestMomentId,
-    beforeMetadata: null,
   };
 }
 
@@ -527,31 +526,14 @@ function writeShadow(
     path: resultPath,
     recordedAtMs: payload.effectContext.recordedAtMs,
     operation: "write",
-    payloadBeforeBlobSha256: before?.blobSha256 ?? null,
-    payloadBeforePath: before === null ? null : payload.paths[before.pathRef],
+    ...beforeFields(payload, before),
     payloadAfterBlobSha256: result.blobSha256,
     payloadAfterPath: resultPath,
-    payloadBeforeContentKind: before?.contentKind ?? null,
-    payloadBeforeByteLength: before?.byteLength ?? null,
     payloadAfterContentKind: result.contentKind,
     payloadAfterByteLength: result.byteLength,
     metadata: payload.effectContext.metadata,
     authors: canonicalAuthors(payload.effectContext.author),
-    beforePresent: before === null ? "null" : "present",
-    beforeObjectId: before?.objectId ?? null,
-    beforeVersionId: before === null ? null : payload.targetVersionId,
-    beforePath: before === null ? null : payload.paths[before.pathRef],
-    beforeBlobSha256: before?.blobSha256 ?? null,
-    beforeContentKind: before?.contentKind ?? null,
-    beforeByteLength: before?.byteLength ?? null,
-    beforeUpdatedAtMs: before?.updatedAtMs ?? null,
-    beforeLatestMomentId: before?.latestMomentId ?? null,
-    beforeMetadata: null,
   };
-}
-
-function sha256Canonical(value: unknown): string {
-  return createHash("sha256").update(stableJsonStringify(value), "utf8").digest("hex");
 }
 
 function effectShadow(
@@ -573,23 +555,7 @@ function effectShadow(
       )
         ? exported
         : null;
-    const path = before === null ? null : payload.paths[before.pathRef];
-    Object.assign(shadow, {
-      payloadBeforeBlobSha256: before?.blobSha256 ?? null,
-      payloadBeforePath: path,
-      payloadBeforeContentKind: before?.contentKind ?? null,
-      payloadBeforeByteLength: before?.byteLength ?? null,
-      beforePresent: before === null ? "null" : "present",
-      beforeObjectId: before?.objectId ?? null,
-      beforeVersionId: before === null ? null : payload.targetVersionId,
-      beforePath: path,
-      beforeBlobSha256: before?.blobSha256 ?? null,
-      beforeContentKind: before?.contentKind ?? null,
-      beforeByteLength: before?.byteLength ?? null,
-      beforeUpdatedAtMs: before?.updatedAtMs ?? null,
-      beforeLatestMomentId: before?.latestMomentId ?? null,
-      beforeMetadata: null,
-    });
+    Object.assign(shadow, beforeFields(payload, before));
   }
   return shadow;
 }
@@ -741,7 +707,7 @@ function validateBindings(payload: ParsedResolve): void {
         `canonical ${effect.kind} shadow exceeds MAX_PAYLOAD_JSON_BYTES (${MAX_PAYLOAD_JSON_BYTES} bytes); observed ${observedBytes} bytes`,
       );
     }
-    if (sha256Canonical(shadow) !== effect.payloadSha256) {
+    if (createHash("sha256").update(shadowJson, "utf8").digest("hex") !== effect.payloadSha256) {
       invalid(`${effect.kind} payloadSha256 does not match its canonical shadow`);
     }
   }

@@ -24,12 +24,8 @@ export function readAppCollectionPolicy(
   value: string | undefined,
 ): AppCollectionPolicy | undefined {
   if (value === undefined || value === "0") return undefined;
-  if (!/^\d+$/u.test(value))
-    throw new Error(
-      "DOHC_RELAY_APP_COLLECTION_MAX_CREATES_PER_GRANT must be 0 or a positive safe integer.",
-    );
   const max = Number(value);
-  if (!Number.isSafeInteger(max) || max < 1)
+  if (!/^\d+$/u.test(value) || !Number.isSafeInteger(max) || max < 1)
     throw new Error(
       "DOHC_RELAY_APP_COLLECTION_MAX_CREATES_PER_GRANT must be 0 or a positive safe integer.",
     );

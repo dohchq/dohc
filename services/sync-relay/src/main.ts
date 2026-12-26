@@ -272,13 +272,15 @@ if (
   );
 }
 
-const accountLimitConfig = (() => {
+function readConfig<T>(read: () => T, fallback?: string): T {
   try {
-    return readAccountLimitConfig(process.env);
+    return read();
   } catch (error) {
-    return fatal(`FATAL: ${(error as Error).message}`);
+    return fatal(`FATAL: ${error instanceof Error ? error.message : (fallback ?? String(error))}`);
   }
-})();
+}
+
+const accountLimitConfig = readConfig(() => readAccountLimitConfig(process.env));
 
 // In production the relay reuses workspace-api's Postgres for session and
 // share-account lookups. Falling back to a localhost default there would
@@ -295,13 +297,7 @@ if (!isDevOrTest && !linkKey) {
 }
 
 const secretKeys = process.env.DOHC_RELAY_SECRET_KEYS;
-const secretKeyring = (() => {
-  try {
-    return workspaceSecretKeyring({ linkKey, secretKeys });
-  } catch (error) {
-    return fatal(`FATAL: ${error instanceof Error ? error.message : String(error)}`);
-  }
-})();
+const secretKeyring = readConfig(() => workspaceSecretKeyring({ linkKey, secretKeys }));
 
 if (!isDevOrTest && !relayExchangeKey) {
   fatal("FATAL: DOHC_RELAY_EXCHANGE_KEY must be set outside development/test.");
@@ -344,24 +340,15 @@ const appPublicationLimits = (() => {
     fatal("FATAL: DOHC_RELAY_APP_PUBLICATIONS must be 0 or 1.");
   }
 })();
-const appBackendMaxParticipantsPerGrant = (() => {
-  try {
-    return readAppBackendParticipantLimit(
-      process.env.DOHC_RELAY_APP_BACKEND_MAX_PARTICIPANTS_PER_GRANT,
-    );
-  } catch (error) {
-    fatal(
-      `FATAL: ${error instanceof Error ? error.message : "invalid app backend participant limit"}`,
-    );
-  }
-})();
-const appCollectionPolicy = (() => {
-  try {
-    return readAppCollectionPolicy(process.env.DOHC_RELAY_APP_COLLECTION_MAX_CREATES_PER_GRANT);
-  } catch (error) {
-    fatal(`FATAL: ${error instanceof Error ? error.message : "invalid app collection policy"}`);
-  }
-})();
+const appBackendMaxParticipantsPerGrant = readConfig(
+  () =>
+    readAppBackendParticipantLimit(process.env.DOHC_RELAY_APP_BACKEND_MAX_PARTICIPANTS_PER_GRANT),
+  "invalid app backend participant limit",
+);
+const appCollectionPolicy = readConfig(
+  () => readAppCollectionPolicy(process.env.DOHC_RELAY_APP_COLLECTION_MAX_CREATES_PER_GRANT),
+  "invalid app collection policy",
+);
 if (appCollectionPolicy && !appPublicationLimits) {
   fatal("FATAL: App collections require DOHC_RELAY_APP_PUBLICATIONS=1.");
 }
@@ -460,6 +447,15 @@ if (!isDevOrTest && !projectionExecutable)
 // and BETTER_AUTH_SECRET. A bearer token minted by workspace-api's desktop
 // device flow is valid here only when POSTGRES_URL and BETTER_AUTH_SECRET
 // match that service exactly; the relay has no separate login system.
+// pg reads query_timeout from each query's config, but its QueryConfig type doesn't declare it.
+const accountQuery = (
+  text: string,
+  values: unknown[],
+): QueryConfig & { query_timeout: number } => ({
+  text,
+  values,
+  query_timeout: 5000,
+});
 let pool: Pool | undefined;
 // Share-grant account lookups: production resolves against Better
 // Auth's user table on the same Postgres the session check uses; the test
@@ -537,30 +533,16 @@ const accountResolvers: {
       };
     })();
 startTimeline.done("accounts");
-const pushConfig = (() => {
-  try {
-    return readPushConfig(process.env);
-  } catch (error) {
-    fatal(
-      `FATAL: ${error instanceof Error ? error.message : "Invalid push sender configuration."}`,
-    );
-  }
-})();
-const apnsConfig = (() => {
-  try {
-    return readApnsConfig(process.env);
-  } catch (error) {
-    fatal(`FATAL: ${error instanceof Error ? error.message : "Invalid APNs configuration."}`);
-  }
-})();
+const pushConfig = readConfig(
+  () => readPushConfig(process.env),
+  "Invalid push sender configuration.",
+);
+const apnsConfig = readConfig(() => readApnsConfig(process.env), "Invalid APNs configuration.");
 const androidPush = pool ? androidPushConfig(pushConfig) : undefined;
-const smtpSettings = (() => {
-  try {
-    return smtpSettingsFromEnv(process.env);
-  } catch (error) {
-    fatal(`FATAL: ${error instanceof Error ? error.message : "Invalid SMTP configuration."}`);
-  }
-})();
+const smtpSettings = readConfig(
+  () => smtpSettingsFromEnv(process.env),
+  "Invalid SMTP configuration.",
+);
 const sendEmail =
   smtpSettings && createSmtpSender(smtpSettings, { timeoutMs: SHARE_INVITATION_EMAIL_TIMEOUT_MS });
 
@@ -737,11 +719,9 @@ if (testAuthSeam) {
   };
   lookupUserDisplayNames = async (userIds) => {
     if (userIds.length === 0) return new Map();
-    const result = await pool!.query<{ id: string; name: string | null }>({
-      text: 'SELECT id, name FROM "user" WHERE id = ANY($1::text[])',
-      values: [userIds],
-      query_timeout: 5_000,
-    } as QueryConfig & { query_timeout: number });
+    const result = await pool!.query<{ id: string; name: string | null }>(
+      accountQuery('SELECT id, name FROM "user" WHERE id = ANY($1::text[])', [userIds]),
+    );
     return new Map(result.rows.map((row) => [row.id, row.name]));
   };
 }
@@ -752,11 +732,11 @@ const lookupUserEmails: AccountLookups["lookupUserEmails"] = async (userIds) => 
   // The unpaginated inventory can span more than one roster.
   const batchSize = GRANTED_INVENTORY_PAGE_SIZE + 1;
   for (let start = 0; start < userIds.length; start += batchSize) {
-    const result = await pool!.query<{ id: string; email: string }>({
-      text: 'SELECT id, email FROM "user" WHERE id = ANY($1::text[])',
-      values: [userIds.slice(start, start + batchSize)],
-      query_timeout: 5_000,
-    } as QueryConfig & { query_timeout: number });
+    const result = await pool!.query<{ id: string; email: string }>(
+      accountQuery('SELECT id, email FROM "user" WHERE id = ANY($1::text[])', [
+        userIds.slice(start, start + batchSize),
+      ]),
+    );
     for (const row of result.rows) emails.set(row.id, row.email);
   }
   return emails;
@@ -790,39 +770,30 @@ function loadNamedBrowserSessionLimits(): NamedLiveBrowserHttpLimits | undefined
 // still runs go, on the same schedule.
 const AUTOMATION_PRESS_PRUNE_INTERVAL_MS = 60 * 60 * 1000;
 startRelayMainThreadTiming();
+async function maintain(label: string, run: () => unknown) {
+  try {
+    await run();
+  } catch (error) {
+    console.error(`[sync-relay] ${label} failed:`, serverLogLine(error));
+  }
+}
 setInterval(() => {
-  try {
-    storage.purgeExpiredShareRemovals(Date.now());
-  } catch (error) {
-    console.error("[sync-relay] share removal prune failed:", serverLogLine(error));
-  }
-  try {
-    storage.sweepExpiredPushDevices(Date.now());
-  } catch (error) {
-    console.error("[sync-relay] phone alert sweep failed:", serverLogLine(error));
-  }
-  try {
-    storage.incomingWebhooks.pruneExpiredDeliveries(Date.now());
-  } catch (error) {
-    console.error("[sync-relay] incoming webhook delivery prune failed:", serverLogLine(error));
-  }
-  pruneAutomationPresses(storage, Date.now()).catch((error: unknown) => {
-    console.error("[sync-relay] automation press prune failed:", serverLogLine(error));
-  });
-  tombstoneSettledOperations(storage, Date.now()).catch((error: unknown) => {
-    console.error("[sync-relay] account operation tombstones failed:", serverLogLine(error));
-  });
+  void maintain("share removal prune", () => storage.purgeExpiredShareRemovals(Date.now()));
+  void maintain("alert sweep", () => storage.sweepExpiredPushDevices(Date.now()));
+  void maintain("incoming webhook delivery prune", () =>
+    storage.incomingWebhooks.pruneExpiredDeliveries(Date.now()),
+  );
+  void maintain("automation press prune", () => pruneAutomationPresses(storage, Date.now()));
+  void maintain("account operation tombstones", () =>
+    tombstoneSettledOperations(storage, Date.now()),
+  );
   const nowMs = Date.now();
-  sweepInBatches(() => storage.sweepChatWakes(nowMs)).catch((error: unknown) => {
-    console.error("[sync-relay] chat wake sweep failed:", serverLogLine(error));
-  });
-  sweepInBatches(() => storage.reclaimOwnerPublicationBatch(nowMs)).catch((error: unknown) => {
-    console.error("[sync-relay] replaced owner app sweep failed:", serverLogLine(error));
-  });
-  if (pool)
-    sweepAppSignIns(pool).catch((error: unknown) => {
-      console.error("[sync-relay] app sign-in sweep failed:", serverLogLine(error));
-    });
+  void maintain("chat wake sweep", () => sweepInBatches(() => storage.sweepChatWakes(nowMs)));
+  void maintain("replaced owner app sweep", () =>
+    sweepInBatches(() => storage.reclaimOwnerPublicationBatch(nowMs)),
+  );
+  const accounts = pool;
+  if (accounts) void maintain("app sign-in sweep", () => sweepAppSignIns(accounts));
 }, AUTOMATION_PRESS_PRUNE_INTERVAL_MS).unref();
 
 const host = testAuthSeam ? "127.0.0.1" : (process.env.SYNC_RELAY_BIND ?? "0.0.0.0");
@@ -1073,13 +1044,6 @@ async function startServerWork(application: RelayServerWorkHost): Promise<RelayS
   return { automations, copies, automationsOn };
 }
 
-let journalCheck: ReturnType<typeof startLiveJournalCheck> | undefined;
-// pg reads query_timeout from each query's config, but its QueryConfig type doesn't declare it.
-const pushQuery = (text: string, values: unknown[]): QueryConfig & { query_timeout: number } => ({
-  text,
-  values,
-  query_timeout: 5000,
-});
 const pushSender = createPushSender({
   storage: storage as StorageContext,
   config: pool ? pushConfig : undefined,
@@ -1087,7 +1051,7 @@ const pushSender = createPushSender({
   async lookupAccountName(userId, signal) {
     signal.throwIfAborted();
     const result = await pool!.query<{ name: string | null }>(
-      pushQuery('SELECT name FROM "user" WHERE id = $1 LIMIT 1', [userId]),
+      accountQuery('SELECT name FROM "user" WHERE id = $1 LIMIT 1', [userId]),
     );
     signal.throwIfAborted();
     return result.rows[0]?.name ?? null;
@@ -1095,7 +1059,7 @@ const pushSender = createPushSender({
   async sessionIsValid(session, signal) {
     signal.throwIfAborted();
     const result = await pool!.query(
-      pushQuery(
+      accountQuery(
         `SELECT 1 FROM "session" s JOIN "user" u ON u.id = s."userId"
       WHERE s.id = $1 AND s."userId" = $2 AND s."expiresAt" > now()`,
         [session.sessionId, session.userId],
@@ -1197,7 +1161,7 @@ const relay = await startRelay({
 });
 // First, so the work started below is not counted as binding the port.
 startTimeline.done("listening");
-journalCheck = startLiveJournalCheck((storage as StorageContext).db);
+const journalCheck = startLiveJournalCheck((storage as StorageContext).db);
 pushSender.start();
 const accountNameBackfillAbort = new AbortController();
 const accountNameBackfill = backfillUnnamedAccounts({
@@ -1225,42 +1189,49 @@ if (testAuthSeam) console.log("[sync-relay] SYNC_RELAY_TEST_AUTH seam ENABLED (d
 const shutdown = (): void => {
   if (shuttingDown) return;
   shuttingDown = true;
-  deviceControl?.close();
-  void ownerAdmissionRun
-    ?.close()
-    .catch((error) =>
-      console.error("[sync-relay] private owner delivery shutdown:", serverLogLine(error)),
-    );
-  void pushSender.close().catch(() => console.error("[sync-relay] Push sender could not close."));
-  journalCheck?.close();
-  relayProbe.abort();
+  let failed = false;
+  async function close(step: string, run: () => unknown) {
+    try {
+      await run();
+    } catch (error) {
+      failed = true;
+      console.error(`[sync-relay] ${step} shutdown failed:`, serverLogLine(error));
+    }
+  }
   void (async () => {
-    await relay.close({ gracePeriodMs: SHUTDOWN_GRACE_PERIOD_MS });
-    await pushSender.close();
-    await publicationOperator?.close();
-    await documentProjection?.close();
-    await ownerAdmissionRun?.close();
-    await selfHost?.close();
-    await configuredServiceHost?.close();
-    await liveValidation.close();
-    await datasetHost.close();
-    if (!deployment)
-      await rm(datasetDirectory, { recursive: true, force: true, maxRetries: 8, retryDelay: 25 });
-    // The fence listener holds a pool client, so it closes before the pool ends.
+    // Stop admission and sending immediately, then drain requests before closing their resources.
+    const stopping = [
+      close("device control", () => deviceControl?.close()),
+      close("private owner delivery", () => ownerAdmissionRun?.close()),
+      close("push sender", () => pushSender.close()),
+      close("journal check", () => journalCheck.close()),
+    ];
+    relayProbe.abort();
+    await close("relay", () => relay.close({ gracePeriodMs: SHUTDOWN_GRACE_PERIOD_MS }));
+    await Promise.all(stopping);
+    await close("publication operator", () => publicationOperator?.close());
+    await close("document projection", () => documentProjection?.close());
+    await close("self-hosted live editing", () => selfHost?.close());
+    await close("configured service host", () => configuredServiceHost?.close());
+    await close("live validation", () => liveValidation.close());
+    await close("Collections", async () => {
+      await datasetHost.close();
+      if (!deployment)
+        await rm(datasetDirectory, { recursive: true, force: true, maxRetries: 8, retryDelay: 25 });
+    });
     accountNameBackfillAbort.abort();
-    await accountNameBackfill;
+    await close("account name backfill", () => accountNameBackfill);
     // What the second copy doesn't have by then, the next start sends.
     await Promise.race([
-      deployment?.saved(),
+      Promise.resolve().then(() => deployment?.saved()),
       sleep(SECOND_COPY_STOP_WAIT_MS, undefined, { ref: false }),
     ]).catch(() => {});
-    if (deployment) await deployment.close();
-    else storage.close();
-    try {
-      await Promise.allSettled([analytics?.flush(), pool?.end()]);
-    } finally {
-      process.exit(0);
-    }
+    await close("storage", () => (deployment ? deployment.close() : storage.close()));
+    await Promise.all([
+      maintain("analytics flush", () => analytics?.flush()),
+      close("connection pool", () => pool?.end()),
+    ]);
+    process.exit(failed ? 1 : 0);
   })();
 };
 for (const signal of ["SIGINT", "SIGTERM"] as const) process.on(signal, shutdown);

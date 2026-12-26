@@ -72,6 +72,13 @@ const MAX_AUTOMATION_ID_CHARS = 4096;
 const MAX_COLLECTION_PATH_CHARS = 4096;
 const OUTCOMES: readonly AutomationPressOutcome[] = ["done", "skipped", "failed", "ended", "busy"];
 
+export function publicInspectionReason(kind: "denied" | "unchecked", reason: string): string {
+  if (kind === "unchecked") return SHARED_BUTTON_UNCHECKED;
+  return [SHARED_BUTTON_MOVED, SHARED_BUTTON_FIELD_CHANGED, SHARED_BUTTON_HELD].includes(reason)
+    ? reason
+    : SHARED_BUTTON_DENIED;
+}
+
 /**
  * Removes every press past retention, one bounded batch at a time, letting
  * other work run between batches. Answers how many went.
@@ -317,14 +324,7 @@ export function createAutomationPressRoutes(input: {
             }
           : {
               kind: result.kind,
-              reason:
-                result.kind === "denied"
-                  ? [SHARED_BUTTON_MOVED, SHARED_BUTTON_FIELD_CHANGED, SHARED_BUTTON_HELD].includes(
-                      result.reason,
-                    )
-                    ? result.reason
-                    : SHARED_BUTTON_DENIED
-                  : SHARED_BUTTON_UNCHECKED,
+              reason: publicInspectionReason(result.kind, result.reason),
             };
       storage.answerButtonInspection({ ...scope, inspectionId }, safe);
       return jsonResponse({ ok: true });
