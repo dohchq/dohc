@@ -130,6 +130,8 @@ export class ListChanges {
     for (const listener of [...this.#observers]) listener(workspaceId, datasetId, event);
   }
   #tables = new Map<object, readonly string[]>();
+  // A copy-only draft belongs to the page's account even when it has never been submitted.
+  #copies = new Set<object>();
   #sends = new Map<string, AbortController>();
   #account: string | null = null;
   #checking: { controller: AbortController; answer: Promise<Checked> } | null = null;
@@ -179,7 +181,7 @@ export class ListChanges {
         controller.abort();
         this.#sends.delete(id);
       }
-    this.#set({ changes, ...(changes.length ? {} : { checkFailed: false }) });
+    this.#set({ changes, ...(changes.length || this.#copies.size ? {} : { checkFailed: false }) });
   }
   #update(id: string, next: Partial<ListChange>) {
     this.#keep(
@@ -195,6 +197,17 @@ export class ListChanges {
     if (ids?.length) this.#tables.set(table, ids);
     else this.#tables.delete(table);
     this.#set({ shown: new Set([...this.#tables.values()].flat()) });
+  }
+
+  protectCopy() {
+    const copy = {};
+    this.#copies.add(copy);
+    // A sibling may have invalidated a form during an existing account check.
+    if (this.#unsure && !this.#away) {
+      this.#set({ hidden: true });
+      if (!this.#checking) void this.check();
+    }
+    return () => void this.#copies.delete(copy);
   }
 
   /** The account the page is for, as the server last named it. Another one's changes go. */
@@ -240,7 +253,7 @@ export class ListChanges {
     if (document.visibilityState === "hidden") return;
     this.#away = false;
     this.#unsure = true;
-    if (this.count || this.#other) void this.check();
+    if (this.count || this.#copies.size || this.#other) void this.check();
     else this.#set({ hidden: false });
   }
 
@@ -270,7 +283,8 @@ export class ListChanges {
         this.#checking = null;
         this.#failed = true;
         // Two windows can be in view at once, so this one may be someone else's by now.
-        this.#set({ hidden: this.#away || this.count > 0, checkFailed: this.count > 0 });
+        const held = !!(this.count || this.#copies.size);
+        this.#set({ hidden: this.#away || held, checkFailed: held });
         return "failed";
       }
       if (this.#checking?.controller !== controller) return "late";
@@ -283,7 +297,7 @@ export class ListChanges {
       this.#other = user !== null && !same;
       this.#keep(this.#snapshot.changes.filter((change) => change.accountId === user?.id));
       this.#set({
-        hidden: this.#away,
+        hidden: this.#away || (!same && this.#copies.size > 0),
         checkFailed: false,
         // Someone else signed in learns nothing of what went.
         deleted: user === null && (this.#snapshot.deleted || this.count < before),
@@ -293,6 +307,7 @@ export class ListChanges {
     };
     const answer = ask();
     this.#checking = { controller, answer };
+    if (this.#copies.size) this.#set({ hidden: true });
     return answer;
   }
   /** Whether this page's account may send now, once any doubt about who is signed in is settled. */
@@ -404,7 +419,7 @@ export class ListChanges {
   }
   /** The server refused a request without saying why, so the page asks who is signed in. */
   refused = () => {
-    if (this.count) void this.check();
+    if (this.count || this.#copies.size) void this.check();
   };
 
   #signal(id: string) {

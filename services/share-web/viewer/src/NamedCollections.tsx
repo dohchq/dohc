@@ -740,18 +740,19 @@ export function CollectionTable(props: {
     const form = openCreate.current;
     if (!form || form.copy !== undefined) return;
     cancelUploads();
-    const fields =
-      active.rules.tables.find((t) => t.tableId === active.tableId)?.createFields ?? [];
+    const fields = (
+      active.rules.tables.find((t) => t.tableId === active.tableId)?.createFields ?? []
+    ).filter((field) => EDITORS.has(field.type));
+    const original = form.from?.drafts ?? initialCreateDrafts(fields);
+    if (JSON.stringify(form.drafts) === JSON.stringify(original)) return setCreating(null);
+    const names = { ...latestRelations.current, ...form.createLabels };
+    const fileNames = { ...latestFiles.current, ...form.createFiles };
     const copy = fields
-      .filter((field) => EDITORS.has(field.type))
-      .map((field) => [
-        field.name,
-        shown(form.drafts[field.fieldId], field, form.createFiles, form.createLabels),
-      ])
+      .map((field) => [field.name, shown(form.drafts[field.fieldId], field, fileNames, names)])
       .filter(([, value]) => value)
       .map(([name, value]) => `${name}: ${value}`)
       .join("\n");
-    setCreating({ ...form, copy, saving: false });
+    setCreating(copy ? { ...form, copy, saving: false } : null);
   }
 
   function invalidate(reason: "rules" | "history", keepRow = false) {
@@ -1074,6 +1075,10 @@ export function CollectionTable(props: {
     deleting?.saving === true ||
     (deleting?.uncertain === true && !!rows?.some((row) => row.id === deleting.rowId));
   const dirty = editDirty || createDirty || deleteDirty || uploadingField !== null;
+  const hasCreateCopy = creating?.copy !== undefined;
+  useLayoutEffect(() => {
+    if (hasCreateCopy) return lists?.protectCopy();
+  }, [lists, hasCreateCopy]);
 
   useEffect(() => {
     props.onDirty(dirty);
@@ -1927,7 +1932,14 @@ export function CollectionTable(props: {
       ? copyText(editing)
       : undefined);
   const copy =
-    !hidden && copyValue !== undefined ? (
+    hidden && hasCreateCopy && snapshot?.checkFailed && lists && !lists.count ? (
+      <div className="named-kept">
+        <p role="alert">dohc could not check your account. Try again.</p>
+        <button className="named-link" type="button" onClick={() => void lists.check()}>
+          Try again
+        </button>
+      </div>
+    ) : !hidden && copyValue !== undefined ? (
       <div className="named-kept">
         <p role="alert">
           {creating?.copy !== undefined || editing?.copy !== undefined

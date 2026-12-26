@@ -1531,10 +1531,64 @@ describe("an open New record when another widget refreshes", () => {
     await sleep();
     expect(text()).not.toContain(typed);
     user = { id: "lee", name: "Lee" };
+    heldPath = "/api/named/canvases";
     await wake();
+    expect(letGo).not.toBeNull();
+    expect(text()).not.toContain(typed);
+    expect(button("Copy unsent change")).toBeUndefined();
+    await act(async () => letGo!());
     expect(text()).not.toContain(typed);
     expect(writes).toEqual([]);
   });
+
+  it.each(["wake", "focus"])(
+    "hides the copy until the same account is verified after %s",
+    async (event) => {
+      const { first, second } = await draft();
+      replaced = true;
+      await press("Refresh", second);
+      expect(first.textContent).toContain(typed);
+      if (event === "wake") await sleep();
+      heldPath = "/api/account/session";
+      sessionFails = true;
+      await (event === "wake" ? wake() : focus());
+      expect(text()).not.toContain(typed);
+      expect(button("Copy unsent change")).toBeUndefined();
+      expect(letGo).not.toBeNull();
+      await act(async () => letGo!());
+      expect(text()).not.toContain(typed);
+      expect(button("Copy unsent change")).toBeUndefined();
+      sessionFails = false;
+      await press("Try again", first);
+      await expectCopy(first);
+      expect(writes).toEqual([]);
+    },
+  );
+
+  it.each(["untouched", "kept"])(
+    "avoids an extra copy and leaves permitted actions available for an %s form",
+    async (mode) => {
+      twoWidgets = true;
+      await openTrip();
+      const [first, second] = host.querySelectorAll("section.cv-card");
+      await settle(() => !!button("Edit Amount: 960", second));
+      if (mode === "kept") {
+        fates = [{ refused: { code: "invalid", message: "Try another." } }];
+        await add("Original");
+        await shows("Try another.");
+        if (!first!.querySelector(".named-create-form")) await press("Edit", first);
+      } else await press("New record", first);
+      expect(first!.querySelector(".named-create-form")).not.toBeNull();
+      denyCreates = true;
+      await press("Refresh", second);
+      expect(first!.querySelector(".named-create-form")).toBeNull();
+      expect(first!.querySelectorAll(".named-kept-value")).toHaveLength(mode === "kept" ? 1 : 0);
+      if (mode === "kept") expect(first!.textContent).toContain("Original");
+      else expect(leaving()).toBe(false);
+      expect(button("Refresh", first)?.disabled).toBe(false);
+      expect(button("Delete", first)?.disabled).toBe(false);
+    },
+  );
 
   it("retains the exact sent record when the response is lost during a refresh", async () => {
     const { first, second } = await draft();
