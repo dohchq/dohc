@@ -378,11 +378,11 @@ export function activeMentionQuery(value: string, caret: number): ActiveMentionQ
   return { start: match.index + match[1]!.length, query: match[2]! };
 }
 
-export function matchMentionCandidates(
+export function matchMentionCandidates<T extends MentionCandidate>(
   query: string,
-  candidates: readonly MentionCandidate[],
+  candidates: readonly T[],
   limit = 6,
-): MentionCandidate[] {
+): T[] {
   const needle = normalizeHandle(query.trim());
   return candidates
     .map((candidate) => ({ candidate, score: candidateScore(needle, candidate) }))

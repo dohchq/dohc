@@ -1,4 +1,4 @@
-import { chatWords } from "@dohc/interface-words/notices";
+import { AS_REPORTED, chatWords, reportedProduct } from "@dohc/interface-words/notices";
 import { AgentBadge } from "./AgentBadge";
 import { AutomationBadge } from "./AutomationBadge";
 import {
@@ -65,7 +65,6 @@ import { WorkLinkText } from "./workReferences";
 import { threadHeading, type ChatsNav } from "../shell/chatsNav";
 import { buildThreadCommentTree, type ThreadCommentNode } from "./threadCommentTree";
 import { FailedRunLine, failedRunEnd, WaitingLine } from "./ChatThreadPanel";
-import { AS_REPORTED, reportedProduct } from "./reportedAgent";
 import { CopyMessageLink } from "./messageLinks";
 import { WorkStatus } from "./WorkCard";
 

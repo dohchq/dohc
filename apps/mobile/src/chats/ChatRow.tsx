@@ -1,4 +1,4 @@
-import { chatWords as messageWords } from "@dohc/interface-words/notices";
+import { agentCardWords, chatWords } from "@dohc/interface-words/notices";
 import { SymbolView } from "expo-symbols";
 import { CircleAlert } from "../icons";
 import { memo } from "react";
@@ -7,7 +7,7 @@ import { AgentMark } from "../AgentMark";
 import { AgentStateLabel } from "../agents/AgentStateLabel";
 import { spokenState } from "../agents/agentState";
 import { markColor, useTheme, type Theme } from "../theme";
-import { chatWords, countText } from "./chatLabels";
+import { countText } from "./chatLabels";
 import type { ChatRowData } from "./types";
 import { symbolFallback } from "../symbolFallback";
 import { ripple, TOUCH } from "../touch";
@@ -30,7 +30,7 @@ export const ChatRow = memo(function ChatRow({
     onPress: () => onPress(row),
   });
   // An agent that gave no name is "Agent", as on the desktop.
-  const name = row.kind === "agent" && row.name.trim() === "" ? chatWords.unnamedAgent : row.name;
+  const name = row.kind === "agent" && row.name.trim() === "" ? agentCardWords.unnamed : row.name;
   const tone = textTone(row, theme);
   const quiet = Boolean(row.muted);
   return (
@@ -39,7 +39,7 @@ export const ChatRow = memo(function ChatRow({
       android_ripple={ripple(theme)}
       style={[styles.row, press.pressed && { backgroundColor: theme.panel2 }]}
       accessibilityRole="button"
-      accessibilityLabel={`${name}${row.kind === "agent" ? (row.connected ? ", connected agent" : ", agent") : ""}${row.unread ? ", unread" : ""}${row.count ? `, ${row.count} new` : ""}${row.agentKind && row.agentText ? `, ${spokenState({ kind: row.agentKind, name: row.agentName, text: row.agentText })}` : ""}${row.muted ? ", muted" : ""}${row.unsent ? `, ${messageWords.unsentInChat}` : ""}`}
+      accessibilityLabel={`${name}${row.kind === "agent" ? (row.connected ? ", connected agent" : ", agent") : ""}${row.unread ? ", unread" : ""}${row.count ? `, ${row.count} new` : ""}${row.agentKind && row.agentText ? `, ${spokenState({ kind: row.agentKind, name: row.agentName, text: row.agentText })}` : ""}${row.muted ? ", muted" : ""}${row.unsent ? `, ${chatWords.unsentInChat}` : ""}`}
     >
       <Leading row={row} theme={theme} pressed={press.pressed} />
       <Text

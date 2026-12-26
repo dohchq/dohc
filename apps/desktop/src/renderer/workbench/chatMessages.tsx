@@ -1,4 +1,4 @@
-import { chatWords } from "@dohc/interface-words/notices";
+import { chatWords, DEFAULT_REACTION_EMOJIS } from "@dohc/interface-words/notices";
 import { EMOJI_DATA } from "../editor/emojiData";
 import { AgentBadge } from "./AgentBadge";
 import { AutomationBadge } from "./AutomationBadge";
@@ -215,8 +215,6 @@ export function MentionText(props: {
   return <>{content}</>;
 }
 
-// Common reactions lead the searchable Unicode catalog.
-const DEFAULT_REACTION_EMOJIS = ["👍", "❤️", "🎉", "🙌", "😄", "👀", "✅", "🚀"] as const;
 const QUICK_REACTION_EMOJIS = ["👍", "🙌"] as const;
 // What a message the relay deleted shows under its author and time. Its
 // replies stay; its reactions, attachments and actions do not.

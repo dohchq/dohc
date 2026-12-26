@@ -40,10 +40,8 @@ import {
   useCollectionWriteLineage,
   useCollectionWritesBlockingAdmission,
 } from "./collections/recordFieldWrites";
-import {
-  documentCollectionFolder,
-  useCreateCollectionRecord,
-} from "./collections/useCreateCollectionRecord";
+import { documentCollectionFolder } from "@dohc/workspace-contracts/collection";
+import { useCreateCollectionRecord } from "./collections/useCreateCollectionRecord";
 import { advanceReopenKey, useReopenKey, watchLiveSessions } from "./documentVersionKey";
 import { forwardEditHistory } from "./editHistory";
 import { ExternalLinkConfirm } from "./ExternalLinkConfirm";

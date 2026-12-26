@@ -4,7 +4,7 @@ import { AGENT_CHANNEL_WIRE_ID } from "@dohc/security-contract/chat-wire-ids";
 import { fileKindForPath } from "@dohc/workspace-contracts/kinds";
 import { FileChats, PHONE_READS } from "@dohc/workspace-contracts/phone-reads";
 import { z } from "zod";
-import type { ReportedAgent } from "../chats/agentCard";
+import type { ReportedAgent } from "@dohc/interface-words/notices";
 import { each, isFields, okAnswer, parse, segment, text, type Model } from "./api";
 import { createSharedFlights, REQUEST_TIMEOUT_MS, ServerError, type ServerClient } from "./client";
 

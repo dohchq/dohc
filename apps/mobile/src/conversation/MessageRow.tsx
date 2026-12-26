@@ -26,7 +26,7 @@ import {
 import Animated, { useReducedMotion } from "react-native-reanimated";
 import { confirmWords } from "@dohc/interface-words/confirmations";
 import { documentWords } from "@dohc/interface-words/documents";
-import { chatWords } from "@dohc/interface-words/notices";
+import { chatWords, DEFAULT_REACTION_EMOJIS } from "@dohc/interface-words/notices";
 import { workspaceWords } from "@dohc/interface-words/workspace";
 import type { PhoneChatWake } from "@dohc/workspace-contracts/chat-wakes";
 import { AgentMark } from "../AgentMark";
@@ -545,9 +545,6 @@ export function LocalFooter({
   );
 }
 
-/** The desktop's reaction choices (apps/desktop/src/renderer/workbench/chatMessages.tsx). */
-const REACTION_CHOICES = ["👍", "❤️", "🎉", "🙌", "😄", "👀", "✅", "🚀"] as const;
-
 const POP_MS = 260;
 
 /** A reaction this phone just added, popping on its chip. */
@@ -845,7 +842,7 @@ function MessageActions({
                 fallback={<X size={16} color={theme.muted} strokeWidth={2.5} />}
               />
             </SpringPressable>
-            {REACTION_CHOICES.map((emoji) => (
+            {DEFAULT_REACTION_EMOJIS.map((emoji) => (
               <SpringPressable
                 key={emoji}
                 disabled={locked(emoji)}

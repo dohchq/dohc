@@ -18,7 +18,8 @@ import type { CollectionDescription } from "../server/phoneCollections";
 import type { WorkDestination, WorkspaceFile } from "../server/workspaceReads";
 import type { Source } from "./Widget";
 import type { CanvasCard } from "./connected/model";
-import { documentCollectionFolder, fileSource } from "./sources/sources";
+import { documentCollectionFolder } from "@dohc/workspace-contracts/collection";
+import { fileSource } from "./sources/sources";
 
 export type Choice = { source: CanvasSource; display: Source };
 export type DraftCard = Pick<CanvasCard, "id" | "bounds" | "z" | "reference" | "sticky"> & {

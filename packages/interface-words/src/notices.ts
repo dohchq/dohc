@@ -134,6 +134,37 @@ export const agentStateWords = {
 /** A wake's agent: its current name, or "An agent" when no computer declares it now. Never an older name. */
 const wakeAgent = (name: string | null) => name ?? "An agent";
 
+// A client's claims always carry this mark because dohc can't verify them.
+export const AS_REPORTED = "(as reported)";
+
+/** What the agent's client reported about itself. */
+export interface ReportedAgent {
+  readonly product?: string;
+  readonly version?: string;
+  readonly model?: string;
+}
+
+export const agentCardWords = {
+  unnamed: "Agent",
+  connected: "Connected agent",
+  ownerUnavailable: "Owner name unavailable",
+  ownedBy: (owner: string) => `Owned by ${owner}`,
+} as const;
+
+// The product and its version as the client named them: `Claude Code 2.1`.
+export function reportedProduct(reported: ReportedAgent | undefined): string | undefined {
+  if (!reported?.product) return undefined;
+  return reported.version ? `${reported.product} ${reported.version}` : reported.product;
+}
+
+/** The reported details before the app adds the mark. */
+export function reportedClaim(reported: ReportedAgent | undefined): string | undefined {
+  return [reportedProduct(reported), reported?.model].filter(Boolean).join(" · ") || undefined;
+}
+
+/** The common reactions offered on both platforms. */
+export const DEFAULT_REACTION_EMOJIS = ["👍", "❤️", "🎉", "🙌", "😄", "👀", "✅", "🚀"] as const;
+
 export const chatWords = {
   /** A message written while the server can't be reached, queued on this device. */
   waitingToSend: "Waiting to send",
