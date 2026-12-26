@@ -58,9 +58,6 @@ async function fixture() {
     settlement,
     moment,
     binding,
-    get storage() {
-      return storage;
-    },
     seq: (liveCursor: number) => storage.liveClaimLogSeq({ workspaceId: "workspace", liveCursor }),
     restart() {
       closeTestStorage(storage);
@@ -90,13 +87,7 @@ it("requires a settlement for the frame's namespace, workspace, version, and lin
   for (const patch of [
     { relayDatabaseNamespace: "foreign" },
     ...["workspaceId", "mainVersionId", "objectId", "lineageClaimId"].map((field) => ({
-      binding: {
-        workspaceId: "workspace",
-        mainVersionId: "main",
-        objectId: "record",
-        lineageClaimId: "b".repeat(64),
-        [field]: "foreign",
-      },
+      binding: { ...f.binding, [field]: "foreign" },
     })),
     { terminalCursor: "41" },
   ]) {

@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { sha256Hex as sha } from "@dohc/workspace-core/hash";
 import { APP_PUBLICATION_MAX_BUNDLE_BYTES } from "@dohc/security-contract/app-publication";
 import type { StorageContext } from "./context";
 import { initializeMarkedTable } from "./publicationSchema";
@@ -78,8 +78,6 @@ export function deletePublicationEvents(
   const remove = storage.db.prepare(`DELETE FROM ${EVENTS} WHERE publication_id=?`);
   for (const publicationId of publicationIds) remove.run(publicationId);
 }
-
-const sha = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
 
 function manifestOf(storage: StorageContext, workspaceId: string, manifestSha256: string) {
   const bytes = storage.getBlob(workspaceId, manifestSha256);

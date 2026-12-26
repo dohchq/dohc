@@ -1,6 +1,6 @@
 import { parseNativeOwnerActivationSource } from "@dohc/workspace-engine-client/daemon";
 import { registerLiveHostInTransaction } from "./hostControl";
-import { createHash } from "node:crypto";
+import { sha256Hex as digest } from "@dohc/workspace-core/hash";
 import { isDeepStrictEqual } from "node:util";
 import type {
   NativeOwnerActivation,
@@ -96,7 +96,6 @@ import {
 } from "./serviceActivationAccess";
 import { LIVE_JOURNAL_TABLE } from "./schema";
 
-const digest = (bytes: Uint8Array): string => createHash("sha256").update(bytes).digest("hex");
 function retirementKey(value: RetirementKey): RetirementKey {
   if (
     !value ||

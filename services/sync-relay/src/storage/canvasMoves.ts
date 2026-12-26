@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { sha256Hex as sha256 } from "@dohc/workspace-core/hash";
 import { parseLiveAuthorSnapshot } from "@dohc/live-session-contract";
 import { losslessDatasetNumber } from "@dohc/security-contract/dataset-conversion";
 import {
@@ -44,8 +44,6 @@ export interface CanvasAppReader {
   grantId: string;
   userId: string;
 }
-
-const sha256 = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
 
 /**
  * Moves and resizes widgets in the owner's layout for a person with Edit on
