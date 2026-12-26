@@ -1,7 +1,7 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Bracket } from "./Bracket";
 import { CourtDesk, type ScoreActions } from "./Courts";
-import { ChevronDown, Eye, EyeOff, Maximize, RefreshCw, Trophy } from "./Icons";
+import { ChevronDown, Eye, EyeOff, Maximize, RefreshCw, Trophy } from "dohc/icons";
 import { Inspector } from "./Inspector";
 import { Standings } from "./Standings";
 import { TvBoard } from "./TvBoard";
@@ -66,18 +66,13 @@ export function Dashboard({
   useEffect(() => viewChanged.current?.(view), [view]);
   const [traced, setTraced] = useState<string | null>(null);
   const [tv, setTv] = useState(false);
-  const [deskFocus, setDeskFocus] = useState<{ matchId: string; seq: number } | null>(null);
-  const recording = useRef(false);
+  const [deskFocus, setDeskFocus] = useState<{ matchId: string } | null>(null);
   const [isRecording, setIsRecording] = useState(false);
-  const onRecording = useCallback((on: boolean) => {
-    recording.current = on;
-    setIsRecording(on);
-  }, []);
   const close = () => {
-    if (!recording.current) setOpenId(null);
+    if (!isRecording) setOpenId(null);
   };
   const openMatch = (match: Match) => {
-    if (!recording.current) setOpenId(match.id);
+    if (!isRecording) setOpenId(match.id);
   };
   const [changingVisibility, setChangingVisibility] = useState(false);
   const [ask, setAsk] = useState<{ matchId: string; seq: number } | null>(null);
@@ -139,7 +134,7 @@ export function Dashboard({
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [actions, openId, snapshot?.tournament, tv, view]);
+  }, [actions, isRecording, openId, snapshot?.tournament, tv, view]);
 
   if (!snapshot) {
     return live.error ? (
@@ -184,7 +179,7 @@ export function Dashboard({
   const opened = openId ? snapshot.matches.find((match) => match.id === openId) : undefined;
   const sheet = phone && opened !== undefined;
   const trace = (id: string | null) => {
-    if (id && recording.current) return;
+    if (id && isRecording) return;
     setTraced(id);
     if (!id) return;
     setView("bracket");
@@ -355,10 +350,7 @@ export function Dashboard({
               onScore={
                 actions
                   ? (match) => {
-                      setDeskFocus((current) => ({
-                        matchId: match.id,
-                        seq: (current?.seq ?? 0) + 1,
-                      }));
+                      setDeskFocus({ matchId: match.id });
                       setView("courts");
                       setOpenId(null);
                     }
@@ -366,7 +358,7 @@ export function Dashboard({
               }
               onTrace={trace}
               onClose={close}
-              onRecording={onRecording}
+              onRecording={setIsRecording}
             />
           ) : null}
         </div>

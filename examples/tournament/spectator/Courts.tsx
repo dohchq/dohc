@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
-import { Check, Play, Undo2 } from "./Icons";
+import { Check, Play, Undo2 } from "dohc/icons";
 import {
   clock,
   eloDelta,
@@ -13,7 +13,6 @@ import {
   liveCourts,
   matchRound,
   modalOpen,
-  nextLabel,
   pressureLabel,
   timeOfDay,
   useNow,
@@ -45,7 +44,7 @@ interface DeskProps {
   people: Map<string, Standing>;
   clockSkew: number;
   actions?: ScoreActions;
-  focusRequest?: { matchId: string; seq: number } | null;
+  focusRequest?: { matchId: string } | null;
   onOpenMatch(match: Match): void;
 }
 
@@ -106,22 +105,18 @@ export function CourtDesk({
     return () => document.removeEventListener("pointerdown", away);
   }, []);
 
-  const onKeyRef = useRef<(event: globalThis.KeyboardEvent) => void>(() => undefined);
-
-  useEffect(() => {
-    onKeyRef.current = (event) => {
+  const onKey = (event: KeyboardEvent<HTMLDivElement>) => {
       if (!actions || !active) return;
       if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return;
-      if (event.repeat || modalOpen()) return;
-      const target = event.target as HTMLElement | null;
-      if (
-        target &&
-        (target.closest("input, textarea, select, [role=dialog], .co-inspector") ||
-          target.isContentEditable)
-      )
-        return;
-      const board = target?.closest(".co-board");
+      if (modalOpen()) return;
+      const target = event.target as Element;
+      const board = target.closest(".co-board");
       if (!board || board !== courtRefs.current.get(active.court.id)) return;
+      if (event.repeat) {
+        // A held Enter can otherwise click the newly focused confirmation button.
+        if (event.key === "Enter") event.preventDefault();
+        return;
+      }
       const { match } = active;
       const taps = actions.taps.get(match.id);
       const shown = shownScore(match, actions);
@@ -129,7 +124,7 @@ export function CourtDesk({
       const busy = actions.disabled || actions.pending.has(match.id);
       const settled = !busy && !taps?.length;
       if (isConfirming(match)) {
-        if (event.key === "Enter" && target?.closest("button")) return;
+        if (event.key === "Enter" && target.closest("button")) return;
         if (event.key === "Enter" && settled && decided) {
           event.preventDefault();
           setConfirming(null);
@@ -151,21 +146,13 @@ export function CourtDesk({
         decided &&
         settled
       ) {
-        if (event.key === "Enter" && target?.closest("button")) return;
+        if (event.key === "Enter" && target.closest("button")) return;
         event.preventDefault();
         setConfirming({ id: match.id, version: match.version });
       }
-    };
-  });
-
-  useEffect(() => {
-    const onKey = (event: globalThis.KeyboardEvent) => onKeyRef.current(event);
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, []);
+  };
 
   const suggested = actions && tournament.status !== "finished" ? free.slice(0, ready.length) : [];
-  const idle = tournament.status !== "finished" ? free.slice(suggested.length) : [];
   const slots = Boolean(actions) && tournament.status !== "finished";
   const tiles = snapshot.courts.map((court): { court: Court; match?: Match; next?: Match } => {
     const live = playing.find((entry) => entry.court.id === court.id);
@@ -191,15 +178,14 @@ export function CourtDesk({
             <strong>No match on court</strong>
             <span>
               {ready.length > 0
-                ? actions
-                  ? "Start a ready match from Up next."
-                  : `${ready.length} ${ready.length === 1 ? "match is" : "matches are"} ready to start.`
+                ? `${ready.length} ${ready.length === 1 ? "match is" : "matches are"} ready to start.`
                 : "Waiting for results."}
             </span>
           </div>
         ) : null}
         <div
           className="co-boards"
+          onKeyDown={onKey}
           onBlur={(event) => {
             const next = event.relatedTarget as HTMLElement | null;
             if (next && !next.closest(".co-board")) setActiveMatch(null);
@@ -240,12 +226,12 @@ export function CourtDesk({
             ) : null,
           )}
         </div>
-        {idle.length > 0 && !slots ? (
+        {free.length > 0 && !slots && tournament.status !== "finished" ? (
           <p className="co-free-row">
             <span className="co-free-tag">Free</span>
-            {idle.map((court) => court.name).join(" · ")}
+            {free.map((court) => court.name).join(" · ")}
             <span className="co-free-note">
-              {!actions && ready.length > 0
+              {ready.length > 0
                 ? `${ready.length} ready to start`
                 : "Waiting for a result"}
             </span>
@@ -398,11 +384,10 @@ function CourtBoard({
   const busy = Boolean(actions && (actions.disabled || actions.pending.has(match.id)));
   const settled = !busy && !taps?.length;
   const self = useRef<HTMLElement | null>(null);
-  const operator = Boolean(actions);
   useEffect(() => {
-    if (operator && active && document.activeElement === document.body)
+    if (active && document.activeElement === document.body)
       self.current?.focus({ preventScroll: true });
-  }, [operator, active, decided, busy, confirming]);
+  }, [active, decided, busy, confirming]);
   const series = tournament.bestOf > 1;
   const game = match.gamesA + match.gamesB + 1;
   const past = gameScores(match);
@@ -419,7 +404,6 @@ function CourtBoard({
   const winner = winnerSide ? player(winnerSide) : undefined;
   const loser = winnerSide ? player(winnerSide === "a" ? "b" : "a") : undefined;
   const delta = winner && loser ? eloDelta(winner.rating, loser.rating, tournament.kFactor) : 0;
-  const keys = Boolean(actions) && active;
   const onKeyDown = (event: KeyboardEvent<HTMLElement>) => {
     if (event.key === "Enter" && event.target === event.currentTarget && !actions) onOpen();
   };
@@ -427,10 +411,11 @@ function CourtBoard({
     if (match.bracket === "final" && match.round === 1)
       return winnerSide === "a" ? "champion" : "forces a reset";
     if (!match.nextMatchId) return "champion";
+    const next = snapshot.matches.find((entry) => entry.id === match.nextMatchId);
     const drop = match.loserNextMatchId
       ? snapshot.matches.find((entry) => entry.id === match.loserNextMatchId)
       : undefined;
-    return `to ${nextLabel(tournament, snapshot, match)}${
+    return `to ${next ? matchRound(tournament, next, "short") : "the title"}${
       drop && loser
         ? ` · ${loser.name} drops to ${matchRound(tournament, drop, "short")}`
         : loser && !match.loserNextMatchId
@@ -574,7 +559,7 @@ function CourtBoard({
                 ) : null}
                 {actions && !decided ? (
                   <span className="co-plus" aria-hidden="true">
-                    +1 {keys ? <kbd>{side === "a" ? "1" : "2"}</kbd> : null}
+                    +1 {active ? <kbd>{side === "a" ? "1" : "2"}</kbd> : null}
                   </span>
                 ) : null}
               </span>
@@ -618,7 +603,7 @@ function CourtBoard({
                 ) : null}
               </span>
               <button type="button" className="co-btn" onClick={() => onConfirm(false)}>
-                Cancel {keys ? <kbd>Esc</kbd> : null}
+                Cancel {active ? <kbd>Esc</kbd> : null}
               </button>
               <button
                 type="button"
@@ -631,7 +616,7 @@ function CourtBoard({
                 }}
               >
                 <Check size={14} />
-                {takesMatch ? "Complete match" : `Record game ${game}`} {keys ? <kbd>↵</kbd> : null}
+                {takesMatch ? "Complete match" : `Record game ${game}`} {active ? <kbd>↵</kbd> : null}
               </button>
             </div>
           ) : null}
@@ -642,7 +627,7 @@ function CourtBoard({
             onClick={() => actions.undo(match)}
           >
             <Undo2 size={14} />
-            Undo {keys ? <kbd>Z</kbd> : null}
+            Undo {active ? <kbd>Z</kbd> : null}
           </button>
           <span className="co-board-rule">
             {decided ? (ends ? "Match over" : `Game ${game} over`) : rule}
@@ -654,7 +639,7 @@ function CourtBoard({
             onClick={() => onConfirm(true)}
           >
             <Check size={14} />
-            {ends ? "Complete" : `Record game ${game}`} {keys ? <kbd>C</kbd> : null}
+            {ends ? "Complete" : `Record game ${game}`} {active ? <kbd>C</kbd> : null}
           </button>
         </footer>
       ) : (

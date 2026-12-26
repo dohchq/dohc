@@ -10,7 +10,8 @@ import {
   type KeyboardEvent,
   type PointerEvent,
 } from "react";
-import { List, MapGlyph, Minus, Plus, Scan, Search, Trophy, X } from "./Icons";
+import { List, Minus, Plus, Search, Trophy, X } from "dohc/icons";
+import { MapGlyph, Scan } from "./Icons";
 import {
   CHAMP_W,
   GAP_X,
@@ -61,7 +62,7 @@ const ROUND_LIST = "(max-width: 560px)";
 const TAB_ORDER: Record<BracketSide, number> = { winners: 0, final: 1, losers: 2 };
 
 function useBracketData(snapshot: Snapshot) {
-  const tournament = snapshot.tournament;
+  const tournament = snapshot.tournament!;
   const people = useMemo(() => playersById(snapshot), [snapshot]);
   const courts = useMemo(
     () => new Map(snapshot.courts.map((court) => [court.id, court.name])),
@@ -88,8 +89,9 @@ function useBracketData(snapshot: Snapshot) {
 
 export function Bracket(props: BracketProps) {
   const narrow = useMedia(ROUND_LIST);
+  if (!props.snapshot.tournament) return null;
   return narrow ? (
-    <PhoneBracket key={props.snapshot.tournament?.id} {...props} />
+    <PhoneBracket key={props.snapshot.tournament.id} {...props} />
   ) : (
     <BracketMap {...props} />
   );
@@ -153,7 +155,7 @@ function PhoneBracket(props: BracketProps) {
       ?.scrollIntoView({ block: "nearest", inline: "nearest" });
   }, [current?.key, map]);
 
-  if (!tournament || !current) return null;
+  if (!current) return null;
   const focus = tracedPlayer && people.has(tracedPlayer) ? tracedPlayer : null;
   const shown = snapshot.matches
     .filter((match) => match.bracket === current.bracket && match.round === current.round)
@@ -366,11 +368,11 @@ function BracketMap({
 
   const fitted = useRef<string | null>(null);
   useLayoutEffect(() => {
-    const key = `${tournament?.id}:${box.w > 0}`;
+    const key = `${tournament.id}:${box.w > 0}`;
     if (box.w === 0 || fitted.current === key) return;
     fitted.current = key;
     frame();
-  }, [box.w, frame, tournament?.id]);
+  }, [box.w, frame, tournament.id]);
 
   const layoutRef = useRef(layout);
   layoutRef.current = layout;
@@ -496,6 +498,7 @@ function BracketMap({
     const last = pointers.current.get(event.pointerId);
     const state = drag.current;
     if (!last || !state) return;
+    if (event.pointerType === "mouse" && !(event.buttons & 1)) return onPointerEnd(event);
     const next = { x: event.clientX, y: event.clientY };
     pointers.current.set(event.pointerId, next);
     if (pointers.current.size === 2) {
@@ -539,7 +542,6 @@ function BracketMap({
     else if (event.key === "0") fit();
   };
 
-  if (!tournament) return null;
   const onPath = (match: Match) =>
     focus !== null && (match.playerA === focus || match.playerB === focus);
   const champion = tournament.championId ? people.get(tournament.championId) : undefined;
@@ -552,10 +554,7 @@ function BracketMap({
     : undefined;
   const titleMatch =
     crowning ??
-    snapshot.matches.find(
-      (match) =>
-        match.nextMatchId === null && (tournament.format === "single" || match.bracket === "final"),
-    );
+    snapshot.matches.find((match) => match.nextMatchId === null);
   const championSpot = layout.champion;
   const titleSpot = titleMatch ? layout.at.get(titleMatch.id) : undefined;
 

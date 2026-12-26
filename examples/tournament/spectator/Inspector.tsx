@@ -1,5 +1,5 @@
 import { Fragment, useEffect, useRef, useState } from "react";
-import { ArrowRight, Check, Flag, Play, RefreshCw, Search, Undo2, X } from "./Icons";
+import { ArrowRight, Check, Flag, Play, RefreshCw, Search, Undo2, X } from "dohc/icons";
 import {
   HISTORY_LIMIT,
   eventScore,
@@ -89,7 +89,7 @@ export function Inspector({
   const [cut, setCut] = useState(false);
   const [failed, setFailed] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
-  const [confirm, setConfirm] = useState<"reopen" | "walkover" | "result" | null>(null);
+  const [confirm, setConfirm] = useState<"reopen" | "walkover" | "result" | null>(askReopen ? "reopen" : null);
   const seenVersion = useRef(match.version);
   const scored = (entry: Match | undefined) =>
     entry !== undefined &&
@@ -116,8 +116,7 @@ export function Inspector({
       : match.courtId && !playing.has(match.courtId)
         ? snapshot.courts.find((entry) => entry.id === match.courtId)
         : snapshot.courts.find((entry) => !playing.has(entry.id));
-  const noCourt =
-    match.outcome !== "reported" && !(match.outcome === "walkover" && !match.startedAt) && !backOn;
+  const noCourt = backOn === undefined;
   const panel = useRef<HTMLElement | null>(null);
   const loader = useRef(loadTimeline);
   loader.current = loadTimeline;
@@ -135,8 +134,7 @@ export function Inspector({
 
   useEffect(() => {
     panel.current?.focus();
-    setConfirm(askReopen ? "reopen" : null);
-  }, [match.id, askReopen]);
+  }, []);
 
   useEffect(() => {
     if (seenVersion.current === match.version) return;
