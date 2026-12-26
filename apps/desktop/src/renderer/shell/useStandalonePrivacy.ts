@@ -77,7 +77,6 @@ export function useStandalonePrivacy(props: {
 
   const { showReportsNotice: pushReportsNotice, reportsNotice } = connectionNotices;
   const reportsNoticeShown = useStandaloneReportsNotice({
-    enabled: props.userSettings !== undefined,
     privacy: committedPrivacy,
     notice: reportsNotice,
     show: (reports) => pushReportsNotice(reports, () => setPrivacyOpen(true)),
