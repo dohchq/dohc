@@ -147,6 +147,7 @@ export type EngineReplacement =
   | ((StoredContent | { bytes: Uint8Array }) & {
       diskSha256: string;
       diskIdentity: string;
+      moveReceiptId?: string;
       keepAs: string;
     });
 
@@ -1948,6 +1949,7 @@ export class VersionedLiveAdapter implements HistoryOperationsStore {
               bytesBase64: Buffer.from(data.bytes).toString("base64"),
               diskSha256: data.diskSha256,
               diskIdentity: data.diskIdentity,
+              ...(data.moveReceiptId && { moveReceiptId: data.moveReceiptId }),
               keepAs: data.keepAs,
             }
           : data.keepAs === null
@@ -1956,6 +1958,7 @@ export class VersionedLiveAdapter implements HistoryOperationsStore {
                 sha256: data.sha256,
                 diskSha256: data.diskSha256,
                 diskIdentity: data.diskIdentity,
+                ...(data.moveReceiptId && { moveReceiptId: data.moveReceiptId }),
                 keepAs: data.keepAs,
               }),
     });

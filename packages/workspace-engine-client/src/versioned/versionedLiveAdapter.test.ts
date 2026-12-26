@@ -628,6 +628,7 @@ describe("VersionedLiveAdapter", () => {
         bytes: Buffer.from("other"),
         diskSha256,
         diskIdentity,
+        moveReceiptId: "8c3f2302-cc3d-42c1-9cee-12e91aba06b0",
         keepAs: "film (kept copy 2).mov",
       },
     });
@@ -645,6 +646,7 @@ describe("VersionedLiveAdapter", () => {
           bytesBase64: "b3RoZXI=",
           diskSha256,
           diskIdentity,
+          moveReceiptId: "8c3f2302-cc3d-42c1-9cee-12e91aba06b0",
           keepAs: "film (kept copy 2).mov",
         },
       ],

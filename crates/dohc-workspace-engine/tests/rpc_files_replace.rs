@@ -131,8 +131,29 @@ async fn files_replace_can_move_a_kept_original_again_for_an_inline_write() {
     assert_eq!(stale.message, "conflict-stale-target");
     assert!(!scratch.path().join(kept).exists());
     assert_eq!(std::fs::read(scratch.path().join(path)).unwrap(), b"local");
-    update["diskIdentity"] = json!(dohc_engine_files::materialize::disk_identity(&editor).unwrap());
-    call(&transport, &handle, 4, "files.replace", update).await;
+    let identity = dohc_engine_files::materialize::disk_identity(&editor).unwrap();
+    update["diskIdentity"] = json!(identity);
+    let id = "8c3f2302-cc3d-42c1-9cee-12e91aba06b0";
+    let folder = scratch.path().join(".dohc/local/outside-write-copies");
+    std::fs::create_dir_all(&folder).unwrap();
+    let prefix = format!("moved-{id}.json.{}", identity.replace(':', "."));
+    let receipt = folder.join(format!("{prefix}.moving"));
+    std::fs::write(&receipt, b"pending").unwrap();
+    update["moveReceiptId"] = json!("../outside");
+    call_error(&transport, &handle, 4, "files.replace", update.clone()).await;
+    assert!(!scratch.path().join(kept).exists());
+    assert!(receipt.is_file());
+    update["moveReceiptId"] = json!(id);
+    call(&transport, &handle, 5, "files.replace", update).await;
+    let installed = std::fs::File::open(scratch.path().join(path)).unwrap();
+    let arrival = dohc_engine_files::materialize::disk_identity(&installed).unwrap();
+    let stamped = folder.join(format!(
+        "{prefix}.{}.{}.moving",
+        dohc_engine_storage::hex_sha256(b"other"),
+        arrival.replace(':', ".")
+    ));
+    assert_eq!(std::fs::read(stamped).unwrap(), b"pending");
+    assert!(!receipt.exists());
     std::io::Write::write_all(&mut editor, b" edit").unwrap();
     assert_eq!(std::fs::read(scratch.path().join(path)).unwrap(), b"other");
     assert_eq!(

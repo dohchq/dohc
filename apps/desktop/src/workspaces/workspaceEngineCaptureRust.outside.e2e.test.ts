@@ -63,6 +63,37 @@ it.skipIf(engine.missing)(
         await editor.write(" again");
         expect(await readFile(join(home.root, second), "utf8")).toBe("local edit again");
         expect(await readFile(join(home.root, kept), "utf8")).toBe("other");
+        const state = outsideWriteCopies(workspace);
+        await expect(
+          state.beforeWrite(
+            second,
+            Buffer.from("new"),
+            () => true,
+            async () => true,
+            async (diskSha256, keepAs, diskIdentity, moveReceiptId) => {
+              expect(moveReceiptId).toBeTruthy();
+              await home.withEngine((client) =>
+                client.replaceFile({
+                  path: second,
+                  temporary,
+                  data: {
+                    bytes: Buffer.from("new"),
+                    diskSha256,
+                    keepAs,
+                    diskIdentity,
+                    moveReceiptId: moveReceiptId!,
+                  },
+                }),
+              );
+              await rename(join(home.root, keepAs), saved);
+              throw new Error("lost reply");
+            },
+          ),
+        ).rejects.toThrow("lost reply");
+        expect(await outsideWriteCopies(workspace).list()).toEqual([]);
+        await editor.write(" safely");
+        expect(await readFile(saved, "utf8")).toBe("local edit again safely");
+        expect(await readFile(join(home.root, second), "utf8")).toBe("new");
       } finally {
         await editor.close();
       }

@@ -5733,7 +5733,48 @@ pub enum WholeFileTarget {
         sha256: String,
         identity: String,
         name: String,
+        receipt_id: Option<String>,
     },
+}
+
+/// When an original moves a second time, the desktop must distinguish our
+/// arrival at its former name from an editor saving the very same bytes.
+/// Record the staged file number before either rename. A crash can then
+/// leave the receipt in either form without authorizing an unrelated write.
+fn identify_arrival(
+    root: &Path,
+    id: &str,
+    original: &str,
+    staged: &std::fs::File,
+    content: &[u8],
+) -> Result<(), MaterializeError> {
+    if id.len() != 36 || !id.bytes().all(|c| c.is_ascii_hexdigit() || c == b'-') {
+        return Err(MaterializeError::UnsafeTargetPath);
+    }
+    let (device, index) = original
+        .split_once(':')
+        .filter(|(a, b)| a.parse::<u64>().is_ok() && b.parse::<u64>().is_ok())
+        .ok_or(MaterializeError::UnsafeTargetPath)?;
+    let arrival = disk_identity(staged)
+        .ok_or(MaterializeError::StaleTarget)?
+        .replace(':', ".");
+    let dir = root.join(".dohc/local/outside-write-copies");
+    let prefix = format!("moved-{id}.json.{device}.{index}");
+    let pending = dir.join(format!("{prefix}.moving"));
+    ensure_target_symlink_free(root, &pending)?;
+    if !std::fs::symlink_metadata(&pending)
+        .map_err(|err| MaterializeError::io(&pending, &err))?
+        .is_file()
+    {
+        return Err(MaterializeError::UnsafeTargetPath);
+    }
+    let stamped = dir.join(format!("{prefix}.{}.{arrival}.moving", hex_sha256(content)));
+    move_file_no_replace(&pending, &stamped).map_err(|err| MaterializeError::io(&pending, &err))?;
+    #[cfg(unix)]
+    std::fs::File::open(&dir)
+        .and_then(|folder| folder.sync_all())
+        .map_err(|err| MaterializeError::io(&dir, &err))?;
+    Ok(())
 }
 
 /// A local file that the desktop wants to keep can exceed the capture cap.
@@ -5843,14 +5884,17 @@ pub fn replace_file_whole(
     let replaced = write_temp(&target, &tmp, content, owner_only).and_then(|file| {
         file.sync_all()
             .map_err(|err| MaterializeError::io(&tmp, &err))?;
-        drop(file);
         match placement {
-            WholeFileTarget::Replace => {}
-            WholeFileTarget::Absent => return move_exclusively(&tmp, &target, None),
+            WholeFileTarget::Replace => drop(file),
+            WholeFileTarget::Absent => {
+                drop(file);
+                return move_exclusively(&tmp, &target, None);
+            }
             WholeFileTarget::Keep {
                 sha256,
                 identity,
                 name,
+                receipt_id,
             } => {
                 // Keep a single sibling under the rules for this disk. An
                 // existing Unix filename can contain a colon.
@@ -5872,6 +5916,10 @@ pub fn replace_file_whole(
                 {
                     return Err(MaterializeError::UnsafeTargetPath);
                 }
+                if let Some(id) = receipt_id {
+                    identify_arrival(root, &id, &identity, &file, content)?;
+                }
+                drop(file);
                 move_exclusively(&target, &kept, Some((&sha256, &identity)))?;
                 // Never overwrite a save that took the name between moves.
                 if let Err(error) = move_exclusively(&tmp, &target, None) {
@@ -6351,6 +6399,7 @@ mod tests {
                 sha256: hex_sha256(b"local"),
                 identity: disk_identity(&std::fs::File::open(&path).unwrap()).unwrap(),
                 name: kept.into(),
+                receipt_id: None,
             },
         )
         .unwrap();
@@ -6372,6 +6421,7 @@ mod tests {
                 sha256: hex_sha256(b"late"),
                 identity: disk_identity(&std::fs::File::open(&path).unwrap()).unwrap(),
                 name: "film (kept copy).mov".into(),
+                receipt_id: None,
             },
         ] {
             let result = replace_file_whole(
@@ -6412,6 +6462,7 @@ mod tests {
                 sha256: hex_sha256(b"old"),
                 identity: disk_identity(&editor).unwrap(),
                 name: "film (kept copy).mov".into(),
+                receipt_id: None,
             },
         )
         .unwrap();

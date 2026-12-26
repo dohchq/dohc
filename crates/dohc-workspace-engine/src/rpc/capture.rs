@@ -105,6 +105,7 @@ struct FilesReplaceParams {
     disk_sha256: Option<String>,
     disk_identity: Option<String>,
     keep_as: Option<String>,
+    move_receipt_id: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -398,14 +399,20 @@ impl EngineService {
         use dohc_engine_files::materialize::WholeFileTarget;
         // A later arrival can take a kept original's name. Move it again
         // before writing even when this arrival fits in one message.
-        let approved = match (params.disk_sha256, params.disk_identity, params.keep_as) {
-            (Some(sha256), Some(identity), Some(name)) => WholeFileTarget::Keep {
+        let approved = match (
+            params.disk_sha256,
+            params.disk_identity,
+            params.keep_as,
+            params.move_receipt_id,
+        ) {
+            (Some(sha256), Some(identity), Some(name), receipt_id) => WholeFileTarget::Keep {
                 sha256,
                 identity,
                 name,
+                receipt_id,
             },
-            (None, None, None) if params.sha256.is_some() => WholeFileTarget::Absent,
-            (None, None, None) => WholeFileTarget::Replace,
+            (None, None, None, None) if params.sha256.is_some() => WholeFileTarget::Absent,
+            (None, None, None, None) => WholeFileTarget::Replace,
             _ => return Err(invalid()),
         };
         let bytes = match (params.bytes_base64, params.sha256) {

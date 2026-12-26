@@ -527,6 +527,8 @@ export type WorkspaceMethodParamsMap = {
    * `sha256` names content the engine holds, for a file too large for one message.
    * Either form can keep the original under `keepAs`. Its digest and
    * `diskIdentity` (decimal device:inode from the move receipt) must match.
+   * On a second move, `moveReceiptId` identifies the pending desktop receipt
+   * where the engine records the staged file's identity before moving it.
    * Two nulls require an empty name for stored content.
    */
   [WORKSPACE_METHOD.filesReplace]: WorkspaceJsonObject & {
@@ -538,6 +540,7 @@ export type WorkspaceMethodParamsMap = {
       | (({ bytesBase64: string } | { sha256: string }) & {
           diskSha256: string;
           diskIdentity: string;
+          moveReceiptId?: string;
           keepAs: string;
         })
     );

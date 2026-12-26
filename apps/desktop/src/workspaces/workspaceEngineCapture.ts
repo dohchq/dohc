@@ -3283,13 +3283,19 @@ export function createWorkspaceEngineCapture(
             },
             async (path, sha256) => copy === "unrecorded" && isRecorded(operation, path, sha256),
             incoming
-              ? async (diskSha256, keepAs, diskIdentity) => {
+              ? async (diskSha256, keepAs, diskIdentity, moveReceiptId) => {
                   copied = true;
+                  const keep = {
+                    diskSha256,
+                    diskIdentity,
+                    keepAs,
+                    ...(moveReceiptId && { moveReceiptId }),
+                  };
                   await diskWriter.writeBinaryFile(
                     absolute,
                     incoming instanceof Uint8Array
-                      ? { bytes: incoming, diskSha256, diskIdentity, keepAs }
-                      : { ...incoming, diskSha256, diskIdentity, keepAs },
+                      ? { bytes: incoming, ...keep }
+                      : { ...incoming, ...keep },
                   );
                 }
               : undefined,

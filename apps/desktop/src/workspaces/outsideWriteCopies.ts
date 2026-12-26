@@ -35,7 +35,12 @@ const CopyRecord = z
   .strict();
 type SavedCopy = z.infer<typeof CopyRecord> & { name: string };
 type CopySource = { absolute: string; entry: BigIntStats; sha256: string };
-type KeepOriginal = (diskSha256: string, keepAs: string, diskIdentity: string) => Promise<void>;
+type KeepOriginal = (
+  diskSha256: string,
+  keepAs: string,
+  diskIdentity: string,
+  moveReceiptId?: string,
+) => Promise<void>;
 const guard = {
   path: ".dohc/local/outside-write-copies",
   lead: "dohc could not keep a copy of a changed file, so it left the file as it was.",
@@ -132,29 +137,44 @@ export function outsideWriteCopies(workspace: LocalStateWorkspace) {
       access: "entry",
     });
   const checked = async (path: string) => (await resolved(path)).resolvedAbsolute;
-  async function copyEntry(path: string) {
-    const entry = await lstat(await checked(path), { bigint: true }).catch(
-      (error: NodeJS.ErrnoException) => {
-        if (error.code === "ENOENT" || error.code === "ENOTDIR") return null;
-        throw error;
-      },
-    );
+  // An unresolved folder cannot be the resolved destination of this write.
+  // Keep its receipts and report the problem when listing them. Never turn
+  // an unreadable path into permission to replace a file there.
+  async function copyPath(path: string, writing?: string) {
+    return checked(path).catch((error: unknown) => {
+      if (writing === undefined || posix.dirname(path) === posix.dirname(writing)) throw error;
+      return undefined;
+    });
+  }
+  async function copyEntry(path: string, writing?: string) {
+    const absolute = await copyPath(path, writing);
+    if (!absolute) return undefined;
+    const entry = await lstat(absolute, { bigint: true }).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === "ENOENT" || error.code === "ENOTDIR") return null;
+      throw error;
+    });
     return entry?.isFile() ? entry : null;
   }
   // If the engine stopped without a reply, only the original file counts.
   // Another program might have taken the name first, or kept writing through
   // an open handle after the move. Neither the name nor the digest suffices.
-  async function recoverMove(dir: string, name: string) {
-    const match = /^(moved-[a-f0-9-]{36}\.json)\.(\d+)\.(\d+)(?:\.([a-f0-9]{64}))?\.moving$/.exec(
-      name,
-    );
+  async function recoverMove(dir: string, name: string, retry: (error: unknown) => undefined) {
+    const match =
+      /^(moved-[a-f0-9-]{36}\.json)\.(\d+)\.(\d+)(?:\.([a-f0-9]{64})\.(\d+)\.(\d+))?\.moving$/.exec(
+        name,
+      );
     if (!match) return;
     const moving = join(dir, name);
     const record = await readRecord(moving);
-    const copy = await copyEntry(record.copy);
+    const copy = await copyEntry(record.copy).catch(retry);
+    if (copy === undefined) return { ...record, name };
     const original = (entry: BigIntStats | null) =>
       entry !== null && String(entry.dev) === match[2] && String(entry.ino) === match[3];
-    const receipt = join(dir, match[1]!);
+    // Each attempt has its own pending name. A failed attempt can still
+    // protect an uncertain destination after a later one has succeeded.
+    if (!/^[a-f0-9-]{36}$/.test(record.id))
+      throw new CopyRecordError(moving, new Error("Invalid kept copy id."));
+    const receipt = join(dir, `moved-${record.id}.json`);
     if (original(copy)) {
       await rename(moving, receipt);
       return;
@@ -170,12 +190,15 @@ export function outsideWriteCopies(workspace: LocalStateWorkspace) {
       throw error;
     });
     if (previous?.id === record.id) {
-      const prior = await copyEntry(previous.copy);
-      // A different file number alone could also be an editor saving
-      // before the move. Only retire a surviving entry for this arrival.
+      const prior = await copyEntry(previous.copy).catch(retry);
+      if (prior === undefined) return { ...record, name };
+      // An editor can even save the incoming bytes before the move. Require
+      // the identity of the file the engine actually staged as well.
       if (
         !prior ||
-        (!original(prior) && match[4] && (await digest(await checked(previous.copy))) === match[4])
+        (String(prior.dev) === match[5] &&
+          String(prior.ino) === match[6] &&
+          (await digest(await checked(previous.copy))) === match[4])
       )
         await unlink(receipt);
     }
@@ -187,17 +210,24 @@ export function outsideWriteCopies(workspace: LocalStateWorkspace) {
     }
     await unlink(moving);
   }
-  let loaded: Promise<{ rows: SavedCopy[]; errors: CopyRecordError[] }> | null = null;
+  let loaded: Promise<{
+    rows: SavedCopy[];
+    errors: CopyRecordError[];
+    deferred: unknown[];
+  }> | null = null;
   async function records() {
     if (loaded === null)
       loaded = directory()
         .then(async (dir) => {
           const errors: CopyRecordError[] = [];
+          const deferred: unknown[] = [];
           const names = await readdir(dir);
           const moves = names.filter((name) => name.endsWith(".moving"));
           const uncertain: SavedCopy[] = [];
           for (const name of moves) {
-            const row = await recoverMove(dir, name);
+            const row = await recoverMove(dir, name, (error) => {
+              deferred.push(error);
+            });
             if (row) uncertain.push(row);
           }
           const rows = await Promise.all(
@@ -214,14 +244,14 @@ export function outsideWriteCopies(workspace: LocalStateWorkspace) {
               ),
           );
           errors.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
-          return { rows: [...rows.filter((row) => row !== null), ...uncertain], errors };
+          return { rows: [...rows.filter((row) => row !== null), ...uncertain], errors, deferred };
         })
         .catch((error) => {
           loaded = null;
           throw error;
         });
     const result = await loaded;
-    if (result.errors.length) loaded = null;
+    if (result.errors.length || result.deferred.length) loaded = null;
     return result;
   }
   async function readSource(path: string) {
@@ -252,7 +282,8 @@ export function outsideWriteCopies(workspace: LocalStateWorkspace) {
     let moved: SavedCopy | undefined;
     for (const row of rows) {
       if (!row.name.startsWith("moved-")) continue;
-      const saved = await checked(row.copy);
+      const saved = await copyPath(row.copy, path);
+      if (!saved) continue;
       if (saved === source.absolute) {
         moved = row;
         break;
@@ -295,7 +326,7 @@ export function outsideWriteCopies(workspace: LocalStateWorkspace) {
     const name = leaf(path);
     for (const row of [...rows]) {
       if (leaf(row.copy) !== name) continue;
-      if (!(await copyEntry(row.copy))) await forget(rows, row);
+      if ((await copyEntry(row.copy, path)) === null) await forget(rows, row);
     }
   }
   async function list(onReadError: (error: unknown) => void): Promise<[string, string, string][]> {
@@ -305,13 +336,14 @@ export function outsideWriteCopies(workspace: LocalStateWorkspace) {
       loaded = null;
       throw error;
     });
-    const { rows: savedRecords, errors } = await records();
+    const { rows: savedRecords, errors, deferred } = await records();
     errors.forEach(onReadError);
+    deferred.forEach(onReadError);
     for (const record of [...savedRecords].sort((a, b) => a.createdAtMs - b.createdAtMs)) {
-      const exists = await copyEntry(record.copy).catch((error: NodeJS.ErrnoException) => {
+      const exists = await copyEntry(record.copy).catch((error: unknown) => {
         onReadError(error);
-        return true;
       });
+      if (exists === undefined) continue;
       if (exists && record.name.endsWith(".moving")) continue;
       if (exists) rows.push([record.path, record.copy, record.id]);
       else await forget(savedRecords, record);
@@ -322,7 +354,6 @@ export function outsideWriteCopies(workspace: LocalStateWorkspace) {
     path: string,
     source: CopySource,
     admitCopy: (path: string) => boolean,
-    incomingSha256: string | null,
     keepOriginal?: KeepOriginal,
     moved?: SavedCopy,
   ) {
@@ -383,14 +414,19 @@ export function outsideWriteCopies(workspace: LocalStateWorkspace) {
         // format that older versions read.
         const identity = identityOf(entry);
         if (!identity) throw new Error(`Could not identify the original file at ${path}.`);
-        if (moved && (!incomingSha256 || !/^[a-f0-9]{64}$/.test(incomingSha256)))
-          throw new Error(`Could not identify the incoming file at ${path}.`);
-        const arrival = moved ? `.${incomingSha256}` : "";
-        const moving = `${receipt}.${entry.dev}.${entry.ino}${arrival}.moving`;
+        const attempt = moved ? randomUUID() : id;
+        const prefix = `moved-${attempt}.json.${entry.dev}.${entry.ino}.`;
+        const moving = join(dir, prefix + "moving");
         await atomicWriteFile(moving, JSON.stringify(record));
         try {
-          await keepOriginal(sha256, posix.basename(copy), identity);
-          await rename(moving, receipt);
+          await keepOriginal(sha256, posix.basename(copy), identity, moved && attempt);
+          // On a second move the engine added the staged file's identity.
+          const stamped =
+            moved &&
+            (await readdir(dir)).find(
+              (file) => file.startsWith(prefix) && file.endsWith(".moving"),
+            );
+          await rename(stamped ? join(dir, stamped) : moving, receipt);
         } catch (cause) {
           loaded = null;
           throw cause;
@@ -529,7 +565,6 @@ export function outsideWriteCopies(workspace: LocalStateWorkspace) {
             path,
             source,
             admitCopy,
-            incomingSha256,
             stored || moved ? keepOriginal : undefined,
             moved,
           ).catch((cause) => copyFailure(path, cause)),
