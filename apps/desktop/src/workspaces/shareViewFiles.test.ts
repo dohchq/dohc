@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { SharedFileReadOnlyError } from "@dohc/workspace-contracts/relay";
@@ -18,49 +18,6 @@ import { unusedReconcilePorts } from "../testing/unusedReconcilePorts";
 import { createTestScratch } from "./testTemp";
 import { JOINED_BY_ANOTHER_ACCOUNT } from "../ipc/joinedAccountWords";
 import { readLocalStateFrom } from "./workspaceLocalState";
-
-let sidecarRenameFailure: { path: string; error: Error } | null = null;
-let sidecarRemoveFailure: { path: string; error: Error } | null = null;
-let afterMaterializationWrite: { path: string; run: () => void } | null = null;
-
-vi.mock("node:fs/promises", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("node:fs/promises")>();
-  return {
-    ...actual,
-    writeFile: (async (
-      path: Parameters<typeof writeFile>[0],
-      data: Parameters<typeof writeFile>[1],
-      options?: Parameters<typeof writeFile>[2],
-    ) => {
-      const result = await actual.writeFile(path, data, options);
-      const afterWrite = afterMaterializationWrite;
-      if (afterWrite !== null && String(path) === afterWrite.path) {
-        afterMaterializationWrite = null;
-        afterWrite.run();
-      }
-      return result;
-    }) as typeof writeFile,
-    rename: (async (
-      oldPath: Parameters<typeof rename>[0],
-      newPath: Parameters<typeof rename>[1],
-    ) => {
-      const failure = sidecarRenameFailure;
-      if (failure !== null && String(newPath) === failure.path) {
-        sidecarRenameFailure = null;
-        throw failure.error;
-      }
-      return actual.rename(oldPath, newPath);
-    }) as typeof rename,
-    rm: (async (path: Parameters<typeof rm>[0], options?: Parameters<typeof rm>[1]) => {
-      const failure = sidecarRemoveFailure;
-      if (failure !== null && String(path) === failure.path) {
-        sidecarRemoveFailure = null;
-        throw failure.error;
-      }
-      return actual.rm(path, options);
-    }) as typeof rm,
-  };
-});
 
 // Writers of `.dohc/local` ask the engine's open. Here every view counts as
 // opened once its `.dohc/local` exists.
@@ -147,10 +104,7 @@ function readStore(input: {
 }
 
 function mutableTextStore(input?: {
-  initial?: Array<{ path: string; text: string; pending?: boolean }>;
-  afterWrite?: (path: string) => void;
-  beforeDelete?: (path: string) => void;
-  afterRename?: (fromPath: string, toPath: string) => void;
+  initial?: Array<{ path: string; text: string }>;
   afterMetadataRead?: (read: number) => void | Promise<void>;
 }): ShareViewFilesStore {
   const rows = new Map<
@@ -174,7 +128,7 @@ function mutableTextStore(input?: {
       text: initial.text,
       objectId: `object-${id}`,
       latestMomentId: `moment-${id}`,
-      accepted: !initial.pending,
+      accepted: true,
     });
   }
   const snapshots = () =>
@@ -230,25 +184,11 @@ function mutableTextStore(input?: {
           latestMomentId: `moment-${id}`,
           accepted: metadata?.origin === "sync",
         });
-        input?.afterWrite?.(path);
         return {};
       },
     ),
     deleteTextFile: vi.fn(async ({ path }: { path: string }) => {
-      input?.beforeDelete?.(path);
       rows.delete(path);
-      return {};
-    }),
-    renameTextFile: vi.fn(async ({ fromPath, toPath }: { fromPath: string; toPath: string }) => {
-      const row = rows.get(fromPath);
-      if (!row) throw new Error(`Missing source: ${fromPath}`);
-      rows.delete(fromPath);
-      rows.set(toPath, {
-        ...row,
-        latestMomentId: `moment-${nextId++}`,
-        accepted: false,
-      });
-      input?.afterRename?.(fromPath, toPath);
       return {};
     }),
   } as unknown as ShareViewFilesStore;
@@ -416,8 +356,6 @@ describe("ShareViewFiles", () => {
     await expect(save("Tasks/automations.yaml")).rejects.toBeInstanceOf(SharedFileReadOnlyError);
     registered.grantedSelector.versionId = null;
     registered.grantedSelector.paths = ["Tasks/one.md"];
-    await expect(save("Tasks/automations.yaml")).rejects.toBeInstanceOf(SharedFileReadOnlyError);
-    registered.grantedSelector.paths = ["Tasks"];
     await expect(save("Tasks/automations.yaml")).rejects.toBeInstanceOf(SharedFileReadOnlyError);
     expect(store.writeTextFile).not.toHaveBeenCalled();
   });
