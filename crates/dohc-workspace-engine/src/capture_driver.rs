@@ -1996,14 +1996,10 @@ fn is_collection_record_path(root: &Path, path: &str) -> bool {
     }
 }
 
-/// Whether a settled file plan changes a schema or removes a record, which
-/// always needs a collection reconciliation.
-fn collection_reconcile_required(root: &Path, plan: &ReconcilePlan) -> bool {
-    plan.ops.iter().any(|op| {
-        let path = op.path();
-        path.rsplit('/').next() == Some(COLLECTION_SCHEMA_FILENAME)
-            || matches!(op, CaptureOp::Retire { .. }) && is_collection_record_path(root, path)
-    })
+/// A schema change or record retirement always needs reconciliation.
+fn collection_reconcile_required(root: &Path, path: &str, retiring: bool) -> bool {
+    path.rsplit('/').next() == Some(COLLECTION_SCHEMA_FILENAME)
+        || retiring && is_collection_record_path(root, path)
 }
 
 /// Written collection records whose canonical id needs comparison with the
@@ -2043,6 +2039,8 @@ trait DriverEnv {
     /// it, else an intermittently-locked file alternates real/error hashes
     /// and a genuine edit is never confirmed.
     fn policy_fingerprint(&self) -> Option<u64>;
+    /// A readable policy can still require a newer engine to capture files.
+    fn policy_holds_capture(&self) -> bool;
     /// The fingerprint the layer was built against (`None` if the policy was
     /// unreadable at build time).
     fn layer_fingerprint(&self, layer: &Self::Layer) -> Option<u64>;
@@ -2167,12 +2165,9 @@ async fn drive_loop<E: DriverEnv>(
     // The disruption count already seen (and reported) for the current layer.
     let mut seen_disruptions: u64 = 0;
     let mut pending_policy: Option<u64> = None;
-    // Whether the previous pass saw an unknown policy fingerprint. Needed at
-    // recovery: ops held during the unknown window failed into the
-    // quarantine, and if the policy comes back with the same bytes the
-    // equality branch would never rebuild — nothing would ever re-offer the
-    // held paths.
-    let mut policy_was_unknown = false;
+    // Keep the recovery edge even when held paths have entered quarantine
+    // and the sink no longer sees them on every pass.
+    let mut policy_unavailable = false;
     // A flush caller waiting on this pass; answered exactly once per pass.
     let mut pending_flush: Option<tokio::sync::oneshot::Sender<FlushOutcome>> = None;
     let mut flush_closed = false;
@@ -2246,7 +2241,7 @@ async fn drive_loop<E: DriverEnv>(
                     // previous layer's unknown-policy window must not make the
                     // first readable fingerprint look like a recovery and cost
                     // a spurious rebuild.
-                    policy_was_unknown = false;
+                    policy_unavailable = false;
                     layer = Some(fresh);
                 }
                 Err(()) => {
@@ -2272,14 +2267,12 @@ async fn drive_loop<E: DriverEnv>(
         // outcome through one decision point is what keeps a failure mode
         // from quietly escaping the backoff.
         let fingerprint = env.policy_fingerprint();
-        // The apply path can observe an unreadable policy the loop's own read
-        // never sees; it arms `policy_hold`, folded in here so recovery fires
-        // for that window too.
-        let policy_was_held = status.take_policy_hold();
-        let policy_recovered = fingerprint.is_some() && (policy_was_unknown || policy_was_held);
-        // An unknown fingerprint carries the state forward by itself; a
-        // consumed hold under a still-unknown fingerprint needs no re-arm.
-        policy_was_unknown = fingerprint.is_none();
+        // The sink can see a hold between fingerprint samples. Check the
+        // actual policy only on recovery: a readable but unsupported version
+        // must not trigger a full baseline on every retry.
+        let recovering = (status.take_policy_hold() || policy_unavailable) && status.degraded();
+        let held = recovering && (fingerprint.is_none() || env.policy_holds_capture());
+        policy_unavailable = fingerprint.is_none() || held;
         let observation = if env.refresh_due(current) {
             TickObservation::PolicyChanged
         } else if env.watch_lost(current) {
@@ -2287,23 +2280,17 @@ async fn drive_loop<E: DriverEnv>(
             // re-seeds via its own baseline reconcile, so no change is lost
             // across the gap.
             TickObservation::WatchLost
-        } else if policy_recovered && status.degraded() {
-            // The policy just became readable again after an unknown window.
-            // Ops held during that window (the sink fails them) have been
-            // quarantined — and if the recovered bytes equal the layer's
-            // fingerprint, the debounce would never rebuild, so nothing
-            // would re-offer them. A recovery while degraded costs one
-            // rebuild; its baseline re-offers every held path.
-            TickObservation::PolicyChanged
-        } else if policy_rebuild_due(
-            fingerprint,
-            env.layer_fingerprint(current),
-            &mut pending_policy,
-        ) {
-            // Policy-flip re-offer: narrowed paths retire, widened paths
-            // re-ingest. The rebuild seeds from the rehydrated manifest, not
-            // an empty one: an empty baseline cannot emit a Retire for a path
-            // deleted from disk in the same window as the policy edit.
+        } else if !held
+            && (recovering
+                || policy_rebuild_due(
+                    fingerprint,
+                    env.layer_fingerprint(current),
+                    &mut pending_policy,
+                ))
+        {
+            // Re-offer held paths even when the policy recovered with the
+            // same bytes. Seed from the rehydrated manifest so a file deleted
+            // during the policy edit still produces a Retire.
             TickObservation::PolicyChanged
         } else {
             // EDGE-triggered on the COUNT: report whenever the watcher has
@@ -2328,7 +2315,7 @@ async fn drive_loop<E: DriverEnv>(
             } else {
                 1
             };
-            let mut all_clean = true;
+            let mut all_clean = !held;
             let mut outcome = None;
             for _ in 0..cycles {
                 match env.tick(current, &cancel).await {
@@ -2339,7 +2326,7 @@ async fn drive_loop<E: DriverEnv>(
                         // change. A flush must not certify deterministic
                         // state over it: settled stays false, the caller
                         // polls, and the next pass confirms + rebuilds.
-                        flush_settled = pending_policy.is_none();
+                        flush_settled = !held && pending_policy.is_none();
                         outcome = Some(TickObservation::Healthy {
                             clean: all_clean && !fresh_disruption,
                         });
@@ -2936,6 +2923,9 @@ impl DriverEnv for RealEnv {
 
     fn policy_fingerprint(&self) -> Option<u64> {
         policy_fingerprint(&self.root)
+    }
+    fn policy_holds_capture(&self) -> bool {
+        matches!(read_capture_policy(&self.root), PolicyState::Unavailable)
     }
     fn layer_fingerprint(&self, layer: &FilesLayer) -> Option<u64> {
         layer.policy_fingerprint
@@ -4163,13 +4153,8 @@ enum CollectionReconcileFailure {
 impl CollectionReconcileFailure {
     fn apply_outcome(self) -> ApplyOutcome {
         ApplyOutcome {
-            clean: false,
             collection_busy_exhausted: matches!(self, Self::BusyBudgetExhausted),
-            retired_unread: false,
-            deferred_writes: None,
-            recorded: Vec::new(),
-            rules: None,
-            left: None,
+            ..ApplyOutcome::FAILED
         }
     }
 }
@@ -4244,7 +4229,13 @@ async fn apply_bound_run_with_handle(
     let (mut plan, collection_reconcile_requested) = match run {
         ReconcileRun::Completed(plan) => {
             let requested = status.take_collection_reconcile_request()
-                || collection_reconcile_required(root, &plan);
+                || plan.ops.iter().any(|op| {
+                    collection_reconcile_required(
+                        root,
+                        op.path(),
+                        matches!(op, CaptureOp::Retire { .. }),
+                    )
+                });
             (*plan, requested)
         }
         ReconcileRun::Converged => {
@@ -4732,6 +4723,10 @@ async fn apply_bound_run_with_handle(
                 // whose head this loop just deleted, or a later policy widen
                 // would diff clean and never re-ingest it.
                 Some(Ok(paths)) => {
+                    // The worker reconciled collections before this retirement.
+                    if collection_reconcile_required(root, path, true) {
+                        status.request_collection_reconcile();
+                    }
                     result.not_owned_paths.push(path.clone());
                     pending_placement_paths.extend(paths);
                     retired_unread = true;
@@ -4859,23 +4854,15 @@ async fn apply_bound_run_with_handle(
     } else {
         None
     };
-    if completed && files.acknowledge_capture(plan, result).await.is_err() {
+    let ack_failed = completed && files.acknowledge_capture(plan, result).await.is_err();
+    if ack_failed {
         status.mark_degraded();
-        return ApplyOutcome {
-            clean: false,
-            collection_busy_exhausted,
-            retired_unread,
-            deferred_writes: None,
-            recorded,
-            rules,
-            left,
-        };
     }
     ApplyOutcome {
-        clean,
+        clean: clean && !ack_failed,
         collection_busy_exhausted,
         retired_unread,
-        deferred_writes: completed.then_some(deferred_writes),
+        deferred_writes: (completed && !ack_failed).then_some(deferred_writes),
         recorded,
         rules,
         left,
