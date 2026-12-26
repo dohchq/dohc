@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { withWorkspace as withTestWorkspace } from "./testWorkspace";
 import {
   mkdtemp,
   mkdir,
@@ -42,18 +42,6 @@ const fileRequest: NonNullable<ToolContext["request"]> = async (request) => {
     const written: string[] = [];
     for (const file of request.args.files) {
       const target = join(request.args.cwd, file.path);
-      const previous = await readFile(target).catch(() => null);
-      const currentSha256 = createHash("sha256")
-        .update(previous ?? Buffer.alloc(0))
-        .digest("hex");
-      if (file.expectedSha256 !== undefined && file.expectedSha256 !== currentSha256)
-        return {
-          ok: false,
-          reason: "expectedSha256 does not match current file",
-          written,
-          currentSha256,
-        };
-      if (file.createOnly && previous) return { ok: false, reason: "File already exists", written };
       await mkdir(dirname(target), { recursive: true });
       await writeFile(target, Buffer.from(file.contentBase64, "base64"));
       written.push(file.path);
@@ -88,21 +76,8 @@ const fileRequest: NonNullable<ToolContext["request"]> = async (request) => {
   throw new Error(`unexpected CLI verb in file-tools suite: ${request.verb}`);
 };
 
-async function withWorkspace<T>(fn: (ctx: ToolContext) => Promise<T>): Promise<T> {
-  const base = await mkdtemp(join(tmpdir(), "dohc-mcp-test-"));
-  const root = join(base, "ws");
-  const home = join(base, "home");
-  await mkdir(root, { recursive: true });
-  await mkdir(home, { recursive: true });
-  try {
-    return await fn({
-      root,
-      home,
-      request: fileRequest,
-    });
-  } finally {
-    await rm(base, { recursive: true, force: true });
-  }
+function withWorkspace(fn: (ctx: ToolContext) => Promise<void>) {
+  return withTestWorkspace((ctx) => fn({ ...ctx, request: fileRequest }));
 }
 
 const TRAVERSALS = [
@@ -365,12 +340,10 @@ describe("mcp tool path containment", () => {
       // filesystems — the guard must hold for them too, not just the
       // canonical casing.
       for (const appRoot of ["shared-with-me/alex/site", "Shared-With-Me/alex/site"]) {
-        for (const run of [() => testApp(ctx, { appRoot })]) {
-          await expect(run()).resolves.toMatchObject({
-            ok: false,
-            reason: expect.stringContaining("mounted share"),
-          });
-        }
+        await expect(testApp(ctx, { appRoot })).resolves.toMatchObject({
+          ok: false,
+          reason: expect.stringContaining("mounted share"),
+        });
       }
     });
   });
@@ -573,32 +546,19 @@ describe("a symlink cannot alias a reserved area", () => {
     privacy: { confirmExternalLinks: false },
   });
 
-  async function withDohcAlias<T>(fn: (ctx: ToolContext) => Promise<T>): Promise<T> {
-    return withWorkspace(async (ctx) => {
+  it("refuses the write, and the settings file is untouched", async () => {
+    await withWorkspace(async (ctx) => {
       await mkdir(join(ctx.root, ".dohc", "local"), { recursive: true });
       await writeFile(settingsPath(ctx.root), SETTINGS);
       await symlink(join(ctx.root, ".dohc"), join(ctx.root, "meta"), "dir");
-      return fn(ctx);
-    });
-  }
-
-  // The refusal has to name the constraint an agent hit, and the resolved
-  // WORKSPACE-RELATIVE path is what names it -- an absolute host path would
-  // say where the workspace lives, which no agent asked for.
-  function expectsReservedRefusal(reason: string) {
-    expect(reason).toMatch(/reserved/i);
-    expect(reason).toContain(".dohc");
-    expect(reason).not.toContain(tmpdir());
-  }
-
-  it("refuses the write, and the settings file is untouched", async () => {
-    await withDohcAlias(async (ctx) => {
       const written = await writeWorkspaceFile(ctx, {
         path: "meta/local/settings.local.json",
         content: JSON.stringify(DEFAULT_WORKSPACE_SETTINGS),
       });
-      expect(written.ok).toBe(false);
-      expectsReservedRefusal(refusalReason(written));
+      const reason = refusalReason(written);
+      expect(reason).toMatch(/reserved/i);
+      expect(reason).toContain(".dohc");
+      expect(reason).not.toContain(tmpdir());
 
       expect(await readFile(settingsPath(ctx.root), "utf8")).toBe(SETTINGS);
     });
@@ -635,17 +595,6 @@ describe("a symlink cannot alias a reserved area", () => {
 describe("a guard that decides authority reads the resolved path", () => {
   const marker = "MCP_ALIAS_LEAK_31";
 
-  async function importedDatabase(ctx: ToolContext, path: string): Promise<Buffer> {
-    await writeFile(join(ctx.root, "people.csv"), `id,name\n1,${marker}\n`);
-    const imported = await importData(ctx, {
-      sourcePath: "people.csv",
-      databasePath: path,
-      tableName: "people",
-    });
-    expect(imported).toMatchObject({ ok: true });
-    return readFile(join(ctx.root, path));
-  }
-
   it("refuses an import whose source really is a secret file", async () => {
     await withWorkspace(async (ctx) => {
       await writeFile(join(ctx.root, ".env.csv"), `k,v\nAPI_KEY,${marker}\n`);
@@ -666,7 +615,14 @@ describe("a guard that decides authority reads the resolved path", () => {
 
   it("refuses a query whose database really is a secret file", async () => {
     await withWorkspace(async (ctx) => {
-      const bytes = await importedDatabase(ctx, "people.sqlite");
+      await writeFile(join(ctx.root, "people.csv"), `id,name\n1,${marker}\n`);
+      const imported = await importData(ctx, {
+        sourcePath: "people.csv",
+        databasePath: "people.sqlite",
+        tableName: "people",
+      });
+      expect(imported).toMatchObject({ ok: true });
+      const bytes = await readFile(join(ctx.root, "people.sqlite"));
       await writeFile(join(ctx.root, ".env.sqlite"), bytes);
       await symlink(join(ctx.root, ".env.sqlite"), join(ctx.root, "records.sqlite"));
 
