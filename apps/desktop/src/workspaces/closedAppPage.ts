@@ -56,7 +56,7 @@ export interface ClosedAppPage {
 }
 
 const spaces = { html: "http://www.w3.org/1999/xhtml", svg: "http://www.w3.org/2000/svg" };
-const imageTypes = new Map([
+export const imageTypes: ReadonlyMap<string, string> = new Map([
   [".png", "image/png"],
   [".jpg", "image/jpeg"],
   [".jpeg", "image/jpeg"],
@@ -114,12 +114,23 @@ function scriptKind(element: Element): "classic" | "module" | "skip" | null {
   return attribute(element, "nomodule") === undefined ? "classic" : "skip";
 }
 
-/** Finds a document.write or document.writeln call, which only a parser-inserted script can use as written. */
-export function documentWrite(program: unknown): string | null {
+export function* scriptNodes(program: unknown) {
   const pending: unknown[] = [program];
   while (pending.length) {
-    const node = pending.pop() as Record<string, unknown> | null;
-    if (!node || typeof node !== "object") continue;
+    const value = pending.pop();
+    if (!value || typeof value !== "object") continue;
+    const node = value as Record<string, unknown>;
+    yield node;
+    for (const child of Object.values(node)) {
+      if (Array.isArray(child)) for (const item of child) pending.push(item);
+      else if (child && typeof child === "object") pending.push(child);
+    }
+  }
+}
+
+/** Finds a document.write or document.writeln call, which only a parser-inserted script can use as written. */
+export function documentWrite(program: unknown): string | null {
+  for (const node of scriptNodes(program)) {
     if (node.type === "MemberExpression" && !node.computed) {
       const object = node.object as { type?: string; name?: string; property?: { name?: string } };
       const name = (node.property as { name?: string }).name;
@@ -127,10 +138,6 @@ export function documentWrite(program: unknown): string | null {
         (object.type === "Identifier" && object.name === "document") ||
         (object.type === "MemberExpression" && object.property?.name === "document");
       if (isDocument && (name === "write" || name === "writeln")) return `document.${name}`;
-    }
-    for (const child of Object.values(node)) {
-      if (Array.isArray(child)) for (const item of child) pending.push(item);
-      else if (child && typeof child === "object") pending.push(child);
     }
   }
   return null;
@@ -144,16 +151,9 @@ function classicScript(source: string, label: string, late: boolean): string {
   } catch (error) {
     throw new Error(`${label} is not valid JavaScript: ${(error as Error).message}.`);
   }
-  const pending: unknown[] = [program];
-  while (pending.length) {
-    const node = pending.pop();
-    if (!node || typeof node !== "object") continue;
-    if ((node as { type?: unknown }).type === "ImportExpression")
+  for (const node of scriptNodes(program)) {
+    if (node.type === "ImportExpression")
       throw new Error(`${label} imports a module. Load it with <script type="module"> instead.`);
-    for (const child of Object.values(node)) {
-      if (Array.isArray(child)) for (const item of child) pending.push(item);
-      else pending.push(child);
-    }
   }
   const write = late && documentWrite(program);
   if (write)
@@ -291,12 +291,9 @@ export function compileClosedAppPage(
       throw new Error(
         `${entry} sets its base address to ${href}. Remove the <base> element so the page's links point into the app.`,
       );
-    const resolved = posix.normalize(
-      posix.join(
-        href.startsWith("/") ? posix.dirname(entry) : base,
-        href.endsWith("/") ? href : posix.dirname(`${href}x`),
-      ),
-    );
+    const directory =
+      href.endsWith("/") || posix.basename(href) === ".." ? href : posix.dirname(href);
+    const resolved = posix.join(base, directory);
     if (resolved === ".." || resolved.startsWith("../")) throw new Error(outside(href));
     base = resolved;
   }

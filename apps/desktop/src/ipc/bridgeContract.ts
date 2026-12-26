@@ -57,7 +57,12 @@ import {
   SHARE_ACCESS_VALUES,
   shareAccessRank,
 } from "@dohc/security-contract/share-selector";
-import { hasEngineIgnoredSegment, WORKSPACE_KINDS, WORKSPACE_MODES } from "@dohc/workspace-core";
+import {
+  hasEngineIgnoredSegment,
+  type SitePackageManager,
+  WORKSPACE_KINDS,
+  WORKSPACE_MODES,
+} from "@dohc/workspace-core";
 import { z } from "zod";
 import { AGENT_HUES } from "@dohc/workspace-contracts/agent-hues";
 import { CHAT_WORK_STATUSES, isWorkUrl } from "@dohc/workspace-contracts/chat-work";
@@ -3895,7 +3900,9 @@ const SitePackageInfo = z
     entryPath: PATH_STRING.nullable(),
     configPath: PATH_STRING.nullable(),
     packagePath: PATH_STRING.nullable(),
-    packageManager: z.enum(["pnpm", "npm", "yarn", "bun"]).nullable(),
+    packageManager: z
+      .enum(["pnpm", "npm", "yarn", "bun"] satisfies SitePackageManager[])
+      .nullable(),
     scripts: SitePackageScripts,
     configuredScripts: SiteScripts,
     configuredPreviewMode: z.enum(["static", "dev", "build"]).nullable(),

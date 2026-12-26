@@ -1,3 +1,4 @@
+import { DaemonRefusalError } from "@dohc/workspace-engine-client";
 import { invalidateDatasetAddresses } from "./datasetAddress";
 import { describe, expect, it, vi } from "vitest";
 import { compileClosedApp } from "./closedAppCompiler";
@@ -45,12 +46,10 @@ function harness(
     ["app/rules.ts", "export const capacity: number = 20;"],
     ["app/schema.sql", "CREATE TABLE registrations(id TEXT PRIMARY KEY);"],
   ]);
-  const capturePaths: string[][] = [],
-    listCalls: Record<string, unknown>[] = [];
+  const capturePaths: string[][] = [];
   const hooks = { onCapture: () => {}, deferredWrites: [] as string[], selected: [] as string[] };
   const adapter = sourceCaptureAdapter(sources, {
     onRequest(method, params) {
-      if (method === "versionedText.list") listCalls.push(params);
       if (method === "versionedText.captureSources") {
         capturePaths.push(params.paths as string[]);
         if (capturePaths.length > 1) hooks.onCapture();
@@ -81,12 +80,10 @@ function harness(
       },
     );
   return {
-    declaration,
     sources,
     adapter,
     compile,
     capturePaths,
-    listCalls,
     hooks,
     prepare,
     controller,
@@ -96,6 +93,14 @@ function harness(
     },
   };
 }
+
+const localDeps = (h: ReturnType<typeof harness>) => ({
+  adapter: h.adapter,
+  signal: h.controller.signal,
+  assertCurrent() {},
+  deferredWrites: h.hooks.deferredWrites,
+});
+const app = { workspaceId: "w", appRoot: "app", versionId: "main" };
 
 describe("the starter app New app creates", () => {
   const review = (sources: Map<string, string>, appRoot: string) =>
@@ -163,20 +168,12 @@ describe("the starter app New app creates", () => {
 });
 
 describe("local app source revision", () => {
-  const local = (h: ReturnType<typeof harness>) => ({
-    adapter: h.adapter,
-    signal: h.controller.signal,
-    assertCurrent() {},
-    deferredWrites: h.hooks.deferredWrites,
-  });
-  const app = { workspaceId: "w", appRoot: "app", versionId: "main" };
-
   it("can decline a manifest app before capturing or parsing even a broken declaration", async () => {
     const h = harness();
     h.sources.set("app/app.publish.json", "{");
     await expect(
       prepareLocalAppPublication(app, {
-        ...local(h),
+        ...localDeps(h),
         compile: h.compile,
         onManifest() {
           throw new Error("Needs app access");
@@ -194,17 +191,17 @@ describe("local app source revision", () => {
       "import { capacity } from './rules.ts'; document.body.textContent = String(capacity);",
     );
     const { candidate } = await prepareLocalAppPublication(app, {
-      ...local(h),
+      ...localDeps(h),
       compile: h.compile,
     });
     h.compile.mockClear();
-    expect(await readLocalAppSource(app, local(h))).toEqual({
+    expect(await readLocalAppSource(app, localDeps(h))).toEqual({
       datasets: [],
       sourceRevision: candidate.sourceRevision,
       sourcePaths: candidate.inputs.map((file) => file.path),
     });
     h.sources.set("app/rules.ts", "export const capacity: number = 30;");
-    expect((await readLocalAppSource(app, local(h))).sourceRevision).not.toBe(
+    expect((await readLocalAppSource(app, localDeps(h))).sourceRevision).not.toBe(
       candidate.sourceRevision,
     );
     expect(h.compile).not.toHaveBeenCalled();
@@ -215,11 +212,11 @@ describe("local app source revision", () => {
     await expect(
       readLocalAppSource(
         { workspaceId: "w", appRoot: "shared-with-me/app", versionId: "main" },
-        local(h),
+        localDeps(h),
       ),
     ).rejects.toThrow();
     h.hooks.deferredWrites.push("app/main.ts");
-    await expect(readLocalAppSource(app, local(h))).rejects.toThrow("app/main.ts");
+    await expect(readLocalAppSource(app, localDeps(h))).rejects.toThrow("app/main.ts");
     expect(h.capturePaths).toEqual([]);
   });
 });
@@ -271,18 +268,9 @@ describe("app without app.publish.json", () => {
       "app/guests/rows.json": "[]",
     });
     const published = await h.prepare();
-    // A Collection's files stay out, as they do for an app.publish.json without inputs.
-    expect(h.capturePaths).toEqual([["app/app.js", "app/index.html"]]);
-    const local = await prepareLocalAppPublication(
-      { workspaceId: "w", appRoot: "app", versionId: "main" },
-      {
-        adapter: h.adapter,
-        signal: h.controller.signal,
-        assertCurrent() {},
-        deferredWrites: [],
-        compile: h.compile,
-      },
-    );
+    // The descriptor informs selection but is not included in the app.
+    expect(h.capturePaths).toEqual([["app/dataset.json"], ["app/app.js", "app/index.html"]]);
+    const local = await prepareLocalAppPublication(app, { ...localDeps(h), compile: h.compile });
     expect(local.candidate.capabilities).toEqual([]);
     expect(local.candidate.dependencies).toEqual(["app/app.js", "app/index.html"]);
     expect(local.candidate).toEqual(published.candidate);
@@ -358,6 +346,14 @@ describe("owner dataset publication", () => {
       ],
     },
   };
+  const eventsDescriptor = JSON.stringify({
+    formatVersion: 2,
+    datasetId: approved.datasetId,
+    name: "Events",
+    operationsPath: "backend.ts",
+    tables: [{ sqlName: "events", primaryKey: "id", fields: [{ sqlColumn: "id", type: "text" }] }],
+    operations: [{ name: "submit", table: "events", kind: "create", fields: ["id"] }],
+  });
   const binding: AppDatasetBinding = {
     kind: "dataset",
     datasetId: approved.datasetId,
@@ -433,6 +429,58 @@ describe("owner dataset publication", () => {
     expect(h.compile).not.toHaveBeenCalled();
   });
 
+  it("leaves Collection operations out of static pages without a manifest", async () => {
+    const h = harness();
+    h.sources.clear();
+    h.sources.set("app/index.html", "<!doctype html><h1>Events</h1>");
+    h.sources.set("app/backend.ts", "export const operations = {};");
+    h.sources.set("app/dataset.json", eventsDescriptor);
+    const first = await h.prepare();
+    expect(h.capturePaths).toEqual([["app/dataset.json"], ["app/index.html"]]);
+    h.sources.set("app/backend.ts", "export const operations = {submit: () => {}};");
+    expect((await h.prepare()).candidate.sourceRevision).toBe(first.candidate.sourceRevision);
+  });
+
+  it.each(["oversized", "live"])(
+    "keeps unrelated %s dataset.json out of static captures",
+    async (kind) => {
+      const h = harness();
+      h.sources.clear();
+      h.sources.set("app/index.html", "<!doctype html><h1>Events</h1>");
+      h.sources.set("app/dataset.json", kind === "oversized" ? " ".repeat(262145) : "{}");
+      if (kind === "live") {
+        const list = h.adapter.listTextFileMetadata.bind(h.adapter);
+        vi.spyOn(h.adapter, "listTextFileMetadata").mockImplementation(async (input) =>
+          (await list(input)).map((file) =>
+            file.path === "app/dataset.json" ? { ...file, hasYdocMarker: true } : file,
+          ),
+        );
+      }
+      await h.prepare();
+      expect(h.capturePaths).toEqual([["app/index.html"]]);
+    },
+  );
+
+  it("reports the offending descriptor and its actual capture bound", async () => {
+    const h = harness();
+    h.sources.clear();
+    h.sources.set("app/index.html", "<!doctype html><h1>Events</h1>");
+    h.setDeclaration({ version: 1, entryPath: "index.html" });
+    h.sources.set("app/dataset.json", " ".repeat(262145));
+    const capture = h.adapter.captureSourceMetadata.bind(h.adapter);
+    vi.spyOn(h.adapter, "captureSourceMetadata")
+      .mockImplementationOnce(capture)
+      .mockRejectedValueOnce(
+        new DaemonRefusalError(
+          { code: "INVALID_PARAMS", message: "invalid-input", retry: "no" },
+          undefined,
+        ),
+      );
+    await expect(h.prepare()).rejects.toThrow(
+      "app/dataset.json exceeds the 262144 byte limit (262145 bytes observed).",
+    );
+  });
+
   it("fails closed when a co-located dataset.json is malformed or changes mid-capture", async () => {
     const h = harness(async () => approved);
     h.sources.clear();
@@ -456,19 +504,7 @@ describe("owner dataset publication", () => {
     h2.sources.clear();
     h2.sources.set("app/main.tsx", "console.log(1);");
     h2.sources.set("app/backend.ts", "export const operations = {};");
-    h2.sources.set(
-      "app/dataset.json",
-      JSON.stringify({
-        formatVersion: 2,
-        datasetId: approved.datasetId,
-        name: "Events",
-        operationsPath: "backend.ts",
-        tables: [
-          { sqlName: "events", primaryKey: "id", fields: [{ sqlColumn: "id", type: "text" }] },
-        ],
-        operations: [{ name: "submit", table: "events", kind: "create", fields: ["id"] }],
-      }),
-    );
+    h2.sources.set("app/dataset.json", eventsDescriptor);
     h2.setDeclaration({ version: 1, entryPath: "main.tsx" });
     h2.hooks.onCapture = () => {
       h2.sources.set("app/dataset.json", `${h2.sources.get("app/dataset.json")!} `);
@@ -494,16 +530,7 @@ describe("outside calls in app.publish.json", () => {
     },
   };
   const local = (h: ReturnType<typeof harness>) =>
-    prepareLocalAppPublication(
-      { workspaceId: "w", appRoot: "app", versionId: "main" },
-      {
-        adapter: h.adapter,
-        signal: h.controller.signal,
-        assertCurrent() {},
-        deferredWrites: [],
-        compile: h.compile,
-      },
-    );
+    prepareLocalAppPublication(app, { ...localDeps(h), compile: h.compile });
 
   it("binds the declared calls, in name order, into what the owner approves", async () => {
     const h = harness();

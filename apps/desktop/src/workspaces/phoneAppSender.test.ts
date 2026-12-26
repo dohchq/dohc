@@ -19,8 +19,6 @@ const credentials = {
   userId: "owner",
   token: "token",
 };
-const REFUSED =
-  "This app calls outside services with a workspace secret, so it opens on your phone only through a link. Share it by link in the dohc window.";
 
 const html = (...roots: string[]) => roots.map((root) => `${root}/index.html`);
 const prepared = (appRoot: string, sourceRevision: string, extra: object = {}): Prepared => ({
@@ -92,33 +90,13 @@ function harness(input: {
     pending: new Map<string, Row>(),
   };
   const posts: Array<{ path: string; body: Record<string, unknown> }> = [];
-  const reports: Array<{ installId: string; apps: unknown[] }> = [];
   let next = 1;
   const state = {
-    enabled: true,
     signedIn: true,
-    onMain: true,
     atHead: true,
     uploadRefused: false,
-    synced: true,
-    unavailable: false,
-    hang: false,
-    withdrawFails: false,
-    refuseNextPublish: false,
-    refuseNextActivate: false,
-    refuseNextWithdraw: false,
-    signOutOnList: false,
-    publishReportsCurrent: false,
-    failAfterOpen: false,
-    reportFails: false,
-    reportUnsupported: false,
-    reportSkips: 0,
-    signOutOnReport: false,
-    activateFails: false,
     files: input.files,
     revisions: input.revisions,
-    sourcePaths: {} as Record<string, string[]>,
-    readFails: {} as Record<string, string>,
     othersWrite: false,
     /** This computer's approvals. An app left out is approved at its present source, reaching nothing. */
     approvals: {} as Record<string, ReturnType<typeof approvalOf> | null>,
@@ -133,15 +111,6 @@ function harness(input: {
     onAdmit: undefined as (() => void) | undefined,
   };
   const relayJson = vi.fn(async (_credentials: unknown, path: string, init?: RequestInit) => {
-    if (state.hang)
-      return new Promise((_resolve, reject) =>
-        init!.signal!.addEventListener("abort", () => reject(init!.signal!.reason)),
-      );
-    if (!init?.method && state.signOutOnList) {
-      state.signOutOnList = false;
-      sender.credentialsChanged();
-      throw new Error("Your server session ended. Sign in again.");
-    }
     if (!init?.method)
       return {
         publications: [
@@ -151,64 +120,30 @@ function harness(input: {
         nextCursor: null,
       };
     const body = JSON.parse(String(init.body)) as Record<string, unknown>;
-    if (path.endsWith("/app-publications/unsent")) {
-      if (state.reportFails) throw new Error("dohc could not reach the server.");
-      reports.push(body as (typeof reports)[number]);
-      return { skipped: state.reportSkips };
-    }
+    if (path.endsWith("/app-publications/unsent")) return { skipped: 0 };
     posts.push({ path, body });
-    const id = path.split("/").at(path.endsWith("/backend/activate") ? -3 : -2);
-    if (path.endsWith("/withdraw")) {
-      if (state.withdrawFails) throw new Error("dohc could not reach the server.");
-      if (state.refuseNextWithdraw) {
-        state.refuseNextWithdraw = false;
-        for (const root of owner.keys()) pending.set(root, row("from-another-computer", "newer"));
-        throw new Error("A newer version of this app reached your phones first.");
-      }
-      for (const [root, held] of [...pending, ...owner])
-        if (held.publicationId === id) {
-          pending.delete(root);
-          owner.delete(root);
-        }
-      return { publicationId: id, active: false };
-    }
+    if (path.endsWith("/withdraw")) throw new Error("Unexpected withdrawal");
     if (path.endsWith("/backend/activate")) {
-      if (state.activateFails) throw new Error("dohc could not reach the server.");
+      const id = path.split("/").at(-3);
       for (const [root, held] of pending) {
         if (held.publicationId !== id) continue;
-        if (state.refuseNextActivate) {
-          state.refuseNextActivate = false;
-          pending.set(root, row("from-another-computer", "elsewhere"));
-          throw new Error("A newer version of this app reached your phones first.");
-        }
         owner.set(root, held);
         pending.delete(root);
       }
       return { publicationId: id, authorityRevision: body.authorityRevision };
     }
     const published = body.candidate as AppPublicationCandidate;
-    if (published.external) throw new Error(REFUSED);
-    if (state.refuseNextPublish) {
-      state.refuseNextPublish = false;
-      owner.set(published.appRoot, row("from-another-computer", "elsewhere"));
-      throw new Error("Another version of this app reached your phones first.");
-    }
     const sent = {
       ...row(`p${next++}`, published.sourceRevision),
       datasetCapabilities: published.capabilities,
     };
     state.onPublish?.();
-    const ownerState =
-      published.capabilities.length && !state.publishReportsCurrent ? "pending" : "current";
+    const ownerState = published.capabilities.length ? "pending" : "current";
     (ownerState === "pending" ? pending : owner).set(published.appRoot, sent);
     return { ...sent, active: true, ownerState };
   });
   readSource.mockImplementation(async (source, options) => {
-    options.onSelected?.(
-      state.sourcePaths[source.appRoot] ?? [`${source.appRoot}/index.html`],
-      "source",
-    );
-    if (state.readFails[source.appRoot]) throw new Error(state.readFails[source.appRoot]);
+    options.onSelected?.([`${source.appRoot}/index.html`], "source");
     return {
       sourceRevision: state.revisions[source.appRoot]!,
       sourcePaths: [],
@@ -232,23 +167,14 @@ function harness(input: {
     sender.pulled("ws", false, state.uploadRefused);
     return state.atHead;
   });
-  const reportSignOut = (): void => {
-    if (!state.signOutOnReport) return;
-    state.signOutOnReport = false;
-    sender.credentialsChanged();
-  };
   const sender = createPhoneAppSender<{ workspaceId: string }>({
     installId: "this-computer",
-    open: async (workspaceId, work, clearing) => {
-      if ((state.enabled || clearing) && state.signedIn)
-        await work({ workspaceId }, new AbortController().signal, credentials);
-      if (!state.failAfterOpen) return;
-      sender.close(workspaceId);
-      throw new Error("The workspace closed.");
+    open: async (workspaceId, work) => {
+      if (state.signedIn) await work({ workspaceId }, new AbortController().signal, credentials);
     },
     admitted: async () => {
       state.onAdmit?.();
-      return state.enabled && state.onMain;
+      return true;
     },
     approval: async (_workspace, appRoot) =>
       appRoot in state.approvals
@@ -270,7 +196,7 @@ function harness(input: {
       ),
     }),
     sync,
-    synced: () => state.synced,
+    synced: () => true,
     withAdapter: async <Result>(
       _workspace: unknown,
       work: (engine: VersionedLiveAdapter) => Promise<Result>,
@@ -284,11 +210,6 @@ function harness(input: {
       ),
     relayJson,
     relayJsonOrUnavailable: async (_credentials, path, init) => {
-      if (state.unavailable) return { kind: "unavailable" as const };
-      if (state.reportUnsupported && path.endsWith("/unsent")) {
-        reportSignOut();
-        return { kind: "unavailable" as const };
-      }
       return { kind: "success" as const, body: await relayJson(credentials, path, init) };
     },
     upload,
@@ -296,7 +217,7 @@ function harness(input: {
     ...(input.delayMs === undefined ? {} : { delayMs: input.delayMs }),
     timeoutMs: 50,
   });
-  return { sender, owner, pending, posts, reports, state, upload, changed, relayJson, sync };
+  return { sender, owner, pending, posts, state, upload, changed, relayJson, sync };
 }
 
 beforeEach(() => {
@@ -331,6 +252,21 @@ describe("atSyncedHead", () => {
 });
 
 describe("createPhoneAppSender", () => {
+  it("discovers a static app after its package marker is removed", async () => {
+    vi.useFakeTimers();
+    const test = harness({
+      files: [...html("apps/trip"), "apps/trip/package.json"],
+      revisions: { "apps/trip": "r1" },
+      delayMs: 10,
+    });
+    await test.sender.run("ws");
+    expect(test.upload).not.toHaveBeenCalled();
+    test.state.files = html("apps/trip");
+    test.sender.filesChanged("ws", ["apps/trip/package.json"]);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(test.upload).toHaveBeenCalledOnce();
+  });
+
   it("sends a changed app as the owner's, and skips one the phones already have", async () => {
     const test = harness({
       files: html("apps/trip", "apps/poll"),

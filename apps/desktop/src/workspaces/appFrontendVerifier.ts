@@ -124,19 +124,17 @@ const actionToBrokerOp = (action: LocalAppAction | "file") =>
         ? "backend.invoke"
         : `backend.${action}`;
 
-export function createDiagnosticScrubber(
-  workspaceRoot: string | readonly string[],
-  origin?: string,
-) {
+export function createDiagnosticScrubber(workspaceRoot: string | readonly string[]) {
   const workspaceRoots = [workspaceRoot].flat();
-  const roots = [...workspaceRoots, homedir()].filter(Boolean).flatMap((root) => {
+  const roots = [...workspaceRoots, homedir()].flatMap((root) => {
     const replacement = workspaceRoots.includes(root) ? "<workspace>" : "<home>";
     return [
       root.replace(/\\/g, "/").replace(/\/+$/, ""),
       root.replace(/\//g, "\\").replace(/\\+$/, ""),
-    ].map((variant) => ({ re: new RegExp(escapeRegex(variant), "gi"), replacement }));
+    ]
+      .filter(Boolean)
+      .map((variant) => ({ re: new RegExp(escapeRegex(variant), "gi"), replacement }));
   });
-  const originRe = origin ? new RegExp(escapeRegex(origin), "gi") : null;
   return (raw: string): string => {
     let text = raw
       .replace(/\x1b\[[0-9;]*[A-Za-z]/g, "")
@@ -147,7 +145,6 @@ export function createDiagnosticScrubber(
         /["']?(?:shareToken|token|handoff|x-dohc-app-proof)["']?\s*[=:]\s*(?:"[^"]*"|'[^']*'|\S+)/gi,
         "<redacted>",
       );
-    if (originRe) text = text.replace(originRe, "<local-app>");
     for (const { re, replacement } of roots) text = text.replace(re, replacement);
     text = text
       .replace(/[A-Za-z]:[\\/][^\s"'<>]+/g, "<path>")
@@ -288,6 +285,17 @@ type DryRunDataDeps = Pick<
   "workspaceId" | "signal" | "assertCurrent" | "withAdapter"
 >;
 
+async function approvedDataset(
+  datasetId: string,
+  deps: Pick<VerifyLocalAppFrontendDeps, "approvedArtifacts" | "assertCurrent" | "signal">,
+) {
+  const approved = await deps.approvedArtifacts(datasetId);
+  deps.signal.throwIfAborted();
+  deps.assertCurrent();
+  if (!approved.active) throw new Error("This Collection is unavailable on this device.");
+  return approved;
+}
+
 /** The approved Collections and the Collection schema an app's candidate binds to. */
 export async function resolveDryRunData(
   candidate: AppPublicationCandidate,
@@ -296,11 +304,7 @@ export async function resolveDryRunData(
   const resolvedDatasets = new Map<string, DryRunDataset>();
   for (const cap of candidate.capabilities) {
     if (cap.kind !== "dataset" || resolvedDatasets.has(cap.datasetId)) continue;
-    const approved = await deps.approvedArtifacts(cap.datasetId);
-    deps.signal.throwIfAborted();
-    deps.assertCurrent();
-    if (!approved.active) throw new Error("This Collection is unavailable on this device.");
-    resolvedDatasets.set(cap.datasetId, approved);
+    resolvedDatasets.set(cap.datasetId, await approvedDataset(cap.datasetId, deps));
   }
   return { resolvedDatasets, collectionSchemaText: await readDryRunSchema(candidate, deps) };
 }
@@ -364,7 +368,6 @@ export async function verifyLocalAppFrontend(
   let resolvedDatasets = new Map<string, DryRunDataset>();
   let collectionSchemaText: string | undefined;
 
-  current();
   if (input.publicationId !== undefined) {
     const pub = await deps.verificationPublication(input.publicationId);
     current();
@@ -393,10 +396,7 @@ export async function verifyLocalAppFrontend(
               collectionSchemaText = text;
             },
             resolveDatasetRevision: async (binding) => {
-              const approved = await deps.approvedArtifacts(binding.datasetId);
-              current();
-              if (!approved.active)
-                throw new Error("This Collection is unavailable on this device.");
+              const approved = await approvedDataset(binding.datasetId, deps);
               resolvedDatasets.set(binding.datasetId, approved);
               return approved.revision;
             },
@@ -432,18 +432,14 @@ export async function verifyLocalAppFrontend(
     if (deps.resolveDatasetCapability) {
       for (const cap of candidate.capabilities) {
         if (cap.kind !== "dataset" || resolvedDatasets.has(cap.datasetId)) continue;
-        let resolved: DryRunDataset;
         try {
-          resolved = await deps.approvedArtifacts(cap.datasetId);
+          resolvedDatasets.set(cap.datasetId, await approvedDataset(cap.datasetId, deps));
         } catch (error) {
           current();
           if (error instanceof CollectionRulesUnavailableError)
             return failedBeforeLaunch(target, rulesUnavailable(error, scrub));
           throw error;
         }
-        current();
-        if (!resolved.active) throw new Error("This Collection is unavailable on this device.");
-        resolvedDatasets.set(cap.datasetId, resolved);
       }
     }
   }
@@ -952,8 +948,6 @@ export async function createDryRunAppHost(
         try {
           selectedCapability = selectDatasetCapability(datasetCapabilities, parsed.dataset);
         } catch (error) {
-          const message =
-            error instanceof Error ? error.message : "This Collection is not approved for the app.";
           failBackend(
             op,
             parsed.operation,
@@ -962,7 +956,7 @@ export async function createDryRunAppHost(
               ? `Collection alias "${parsed.dataset}" is not approved in app.publish.json.`
               : "Multi-Collection apps must pass a declared dataset alias on backend.invoke.",
             "Pass a declared dataset alias in backend.invoke or check datasets in app.publish.json.",
-            message,
+            message(error),
           );
         }
         const datasetState = dryDatasets.get(selectedCapability.datasetId)!;
@@ -1046,46 +1040,42 @@ export async function createDryRunAppHost(
             );
           }
         }
-        const runSerialized = datasetState.chain
-          .catch(() => {})
-          .then(async () => {
-            const receiptKey = parsed.idempotencyKey;
-            const payloadHash = sha256Hex(JSON.stringify([operation.operationId, callInput]));
-            const existing = !operation.readOnly
-              ? datasetState.receipts.get(receiptKey)
-              : undefined;
-            if (existing) {
-              if (existing.payloadSha256 !== payloadHash) {
-                failBackend(
-                  "backend.invoke",
-                  parsed.operation,
-                  "runtime_error",
-                  `Reused idempotencyKey with a different payload for "${parsed.operation}".`,
-                  "Use a fresh idempotencyKey for each distinct request payload.",
-                  "Idempotency key reused with different payload.",
-                );
-              }
-              return { ...existing.response, replayed: true };
+        const runSerialized = datasetState.chain.then(async () => {
+          const receiptKey = parsed.idempotencyKey;
+          const payloadHash = sha256Hex(JSON.stringify([operation.operationId, callInput]));
+          const existing = !operation.readOnly ? datasetState.receipts.get(receiptKey) : undefined;
+          if (existing) {
+            if (existing.payloadSha256 !== payloadHash) {
+              failBackend(
+                "backend.invoke",
+                parsed.operation,
+                "runtime_error",
+                `Reused idempotencyKey with a different payload for "${parsed.operation}".`,
+                "Use a fresh idempotencyKey for each distinct request payload.",
+                "Idempotency key reused with different payload.",
+              );
             }
-            try {
-              const answer = await runOp(datasetState, operation, callInput, signal);
-              const result = named ? named.result(answer) : answer;
-              const response = { result, revision: datasetState.dbRevision, replayed: false };
-              if (!operation.readOnly && datasetState.receipts.size < 256)
-                datasetState.receipts.set(receiptKey, { payloadSha256: payloadHash, response });
-              return response;
-            } catch (error) {
-              if (isAppBackendRuntimeError(error))
-                throw named ? new AppBackendRuntimeError(named.refusal(error.refusal)) : error;
-              recordHint("backend.invoke", parsed.operation, {
-                reasonCode: "runtime_error",
-                diagnosticCode: "broker_runtime_error",
-                detail: error instanceof Error ? error.message : "Dry-run operation failed.",
-                remedy: "Fix the Collection operation error or input validation before retrying.",
-              });
-              throw new LocalAppUnavailableError("Dry-run backend operation failed.");
-            }
-          });
+            return { ...existing.response, replayed: true };
+          }
+          try {
+            const answer = await runOp(datasetState, operation, callInput, signal);
+            const result = named ? named.result(answer) : answer;
+            const response = { result, revision: datasetState.dbRevision, replayed: false };
+            if (!operation.readOnly && datasetState.receipts.size < 256)
+              datasetState.receipts.set(receiptKey, { payloadSha256: payloadHash, response });
+            return response;
+          } catch (error) {
+            if (isAppBackendRuntimeError(error))
+              throw named ? new AppBackendRuntimeError(named.refusal(error.refusal)) : error;
+            recordHint("backend.invoke", parsed.operation, {
+              reasonCode: "runtime_error",
+              diagnosticCode: "broker_runtime_error",
+              detail: error instanceof Error ? error.message : "Dry-run operation failed.",
+              remedy: "Fix the Collection operation error or input validation before retrying.",
+            });
+            throw new LocalAppUnavailableError("Dry-run backend operation failed.");
+          }
+        });
         datasetState.chain = runSerialized.then(
           () => {},
           () => {},
@@ -1202,11 +1192,9 @@ export async function createDryRunAppHost(
   };
 
   const lifetime = new AbortController();
-  const abortLifetime = () => lifetime.abort(input.signal.reason);
-  input.signal.addEventListener("abort", abortLifetime, { once: true });
   const host = await createLocalAppLaunchHost({
     backend: dryBackend,
-    lifetime: lifetime.signal,
+    lifetime: AbortSignal.any([input.signal, lifetime.signal]),
     checkOnHandoff: !!input.checkBrowserPublication,
   });
   return {
@@ -1216,8 +1204,7 @@ export async function createDryRunAppHost(
     seedDiagnostics,
     async close() {
       datasetChangeListeners.clear();
-      input.signal.removeEventListener("abort", abortLifetime);
-      if (!lifetime.signal.aborted) lifetime.abort();
+      lifetime.abort();
       await host.close().catch(() => {});
     },
   };

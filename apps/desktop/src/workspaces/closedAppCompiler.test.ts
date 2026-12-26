@@ -278,6 +278,18 @@ describe("closed app compiler", () => {
     });
   });
 
+  it("resolves a parent base address without a trailing slash as a directory", async () => {
+    const result = await compileClosedApp({
+      entryPath: "pages/index.html",
+      inputs: [
+        file("pages/index.html", '<!doctype html><base href=".."><script src="main.js"></script>'),
+        file("main.js", "console.log(1)"),
+      ],
+      bounds,
+    });
+    expect(result.dependencyLock.map((file) => file.path)).toContain("main.js");
+  });
+
   it("rejects configuration, unsupported types, mismatched digests and invalid bounds", async () => {
     const input = file("main.ts", "export {};");
     for (const path of ["tsconfig.json", "native.node"]) {
@@ -304,7 +316,7 @@ describe("closed app compiler", () => {
         bounds: { ...bounds, maxOutputBytes: 1 },
       }),
     ).rejects.toThrow(
-      "The built app is 1 KB. A published app can be at most 1 KB. Remove files and dependencies the app does not use.",
+      /The built app is \d+ bytes\. A published app can be at most 1 byte\. Remove files and dependencies the app does not use\./,
     );
   });
 });
