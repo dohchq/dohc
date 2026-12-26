@@ -150,7 +150,6 @@ import { basename, dirname, isAbsolute, join, relative, resolve } from "node:pat
 import { setTimeout as delay } from "node:timers/promises";
 import { isInside } from "../security/pathContainment";
 import { outsideWriteCopies, OutsideWriteCopyError } from "./outsideWriteCopies";
-import { IncomingFileChangedError } from "./syncFailureWords";
 import {
   MAX_PROTECTED_HISTORY_BYTES,
   PROTECTED_COPIES_PATH,
@@ -3304,14 +3303,18 @@ export function createWorkspaceEngineCapture(
           );
           if (copied || checked.unchanged) continue;
           copied = checked.kept;
-          if (engineHeads && checked.useHead) {
-            if (operation.kind !== "delete") {
-              engineHeads.push({ path: operation.path, diskSha256: checked.diskSha256 });
-              continue;
-            }
-            // A plain path was already absent. Removing it now could delete
-            // a new file created after the check.
-            if (checked.diskSha256 === null) continue;
+          // The delete already arrived at a plain, absent path. Removing
+          // anything there now could delete a file created after the check.
+          if (
+            engineHeads &&
+            operation.kind === "delete" &&
+            checked.useHead &&
+            checked.diskSha256 === null
+          )
+            continue;
+          if (engineHeads && (operation.kind === "write" || stored) && checked.useHead) {
+            engineHeads.push({ path: operation.path, diskSha256: checked.diskSha256 });
+            continue;
           }
           // Outside a pull, the engine has no head to acknowledge on replay.
           if (stored && checked.diskSha256 === stored.sha256) continue;
@@ -9674,11 +9677,6 @@ export function createWorkspaceEngineCapture(
             await materialize(operations, policy, "unrecorded", heads, nameTaken);
             if (!heads.length) return;
             await engine.materializeHeads(heads).catch((error: unknown) => {
-              if (
-                error instanceof VersionedTextStoreError &&
-                error.code === "conflict-stale-target"
-              )
-                throw new IncomingFileChangedError(heads, error);
               const target = heads.length === 1 ? heads[0]!.path : `${heads.length} files`;
               throw new Error(`Could not update ${target} on disk: ${errorMessage(error)}`, {
                 cause: error,

@@ -356,34 +356,6 @@ describe("workspaceEngineCapture batch capture", () => {
 });
 
 describe("workspaceEngineCapture relay sync materialization", () => {
-  it("places even an empty binary through the engine on a pull and replay", async () => {
-    const root = await createTestScratch("relay-empty-file-");
-    await openedLocalState({ workspaceId: WORKSPACE_ID, rootPath: root });
-    const loopback = new VersionedLoopbackEngine();
-    const path = "empty.bin";
-    loopback.seedBinaryFile({ workspace: WORKSPACE_ID, path, bytes: [], origin: "sync" });
-    const requests: Request[] = [];
-    const engine = liveCapture(root, loopback, { requests });
-    try {
-      const change = {
-        versionId: "main",
-        path,
-        operation: "write",
-        contentKind: "binary",
-      } as const;
-      for (const diskSha256 of [null, sha256Utf8("")]) {
-        await engine.runRelaySync((page) => page([change]));
-        expect(await readFile(join(root, path))).toEqual(Buffer.alloc(0));
-        expect(
-          requests.filter((r) => r.method === "files.materializeHeads").map((r) => r.params),
-        ).toEqual([{ files: [{ path, diskSha256 }] }]);
-        requests.length = 0;
-      }
-    } finally {
-      await engine.stop();
-    }
-  });
-
   it("does not mistake a directory or a linked folder for a missing file", async () => {
     const root = await createTestScratch("relay-delete-entry-");
     await openedLocalState({ workspaceId: WORKSPACE_ID, rootPath: root });

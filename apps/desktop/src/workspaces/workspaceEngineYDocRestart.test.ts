@@ -1,4 +1,5 @@
 import { EngineCaptureNotSettledError } from "./workspaceEngineCaptureLiveStore";
+import * as outside from "./outsideWriteCopies";
 import {
   flushTypingCheckpointsSync,
   writeTypingCheckpointSync,
@@ -3207,6 +3208,37 @@ it("a destructive delete cancels the detached locked debt instead of recreating 
   expect(state.generation).toBe(1);
   expect(state.settledContents).toEqual([]);
   await capture.stop();
+});
+
+it("recognizes an external delete during an incoming delete check", async () => {
+  const create = outside.outsideWriteCopies;
+  const spy = vi.spyOn(outside, "outsideWriteCopies").mockImplementation((workspace) => {
+    const copies = create(workspace);
+    const check = copies.beforeWrite;
+    copies.beforeWrite = async (...args) => {
+      const result = await check(...args);
+      expect(result).toMatchObject({ useHead: true, diskSha256: null });
+      capture.observeFileEvents([{ path: args[0], operation: "delete" }]);
+      return result;
+    };
+    return copies;
+  });
+  onTestFinished(() => spy.mockRestore());
+  const { capture, state } = await lockedRebindCapture("dohc-ydoc-incoming-delete-", {
+    monotonic: frozenClock,
+  });
+  onTestFinished(() => capture.stop());
+  const { session } = await openWithOneEdit(capture, "would resurrect this");
+  await capture.runRelaySync((page) =>
+    page([{ versionId: "main", path: "note.md", operation: "delete", contentKind: "text" }]),
+  );
+  await capture.flush();
+  state.locked = true;
+  state.replicated = true;
+  await expect(session.close()).rejects.toThrow(/released, but its pre-close settle failed/);
+  expect(state.errorMessages).toContainEqual(
+    expect.stringContaining("an external delete of note.md removed the path"),
+  );
 });
 
 it("an external delete observed before a debt registers cancels it at the door instead of arming a resurrecting ladder", async () => {

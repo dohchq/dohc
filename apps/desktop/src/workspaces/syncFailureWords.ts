@@ -1,18 +1,5 @@
 import type { CloudSyncFailure } from "./relaySyncEngine";
 
-/** A stale placement refusal identifies the batch, not which entry changed. */
-export class IncomingFileChangedError extends Error {
-  constructor(files: readonly { path: string }[], cause: unknown) {
-    const changed =
-      files.length === 1
-        ? `${files[0]!.path.replace(/\s+/g, " ")} changed during sync`
-        : `A file changed while dohc was syncing ${files.length} files`;
-    super(`${changed}. Finish saving your changes. dohc will keep trying to sync this workspace.`, {
-      cause,
-    });
-  }
-}
-
 /** The server answered, and doesn't have this workspace for the signed-in account. */
 export const NOT_ON_SERVER = "This server doesn't have this workspace for your account.";
 
