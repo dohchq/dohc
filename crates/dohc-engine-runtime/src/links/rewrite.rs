@@ -516,6 +516,32 @@ mod tests {
     }
 
     #[test]
+    fn mixed_indentation_keeps_example_headers_out_of_tables() {
+        let (before, after) = renamed(&["plan.md", "home.md"], "plan.md", "next.md");
+        let body = " \t| [[plan\\|notes]] |\n| --- |";
+        assert_eq!(
+            forward(body, "home.md", "plan.md", "next.md", &before, &after).unwrap(),
+            (body.to_owned(), 0)
+        );
+    }
+
+    #[test]
+    fn inline_code_in_the_first_cell_keeps_later_table_links_visible() {
+        let (before, after) = renamed(&["plan.md", "home.md"], "plan.md", "next.md");
+        let body = "`key` | [[plan\\|Title]]\n--- | ---\n`value` | [[plan\\|Note]]";
+        let (renamed, count) =
+            forward(body, "home.md", "plan.md", "next.md", &before, &after).unwrap();
+        assert_eq!(count, 2);
+        assert_eq!(renamed, body.replace("plan", "next"));
+        assert_eq!(
+            inverse_budgeted(body, &renamed, &renamed)
+                .unwrap()
+                .as_deref(),
+            Some(body)
+        );
+    }
+
+    #[test]
     fn rename_keeps_table_labels_and_nested_link_text() {
         let (before, after) = renamed(&["plan.md", "home.md"], "plan.md", "next.md");
         let body = "| [[plan\\|Heading]] |\n| --- |\n| [[plan\\|Title]] |\n\n[see [1]](plan.md)\n\n- a\n  - b\n    - [[plan]]";

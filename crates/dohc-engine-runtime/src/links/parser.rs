@@ -268,10 +268,11 @@ fn table_rows(text: &str, mask: &[bool]) -> Vec<bool> {
         let start = offset;
         offset += line.len();
         let body = line.trim();
+        // A code block masks the whole line. Inline code can be the first cell.
         if body.is_empty()
-            || mask[start]
+            || mask[start..offset].iter().all(|&masked| masked)
             || line.starts_with("    ")
-            || line.starts_with('\t')
+            || line.trim_start_matches(' ').starts_with('\t')
             || thematic_break(body.as_bytes())
             || list_content(body.as_bytes()).is_some()
             || body.starts_with(['#', '>'])
