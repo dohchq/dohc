@@ -151,14 +151,13 @@ impl AutomationChangeKind {
         }
     }
 
-    /// The `automation_subscriptions` column that says whether a record
-    /// subscription wants this kind. Messages have Group subscriptions, and
-    /// presses and schedules claim without one.
-    fn subscription_column(self) -> Option<&'static str> {
+    /// The subscription flag and the last moment before it was enabled.
+    /// Field changes claim in the write itself and need no history boundary.
+    fn subscription_columns(self) -> Option<(&'static str, &'static str)> {
         match self {
-            AutomationChangeKind::Added => Some("on_added"),
-            AutomationChangeKind::Changed => Some("on_changed"),
-            AutomationChangeKind::Removed => Some("on_removed"),
+            AutomationChangeKind::Added => Some(("on_added", "added_after_order")),
+            AutomationChangeKind::Changed => Some(("on_changed", "NULL")),
+            AutomationChangeKind::Removed => Some(("on_removed", "removed_after_order")),
             AutomationChangeKind::Message
             | AutomationChangeKind::Button
             | AutomationChangeKind::Schedule => None,
@@ -735,7 +734,7 @@ pub fn subscribe_automation_in_tx(
     if subscription
         .kinds
         .iter()
-        .any(|kind| kind.subscription_column().is_none())
+        .any(|kind| kind.subscription_columns().is_none())
     {
         return Err(DomainError::InvalidInput {
             reason: "A record subscription cannot name buttons or schedules. They claim when pressed or due.",
@@ -743,27 +742,47 @@ pub fn subscribe_automation_in_tx(
     }
     let wants = |kind| subscription.kinds.contains(&kind);
     let field_names_json = subscription_field_names_json(subscription.fields.as_deref())?;
+    // Reconcile may run after a filter edit. Start only newly enabled kinds
+    // here, leaving pending work for continuously enabled kinds intact.
+    let added = wants(AutomationChangeKind::Added);
+    let removed = wants(AutomationChangeKind::Removed);
+    let after = if added || removed {
+        crate::store::latest_moment_order(conn, workspace_id, None, None)?.unwrap_or(-1)
+    } else {
+        -1
+    };
     let changed = conn
         .execute(
             "INSERT INTO automation_subscriptions \
              (workspace_id, automation_id, prefix, on_added, on_changed, on_removed, \
-              field_names_json, created_at_ms) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8) \
+              field_names_json, created_at_ms, added_after_order, removed_after_order, direct_added_since_ms) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11) \
              ON CONFLICT(workspace_id, automation_id, prefix) DO UPDATE SET \
+               added_after_order = CASE WHEN on_added AND excluded.on_added THEN added_after_order \
+                 ELSE excluded.added_after_order END, \
+               removed_after_order = CASE WHEN on_removed AND excluded.on_removed THEN removed_after_order \
+                 ELSE excluded.removed_after_order END, \
+               direct_added_since_ms = CASE WHEN on_added AND excluded.on_added \
+                 THEN MIN(COALESCE(direct_added_since_ms, created_at_ms), excluded.created_at_ms) \
+                 ELSE excluded.direct_added_since_ms END, \
                on_added = excluded.on_added, on_changed = excluded.on_changed, \
                on_removed = excluded.on_removed, field_names_json = excluded.field_names_json \
              WHERE on_added IS NOT excluded.on_added OR on_changed IS NOT excluded.on_changed \
                OR on_removed IS NOT excluded.on_removed \
-               OR field_names_json IS NOT excluded.field_names_json",
+               OR field_names_json IS NOT excluded.field_names_json \
+               OR (on_added AND COALESCE(direct_added_since_ms, created_at_ms) > excluded.created_at_ms)",
             params![
                 workspace_id,
                 automation_id,
                 prefix,
-                wants(AutomationChangeKind::Added),
+                added,
                 wants(AutomationChangeKind::Changed),
-                wants(AutomationChangeKind::Removed),
+                removed,
                 field_names_json,
                 now_ms,
+                added.then_some(after),
+                removed.then_some(after),
+                added.then_some(now_ms),
             ],
         )
         .map_err(DomainError::sql_persist)?;
@@ -1775,6 +1794,27 @@ struct SubscriptionRow {
     prefix: String,
     field_names_json: Option<String>,
     created_at_ms: i64,
+    after_order: Option<i64>,
+    legacy_through_order: Option<i64>,
+    direct_added_since_ms: i64,
+}
+
+impl SubscriptionRow {
+    fn includes_moment(&self, moment: &LifecycleMoment, local: bool) -> bool {
+        // For an existing subscription we only know the original start time
+        // through the upgrade. Later local commits need no wall clock.
+        let active = match self.after_order {
+            Some(after) => moment.moment_order > after,
+            None => {
+                self.legacy_through_order
+                    .is_some_and(|last| moment.moment_order > last)
+                    || moment.recorded_at_ms >= self.created_at_ms
+            }
+        };
+        // A direct creation gets its local order on arrival, possibly long
+        // after the person created the record on another computer.
+        active && (local || moment.recorded_at_ms >= self.direct_added_since_ms)
+    }
 }
 
 /// The subscriptions that want one change kind, ordered by automation id.
@@ -1783,12 +1823,13 @@ fn subscriptions_wanting(
     workspace_id: &str,
     kind: AutomationChangeKind,
 ) -> Result<Vec<SubscriptionRow>, DomainError> {
-    let Some(column) = kind.subscription_column() else {
+    let Some((column, after_order)) = kind.subscription_columns() else {
         return Ok(Vec::new());
     };
     let mut statement = conn
         .prepare(&format!(
-            "SELECT automation_id, prefix, field_names_json, created_at_ms \
+            "SELECT automation_id, prefix, field_names_json, created_at_ms, \
+                    {after_order}, legacy_through_order, COALESCE(direct_added_since_ms, created_at_ms) \
              FROM automation_subscriptions \
              WHERE workspace_id = ?1 AND {column} = 1 ORDER BY automation_id, prefix"
         ))
@@ -1800,6 +1841,9 @@ fn subscriptions_wanting(
                 prefix: row.get(1)?,
                 field_names_json: row.get(2)?,
                 created_at_ms: row.get(3)?,
+                after_order: row.get(4)?,
+                legacy_through_order: row.get(5)?,
+                direct_added_since_ms: row.get(6)?,
             })
         })
         .map_err(DomainError::sql_corrupt)?
@@ -2424,7 +2468,8 @@ pub fn claim_record_lifecycle_in_tx(
                 }
             }
             let (change, depth) = moment_change(kind, moment.author_json.as_deref());
-            let claims_here = moment_is_local(conn, workspace_id, moment.moment_order)?
+            let local = moment_is_local(conn, workspace_id, moment.moment_order)?;
+            let claims_here = local
                 || (kind == AutomationChangeKind::Added
                     && moment_is_direct_creation(
                         conn,
@@ -2452,7 +2497,7 @@ pub fn claim_record_lifecycle_in_tx(
                 let automation_id = subscription.automation_id.as_str();
                 if claiming.last() == Some(&automation_id)
                     || !prefix_contains(&subscription.prefix, &record.collection_path)
-                    || subscription.created_at_ms > moment.recorded_at_ms
+                    || !subscription.includes_moment(&moment, local)
                     || author_ids.iter().any(|author| author == automation_id)
                 {
                     continue;
@@ -3870,4 +3915,39 @@ pub fn reclaim_running_automations(
             now_ms,
         )
     })?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_late_direct_creation_needs_both_a_new_arrival_and_a_new_source_time() {
+        let mut subscription = SubscriptionRow {
+            automation_id: "collection:tasks#watch".into(),
+            prefix: "tasks".into(),
+            field_names_json: None,
+            created_at_ms: 100,
+            after_order: None,
+            legacy_through_order: Some(7),
+            direct_added_since_ms: 100,
+        };
+        let moment = |moment_order, recorded_at_ms| LifecycleMoment {
+            moment_order,
+            recorded_at_ms,
+            author_json: None,
+        };
+        // An upgrade keeps the old timestamp rule through the last visible
+        // moment, including work the index has yet to see.
+        assert!(!subscription.includes_moment(&moment(6, 99), true));
+        assert!(subscription.includes_moment(&moment(7, 100), true));
+        assert!(subscription.includes_moment(&moment(8, 90), true));
+        assert!(!subscription.includes_moment(&moment(8, 90), false));
+
+        subscription.after_order = Some(9);
+        subscription.direct_added_since_ms = 120;
+        assert!(!subscription.includes_moment(&moment(9, 130), false));
+        assert!(!subscription.includes_moment(&moment(10, 119), false));
+        assert!(subscription.includes_moment(&moment(10, 120), false));
+    }
 }

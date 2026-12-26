@@ -3933,6 +3933,25 @@ pub(crate) static BASELINE_MIGRATIONS: &[Migration] = &[
         sql: include_str!("set_aside_files.sql"),
         sets_user_version: None,
     },
+    // Older subscriptions have only a timestamp. Keep that rule through
+    // the last visible moment, excluding cancellable checked deletions.
+    Migration {
+        ordinal: 127,
+        id: "v2-automation-lifecycle-starts",
+        sql: "ALTER TABLE automation_subscriptions ADD COLUMN added_after_order INTEGER;
+ALTER TABLE automation_subscriptions ADD COLUMN removed_after_order INTEGER;
+ALTER TABLE automation_subscriptions ADD COLUMN direct_added_since_ms INTEGER;
+ALTER TABLE automation_subscriptions ADD COLUMN legacy_through_order INTEGER;
+UPDATE automation_subscriptions SET legacy_through_order = COALESCE((
+    SELECT MAX(m.moment_order) FROM moments m
+    WHERE m.workspace_id = automation_subscriptions.workspace_id
+      AND NOT EXISTS (
+          SELECT 1 FROM materialization_jobs j
+          WHERE j.workspace_id = m.workspace_id AND j.job_id = 'restore-delete-mat_' || m.moment_id
+      )
+), -1) WHERE on_added OR on_removed;",
+        sets_user_version: None,
+    },
 ];
 
 /// `path_key` is `path` as a disk that ignores case or Unicode normalization
@@ -6473,6 +6492,10 @@ mod tests {
                 "v2-set-aside-files",
                 "d8f0dbfb0a6a0d71c31a049ce49503172064765e343dde203b9a68956224c31b",
             ),
+            (
+                "v2-automation-lifecycle-starts",
+                "401efd36e0d5b04a370037aa367f8e7f39d5338e426686c6160410be20f3f04e",
+            ),
         ];
         assert_eq!(BASELINE_MIGRATIONS.len(), pinned.len());
         let ordinals = (0_u32..).filter(|n| !matches!(*n, 16 | 18 | 83));
@@ -6520,6 +6543,40 @@ mod tests {
             run_migrations(&mut conn, &cloned, &ctx, &NoFaults),
             Err(StorageError::MigrationFailed { .. })
         ));
+    }
+
+    #[test]
+    fn subscription_upgrade_preserves_pending_history_through_the_last_visible_moment() {
+        let dir = tempdir();
+        let mut conn = open_bare(&dir.join("engine.db"));
+        let ctx = MigrationContext::current(1000);
+        let before = migrate_before(&mut conn, &ctx, "v2-automation-lifecycle-starts");
+        conn.execute_batch(
+            "INSERT INTO versioned_workspaces (workspace_id, main_version_id) VALUES ('ws','main');
+             INSERT INTO versions(workspace_id,version_id,kind,name,created_at_ms)
+             VALUES ('ws','main','main','Main',0);
+             INSERT INTO file_objects VALUES ('ws','object',0);
+             INSERT INTO blobs(sha256,byte_length,text) VALUES ('h',1,'x');
+             INSERT INTO moments(workspace_id,moment_order,moment_id,version_id,object_id,path,
+                recorded_at_ms,operation,after_blob_sha256,before_present,metadata_origin)
+             VALUES ('ws',7,'created','main','object','a.md',21,'write','h',0,'api'),
+                    ('ws',8,'pending','main','object','a.md',22,'delete','h',2,'api');
+             INSERT INTO materialization_jobs(job_id,workspace_id,target_path,content_sha256,
+                preimage_present,target_generation,created_at_ms,operation)
+             VALUES ('restore-delete-mat_pending','ws','a.md','h',1,8,22,'delete');
+             INSERT INTO automation_subscriptions(workspace_id,automation_id,prefix,created_at_ms,on_removed)
+             VALUES ('ws','collection:tasks#both','.',20,1);",
+        ).unwrap();
+        apply_next(&mut conn, &ctx, before);
+        let starts: (i64, i64, Option<i64>, Option<i64>) = conn
+            .query_row(
+                "SELECT created_at_ms, legacy_through_order, added_after_order, removed_after_order
+             FROM automation_subscriptions WHERE on_added AND on_removed",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )
+            .unwrap();
+        assert_eq!(starts, (20, 7, None, None));
     }
 
     #[test]

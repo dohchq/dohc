@@ -772,7 +772,12 @@ impl<'a> VersionedTextStore<'a> {
             }
 
             // latest_moment_order under the same filter, ignoring the cursor.
-            let latest = latest_moment_order(conn, query)?;
+            let latest = latest_moment_order(
+                conn,
+                &query.workspace_id,
+                query.version_id.as_deref(),
+                query.object_id.as_deref(),
+            )?;
 
             // Probe limit+1 to detect a following page.
             let probe = query.limit.saturating_add(1);
@@ -1867,26 +1872,27 @@ pub(crate) fn next_moment_order(conn: &Connection) -> Result<i64, DomainError> {
     })
 }
 
-fn latest_moment_order(
+/// A checked deletion can still be cancelled and its order reused until
+/// publication. Only visible moments count towards a history boundary.
+pub(crate) fn latest_moment_order(
     conn: &Connection,
-    query: &ListMomentsQuery,
+    workspace_id: &str,
+    version_id: Option<&str>,
+    object_id: Option<&str>,
 ) -> Result<Option<i64>, DomainError> {
     let mut sql = String::from(
         "SELECT MAX(moment_order) FROM moments m WHERE workspace_id = ?1 AND NOT EXISTS (SELECT 1 FROM materialization_jobs j WHERE j.workspace_id=m.workspace_id AND j.job_id='restore-delete-mat_'||m.moment_id)",
     );
-    let mut binds: Vec<Box<dyn rusqlite::ToSql>> = vec![Box::new(query.workspace_id.clone())];
-    if let Some(version_id) = &query.version_id {
+    let mut binds = vec![workspace_id];
+    if let Some(version_id) = version_id {
         sql.push_str(" AND version_id = ?");
-        sql.push_str(&(binds.len() + 1).to_string());
-        binds.push(Box::new(version_id.clone()));
+        binds.push(version_id);
     }
-    if let Some(object_id) = &query.object_id {
+    if let Some(object_id) = object_id {
         sql.push_str(" AND object_id = ?");
-        sql.push_str(&(binds.len() + 1).to_string());
-        binds.push(Box::new(object_id.clone()));
+        binds.push(object_id);
     }
-    let bind_refs: Vec<&dyn rusqlite::ToSql> = binds.iter().map(|b| b.as_ref()).collect();
-    conn.query_row(&sql, bind_refs.as_slice(), |row| row.get(0))
+    conn.query_row(&sql, rusqlite::params_from_iter(binds), |row| row.get(0))
         .map_err(DomainError::sql_corrupt)
 }
 

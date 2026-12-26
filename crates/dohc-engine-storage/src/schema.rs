@@ -301,6 +301,10 @@ const REQUIRED_COLUMNS: &[(&str, &str)] = &[
     ("replication_refused_ydoc_blobs", "replayed"),
     ("replication_refused_ydoc_blobs", "counted"),
     ("chat_account_thread_read_state", "keeps_late"),
+    ("automation_subscriptions", "added_after_order"),
+    ("automation_subscriptions", "removed_after_order"),
+    ("automation_subscriptions", "direct_added_since_ms"),
+    ("automation_subscriptions", "legacy_through_order"),
 ];
 
 /// How an existing file was classified by the fingerprint fence.
