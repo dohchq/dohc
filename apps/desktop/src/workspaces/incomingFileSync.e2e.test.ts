@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { readFile, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -17,6 +18,8 @@ const path = "photo.png";
 const picture = (last: number) => Buffer.from([0x89, 0x50, 0x4e, 0x47, 0, last]);
 const base = picture(1);
 const local = picture(3);
+const staging = (name: string) =>
+  `.dohc-write-${createHash("sha256").update(name).digest("hex").slice(0, 16)}.tmp`;
 
 function pull({ daemon }: Device) {
   readLocalStateFrom(daemon.sessions);
@@ -55,12 +58,18 @@ describe.skipIf(engine.missing)("saves during an incoming file change", () => {
         await pull(there);
         const file = join(there.root, path);
         expect(await readFile(file)).toEqual(base);
+        const temp = join(there.root, staging(path));
+        const unrelated = join(there.root, staging("other.png"));
+        await writeFile(temp, "interrupted");
+        await writeFile(unrelated, "unrelated");
         await unlink(join(here.root, path));
         await here.daemon.reconcileCapture();
         await here.daemon.capture.flush();
         expect((await pushUntilDrained(here.daemon.relay)).pushed).toBeGreaterThan(0);
         await pull(there);
         expect(await readFile(file)).toEqual(local);
+        await expect(readFile(temp)).rejects.toMatchObject({ code: "ENOENT" });
+        expect(await readFile(unrelated, "utf8")).toBe("unrelated");
         await waitForCapturedContents(there.daemon.capture, path, local, 3);
         await there.reopen();
         expect(await readFile(file)).toEqual(local);

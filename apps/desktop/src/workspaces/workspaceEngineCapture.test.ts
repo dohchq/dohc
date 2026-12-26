@@ -356,6 +356,81 @@ describe("workspaceEngineCapture batch capture", () => {
 });
 
 describe("workspaceEngineCapture relay sync materialization", () => {
+  it.each([false, true])(
+    "cleans a stopped write before replacing its parent folder, blocked first=%s",
+    async (blocked) => {
+      const root = await createTestScratch("relay-delete-staging-");
+      await openedLocalState({ workspaceId: WORKSPACE_ID, rootPath: root });
+      const loopback = new VersionedLoopbackEngine();
+      const incoming = Buffer.from([0xff, 0, 1]);
+      loopback.seedBinaryFile({
+        workspace: WORKSPACE_ID,
+        path: "d",
+        bytes: [...incoming],
+        origin: "sync",
+      });
+      const engine = liveCapture(root, loopback);
+      const commit = vi.fn(async () => {});
+      const pull = () =>
+        engine.runRelaySync((page) =>
+          deliverRelayPage(
+            page,
+            {
+              fastForwardedPaths: [
+                {
+                  versionId: "main",
+                  path: "d/photo.png",
+                  operation: "delete",
+                  contentKind: "binary",
+                },
+                { versionId: "main", path: "d", operation: "write", contentKind: "binary" },
+              ],
+            },
+            commit,
+          ),
+        );
+      const temp = join(root, "d", `.dohc-write-${sha256Utf8("photo.png").slice(0, 16)}.tmp`);
+      try {
+        await mkdir(join(root, "d"));
+        if (blocked) {
+          // A directory at the staging name stops cleanup. No recursive deletion.
+          await mkdir(temp);
+          await expect(pull()).rejects.toThrow("Could not update d/photo.png on disk");
+          expect(commit).not.toHaveBeenCalled();
+          expect((await lstat(temp)).isDirectory()).toBe(true);
+          await rm(temp, { recursive: true });
+        }
+        await writeFile(temp, "interrupted");
+        await pull();
+        expect(commit).toHaveBeenCalledOnce();
+        expect(await readFile(join(root, "d"))).toEqual(incoming);
+      } finally {
+        await engine.stop();
+      }
+    },
+  );
+
+  it("does not create an absent parent to clean up an incoming delete", async () => {
+    const root = await createTestScratch("relay-delete-missing-parent-");
+    await openedLocalState({ workspaceId: WORKSPACE_ID, rootPath: root });
+    const engine = liveCapture(root, new VersionedLoopbackEngine());
+    try {
+      await engine.runRelaySync((page) =>
+        page([
+          {
+            versionId: "main",
+            path: "missing/photo.png",
+            operation: "delete",
+            contentKind: "binary",
+          },
+        ]),
+      );
+      await expect(lstat(join(root, "missing"))).rejects.toMatchObject({ code: "ENOENT" });
+    } finally {
+      await engine.stop();
+    }
+  });
+
   it("does not mistake a directory or a linked folder for a missing file", async () => {
     const root = await createTestScratch("relay-delete-entry-");
     await openedLocalState({ workspaceId: WORKSPACE_ID, rootPath: root });

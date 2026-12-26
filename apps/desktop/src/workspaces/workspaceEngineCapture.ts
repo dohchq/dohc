@@ -1069,6 +1069,7 @@ export type WorkspaceEngineCaptureFailure = EngineStoreRefusal | "other" | null;
 export interface EngineDiskWriter {
   writeTextFile(absolutePath: string, text: string): Promise<void>;
   writeBinaryFile(absolutePath: string, bytes: Uint8Array | EngineReplacement): Promise<void>;
+  clearTemporary(absolutePath: string): Promise<void>;
   deletePath(absolutePath: string): Promise<void>;
 }
 
@@ -2186,24 +2187,23 @@ export function createDefaultDiskWriter(
       { temporary: temporaryFor(target), syncDirectory: true, flush: false },
     );
   }
+  async function remove(absolutePath: string, mode: "temporary" | "both") {
+    // A device that never had the folder still receives the delete. The
+    // resolver refuses a missing root or a broken ancestor link.
+    const { resolvedAbsolute: target, parentPresent } = await assertResolvedArea(
+      absolutePath,
+      "Engine delete path",
+    );
+    if (!parentPresent) return;
+    // rm removes a symlink leaf itself, never its target.
+    if (mode === "both") await rm(target, { force: true });
+    await rm(temporaryFor(target), { force: true });
+  }
   return {
     writeTextFile: writeEngineFile,
     writeBinaryFile: writeEngineFile,
-    async deletePath(absolutePath) {
-      // The parent may be absent: a device that never had the folder still
-      // receives the delete. The resolver refuses a missing root or a broken
-      // ancestor link. With no parent there is nothing to remove, so the
-      // delete stops before it changes the disk.
-      const { resolvedAbsolute: target, parentPresent } = await assertResolvedArea(
-        absolutePath,
-        "Engine delete path",
-      );
-      if (!parentPresent) return;
-      // rm on a symlink removes the link itself, never the target, so a
-      // symlink leaf needs no extra handling here.
-      await rm(target, { force: true });
-      await rm(temporaryFor(target), { force: true });
-    },
+    clearTemporary: (path) => remove(path, "temporary"),
+    deletePath: (path) => remove(path, "both"),
   };
 }
 
@@ -3303,15 +3303,17 @@ export function createWorkspaceEngineCapture(
           );
           if (copied || checked.unchanged) continue;
           copied = checked.kept;
-          // The delete already arrived at a plain, absent path. Removing
-          // anything there now could delete a file created after the check.
+          // If the plain path was already absent, clear only the interrupted
+          // write. A new file may have appeared since the check.
           if (
             engineHeads &&
             operation.kind === "delete" &&
             checked.useHead &&
             checked.diskSha256 === null
-          )
+          ) {
+            await diskWriter.clearTemporary(absolute);
             continue;
+          }
           if (engineHeads && (operation.kind === "write" || stored) && checked.useHead) {
             engineHeads.push({ path: operation.path, diskSha256: checked.diskSha256 });
             continue;
