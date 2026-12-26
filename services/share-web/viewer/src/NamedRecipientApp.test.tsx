@@ -6,6 +6,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { markdownToYDoc } from "@dohc/ydoc-projection";
 import { type NamedLiveBrowserState } from "@dohc/ydoc-projection/named-live-browser-transport";
 import NamedRecipientApp from "./NamedRecipientApp";
+import { initialLiveState } from "./liveTesting";
 import { jsonResponse, settle, setControlValue, stubDialogs } from "./testing";
 
 const sessions: {
@@ -26,19 +27,8 @@ vi.mock("@dohc/ydoc-projection/named-live-browser-transport", async (importOrigi
           close();
           const doc = markdownToYDoc(`Draft ${selection.objectId}`),
             listeners = new Set<(state: NamedLiveBrowserState) => void>();
-          const row = {
-            state: {
-              status: "syncing",
-              reason: null,
-              binding: null,
-              hostEpoch: null,
-              pendingUpdates: 0,
-              unsent: false,
-              pendingBytes: 0,
-              lastApplied: null,
-              typingAhead: false,
-              typingStopped: false,
-            } as NamedLiveBrowserState,
+          const row: (typeof sessions)[number] = {
+            state: { ...initialLiveState, status: "syncing" },
             close: vi.fn(),
             notify() {
               for (const listener of listeners) listener(current());

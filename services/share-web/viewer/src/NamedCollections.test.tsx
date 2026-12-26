@@ -680,31 +680,42 @@ it("preserves typing during attachment upload, aborts upload on Cancel without r
       "Train ticket",
     );
 
-    // Cancel aborts the upload and closes the draft. A late result must not fill a new form.
-    uploadAborted = false;
-    resolveUpload = null;
-    const file2 = new File(["more"], "second.pdf", { type: "application/pdf" });
-    Object.defineProperty(fileInputs[1]!, "files", { value: [file2], configurable: true });
-    act(() => fileInputs[1]!.dispatchEvent(new Event("change", { bubbles: true })));
-    act(() => button("Cancel")!.click());
-    expect(uploadAborted).toBe(true);
+    // A late response must neither reopen a cancelled form nor fill a replacement draft.
+    const cancelUpload = () => {
+      uploadAborted = false;
+      resolveUpload = null;
+      const input = host.querySelectorAll<HTMLInputElement>('input[type="file"]')[1]!;
+      const file = new File(["more"], "second.pdf", { type: "application/pdf" });
+      Object.defineProperty(input, "files", { value: [file], configurable: true });
+      act(() => input.dispatchEvent(new Event("change", { bubbles: true })));
+      act(() => button("Cancel")!.click());
+      expect(uploadAborted).toBe(true);
+      expect(host.querySelector("form.named-create-form")).toBeNull();
+      expect(dirtyChanges.at(-1)).toBe(false);
+    };
+    const finishUpload = () =>
+      act(async () => {
+        resolveUpload!(
+          jsonResponse({
+            ok: true,
+            result: {
+              file: { fileId: "file_2222222222222222", name: "second.pdf" },
+              replayed: false,
+            },
+          }),
+        );
+      });
+    cancelUpload();
+    await finishUpload();
     expect(host.querySelector("form.named-create-form")).toBeNull();
     expect(dirtyChanges.at(-1)).toBe(false);
 
     act(() => button("New record")!.click());
+    cancelUpload();
+    act(() => button("New record")!.click());
     const fresh = host.querySelector<HTMLTextAreaElement>("form.named-create-form textarea")!;
     setControlValue(fresh, "Next trip");
-    await act(async () => {
-      resolveUpload!(
-        jsonResponse({
-          ok: true,
-          result: {
-            file: { fileId: "file_2222222222222222", name: "second.pdf" },
-            replayed: false,
-          },
-        }),
-      );
-    });
+    await finishUpload();
     expect(host.querySelector("form.named-create-form textarea")).toBe(fresh);
     expect(fresh.value).toBe("Next trip");
     expect(host.textContent).not.toContain("second.pdf");
