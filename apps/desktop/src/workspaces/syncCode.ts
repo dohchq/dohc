@@ -1,3 +1,4 @@
+import { WORKSPACE_ID } from "../ipc/bridgeContract";
 import { canonicalRelayUrl, relayUrlsMatch } from "@dohc/workspace-contracts/relay-values";
 
 export { canonicalRelayUrl, relayUrlsMatch };
@@ -16,30 +17,17 @@ export { canonicalRelayUrl, relayUrlsMatch };
 //
 // Security note for consumers: the relay URL in a pasted code is untrusted
 // input. The join flow never sends the session token to it — it only checks
-// that it matches the relay the user is already signed in to (see the join
-// handler in main.ts).
+// that it matches the relay the user is already signed in to.
 
 const SYNC_CODE_PREFIX = "dohc-sync";
-const MAX_WORKSPACE_ID_LENGTH = 200;
 
 export interface SyncCodeParts {
   workspaceId: string;
   relayUrl: string;
 }
 
-function isValidWorkspaceId(value: string): boolean {
-  return (
-    value.length > 0 &&
-    value.length <= MAX_WORKSPACE_ID_LENGTH &&
-    // The IPC contract's workspace-id charset (bridgeContract WORKSPACE_ID):
-    // lowercase alphanumeric/hyphens — never colons or whitespace, so the
-    // code format stays parseable.
-    /^[a-z0-9][a-z0-9-]*$/u.test(value)
-  );
-}
-
 export function buildSyncCode(parts: SyncCodeParts): string {
-  if (!isValidWorkspaceId(parts.workspaceId)) {
+  if (!WORKSPACE_ID.safeParse(parts.workspaceId).success) {
     throw new Error("Workspace id cannot be encoded as a sync code.");
   }
   const relayUrl = canonicalRelayUrl(parts.relayUrl);
@@ -59,7 +47,7 @@ export function parseSyncCode(code: string): SyncCodeParts | null {
   if (separator <= 0) return null;
   const workspaceId = rest.slice(0, separator);
   const relayUrl = canonicalRelayUrl(rest.slice(separator + 1));
-  if (!isValidWorkspaceId(workspaceId) || relayUrl === null) return null;
+  if (!WORKSPACE_ID.safeParse(workspaceId).success || relayUrl === null) return null;
   return { workspaceId, relayUrl };
 }
 
