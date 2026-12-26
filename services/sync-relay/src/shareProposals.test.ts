@@ -1,17 +1,19 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { DiscussionActivityHub } from "./discussionActivity";
 import { type SyncRelayHandler } from "./server";
 // The CONTRACT's shape, not a copy of it. A local re-declaration drifts, and a
 // test that proves the copy proves nothing about the route.
 import type { ProposedChange } from "./shareFilter";
 import type { SyncRelayStorage } from "./storage";
 import {
-  claimWorkspace as claim,
+  appendLog,
+  claimWorkspace,
   closeTestStorages,
   createShare as mint,
   interceptStorage,
   json,
   jsonBody,
+  moment,
+  putBlob,
   request,
   sha256,
   testHandler,
@@ -32,11 +34,8 @@ import {
 
 afterEach(closeTestStorages);
 
-function handler(
-  storage: SyncRelayStorage,
-  activity = new DiscussionActivityHub(),
-): SyncRelayHandler {
-  return testHandler(storage, { nowMs: () => 4242, discussionActivity: activity });
+function handler(storage: SyncRelayStorage): SyncRelayHandler {
+  return testHandler(storage, { nowMs: () => 4242 });
 }
 
 const GRANTER = "granter";
@@ -44,8 +43,11 @@ const RECIPIENT = "recipient";
 const OTHER = "other";
 const WORKSPACE = "workspace-a";
 
-async function claimWorkspace(h: SyncRelayHandler): Promise<void> {
-  await claim(h, GRANTER, WORKSPACE);
+async function fixture() {
+  const storage = await testStorage();
+  const h = handler(storage);
+  await claimWorkspace(h, GRANTER, WORKSPACE);
+  return { storage, h, granter: new Granter(h) };
 }
 
 async function createShare(
@@ -61,13 +63,6 @@ async function createShare(
   });
 }
 
-interface OwnerOp {
-  originSeq: number;
-  opKind: string;
-  payload: Record<string, unknown>;
-  recordedAtMs: number;
-}
-
 // The granter's own log and blob store. Content is real: the base rewrite
 // resolves a recipient's base by content hash, so a test with fake hashes
 // would prove nothing about the mechanism it exists to prove.
@@ -76,85 +71,28 @@ class Granter {
 
   constructor(private readonly h: SyncRelayHandler) {}
 
-  async putBlob(text: string): Promise<string> {
-    const digest = sha256(text);
-    const response = await this.h(
-      request(GRANTER, `/sync/${WORKSPACE}/blobs/${digest}`, {
-        method: "PUT",
-        body: new TextEncoder().encode(text),
-      }),
-    );
-    expect(response.status, await response.clone().text()).toBe(200);
-    return digest;
-  }
-
-  async write(
-    objectId: string,
-    path: string,
-    text: string,
-    overrides: Record<string, unknown> = {},
-  ): Promise<{ momentId: string; blobSha256: string }> {
-    const blobSha256 = await this.putBlob(text);
+  async write(objectId: string, path: string, text: string, versionId = "main") {
+    const blobSha256 = await putBlob(this.h, GRANTER, WORKSPACE, new TextEncoder().encode(text));
     const originSeq = this.seq++;
     const momentId = `granter-moment-${originSeq}`;
-    const payload: Record<string, unknown> = {
-      momentId,
-      versionId: "main",
+    const op = moment(path, text, {
       objectId,
-      path,
-      recordedAtMs: 1000 + originSeq,
-      operation: "write",
-      payloadBeforeBlobSha256: null,
-      payloadBeforePath: null,
-      payloadAfterBlobSha256: blobSha256,
-      payloadAfterPath: path,
-      payloadAfterContentKind: "text",
-      payloadAfterByteLength: text.length,
-      metadata: { origin: "user" },
-      beforePresent: "null",
-      ...overrides,
-    };
-    await this.append({
       originSeq,
-      opKind: "moment.append",
-      payload,
-      recordedAtMs: 1000 + originSeq,
+      momentId,
+      versionId,
+      payload: { payloadAfterContentKind: "text", payloadAfterByteLength: text.length },
     });
+    await appendLog(this.h, GRANTER, WORKSPACE, [op]);
     return { momentId, blobSha256 };
-  }
-
-  private async append(...ops: OwnerOp[]): Promise<void> {
-    const response = await this.h(
-      request(GRANTER, `/sync/${WORKSPACE}/log`, jsonBody({ originId: "origin-a", ops })),
-    );
-    expect(response.status, await response.clone().text()).toBe(200);
-  }
-
-  async log(identity = ""): Promise<
-    Array<{
-      originId: string;
-      originSeq: number;
-      opKind: string;
-      payload: Record<string, unknown>;
-    }>
-  > {
-    const response = await this.h(
-      request(GRANTER, `/sync/${WORKSPACE}/log?since=0&limit=500${identity}`),
-    );
-    expect(response.status).toBe(200);
-    const body = await json(response);
-    return body.ops as Array<{
-      originId: string;
-      originSeq: number;
-      opKind: string;
-      payload: Record<string, unknown>;
-    }>;
   }
 
   // Only what a share put there. The granter's own ops are noise for every
   // assertion about what a recipient's change became.
-  async sharedMoments(shareId: string, identity = ""): Promise<Array<Record<string, unknown>>> {
-    return (await this.log(identity))
+  async sharedMoments(shareId: string) {
+    const response = await this.h(request(GRANTER, `/sync/${WORKSPACE}/log?since=0&limit=500`));
+    expect(response.status).toBe(200);
+    const { ops } = await json(response);
+    return (ops as Array<{ originId: string; opKind: string; payload: Record<string, unknown> }>)
       .filter((op) => op.originId.startsWith(`share:${shareId}:`) && op.opKind === "moment.append")
       .map((op) => op.payload);
   }
@@ -194,14 +132,10 @@ async function submit(
   h: SyncRelayHandler,
   shareId: string,
   ops: ProposedChange[],
-  options: { submitId?: string; as?: string } = {},
+  submitId = "submit-1",
 ): Promise<Response> {
   return await h(
-    request(
-      options.as ?? RECIPIENT,
-      `/sync/shares/${shareId}/proposals`,
-      jsonBody({ submitId: options.submitId ?? "submit-1", ops }),
-    ),
+    request(RECIPIENT, `/sync/shares/${shareId}/proposals`, jsonBody({ submitId, ops })),
   );
 }
 
@@ -209,10 +143,19 @@ async function settle(
   h: SyncRelayHandler,
   proposalId: string,
   decision: "accept" | "decline",
-  as = GRANTER,
 ): Promise<Response> {
   return await h(
-    request(as, `/sync/${WORKSPACE}/proposals/${proposalId}/${decision}`, { method: "POST" }),
+    request(GRANTER, `/sync/${WORKSPACE}/proposals/${proposalId}/${decision}`, { method: "POST" }),
+  );
+}
+
+function acceptSelected(h: SyncRelayHandler, proposalId: string, opIndices: number[]) {
+  return h(
+    request(
+      GRANTER,
+      `/sync/${WORKSPACE}/proposals/${proposalId}/accept-selected`,
+      jsonBody({ opIndices }),
+    ),
   );
 }
 
@@ -248,10 +191,7 @@ async function denialBytes(response: Response): Promise<string> {
 
 describe("the proposal route's level gate", () => {
   it("accepts a submit at edit and refuses every other level with the same bytes", async () => {
-    const storage = await testStorage();
-    const h = handler(storage);
-    await claimWorkspace(h);
-    const granter = new Granter(h);
+    const { h, granter } = await fixture();
     await granter.write("object-in", "docs/in.md", "granter one");
 
     const view = await createShare(h, "view", { paths: ["docs", "view"] });
@@ -281,10 +221,7 @@ describe("the proposal route's level gate", () => {
 
 describe("what a proposal may name", () => {
   it("refuses a change whose base or destination leaves the selector", async () => {
-    const storage = await testStorage();
-    const h = handler(storage);
-    await claimWorkspace(h);
-    const granter = new Granter(h);
+    const { h, granter } = await fixture();
     await granter.write("object-in", "docs/in.md", "granter one");
     await granter.write("object-out", "notes/out.md", "outside");
     const shareId = await createShare(h, "edit");
@@ -295,7 +232,7 @@ describe("what a proposal may name", () => {
       ["destination outside", change({ afterPath: "notes/out.md" })],
       ["escaping destination", change({ afterPath: "docs/../notes/out.md" })],
     ] as const) {
-      const refused = await submit(h, shareId, [op], { submitId: `s-${label}` });
+      const refused = await submit(h, shareId, [op], `s-${label}`);
       expect(refused.status, `${label} must be refused`).toBe(403);
       expect(await refused.text()).toContain("share_op_rejected");
     }
@@ -305,10 +242,7 @@ describe("what a proposal may name", () => {
 
 describe("the content a proposal names", () => {
   it("takes each file once its proposer has uploaded it, and answers alike until then", async () => {
-    const storage = await testStorage();
-    const h = handler(storage);
-    await claimWorkspace(h);
-    const granter = new Granter(h);
+    const { h, granter } = await fixture();
     await granter.write("object-in", "docs/in.md", "granter one");
     await granter.write("object-out", "notes/out.md", "granter only");
     const shareId = await createShare(h, "edit");
@@ -340,22 +274,15 @@ describe("the version a share exposes", () => {
     // the shared version never held — so the granter's engine would compare
     // its head against a stranger and either conflict for the wrong reason or
     // fast-forward onto lineage it does not have.
-    const storage = await testStorage();
-    const h = handler(storage);
-    await claimWorkspace(h);
-    const granter = new Granter(h);
+    const { h, granter } = await fixture();
     const main = await granter.write("object-in", "docs/in.md", "granter one");
     // The same content again, later, in another version: an unscoped base
     // lookup takes the latest match, so this is the moment it would choose.
-    const side = await granter.write("object-in", "docs/in.md", "granter one", {
-      versionId: "version-2",
-    });
+    const side = await granter.write("object-in", "docs/in.md", "granter one", "version-2");
     expect(side.momentId).not.toBe(main.momentId);
     // And a later moment still, with other content: an unscoped HEAD lookup
     // would read this one and call a current file drifted.
-    await granter.write("object-in", "docs/in.md", "version two moves on", {
-      versionId: "version-2",
-    });
+    await granter.write("object-in", "docs/in.md", "version two moves on", "version-2");
     const shareId = await createShare(h, "edit");
     await uploadShareBlob(h, shareId, "recipient two");
 
@@ -380,10 +307,7 @@ describe("the version a share exposes", () => {
 
 describe("accept, decline, and withdraw", () => {
   it("settles exactly once, whichever mover arrives second", async () => {
-    const storage = await testStorage();
-    const h = handler(storage);
-    await claimWorkspace(h);
-    const granter = new Granter(h);
+    const { h, granter } = await fixture();
     const head = await granter.write("object-in", "docs/in.md", "granter one");
     const shareId = await createShare(h, "edit");
     await uploadShareBlob(h, shareId, "recipient two");
@@ -409,10 +333,7 @@ describe("accept, decline, and withdraw", () => {
 
 describe("who may do what", () => {
   it("keeps one recipient's changes invisible to another recipient", async () => {
-    const storage = await testStorage();
-    const h = handler(storage);
-    await claimWorkspace(h);
-    const granter = new Granter(h);
+    const { h, granter } = await fixture();
     const head = await granter.write("object-in", "docs/in.md", "granter one");
     const mine = await createShare(h, "edit");
     const theirs = await createShare(h, "edit", { recipient: OTHER });
@@ -452,7 +373,7 @@ describe("who may do what", () => {
         },
       });
       const h = handler(raced);
-      await claimWorkspace(h);
+      await claimWorkspace(h, GRANTER, WORKSPACE);
       const granter = new Granter(h);
       const head = await granter.write("object-in", "docs/in.md", "granter one");
       const shareId = await createShare(h, "edit");
@@ -484,9 +405,7 @@ function narrowToComment(storage: SyncRelayStorage, shareId: string): void {
 
 describe("the recipient's blob route", () => {
   it("stores nothing for an upload whose share ends while it is sent", async () => {
-    const storage = await testStorage();
-    const h = handler(storage);
-    await claimWorkspace(h);
+    const { storage, h } = await fixture();
     const shareId = await createShare(h, "edit");
     const body = new ReadableStream<Uint8Array>(
       {
@@ -505,10 +424,7 @@ describe("the recipient's blob route", () => {
   });
 
   it("gates the single-proposal route exactly as the listing is gated", async () => {
-    const storage = await testStorage();
-    const h = handler(storage);
-    await claimWorkspace(h);
-    const granter = new Granter(h);
+    const { h, granter } = await fixture();
     await granter.write("object-in", "docs/in.md", "granter one");
     const shareId = await createShare(h, "edit");
     expect((await uploadShareBlob(h, shareId, "recipient two")).status).toBe(200);
@@ -545,32 +461,26 @@ describe("the recipient's blob route", () => {
 });
 
 describe("partial file acceptance (accept-selected)", () => {
+  function edited(name: string, base: { blobSha256: string }) {
+    const path = `docs/${name}.md`;
+    const text = `${name}2`;
+    return change({
+      basedOnPath: path,
+      basedOnBlobSha256: base.blobSha256,
+      afterPath: path,
+      afterBlobSha256: sha256(text),
+      afterByteLength: text.length,
+    });
+  }
+
   it("refuses to accept changes to a file edited live, naming each such file", async () => {
-    const storage = await testStorage();
-    const h = handler(storage);
-    await claimWorkspace(h);
-    const granter = new Granter(h);
+    const { storage, h, granter } = await fixture();
     const headA = await granter.write("object-a", "docs/a.md", "a1");
     const headB = await granter.write("object-b", "docs/b.md", "b1");
     const shareId = await createShare(h, "edit");
     await uploadShareBlob(h, shareId, "a2");
     await uploadShareBlob(h, shareId, "b2");
-    const sent = await submit(h, shareId, [
-      change({
-        basedOnPath: "docs/a.md",
-        basedOnBlobSha256: headA.blobSha256,
-        afterPath: "docs/a.md",
-        afterBlobSha256: sha256("a2"),
-        afterByteLength: 2,
-      }),
-      change({
-        basedOnPath: "docs/b.md",
-        basedOnBlobSha256: headB.blobSha256,
-        afterPath: "docs/b.md",
-        afterBlobSha256: sha256("b2"),
-        afterByteLength: 2,
-      }),
-    ]);
+    const sent = await submit(h, shareId, [edited("a", headA), edited("b", headB)]);
     const proposalId = (await json(sent)).proposalId as string;
     vi.spyOn(storage, "isHostedForLiveEditing").mockImplementation(
       (workspaceId, objectId) => workspaceId === WORKSPACE && objectId === "object-b",
@@ -588,10 +498,7 @@ describe("partial file acceptance (accept-selected)", () => {
   });
 
   it("accepts chosen files atomically, keeps the rest open, and tracks accepted/open counts cleanly", async () => {
-    const storage = await testStorage();
-    const h = handler(storage);
-    await claimWorkspace(h);
-    const granter = new Granter(h);
+    const { h, granter } = await fixture();
     const headA = await granter.write("object-a", "docs/a.md", "a1");
     const headB = await granter.write("object-b", "docs/b.md", "b1");
     const headC = await granter.write("object-c", "docs/c.md", "c1");
@@ -601,37 +508,14 @@ describe("partial file acceptance (accept-selected)", () => {
     await uploadShareBlob(h, shareId, "c2");
 
     const sent = await submit(h, shareId, [
-      change({
-        basedOnPath: "docs/a.md",
-        basedOnBlobSha256: headA.blobSha256,
-        afterPath: "docs/a.md",
-        afterBlobSha256: sha256("a2"),
-        afterByteLength: 2,
-      }),
-      change({
-        basedOnPath: "docs/b.md",
-        basedOnBlobSha256: headB.blobSha256,
-        afterPath: "docs/b.md",
-        afterBlobSha256: sha256("b2"),
-        afterByteLength: 2,
-      }),
-      change({
-        basedOnPath: "docs/c.md",
-        basedOnBlobSha256: headC.blobSha256,
-        afterPath: "docs/c.md",
-        afterBlobSha256: sha256("c2"),
-        afterByteLength: 2,
-      }),
+      edited("a", headA),
+      edited("b", headB),
+      edited("c", headC),
     ]);
     const proposalId = (await json(sent)).proposalId as string;
 
     // Accept only opIndex 1 (`docs/b.md`).
-    const first = await h(
-      request(GRANTER, `/sync/${WORKSPACE}/proposals/${proposalId}/accept-selected`, {
-        method: "POST",
-        ...jsonBody({ opIndices: [1] }),
-      }),
-    );
+    const first = await acceptSelected(h, proposalId, [1]);
     expect(first.status, await first.clone().text()).toBe(200);
     expect(await json(first)).toEqual({
       ok: true,
@@ -642,12 +526,7 @@ describe("partial file acceptance (accept-selected)", () => {
     });
 
     // Accepting the same opIndex again fails with 409 conflict.
-    const dup = await h(
-      request(GRANTER, `/sync/${WORKSPACE}/proposals/${proposalId}/accept-selected`, {
-        method: "POST",
-        ...jsonBody({ opIndices: [1] }),
-      }),
-    );
+    const dup = await acceptSelected(h, proposalId, [1]);
     expect(dup.status).toBe(409);
 
     // Review listing and single-op route only serve remaining open ops (0 and 2).
@@ -700,10 +579,7 @@ describe("an app offered to the granter", () => {
     });
   const board = ["docs/board/app.publish.json", "docs/board/main.ts"];
   async function offered(owned: string[], paths = board) {
-    const storage = await testStorage();
-    const h = handler(storage);
-    await claimWorkspace(h);
-    const granter = new Granter(h);
+    const { h, granter } = await fixture();
     for (const path of owned) await granter.write(`object-${path}`, path, `owned ${path}`);
     const shareId = await createShare(h, "edit");
     await uploadShareBlob(h, shareId, "{}");
@@ -717,13 +593,7 @@ describe("an app offered to the granter", () => {
     const sent = await send();
     expect(sent.status, await sent.clone().text()).toBe(200);
     const proposalId = String((await json(sent)).proposalId);
-    const acceptOnly = (opIndices: number[]) =>
-      h(
-        request(GRANTER, `/sync/${WORKSPACE}/proposals/${proposalId}/accept-selected`, {
-          method: "POST",
-          ...jsonBody({ opIndices }),
-        }),
-      );
+    const acceptOnly = (opIndices: number[]) => acceptSelected(h, proposalId, opIndices);
     return { h, granter, shareId, proposalId, send, acceptOnly };
   }
 

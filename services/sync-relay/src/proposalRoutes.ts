@@ -111,12 +111,6 @@ export function createProposalRoutes(
     workspaceId: string,
   ) => () => void,
 ) {
-  // Whether a recipient may propose changes to the files this
-  // selector shares. Edit and nothing else — and the refusal is the same
-  // `relayError("share_read_only")` code and body a comment or a view share gets on the
-  // append route, because a level-specific refusal would tell a probing
-  // recipient the selector's level. Changes follow named files on main, so a
-  // share of one version proposes nothing at any level.
   // One op as the granter's review reads it. Shared by the listing and by the
   // single-op route, so a row and the file it opens can never disagree about
   // where a change lands or whether it drifted.
@@ -158,11 +152,8 @@ export function createProposalRoutes(
     route: ShareProposalRoute,
     actorUserId: string,
   ): Promise<Response> => {
-    // The proposal lane's front door. The checks mirror the share-log POST
-    // above stage for stage, and the two routes stay separate on purpose: one
-    // route with two destinations would let a recipient's file moments reach
-    // the granter's log. Nothing here can append, and nothing on the append
-    // route can propose.
+    // Keep this POST separate from the share-log POST in namedShareTransportRoutes.ts.
+    // Submission only queues changes for review. The append route cannot submit proposals.
     if (route.route === "share-proposals" && request.method === "POST") {
       await claimPendingShares(actorUserId);
       const authorized = requireShareAction(route.shareId, actorUserId, "propose");
