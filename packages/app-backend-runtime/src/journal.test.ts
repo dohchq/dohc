@@ -388,13 +388,14 @@ it("permanently deletes journal history and every checkpoint while preserving ot
   expect(f.db.prepare("SELECT bytes FROM accounting").get()!.bytes).toBe(123);
 });
 it("detects persisted damage", () => {
-  for (const kind of ["changeset", "receipt", "gap", "checkpoint"]) {
+  for (const kind of ["changeset", "receipt", "gap", "checkpoint", "definition"]) {
     const f = fixture();
     let head = f.initial;
     for (let n = 0; n < 3; n++) {
       const result = f.journal.commitOperation(f.prepare(head, `order-${n}`));
       if (result.kind === "committed") head = result.event.cursor;
     }
+    if (kind === "definition") f.db.exec("UPDATE dohc_dataset_journals SET source='changed'");
     if (kind === "changeset")
       f.db.exec("UPDATE dohc_dataset_events SET changeset=x'00' WHERE revision=1");
     if (kind === "receipt")
@@ -402,12 +403,16 @@ it("detects persisted damage", () => {
     if (kind === "gap") f.db.exec("DELETE FROM dohc_dataset_events WHERE revision=2");
     if (kind === "checkpoint") f.db.exec("UPDATE dohc_dataset_checkpoint_chunks SET bytes=x'00'");
     const action =
-      kind === "receipt"
-        ? () => f.journal.receipt({ ...f.prepare(f.initial, "order-0"), scope: f.scope })
-        : kind === "checkpoint"
-          ? () => f.journal.checkpoint({ scope: f.scope, authorize: f.authorize })
-          : () => f.journal.events({ scope: f.scope, after: f.initial, authorize: f.authorize });
-    expect(action).toThrow(/damaged|does not match|missing|gap/);
+      kind === "definition"
+        ? () => f.journal.head(f.scope, f.authorize)
+        : kind === "receipt"
+          ? () => f.journal.receipt({ ...f.prepare(f.initial, "order-0"), scope: f.scope })
+          : kind === "checkpoint"
+            ? () => f.journal.checkpoint({ scope: f.scope, authorize: f.authorize })
+            : () => f.journal.events({ scope: f.scope, after: f.initial, authorize: f.authorize });
+    if (kind === "changeset") expect.soft(action).toThrow(/does not match its checksum/);
+    else if (kind === "definition") expect.soft(action).toThrow(/saved rules are damaged/);
+    else expect(action).toThrow(/damaged|does not match|missing|gap/);
   }
 });
 
