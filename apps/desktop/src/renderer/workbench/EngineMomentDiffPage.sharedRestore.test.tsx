@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { deferred } from "../../testing/deferred";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { engineMomentDetailForIpc } from "../../ipc/engineHistoryIpc";
 import type { WorkspaceEngineMomentDetail } from "../../workspaces/workspaceEngineCapture";
@@ -9,9 +10,12 @@ import { neutralHistoryPresentations } from "../../testing/historyPageFixture";
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
+  vi.clearAllMocks();
 });
 const noop = () => {};
 const stopAndRestore = vi.fn();
+const restoreEngineMomentFile = vi.fn();
+const onError = vi.fn();
 const base = {
   id: "baseline",
   workspaceId: "workspace",
@@ -34,7 +38,11 @@ const textDetail: WorkspaceEngineMomentDetail = {
   moment: { ...base, payload: { before: null, after: text } },
 };
 
-async function open(detail: WorkspaceEngineMomentDetail, opensOthers = true) {
+async function open(
+  detail: WorkspaceEngineMomentDetail,
+  opensOthers = true,
+  overrides: Partial<React.ComponentProps<typeof EngineMomentDiffPage>> = {},
+) {
   const moment = engineMomentDetailForIpc(detail, {
     named: () => "Someone you shared with",
     agent: () => "Owner",
@@ -44,9 +52,10 @@ async function open(detail: WorkspaceEngineMomentDetail, opensOthers = true) {
     presentations: neutralHistoryPresentations,
   });
   vi.stubGlobal("dohcDesktop", {
+    restoreEngineMomentFile,
     readEngineMoment: vi.fn().mockResolvedValue({ moment }),
   });
-  render(
+  const view = render(
     <EngineMomentDiffPage
       workspaceId="workspace"
       momentId={moment.id}
@@ -57,18 +66,65 @@ async function open(detail: WorkspaceEngineMomentDetail, opensOthers = true) {
       registerActiveUndo={noop}
       onRestored={noop}
       onStopAndRestore={opensOthers ? stopAndRestore : undefined}
-      onError={noop}
+      onError={onError}
       onSettled={noop}
       historyAnswer={null}
       onReopenRestore={noop}
       restoreRequested={false}
       onRestoreRequestTaken={noop}
+      {...overrides}
     />,
   );
   await screen.findByTestId("engine-diff-restore-file");
   if (opensOthers) fireEvent.click(screen.getByTestId("engine-diff-more"));
-  return { moment };
+  return { moment, view };
 }
+
+it("announces a completed restore after unmount", async () => {
+  const order: string[] = [];
+  const pending = deferred<{ restored: "text"; restoredMomentId: string }>();
+  restoreEngineMomentFile.mockReturnValueOnce(pending.promise);
+  const { view } = await open(
+    {
+      protected: false,
+      moment: { ...base, payload: { before: { ...text, text: "Prior" }, after: text } },
+    },
+    true,
+    {
+      onBeforeRestore: async () => () => {
+        order.push("release");
+      },
+      onRestored: () => {
+        order.push("restored");
+      },
+    },
+  );
+  fireEvent.click(screen.getByTestId("engine-diff-more"));
+  fireEvent.click(screen.getByTestId("engine-diff-restore-file"));
+  await vi.waitFor(() => expect(restoreEngineMomentFile).toHaveBeenCalledOnce());
+  view.unmount();
+  await act(async () => {
+    pending.resolve({ restored: "text", restoredMomentId: "restore-2" });
+    await pending.promise;
+  });
+  expect(order).toEqual(["restored", "release"]);
+});
+
+it("keeps a removed file closed when Undo restore fails", async () => {
+  restoreEngineMomentFile
+    .mockResolvedValueOnce({ restored: "deleted", path: base.path, restoredMomentId: "restored" })
+    .mockRejectedValueOnce(new Error("Not ready"));
+  await open(textDetail);
+  fireEvent.click(screen.getByTestId("engine-diff-more"));
+  fireEvent.click(screen.getByTestId("engine-diff-restore-file"));
+  const undo = await screen.findByTestId("engine-diff-undo-restore");
+  expect(screen.queryByTestId("engine-diff-title-open-file")).toBeNull();
+  fireEvent.click(undo);
+  await vi.waitFor(() => expect(onError).toHaveBeenCalledOnce());
+  expect(screen.queryByTestId("engine-diff-title-open-file")).toBeNull();
+  expect(screen.queryByTestId("engine-diff-more")).toBeNull();
+  expect(undo.textContent).toBe("Undo restore");
+});
 
 it("offers Copy your version on a recovery change only, and copies the kept file whole", async () => {
   await open(textDetail);

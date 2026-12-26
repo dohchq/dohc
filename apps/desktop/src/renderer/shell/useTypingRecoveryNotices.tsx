@@ -1,11 +1,17 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Trash2 } from "lucide-react";
 import { bridge } from "../bridge";
 import { ConfirmDialog } from "../ui/ConfirmDialog";
 import { typingRecoveryMessage } from "../../workspaces/typingRecoveryWords";
+import type { TypingRecoveryFailure } from "../../workspaces/outageTypingRecovery";
 import type { useShellError } from "./useShellError";
 
 const dismissedTypingNotices = new Set<string>();
+
+// Unidentified failures share a row per kind. Clear it separately from the kept copies.
+function noticeIdentity(failure: TypingRecoveryFailure) {
+  return failure.checkpointId ? `typing-import:${failure.checkpointId}` : `typing-${failure.kind}`;
+}
 
 export function useTypingRecoveryNotices(
   input: {
@@ -35,13 +41,17 @@ export function useTypingRecoveryNotices(
     run: () => void;
   } | null>(null);
   useEffect(() => setDiscarding(null), [workspaceId, ready]);
+  // A pause in readiness stops reads but leaves this home's notices displayed.
+  const shown = useRef(new Set<string>());
+  useEffect(() => {
+    shown.current.clear();
+  }, [workspaceId]);
   useEffect(() => {
     if (!ready) return;
     let cancelled = false;
     let request = 0;
     // Until a read succeeds, any activity reads again.
     let unread = true;
-    let shown = new Set<string>();
     const refresh = async (action: "read" | "retry" = "read") => {
       const asked = ++request;
       unread = true;
@@ -49,11 +59,9 @@ export function useTypingRecoveryNotices(
         const { failures } = await bridge().typingRecovery({ workspaceId, action });
         if (cancelled || asked !== request) return;
         unread = false;
-        const listed = new Set(
-          failures.flatMap((f) => (f.checkpointId ? [`typing-import:${f.checkpointId}`] : [])),
-        );
-        for (const identity of shown) if (!listed.has(identity)) clearIdentity(identity);
-        shown = listed;
+        const listed = new Set(failures.map(noticeIdentity));
+        for (const identity of shown.current) if (!listed.has(identity)) clearIdentity(identity);
+        shown.current = listed;
         for (const kind of ["checkpoint", "import"] as const) {
           const noticeKind = kind === "checkpoint" ? "typing-checkpoint" : "typing-import";
           const rows = failures.filter((f) => f.kind === kind);
@@ -62,10 +70,8 @@ export function useTypingRecoveryNotices(
             continue;
           }
           for (const failure of kind === "checkpoint" ? rows.slice(0, 1) : rows) {
-            const identity = failure.checkpointId
-              ? `typing-import:${failure.checkpointId}`
-              : undefined;
-            if (identity && dismissedTypingNotices.has(`${workspaceId}:${identity}`)) continue;
+            const identity = noticeIdentity(failure);
+            if (dismissedTypingNotices.has(`${workspaceId}:${identity}`)) continue;
             const requestDiscard = () => {
               if (!cancelled)
                 setDiscarding({
@@ -91,7 +97,7 @@ export function useTypingRecoveryNotices(
                   result.outcome === "replayed" ||
                   result.outcome === "covered"
                 ) {
-                  clearIdentity(identity!);
+                  clearIdentity(identity);
                   if (result.outcome === "imported") {
                     void importedRecovery(result.momentId, failure.path);
                   } else if (result.outcome !== "missing") {
@@ -128,12 +134,12 @@ export function useTypingRecoveryNotices(
                 ["File", failure.path || "Unknown file"],
                 ["Reason", failure.detail],
               ],
+              identity,
               kind: noticeKind,
               repeat: true,
               ...(failure.path ? { target: { to: "file" as const, path: failure.path } } : {}),
               ...(failure.checkpointId
                 ? {
-                    identity,
                     action: {
                       label: "Copy your typing",
                       run: () => {

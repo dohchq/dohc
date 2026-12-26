@@ -1,5 +1,4 @@
-import { retainedCollectionFieldWritePaths } from "./collections/recordFieldWrites";
-import { retainedOrphanedDraftPaths } from "./orphanedDrafts";
+import { restoreReviewPaths } from "./restoreReviewPaths";
 import { useEffect, useRef, useState } from "react";
 import type { StopAndRestoreTarget, UndoStopAndRestoreResult } from "../ipc/bridgeContract";
 import { bridge } from "./bridge";
@@ -216,12 +215,7 @@ export function StopAndRestoreDialog({
         workspaceId,
         target: chosen.target,
         label: chosen.label,
-        reviewPaths: [
-          ...new Set([
-            ...retainedCollectionFieldWritePaths(workspaceId),
-            ...retainedOrphanedDraftPaths(workspaceId),
-          ]),
-        ],
+        reviewPaths: restoreReviewPaths(workspaceId),
       });
       if (result.status === "waiting") {
         if (request.isCurrent(token))
@@ -300,12 +294,7 @@ export function StopAndRestoreDialog({
           ? await bridge().undoStopAndRestore({
               workspaceId,
               target: chosen.target,
-              reviewPaths: [
-                ...new Set([
-                  ...retainedCollectionFieldWritePaths(workspaceId),
-                  ...retainedOrphanedDraftPaths(workspaceId),
-                ]),
-              ],
+              reviewPaths: restoreReviewPaths(workspaceId),
               restoredMomentIds: restored.map((file) => file.restoredMomentId),
             })
           : { files: [], errorMessage: null };
