@@ -1011,24 +1011,17 @@ export function registerStopAndRestoreIpc<
               removeEmptyFolder: async (path) => {
                 await removeEmptyWorkspaceFolder(root, path).catch(() => false);
               },
-              undoRuns: (definitions) =>
-                retentionError !== null
-                  ? Promise.resolve({
-                      undone: 0,
-                      left: 0,
-                      keptFields: [],
-                      missing: 0,
-                      otherKept: 0,
-                      errorMessage: retentionError,
-                    })
-                  : undoRunsHereAndOnServer(
-                      workspaceId,
-                      target,
-                      definitions,
-                      (again) => undoHere(definitions, again),
-                      id,
-                      automations,
-                    ),
+              undoRuns: async (definitions) => {
+                if (retentionError !== null) throw new Error(retentionError);
+                return undoRunsHereAndOnServer(
+                  workspaceId,
+                  target,
+                  definitions,
+                  (again) => undoHere(definitions, again),
+                  id,
+                  automations,
+                );
+              },
             },
             writes.flatMap((write) => write.files),
           );

@@ -182,7 +182,7 @@ function fixture(
         restores.set(`back-${momentId}`, {
           ...theirs,
           id: `back-${momentId}`,
-          metadata: { origin: "restore" },
+          metadata: { origin: "restore", correlationId: _options.requestId },
           ...(before
             ? { payload: { before: theirs.payload.after, after: before } }
             : { operation: "delete" }),
@@ -191,7 +191,7 @@ function fixture(
           kind: "restored",
           restored: "text",
           restoredMomentId: `back-${momentId}`,
-          path: SCHEMA,
+          path: theirs.path,
         };
       },
     ),
@@ -311,7 +311,7 @@ function fixture(
   });
   const call = (channel: string, payload: Record<string, unknown>) =>
     handlers.get(channel)!({ sender: "window" }, { workspaceId: WORKSPACE_ID, ...payload });
-  return { call, calls, capture, account, releases };
+  return { call, calls, capture, account, releases, automations };
 }
 
 describe("stop and restore in main", () => {
@@ -501,6 +501,74 @@ describe("stop and restore in main", () => {
   });
 
   const target = { kind: "person", userId: "user_ana" };
+
+  it("keeps the restored file and reports the runs step when retention fails", async () => {
+    const path = "trip/packing/automations.yaml";
+    const moment = {
+      ...schemaMoment,
+      path,
+      payload: {
+        before: { path, text: "version: 1\nautomations: []\n" },
+        after: {
+          path,
+          text: "version: 1\nautomations:\n  - id: stamp\n    name: Stamp\n    when: record-added\n    do:\n      - set:\n          Title: Packed\n",
+        },
+      },
+    };
+    const undoRunsOf = vi.fn(async () => NOTHING);
+    const f = fixture({
+      moment,
+      undoRunsOf,
+      ledger: {
+        "grant-edit": [
+          {
+            writes: [
+              {
+                committedAtMs: 2,
+                files: [{ path, objectId: moment.objectId, momentId: moment.id, created: false }],
+              },
+            ],
+            nextAfterOriginSeq: null,
+          },
+        ],
+      },
+    });
+    vi.spyOn(f.automations, "retainRunsForRestore").mockRejectedValueOnce(
+      new Error("Retention failed"),
+    );
+    await expect(f.call(CHANNELS.stopAndRestore, { target })).resolves.toMatchObject({
+      restored: [{ path, restoredMomentId: "back-m-schema" }],
+      runsUndone: 0,
+      runsLeft: 0,
+      unfinished: { step: "runs", message: "Retention failed" },
+    });
+    expect(undoRunsOf).not.toHaveBeenCalled();
+  });
+
+  it("retains a restore until the engine confirms it reached disk", async () => {
+    const f = fixture();
+    const restore = f.capture.tryRestoreFileToBeforeMoment.getMockImplementation()!;
+    f.capture.tryRestoreFileToBeforeMoment.mockImplementationOnce(async (...args) => {
+      await restore(...args);
+      throw new Error("Disk write interrupted");
+    });
+    const attempt = () => f.call(CHANNELS.stopAndRestore, { target });
+    await expect(attempt()).resolves.toMatchObject({
+      unfinished: { step: "files", message: "Disk write interrupted" },
+    });
+    f.capture.publicationApplied.mockResolvedValueOnce(false);
+    await expect(attempt()).resolves.toMatchObject({
+      restored: [],
+      canUndoFiles: true,
+      unfinished: { step: "files", message: expect.stringContaining(SCHEMA) },
+    });
+    expect(f.releases).toEqual([]);
+    await expect(attempt()).resolves.toMatchObject({
+      restored: [{ path: SCHEMA, restoredMomentId: "back-m-schema" }],
+      unfinished: null,
+    });
+    expect(f.capture.tryRestoreFileToBeforeMoment).toHaveBeenCalledOnce();
+  });
 
   it("leaves the files step unfinished when a restore fails outright", async () => {
     const f = fixture();

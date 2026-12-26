@@ -1,6 +1,7 @@
 import { posix } from "node:path";
 import { DATASET_DESCRIPTOR_FILENAME } from "@dohc/security-contract/dataset";
 import { durableBatch, DURABLE_BATCH_ITEMS } from "@dohc/automation-executor/durable-batch";
+import type { StopAndRestoreResult } from "../ipc/bridgeContract";
 import { restoreReceiptOf } from "./restoreWriteIdentity";
 import { livePageTitle, sharedLiveRestoreDetail } from "../ipc/errorWords";
 import { parseAutomationsFile } from "@dohc/workspace-contracts/automations";
@@ -43,18 +44,9 @@ export interface DirectWriteFile {
   publicPrincipalId?: string;
 }
 
-/** Why a file was left for the owner to check. */
-export type ReviewFile =
-  | { path: string; reason: "changed-since"; changedBy?: string }
-  | { path: string; reason: "folder-in-use" }
-  | { path: string; reason: "restore-refused"; detail: string; refusal?: "synced-deletion" }
-  | { path: string; reason: "rules-unreadable"; unreadable: WorkspacePolicyPath[] };
-
-export interface RestoreReceipt {
-  path: string;
-  restoredMomentId: string;
-  removed?: boolean;
-}
+type Restored = Extract<StopAndRestoreResult, { status: "restored" }>;
+export type ReviewFile = Restored["review"][number];
+export type RestoreReceipt = Restored["restored"][number];
 
 export interface StopAndRestoreDependencies {
   recordDefinitions?(
@@ -115,7 +107,7 @@ export interface StopAndRestoreDependencies {
   /** Runs undone and left, and fields kept at a later value or on records that left their Collection. */
   undoRuns(
     definitions: ReadonlyArray<{ collectionPath: string; id: string; definitionHash: string }>,
-  ): Promise<UndoneRuns>;
+  ): Promise<Omit<UndoneRuns, "errorMessage">>;
 }
 
 export interface UndoneRuns {
@@ -137,32 +129,6 @@ export class UndoRunsStopped extends Error {
     super(message);
   }
 }
-
-export type StopAndRestoreOutcome =
-  | { status: "waiting" }
-  | {
-      status: "restored";
-      restored: RestoreReceipt[];
-      review: ReviewFile[];
-      runsUndone: number;
-      runsLeft: number;
-      sharedReversals?: z.infer<typeof SharedReversalsSchema>;
-      /** Changes the undone runs made that stay as they are. */
-      runChangesKept: number;
-      /** They wrote automations; this computer undoes only the runs it holds. */
-      wroteAutomations: boolean;
-      /** An automation they wrote posts, messages, notifies, or wakes an agent, which no Undo takes back. */
-      sendsMessages: boolean;
-      /** Fields the runs wrote that kept a later value. */
-      keptFields: KeptAutomationField[];
-      /** Fields the runs wrote on records no longer in their Collection. */
-      fieldsMissing: number;
-      /**
-       * The step a failure stopped, with why; everything above it happened.
-       * At `files`, this try undid no run.
-       */
-      unfinished: { step: "files" | "runs"; message: string } | null;
-    };
 
 interface Written {
   first: DirectWriteFile;
@@ -233,7 +199,7 @@ function isCreatedSchema(entry: Written): boolean {
 export async function restoreDirectWrites(
   dependencies: StopAndRestoreDependencies,
   files: readonly DirectWriteFile[],
-): Promise<StopAndRestoreOutcome> {
+): Promise<StopAndRestoreResult> {
   const objects = new Map<string, Written>();
   for (const file of files) {
     const seen = objects.get(file.objectId);
@@ -430,26 +396,34 @@ export async function restoreDirectWrites(
     );
     return null;
   };
+  let unconfirmedPath: string | undefined;
   for (const entry of written) {
     const after = await dependencies.momentsAfter(entry.first.objectId, entry.first.momentId);
     const readLater = laterReader();
     const requestId = dependencies.replayRequestId?.(entry.first.momentId);
     if (requestId) {
       let receipt: RestoreReceipt | null = null;
+      let superseded = false;
       for (const id of after) {
         const later = await readLater(id);
         if (later === null) return { status: "waiting" };
         if (later !== "protected")
           receipt = restoreReceiptOf(later, entry.moments.get(entry.first.momentId)!, requestId);
         if (receipt) break;
+        if (later === "protected" || !later.syncRecordOnly) superseded = true;
       }
-      // History shows the restore committed; only a confirmed publication completes it.
       if (
         receipt &&
         !(await dependencies.publicationApplied?.(receipt.restoredMomentId, requestId))
-      )
+      ) {
+        // The History snapshot already has the old content. It cannot prove the disk
+        // write succeeded. Keep the intent unless a newer snapshot needs review.
+        if (!superseded) {
+          unconfirmedPath ??= receipt.path;
+          continue;
+        }
         receipt = null;
-      else if (
+      } else if (
         !receipt &&
         entry.moments.get(entry.first.momentId)!.payload.before?.contentKind === "binary"
       ) {
@@ -553,11 +527,6 @@ export async function restoreDirectWrites(
     for (const folder of recoveredFolders) await dependencies.removeEmptyFolder(folder);
     recoveredFolders.clear();
   };
-  const outcome = () => ({
-    status: "restored" as const,
-    restored,
-    review: [...review.values()].sort((left, right) => left.path.localeCompare(right.path)),
-  });
   let runs: Omit<UndoneRuns, "errorMessage"> = {
     undone: 0,
     left: 0,
@@ -566,8 +535,10 @@ export async function restoreDirectWrites(
     otherKept: 0,
   };
   let step: "files" | "runs" = "files";
-  const done = (message: string | null) => ({
-    ...outcome(),
+  const done = (message: string | null): Restored => ({
+    status: "restored",
+    restored,
+    review: [...review.values()].sort((left, right) => left.path.localeCompare(right.path)),
     runsUndone: runs.undone,
     runsLeft: runs.left,
     runChangesKept: runs.keptFields.length + runs.missing + runs.otherKept,
@@ -582,6 +553,10 @@ export async function restoreDirectWrites(
     await dependencies.recordDefinitions?.(definitions);
     for (const receipt of recovered) await receipts.add(receipt);
     await receipts.flush();
+    if (unconfirmedPath !== undefined)
+      return done(
+        `dohc could not confirm that "${unconfirmedPath}" was restored on disk. Try again.`,
+      );
     for (let start = 0; start < restorable.length; start += DURABLE_BATCH_ITEMS) {
       const batch = restorable.slice(start, start + DURABLE_BATCH_ITEMS);
       await dependencies.recordRestoreIntents?.(batch.map(({ entry }) => entry.first.momentId));
@@ -675,13 +650,10 @@ export async function restoreDirectWrites(
       }
       await receipts.flush();
     }
-    await receipts.flush();
     await removeRecoveredFolders();
     if (definitions.length > 0) {
       step = "runs";
-      const undone = await dependencies.undoRuns(definitions);
-      runs = undone;
-      if (undone.errorMessage !== null) return done(undone.errorMessage);
+      runs = await dependencies.undoRuns(definitions);
     }
   } catch (caught) {
     let error = caught;
