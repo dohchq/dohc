@@ -31,18 +31,29 @@ import {
 // host lists it, accepts it into its engine as the verified user's press,
 // and settles it when the run ends.
 
+const hostActions = [
+  "accept",
+  "settle",
+  "authority",
+  "inspection-authority",
+  "inspection-answer",
+] as const;
+
+// A Collection can send all its Button definitions in one inspection.
+// Keep the smaller press budget for individual presses and host actions.
+const MAX_INSPECTIONS = 50;
+export function automationPressBodyBytes(url: URL) {
+  return url.searchParams.get("inspect") === "true"
+    ? MAX_INSPECTIONS * AUTOMATION_PRESS_MAX_BODY_BYTES
+    : AUTOMATION_PRESS_MAX_BODY_BYTES;
+}
+
 export type AutomationPressRoute =
   | { route: "share-automation-presses"; shareId: string }
   | {
       route: "automation-presses";
       workspaceId: string;
-      action:
-        | "list"
-        | "accept"
-        | "settle"
-        | "authority"
-        | "inspection-authority"
-        | "inspection-answer";
+      action: "list" | (typeof hostActions)[number];
     };
 
 // A burst of 20 presses per grant, then one every three seconds: people
@@ -92,13 +103,7 @@ export function parseAutomationPressAction(
   value: string | undefined,
 ): Extract<AutomationPressRoute, { route: "automation-presses" }>["action"] | null {
   if (value === undefined) return "list";
-  return value === "accept" ||
-    value === "settle" ||
-    value === "authority" ||
-    value === "inspection-authority" ||
-    value === "inspection-answer"
-    ? value
-    : null;
+  return hostActions.find((action) => action === value) ?? null;
 }
 
 export function createAutomationPressRoutes(input: {
@@ -122,16 +127,17 @@ export function createAutomationPressRoutes(input: {
     await input.claimPendingShares(actorUserId);
     const authorized = namedCollectionEditGrant(storage, shareId, actorUserId);
     const { share, grant } = authorized;
-    const inspecting = new URL(request.url).searchParams.get("inspect") === "true";
+    const url = new URL(request.url);
+    const inspecting = url.searchParams.get("inspect") === "true";
     if (!(inspecting ? rateLimiters.inspection : rateLimiters.press).allow(grant.grantId, nowMs()))
       throw relayError("automation_press_rate_limited");
-    const body = await readBody(request);
+    const body = await readBody(request, automationPressBodyBytes(url));
     if (inspecting) {
       if (
         Object.keys(body).some((key) => key !== "targets") ||
         !Array.isArray(body.targets) ||
         body.targets.length === 0 ||
-        body.targets.length > 50
+        body.targets.length > MAX_INSPECTIONS
       )
         throw badRequest("invalid inspection");
       const targets = body.targets.map((value) => {
@@ -191,7 +197,7 @@ export function createAutomationPressRoutes(input: {
       )
     ) {
       throw badRequest(
-        "a press names only pressId, automationId, collectionPath, definitionHash, and recordId",
+        "a press names only pressId, automationId, collectionPath, definitionHash, recordId, and confirmed",
       );
     }
     const definitionHash = body.definitionHash;
@@ -270,11 +276,7 @@ export function createAutomationPressRoutes(input: {
       throw relayError("automation_press_rate_limited");
     const body = await readBody(request);
     const installId = computerInstallId(body.installId);
-    if (
-      route.action === "authority" ||
-      route.action === "inspection-authority" ||
-      route.action === "inspection-answer"
-    ) {
+    if (accessCheck) {
       if (
         Object.keys(body).some(
           (key) =>
@@ -379,10 +381,13 @@ function irreversibleActions(value: unknown): Array<{ name: string; label: strin
   });
 }
 
-async function readBody(request: Request): Promise<Record<string, unknown>> {
+async function readBody(
+  request: Request,
+  limit = AUTOMATION_PRESS_MAX_BODY_BYTES,
+): Promise<Record<string, unknown>> {
   let value: unknown;
   try {
-    value = await readBoundedJson(request, AUTOMATION_PRESS_MAX_BODY_BYTES, request.signal);
+    value = await readBoundedJson(request, limit, request.signal);
   } catch (error) {
     if (error instanceof RangeError) throw relayError("payload_too_large");
     throw badRequest("request body must be valid JSON");
@@ -409,8 +414,7 @@ function errorText(value: unknown): string {
 
 function waitParameter(value: string | null): number {
   if (value === null) return 0;
-  const parsed = Number(value);
-  if (!/^(0|[1-9][0-9]{0,5})$/u.test(value) || !Number.isSafeInteger(parsed))
+  if (!/^(0|[1-9][0-9]{0,5})$/u.test(value))
     throw badRequest("waitMs must be a whole number of milliseconds");
-  return parsed;
+  return Number(value);
 }

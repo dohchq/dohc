@@ -307,7 +307,7 @@ export function createAppSignIn(options: {
         !Number.isInteger(limit) ||
         limit < 1 ||
         limit > 100 ||
-        (after && !APP_USER_ID.test(after))
+        (after !== undefined && !APP_USER_ID.test(after))
       )
         throw badRequest("Invalid app user selection.");
       const page = appAuth

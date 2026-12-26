@@ -190,6 +190,16 @@ describe("automation hosts", () => {
       "a release names the generation it read",
     ).toBe(409);
 
+    const invalid = await send(h, "release", {
+      installId: "desktop",
+      generation: 2,
+      releasedThroughMs: 5,
+      groups: GROUPS,
+      groupsWatched: -1,
+      reach: REACH,
+    });
+    expect(invalid.status).toBe(400);
+    expect(await invalid.text()).toContain("groupsWatched");
     const released = await state(
       await send(h, "release", {
         installId: "desktop",

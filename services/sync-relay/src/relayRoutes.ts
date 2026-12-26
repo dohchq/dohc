@@ -9,6 +9,7 @@ import {
 import { accountOperationMaxBodyBytes } from "./accountOperationRoutes";
 import { ACCOUNT_WORKSPACE_MAX_BODY_BYTES } from "./accountWorkspaceRoutes";
 import { APP_SIGN_IN_BODY_BYTES } from "./appSignInRoutes";
+import { automationPressBodyBytes } from "./automationPressRoutes";
 import { AUTOMATION_SERVER_MAX_BODY_BYTES } from "./automationServerRoutes";
 import { datasetReplicaRequestBytes } from "./datasetReplicaRoutes";
 import { datasetRequestBytes } from "./datasetRoutes";
@@ -50,7 +51,7 @@ export interface RelayRouteDeclaration<R extends { route: string } = SyncRelayRo
   readonly pattern: string;
   readonly tier: CallerTier;
   /** The largest body its handler reads, which the adapter refuses past before the handler runs. 256 KiB when absent. */
-  readonly body?: number | ((route: R) => number);
+  readonly body?: number | ((route: R, url: URL) => number);
   /** Whether its handler authenticates before it reads the body, and bounds the body's size and receipt time itself. */
   readonly streams?: true | ((route: R, method: string) => boolean);
   /** A POST answers 404 when this server issues no links. Checked right after the caller resolves. */
@@ -274,7 +275,7 @@ export const RELAY_ROUTES = {
   "share-automation-presses": {
     tier: "signed-in",
     pattern: "/sync/shares/:shareId/automation-presses",
-    body: AUTOMATION_PRESS_MAX_BODY_BYTES,
+    body: (_, url) => automationPressBodyBytes(url),
   },
   "account-operation": {
     tier: "handler",
@@ -538,7 +539,7 @@ export function maxRequestBodyBytes(url: URL, budgets: LiveBodyBudgets = {}): nu
   const route = parsed(url);
   if (!route) return MAX_BODY_BYTES;
   const { body = DEFAULT_BODY_BYTES } = relayRouteDeclaration(route);
-  return typeof body === "number" ? body : body(route);
+  return typeof body === "number" ? body : body(route, url);
 }
 
 /** Whether a request's body streams to its handler. Classified by the same parse as dispatch, so every spelling of the path streams. */

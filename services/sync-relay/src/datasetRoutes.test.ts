@@ -3069,6 +3069,7 @@ describe.skipIf(!pgAvailable)("a share-link visitor's app sign-in", () => {
       "?limit=1&limit=2",
       "?after=1",
       "?afterAppUserId=x",
+      "?afterAppUserId=",
     ])
       expect((await people("owner", query)).status, query).toBe(400);
     expect((await f.http("w/app-users/s", {})).status).toBe(405);
