@@ -1,14 +1,8 @@
-import { emptyRendererRetirement } from "../testing/emptyRendererRetirement";
+import { forgettableWorkspace } from "../testing/forgettableWorkspace";
 import { randomUUID } from "node:crypto";
 import { expect, it } from "vitest";
 import { createShareDirectWriteDelivery } from "../ipc/shareDirectWriteDelivery";
-import {
-  createPhysicalWorkspaceRemoval,
-  createWorkspaceForget,
-} from "../workspaces/physicalWorkspaceRemoval";
 import type { RegistryEntry } from "../workspaces/registryStore";
-import { createWorkspaceAuthorityOwner } from "../workspaces/workspaceAuthorityOwner";
-import { RendererWorkspaceSessionOwner } from "./rendererWorkspaceSessionOwner";
 import { currentWindowSession, windowShowsWorkspace } from "./workspaceWindowReuse";
 
 function renderer(id: number) {
@@ -46,55 +40,10 @@ async function shownWorkspace(shareView: typeof shared | null) {
     mode: "local-first",
     ...(shareView ? { shareView } : {}),
   };
-  let registered: RegistryEntry | null = null;
-  const authorities = createWorkspaceAuthorityOwner({
-    findWorkspace: () => registered,
-    canonicalizeRoot: (path) => path,
-    createState: () => ({}),
-  });
-  const register = () =>
-    authorities.registerBinding(workspace, {
-      persist: () => {
-        registered = workspace;
-      },
-      rollback: () => {
-        registered = null;
-      },
-    });
-  const forget = createWorkspaceForget({
-    currentBinding: (workspaceId) => authorities.currentBinding(workspaceId),
-    findWorkspace: () => registered,
-    removePhysicalWorkspace: createPhysicalWorkspaceRemoval({
-      retireBinding: (binding, retirement) => authorities.retireBinding(binding, retirement),
-      findWorkspace: () => registered,
-      removeWorkspace: () => {
-        registered = null;
-      },
-      removeDrafts: async () => undefined,
-      onError: (_workspaceId, error) => {
-        throw error;
-      },
-    }),
-    forgottenShareViews: { remember: async () => true },
-    shareStanding: async () => "removed",
-    removeSecrets: async () => undefined,
-    clearNotices: () => undefined,
-    notifyRenderer: () => undefined,
-  });
-  const sessions = new RendererWorkspaceSessionOwner<ReturnType<typeof renderer>>({
-    retirement: emptyRendererRetirement,
-  });
+  const fixture = forgettableWorkspace<ReturnType<typeof renderer>>(workspace);
   const view = renderer(1);
-  await sessions.open(view, register(), "document-1");
-  return {
-    workspace,
-    authorities,
-    sessions,
-    view,
-    register,
-    forget: () => forget(workspace.workspaceId),
-    isRegistered: () => registered !== null,
-  };
+  await fixture.sessions.open(view, fixture.register(), "document-1");
+  return { ...fixture, workspace, view };
 }
 
 it.each([{ kind: "a share view", shareView: shared }])(
