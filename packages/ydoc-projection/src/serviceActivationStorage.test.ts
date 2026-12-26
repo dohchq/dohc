@@ -56,20 +56,13 @@ import type { SqliteDb } from "../../../services/sync-relay/src/storage/types.js
 import { preparedStop } from "../../../services/sync-relay/src/liveTickets.test-helper.js";
 import { registered, cleanupLiveDeliveryFixtures } from "./liveCommittedDeliveryTestSupport.js";
 import nativeAuthoredSettlement from "../../../services/sync-relay/src/testing/fixtures/nativeAuthoredSettlement.json";
+import { fixturePolicy as policy } from "./liveValidationTestPolicy.js";
 
 const { DatabaseSync } = createRequire(import.meta.url)(
   "node:sqlite",
 ) as typeof import("node:sqlite");
 const hash = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
-const policy = {
-  maxStructVisits: 1_000_000,
-  maxValueNodeVisits: 5_000_000,
-  maxDecodedPayloadByteVisits: 100_000_000,
-  maxStructClientGroupVisits: 1_000_000,
-  maxDeleteClientGroupVisits: 1_000_000,
-  maxDeleteIntervalVisits: 1_000_000,
-  maxIndexOperations: 10_000_000,
-};
+
 const validateBaseline = createLiveMarkdownRegistrationValidator(policy),
   validateJournal = createLiveMarkdownJournalValidator(policy);
 const validateActivation: OrdinaryActivationValidator = async (work) =>
@@ -287,7 +280,6 @@ const resolvedFixture = () => fixture(undefined, TAG);
 function resolvedLineage(
   f: ReturnType<typeof fixture>,
   lineageClaimId = f.document.lineageClaimId,
-  epochTag = TAG,
 ) {
   f.raw
     .prepare(
@@ -303,7 +295,7 @@ function resolvedLineage(
             contentKind: "richdoc",
             lineageClaimId,
             updateBlobSha256: lineageClaimId,
-            epochTag,
+            epochTag: TAG,
           },
         },
       }),
@@ -388,34 +380,6 @@ it("refuses a baseline past the byte budget before validating it", async () => {
     f.close();
   }
 });
-const ydocUpdate = (payload: Record<string, unknown>) => ({
-  versionId: "main",
-  objectId: "object",
-  path: "docs/a.md",
-  contentKind: "richdoc",
-  ...payload,
-});
-function append(
-  f: ReturnType<typeof fixture>,
-  origin: string,
-  originSeq: number,
-  opKind: string,
-  payload: Record<string, unknown>,
-  bytes?: Uint8Array,
-) {
-  const row = f.raw
-    .prepare(
-      "INSERT INTO sync_relay_log(workspace_id,origin_id,origin_seq,op_kind,payload_json,recorded_at_ms) VALUES ('workspace',?,?,?,?,3)",
-    )
-    .run(origin, originSeq, opKind, JSON.stringify(payload));
-  if (bytes)
-    f.raw
-      .prepare(
-        "INSERT OR IGNORE INTO sync_relay_blobs(workspace_id,sha256,byte_length,content) VALUES ('workspace',?,?,?)",
-      )
-      .run(hash(bytes), bytes.length, bytes);
-  f.capture.source.committedCursor = Number(row.lastInsertRowid);
-}
 // A second device set up the same text before the two synced. Its own Y.Doc
 // encodes it in different bytes, so its base names another lineage. The relay
 // ordered it after the winner, so native acknowledges it without applying it.
@@ -424,14 +388,30 @@ function losingDevice(f: ReturnType<typeof fixture>) {
     base = Buffer.from(Y.encodeStateAsUpdate(doc)),
     lineageClaimId = hash(base);
   expect(lineageClaimId).not.toBe(f.document.lineageClaimId);
-  append(
-    f,
-    "losing-device",
-    1,
-    "ydoc.update",
-    ydocUpdate({ isBaseState: true, lineageClaimId, updateBlobSha256: lineageClaimId }),
-    base,
-  );
+  const row = f.raw
+    .prepare(
+      "INSERT INTO sync_relay_log(workspace_id,origin_id,origin_seq,op_kind,payload_json,recorded_at_ms) VALUES ('workspace',?,?,?,?,3)",
+    )
+    .run(
+      "losing-device",
+      1,
+      "ydoc.update",
+      JSON.stringify({
+        versionId: "main",
+        objectId: "object",
+        path: "docs/a.md",
+        contentKind: "richdoc",
+        isBaseState: true,
+        lineageClaimId,
+        updateBlobSha256: lineageClaimId,
+      }),
+    );
+  f.raw
+    .prepare(
+      "INSERT OR IGNORE INTO sync_relay_blobs(workspace_id,sha256,byte_length,content) VALUES ('workspace',?,?,?)",
+    )
+    .run(lineageClaimId, base.length, base);
+  f.capture.source.committedCursor = Number(row.lastInsertRowid);
   return { doc, lineageClaimId };
 }
 // The ordinary-cut check a fresh capture runs, without retaining an activation.
@@ -500,76 +480,13 @@ it("preflights retained byte reads and rejects damaged bytes", async () => {
 it("requires exact seed application ACK and supports lost completion responses", async () => {
   const f = fixture();
   try {
-    await f.prepare();
-    const access = f.store.pending(f.document, host),
-      delivery = f.storage.createLiveCommittedDeliveryStore(f.history, access);
-    const adoption = delivery.captureOwnerCut({
-      host,
-      document: f.document,
-      actor,
-      adoptionId: f.capture.activationId,
-      expectedLocalSequence: 2,
-      maxBytes: 1_000_000,
-      maxEvents: 100,
-      throughCursor: 0,
-    });
-    delivery.acknowledgeOwnerAdoption(adoption, {
-      adoptionId: f.capture.activationId,
-      localYDocSequence: 2,
-      terminalCursor: 0,
-      adoptionReplayed: false,
-    });
-    const current = f.storage.resolveCurrentLiveDocumentBinding(
-      { document: f.document, actor },
-      access,
-    );
-    if (current.kind !== "current") throw new Error("Missing activation authority");
-    const commit = (bytes: Uint8Array, deliveryId: string) => {
-      const cut = f.storage.readLiveUpdateJournalCut({ document: f.document });
-      if (cut.kind !== "cut") throw new Error("Missing cut");
-      const validation = validateJournal({
-        document: f.document,
-        currentPath: current.binding.currentPath,
-        checkpoint: cut.cut.checkpoint.bytes,
-        suffix: cut.cut.suffix.map((row) => row.bytes),
-        candidate: bytes,
-      });
-      return f.storage.commitLiveUpdateJournal(
-        {
-          host,
-          actor,
-          expectedAuthority: current.authority,
-          metadata: { deliveryId, updateDigest: hash(bytes), binding: current.binding },
-          cutToken: cut.cut,
-          validation,
-          updateBytes: bytes,
-          receivedAtMs: 4,
-        },
-        access,
-      );
-    };
-    const accepted = commit(f.capture.fullState, "seed");
-    expect(accepted.result.kind).toBe("accepted");
-    const complete = () =>
-      f.store.complete({
-        document: f.document,
-        host,
-        access,
-        nativeState: { adoptionId: f.capture.activationId, pendingBytes: 0 },
-        nowMs: 7,
-        guard() {},
-      });
+    const { access, applySeed, complete } = await beginActivation(f);
+    expect(admitSeed(f, access).result.kind).toBe("accepted");
     expect(complete).toThrow("application acknowledgement is missing");
-    expect(commit(f.capture.fullState, "seed").result.kind).toBe("accepted");
-    expect(commit(f.capture.fullState, "second").result.kind).toBe("refused");
-    expect(commit(f.capture.baselineBytes, "different").result.kind).toBe("refused");
-    const owner = delivery.openOwnerDelivery({ host, document: f.document, actor });
-    const event = delivery.nextOwnerApplication(owner)!;
-    delivery.acknowledgeOwnerDeliveryApplication(owner, {
-      ...event.metadata.accepted.receipt,
-      localYDocSequence: 2,
-      applicationReplayed: false,
-    });
+    expect(admitSeed(f, access).result.kind).toBe("accepted");
+    expect(admitSeed(f, access, "second").result.kind).toBe("refused");
+    expect(admitSeed(f, access, "different", f.capture.baselineBytes).result.kind).toBe("refused");
+    applySeed();
     complete();
     complete();
     expect(f.store.read("workspace", "docs/a.md", 1_000_000)!.completed).toBe(true);
@@ -597,7 +514,6 @@ function activationDriver(
   sendRequest: ReturnType<typeof vi.fn> = vi.fn(async () => ({ result: { released: true } })),
 ) {
   const pull = vi.fn(async () => ({ hasMore: false })),
-    wake = vi.fn(),
     target = { workspaceId: "workspace", path: "docs/a.md" };
   const driver = new ServiceActivationDriver({
     trustedAccount: (accountId) => ({ accountId, name: "Owner" }),
@@ -634,13 +550,12 @@ function activationDriver(
     registered() {},
     runDocument: (_document, _signal, operation) => operation(),
     lifetime: new AbortController().signal,
-    wake,
+    wake: vi.fn(),
   });
-  return { driver, target, pull, wake };
+  return { driver, target, pull };
 }
 
-// A completed service activation: adopted, seed accepted and applied natively.
-async function completeActivation(f: ReturnType<typeof fixture>) {
+async function beginActivation(f: ReturnType<typeof fixture>) {
   await f.prepare();
   const access = f.store.pending(f.document, host),
     delivery = f.storage.createLiveCommittedDeliveryStore(f.history, access);
@@ -660,28 +575,41 @@ async function completeActivation(f: ReturnType<typeof fixture>) {
     terminalCursor: 0,
     adoptionReplayed: false,
   });
-  admitSeed(f, access);
-  const owner = delivery.openOwnerDelivery({ host, document: f.document, actor });
-  const event = delivery.nextOwnerApplication(owner)!;
-  delivery.acknowledgeOwnerDeliveryApplication(owner, {
-    ...event.metadata.accepted.receipt,
-    localYDocSequence: 2,
-    applicationReplayed: false,
-  });
-  f.store.complete({
-    document: f.document,
-    host,
+  return {
     access,
-    nativeState: { adoptionId: f.capture.activationId, pendingBytes: 0 },
-    nowMs: 7,
-    guard() {},
-  });
+    applySeed() {
+      const owner = delivery.openOwnerDelivery({ host, document: f.document, actor });
+      const event = delivery.nextOwnerApplication(owner)!;
+      delivery.acknowledgeOwnerDeliveryApplication(owner, {
+        ...event.metadata.accepted.receipt,
+        localYDocSequence: 2,
+        applicationReplayed: false,
+      });
+    },
+    complete: () =>
+      f.store.complete({
+        document: f.document,
+        host,
+        access,
+        nativeState: { adoptionId: f.capture.activationId, pendingBytes: 0 },
+        nowMs: 7,
+        guard() {},
+      }),
+  };
+}
+
+async function completeActivation(f: ReturnType<typeof fixture>) {
+  const { access, applySeed, complete } = await beginActivation(f);
+  expect(admitSeed(f, access).result.kind).toBe("accepted");
+  applySeed();
+  complete();
 }
 // Admits the captured full state as the pending activation's seed.
 function admitSeed(
   f: ReturnType<typeof fixture>,
   access: ServiceActivationAccess,
   deliveryId = "seed",
+  bytes: Uint8Array = f.capture.fullState,
 ) {
   const current = f.storage.resolveCurrentLiveDocumentBinding(
     { document: f.document, actor },
@@ -695,17 +623,17 @@ function admitSeed(
     currentPath: current.binding.currentPath,
     checkpoint: cut.cut.checkpoint.bytes,
     suffix: cut.cut.suffix.map((row) => row.bytes),
-    candidate: f.capture.fullState,
+    candidate: bytes,
   });
   return f.storage.commitLiveUpdateJournal(
     {
       host,
       actor,
       expectedAuthority: current.authority,
-      metadata: { deliveryId, updateDigest: hash(f.capture.fullState), binding: current.binding },
+      metadata: { deliveryId, updateDigest: hash(bytes), binding: current.binding },
       cutToken: cut.cut,
       validation,
-      updateBytes: f.capture.fullState,
+      updateBytes: bytes,
       receivedAtMs: 4,
     },
     access,
@@ -971,13 +899,7 @@ it("completes a retirement once: archives the owner row, refunds the retained st
     const owner = f.raw.prepare("SELECT * FROM sync_relay_live_delivery_owners").get()!,
       tip = JSON.parse(String(owner.tip_receipt_json)) as LiveUpdateReceipt;
     const endpoint = (receipt: LiveUpdateReceipt) => boundaryAt(f, receipt);
-    const key = {
-      objectId: "object",
-      lineageClaimId: f.document.lineageClaimId,
-      activationId: f.capture.activationId,
-      restoreFenceGeneration: generation(f),
-      acceptedThrough: edit.journalCursor,
-    };
+    const key = keyOf(retirement(f.storage)!);
     const complete = (boundary = endpoint(tip), changes = {}) =>
       f.store.completeRetirement({
         workspaceId: "workspace",
@@ -989,21 +911,13 @@ it("completes a retirement once: archives the owner row, refunds the retained st
         guard() {},
         ...changes,
       });
-    const usage = () =>
-      Number(
-        f.raw
-          .prepare(
-            "SELECT usage_bytes FROM sync_relay_workspace_usage WHERE workspace_id='workspace'",
-          )
-          .get()!.usage_bytes,
-      );
     const activation = () =>
       f.raw
         .prepare(
           "SELECT state_bytes,accounted_bytes,retired_at_ms,retired_boundary_json FROM sync_relay_service_activations",
         )
         .get()!;
-    const before = { usage: usage(), accounted: Number(activation().accounted_bytes) };
+    const before = { usage: usageOf(f), accounted: Number(activation().accounted_bytes) };
     // Retirement keeps what the owner applied; the accepted edit it never applied refuses.
     expect(() => complete(endpoint(edit))).toThrow("differs from its release");
     expect(() => complete({ ...endpoint(tip), eventCount: 99 })).toThrow(
@@ -1020,7 +934,7 @@ it("completes a retirement once: archives the owner row, refunds the retained st
     f.raw.exec(
       "UPDATE sync_relay_live_documents SET restore_fence_generation=restore_fence_generation-1",
     );
-    expect(usage()).toBe(before.usage);
+    expect(usageOf(f)).toBe(before.usage);
     const origin = () =>
       readServiceActivationOrigin(
         f.storage as StorageContext,
@@ -1038,7 +952,7 @@ it("completes a retirement once: archives the owner row, refunds the retained st
         .prepare("SELECT * FROM sync_relay_live_delivery_reservations WHERE journal_cursor=0")
         .all(),
     ).toEqual([]);
-    expect(usage()).toBe(before.usage - refund);
+    expect(usageOf(f)).toBe(before.usage - refund);
     expect(activation()).toEqual({
       state_bytes: null,
       accounted_bytes: before.accounted - refund,
@@ -1084,7 +998,7 @@ it("completes a retirement once: archives the owner row, refunds the retained st
       )
       .run(...(Object.values(successor) as never[]));
     expect(complete()).toEqual({ status: "retired", replayed: true });
-    expect(usage()).toBe(before.usage - refund);
+    expect(usageOf(f)).toBe(before.usage - refund);
     expect(f.raw.prepare("SELECT * FROM sync_relay_live_delivery_owners").all()).toEqual([
       successor,
     ]);
@@ -1129,17 +1043,7 @@ it("keeps the hosted credential and settling scope through the release of a stop
     expect(f.storage.readServiceHostFeedScope("workspace")?.settling).toEqual(
       new Map([["object", open]]),
     );
-    expect(
-      f.store.completeRetirement({
-        workspaceId: "workspace",
-        key: keyOf(open),
-        boundary: ownerBoundary(f),
-        host,
-        registeredAtMs: 20,
-        nowMs: 20,
-        guard() {},
-      }),
-    ).toEqual({ status: "retired", replayed: false });
+    expect(completeRetirement(f, keyOf(open))).toEqual({ status: "retired", replayed: false });
     expect(hosted()).toBeNull();
     expect(f.storage.readServiceHostFeedScope("workspace")).toBeNull();
   } finally {
@@ -1147,27 +1051,36 @@ it("keeps the hosted credential and settling scope through the release of a stop
   }
 });
 
+function completeRetirement(
+  f: ReturnType<typeof fixture>,
+  key = keyOf(retirement(f.storage)!),
+  boundary = ownerBoundary(f),
+) {
+  return f.store.completeRetirement({
+    workspaceId: "workspace",
+    key,
+    boundary,
+    host,
+    registeredAtMs: 20,
+    nowMs: 20,
+    guard() {},
+  });
+}
+
 const SUCCESSOR = `ordinary-activation-${"b".repeat(64)}`;
 // A completed activation retired at the seed its owner applied. The edit accepted after it, at F, waits for a successor.
 async function retirePredecessor(f: ReturnType<typeof fixture>) {
   enroll(f);
   await completeActivation(f);
-  const edit = commitEdit(f);
+  commitEdit(f);
   stopDocument(f, 10);
   resumeDocument(f, 15);
   const boundary = ownerBoundary(f);
-  expect(
-    f.store.completeRetirement({
-      workspaceId: "workspace",
-      key: keyOf(retirement(f.storage)!),
-      boundary,
-      host,
-      registeredAtMs: 20,
-      nowMs: 20,
-      guard() {},
-    }),
-  ).toEqual({ status: "retired", replayed: false });
-  return { edit, boundary };
+  expect(completeRetirement(f, undefined, boundary)).toEqual({
+    status: "retired",
+    replayed: false,
+  });
+  return { boundary };
 }
 const successor = (f: ReturnType<typeof fixture>, source = {}) => ({
   ...f.capture,
@@ -1202,15 +1115,7 @@ it("refuses a successor while its predecessor retires, or that names another tai
     stopDocument(f, 10);
     await expect(prepareSuccessor(f)).rejects.toThrow("Service activation is retiring.");
     resumeDocument(f, 15);
-    f.store.completeRetirement({
-      workspaceId: "workspace",
-      key: keyOf(retirement(f.storage)!),
-      boundary: ownerBoundary(f),
-      host,
-      registeredAtMs: 20,
-      nowMs: 20,
-      guard() {},
-    });
+    completeRetirement(f);
     await expect(prepareSuccessor(f, { ...f.capture, activationId: SUCCESSOR })).rejects.toThrow(
       "names another predecessor",
     );
@@ -1508,7 +1413,6 @@ async function retiringFeed(f: ReturnType<typeof fixture>, leaves = true) {
   return {
     edit,
     receipt,
-    request,
     push,
     upload,
     coordinate,
@@ -2085,17 +1989,7 @@ it("migrates v2 activations and their archived history without the share each na
     adopted.complete();
     stopDocument(f, 20);
     resumeDocument(f, 20);
-    expect(
-      f.store.completeRetirement({
-        workspaceId: "workspace",
-        key: keyOf(retirement(f.storage)!),
-        boundary: ownerBoundary(f),
-        host,
-        registeredAtMs: 20,
-        nowMs: 20,
-        guard() {},
-      }),
-    ).toEqual({ status: "retired", replayed: false });
+    expect(completeRetirement(f)).toEqual({ status: "retired", replayed: false });
     expect(
       await prepareSuccessor(f, {
         ...f.capture,

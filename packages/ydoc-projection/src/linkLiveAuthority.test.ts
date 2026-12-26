@@ -66,7 +66,7 @@ function setup() {
       ? { connection: current.host, binding: current.binding }
       : null;
   };
-  const hostReports = { currentBinding: vi.fn(report) };
+  const hostReports = { currentBinding: report };
   const tickets = createLiveTickets({ storage: f.storage, audience, key, hostReports });
   const mint = () => tickets.mint({ objectId: f.input.evidence.document.objectId }, scope);
   const actor = liveBrowserActor(scope);
@@ -89,7 +89,6 @@ function setup() {
     tickets,
     mint,
     report,
-    hostReports,
     rowCount,
     enrollment,
   };
