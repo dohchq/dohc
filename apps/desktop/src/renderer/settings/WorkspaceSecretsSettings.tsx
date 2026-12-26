@@ -434,10 +434,14 @@ function copyableLocalSecretNames(state: WorkspaceSecretsState | null | undefine
   return state.localCopyNames.filter((name) => !existingServerNames.has(name));
 }
 
-export function WorkspaceSecretsSettings(props: {
+type Props = {
   workspaceId: string;
   onError?: (message: string, cause?: unknown) => void;
-}) {
+};
+export function WorkspaceSecretsSettings(props: Props) {
+  return <SecretsPanel key={props.workspaceId} {...props} />;
+}
+function SecretsPanel(props: Props) {
   const { workspaceId, onError } = props;
   const session = useWorkspaceSession();
   const requests = useRequestSequence([workspaceId]);

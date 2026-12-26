@@ -461,10 +461,14 @@ function webhookDescription(webhook: IncomingWebhookSummary): string {
   return parts.join(" · ");
 }
 
-export function WorkspaceWebhooksSettings(props: {
+type Props = {
   workspaceId: string;
   onError?: (message: string, cause?: unknown) => void;
-}) {
+};
+export function WorkspaceWebhooksSettings(props: Props) {
+  return <WebhooksPanel key={props.workspaceId} {...props} />;
+}
+function WebhooksPanel(props: Props) {
   const { workspaceId, onError } = props;
   const session = useWorkspaceSession();
   const requests = useRequestSequence([workspaceId]);

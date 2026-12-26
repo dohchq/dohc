@@ -59,6 +59,26 @@ afterEach(() => {
 });
 
 describe("WorkspaceWebhooksSettings", () => {
+  it("closes the previous workspace's dialog when the caller switches in place", async () => {
+    const user = userEvent.setup();
+    bridgeMock.listIncomingWebhooks.mockResolvedValue({
+      kind: "ready",
+      serverOrigin: "https://sync.example.com",
+      webhooks: [],
+      limit: 20,
+    });
+    const panel = (workspaceId: string) => (
+      <WorkspaceSessionProvider workspaceId={workspaceId}>
+        <WorkspaceWebhooksSettings workspaceId={workspaceId} />
+      </WorkspaceSessionProvider>
+    );
+    const view = renderUi(panel("ws-1"));
+    await user.click(await screen.findByTestId("incoming-webhooks-add"));
+    expect(screen.getByTestId("incoming-webhook-create-dialog")).toBeTruthy();
+    view.rerender(panel("ws-2"));
+    await screen.findByTestId("incoming-webhooks-add");
+    expect(screen.queryByTestId("incoming-webhook-create-dialog")).toBeNull();
+  });
   const webhookId = "whk_aaaaaaaaaaaaaaaaaaaaaaaa";
   const activeHook = {
     webhookId,

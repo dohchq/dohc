@@ -12,6 +12,54 @@ afterEach(() => {
 });
 
 describe("ReportsPrivacyContent external links toggle", () => {
+  it("keeps saves ordered when Privacy is closed and reopened", async () => {
+    const first = deferred<void>();
+    const changes: boolean[] = [];
+    let stored = true;
+    const read = () => ({
+      settings: { ...DEFAULT_WORKSPACE_SETTINGS, privacy: { confirmExternalLinks: stored } },
+      source: "stored" as const,
+    });
+    window.dohcDesktop = {
+      getWorkspaceSettings: async () => read(),
+      setWorkspaceSettings: async ({
+        patch,
+      }: {
+        patch: { privacy: { confirmExternalLinks: boolean } };
+      }) => {
+        const value = patch.privacy.confirmExternalLinks;
+        changes.push(value);
+        if (changes.length === 1) await first.promise;
+        stored = value;
+        return read();
+      },
+      readUsageRecord: vi.fn(async () => ({ enabled: false, entries: [] })),
+    } as unknown as typeof window.dohcDesktop;
+    const panel = <ReportsPrivacyContent workspaceId="ws-1" onError={vi.fn()} />;
+    const view = render(
+      <WorkspaceSessionProvider workspaceId="ws-1">{panel}</WorkspaceSessionProvider>,
+    );
+    const toggle = async () => {
+      const button = await screen.findByRole("switch", {
+        name: "Ask before opening external links",
+      });
+      await waitFor(() => expect(button.hasAttribute("disabled")).toBe(false));
+      return button;
+    };
+    const initial = await toggle();
+    fireEvent.click(initial);
+    fireEvent.click(initial);
+    await waitFor(() => expect(changes).toEqual([false]));
+    view.rerender(<WorkspaceSessionProvider workspaceId="ws-1" />);
+    view.rerender(<WorkspaceSessionProvider workspaceId="ws-1">{panel}</WorkspaceSessionProvider>);
+    const reopened = await toggle();
+    fireEvent.click(reopened);
+    await act(async () => first.resolve());
+    await waitFor(() => expect(changes).toHaveLength(3));
+    expect(changes).toEqual([false, true, false]);
+    expect(stored).toBe(false);
+    expect(reopened.getAttribute("aria-checked")).toBe("false");
+  });
   it.each(["refused", "rejected"])(
     "shows the last saved value when the second rapid toggle is %s",
     async (failure) => {
