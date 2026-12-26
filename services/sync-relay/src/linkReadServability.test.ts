@@ -11,6 +11,7 @@ import {
   moment,
   request,
   seedLinkGrant,
+  seedNamedShare,
   sha256,
   testHandler,
   testStorage,
@@ -163,31 +164,19 @@ async function fixture(access: "edit" | "read-write") {
         },
       ],
     });
-  storage.createShare({
-    share: {
-      shareId: "s",
-      workspaceId: "w",
-      granterUserId: "owner@dohc.test",
-      selectorJson: JSON.stringify(
-        group
-          ? { kind: "group", channelWireId: "channel", paths: ["private/docs"], versionId: null }
-          : { paths: ["docs"], versionId: null },
-      ),
-      createdAtMs: 1,
-    },
-    grant: {
-      grantId: "named",
-      shareId: "s",
-      principalKind: "user",
-      principalUserId: "reader@dohc.test",
-      principalEmail: null,
-      access,
-      generation: 1,
-      status: "active",
-      createdAtMs: 1,
-      revokedAtMs: null,
-      parentGrantId: null,
-    },
+  seedNamedShare(storage, {
+    shareId: "s",
+    workspaceId: "w",
+    granterUserId: "owner@dohc.test",
+    selectorJson: JSON.stringify(
+      group
+        ? { kind: "group", channelWireId: "channel", paths: ["private/docs"], versionId: null }
+        : { paths: ["docs"], versionId: null },
+    ),
+    createdAtMs: 1,
+    grantId: "named",
+    principalUserId: "reader@dohc.test",
+    access,
   });
   const secret = "a".repeat(43);
   seedLinkGrant(storage, {

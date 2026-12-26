@@ -14,12 +14,10 @@ const PROFILE = "P".repeat(43);
 
 afterEach(closeTestStorages);
 
-function makeFixture(options: { emails?: boolean; appSignIn?: boolean } = {}) {
-  const issued: Array<{ email: string; workspaceId: string; appScopeId: string }> = [];
-  const appAuth = {
+function makeAppAuth() {
+  return {
     issueSessionForEmail: vi.fn(
       async (input: { email: string; workspaceId: string; appScopeId: string }) => {
-        issued.push(input);
         return {
           ok: true as const,
           appUserId: "00000000-0000-4000-8000-000000000001",
@@ -42,8 +40,6 @@ function makeFixture(options: { emails?: boolean; appSignIn?: boolean } = {}) {
     listUsers: vi.fn(async () => ({ users: [] })),
     removeUser: vi.fn(async () => false),
   } as unknown as AppAuth;
-
-  return { issued, appAuth, options };
 }
 
 describe("appSignInRoutes account step", () => {
@@ -60,7 +56,7 @@ describe("appSignInRoutes account step", () => {
         .run();
     });
 
-    const f = makeFixture({ emails: false });
+    const appAuth = makeAppAuth();
     const authorizeLinkAppPublication = vi
       .spyOn(storage, "authorizeLinkAppPublication")
       .mockReturnValue({
@@ -70,7 +66,7 @@ describe("appSignInRoutes account step", () => {
 
     const route = createAppSignIn({
       storage,
-      appAuth: f.appAuth,
+      appAuth,
       emails: false,
       limits: { maxFiles: 10, maxMetadataBytes: 1024, maxBundleBytes: 1024 },
       linkKey: "link-secret-key-of-32-characters!!",
@@ -186,7 +182,7 @@ describe("appSignInRoutes account step", () => {
     expect(dbDown.status).toBe(500);
 
     // A visitor's sign-in that can't be read -> 503, so nobody is signed out.
-    vi.mocked(f.appAuth.resolveSession).mockRejectedValue(new Error("Query read timeout"));
+    vi.mocked(appAuth.resolveSession).mockRejectedValue(new Error("Query read timeout"));
     const signedIn = { "x-dohc-app-user-session": "S".repeat(43) };
     expect(await call("session", {}, signedIn)).toMatchObject({
       status: 503,

@@ -235,11 +235,6 @@ it("lets a link's page follow a file moved out of the share, and one moved in", 
 });
 const LINK_REFUSAL_BODY = '{"ok":false,"error":"not found"}';
 
-type TestWorkspaceIdentity = {
-  replicationEpoch: string;
-  streamIdentity: string;
-};
-
 afterEach(closeTestStorages);
 
 function handler(storage: SyncRelayStorage, options: HandlerOverrides = {}): SyncRelayHandler {
@@ -275,12 +270,10 @@ async function appendMoments(
   ops: ReturnType<typeof moment>[],
   options: {
     originId?: string;
-    identity?: TestWorkspaceIdentity;
   } = {},
 ): Promise<void> {
   await appendLog(h, OWNER, WORKSPACE, ops, {
     originId: options.originId ?? "origin-a",
-    ...options.identity,
   });
 }
 
@@ -288,12 +281,10 @@ async function createLink(
   h: SyncRelayHandler,
   input: {
     paths: string[];
-    versionId?: string;
     access: "view" | "comment" | "edit";
   },
 ): Promise<{
   capability: string;
-  exchange: Record<string, unknown>;
   grantId: string;
   secret: string;
   shareId: string;
@@ -307,7 +298,6 @@ async function createLink(
           recipientUserId: `link-seed-${randomUUID()}`,
           paths: input.paths,
           access: input.access,
-          ...(input.versionId === undefined ? {} : { versionId: input.versionId }),
         }),
       ),
     ),
@@ -335,7 +325,6 @@ async function createLink(
   );
   return {
     capability: String(exchange.capabilityToken),
-    exchange,
     grantId: String(link.grantId),
     secret,
     shareId: String(share.shareId),
@@ -345,13 +334,7 @@ async function createLink(
 async function seed(
   h: SyncRelayHandler,
   access: "view" | "comment" | "edit" = "view",
-  selector: {
-    paths?: string[];
-    versionId?: string;
-    sharedVersionId?: string;
-    sharedObjectId?: string | null;
-  } = {},
-  identity?: TestWorkspaceIdentity,
+  paths: string[] = ["docs"],
 ): Promise<{
   capability: string;
   grantId: string;
@@ -380,23 +363,16 @@ async function seed(
                 recordedAtMs: 900,
               },
               moment(1, "docs/shared.md", "# shared\n", 1_100, {
-                versionId: selector.sharedVersionId,
-                objectId:
-                  selector.sharedObjectId === undefined ? "object-shared" : selector.sharedObjectId,
+                objectId: "object-shared",
               }),
               moment(2, "private/hidden.md", "hidden\n", 1_200),
             ],
-            ...identity,
           }),
         ),
       )
     ).status,
   ).toBe(200);
-  const link = await createLink(h, {
-    paths: selector.paths ?? ["docs"],
-    ...(selector.versionId === undefined ? {} : { versionId: selector.versionId }),
-    access,
-  });
+  const link = await createLink(h, { paths, access });
   return {
     ...link,
     sharedSha,
@@ -831,7 +807,7 @@ describe("a link's visitor who already holds the file", () => {
     const h = handler(storage);
     const canvas = newCanvas("Shop");
     const folder = `canvas-${canvas.id}`;
-    const { capability } = await seed(h, "view", { paths: [folder] });
+    const { capability } = await seed(h, "view", [folder]);
     const layout = print(canvas);
     await putBlob(h, layout);
     await appendMoments(h, [moment(3, `${folder}/canvas.dohc.json`, layout, 1_300)]);

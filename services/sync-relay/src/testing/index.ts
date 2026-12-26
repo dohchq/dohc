@@ -690,6 +690,58 @@ export function sequenced(ops: ChatOp[], firstSeq = 0, recordedAtBase = 1000): L
 
 // --- storage-level seeds -----------------------------------------------------
 
+export function discussionUsage(dbPath: string): number {
+  return inspect(dbPath, (db) => {
+    const messages = Number(
+      db
+        .prepare(
+          "SELECT COALESCE(SUM(storage_bytes), 0) AS bytes FROM sync_relay_share_discussion_messages",
+        )
+        .get()?.bytes ?? 0,
+    );
+    const principals = Number(
+      db
+        .prepare("SELECT COALESCE(SUM(storage_bytes), 0) AS bytes FROM sync_relay_link_principals")
+        .get()?.bytes ?? 0,
+    );
+    return messages + principals;
+  });
+}
+
+type TestGrantAccess = "view" | "comment" | "edit" | "read-only" | "read-write";
+
+export function seedNamedShare(
+  storage: SyncRelayStorage,
+  input: {
+    shareId: string;
+    workspaceId: string;
+    granterUserId: string;
+    selectorJson: string;
+    createdAtMs: number;
+    grantId: string;
+    principalUserId: string;
+    access: TestGrantAccess;
+  },
+): void {
+  const { grantId, principalUserId, access, ...share } = input;
+  storage.createShare({
+    share,
+    grant: {
+      grantId,
+      shareId: share.shareId,
+      principalKind: "user",
+      principalUserId,
+      principalEmail: null,
+      access,
+      generation: 1,
+      status: "active",
+      createdAtMs: share.createdAtMs,
+      revokedAtMs: null,
+      parentGrantId: null,
+    },
+  });
+}
+
 /** Inserts an active link grant with one current credential. */
 export function seedLinkGrant(
   storage: SyncRelayStorage,
@@ -698,7 +750,7 @@ export function seedLinkGrant(
     shareId: string;
     secretHash: string;
     secretSealed?: string | null;
-    access?: "view" | "comment" | "edit" | "read-only" | "read-write";
+    access?: TestGrantAccess;
     createdAtMs?: number;
     credentialId?: string;
   },

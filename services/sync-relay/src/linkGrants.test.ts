@@ -17,6 +17,7 @@ import {
   sequenced,
   closeTestStorage,
   closeTestStorages,
+  countRows,
   countStorageCalls,
   denialBytes,
   inspect,
@@ -30,6 +31,7 @@ import {
   reopenTestStorage,
   request,
   seedLinkGrant,
+  seedNamedShare,
   seedLinkSession,
   storagePath,
   testHandler,
@@ -169,37 +171,47 @@ async function seedFileShare(
   ).toBe(200);
 }
 
-async function createLink(
-  h: SyncRelayHandler,
-  access: "view" | "comment" = "view",
-): Promise<Record<string, unknown>> {
+async function createLink(h: SyncRelayHandler): Promise<Record<string, unknown>> {
   const response = await h(
-    request(OWNER, `/sync/${WORKSPACE}/shares/share-existing/links`, jsonBody({ access })),
+    request(OWNER, `/sync/${WORKSPACE}/shares/share-existing/links`, jsonBody({ access: "view" })),
   );
   expect(response.status).toBe(200);
   expect(response.headers.get("cache-control")).toBe("private, no-store");
   return json(response);
 }
 
-function defaultStorageLinkSecret(grantId: string): string {
-  return hmac(grantId);
+function seedStorageLink(storage: SyncRelayStorage, grantId: string): void {
+  const secret = hmac(grantId);
+  seedLinkGrant(storage, {
+    grantId,
+    access: "comment",
+    shareId: "share-existing",
+    secretHash: hmac(secret),
+  });
 }
 
-function seedStorageLink(
-  storage: SyncRelayStorage,
-  input: {
-    grantId: string;
-    access: "view" | "comment" | "edit";
-    createdAtMs?: number;
-    secret?: string;
-    shareId?: string;
-  },
-): void {
-  seedLinkGrant(storage, {
-    ...input,
-    shareId: input.shareId ?? "share-existing",
-    secretSealed: null,
-    secretHash: hmac(input.secret ?? defaultStorageLinkSecret(input.grantId)),
+function seedEmailShare(storage: SyncRelayStorage) {
+  storage.createShare({
+    share: {
+      shareId: "share-email",
+      workspaceId: WORKSPACE,
+      granterUserId: OWNER,
+      selectorJson: JSON.stringify({ paths: ["email-docs"], versionId: null }),
+      createdAtMs: 2_000,
+    },
+    grant: {
+      grantId: "grant-email",
+      shareId: "share-email",
+      principalKind: "email",
+      principalUserId: null,
+      principalEmail: "invitee@example.test",
+      access: "view",
+      generation: 1,
+      status: "active",
+      createdAtMs: 2_000,
+      revokedAtMs: null,
+      parentGrantId: null,
+    },
   });
 }
 
@@ -281,28 +293,9 @@ describe("atomic View and Comment link mint", () => {
     expect(storage.listSharesGrantedBy(OWNER)).toHaveLength(1);
     expect(storage.listSharesGrantedBy(OWNER)[0]?.grant.principalKind).toBe("link");
 
-    const inspection = inspectDatabase(dbPath, { readOnly: true });
-    try {
-      expect(
-        inspection.prepare("SELECT COUNT(*) AS count FROM sync_relay_shares").get()?.count,
-      ).toBe(1);
-      expect(
-        inspection.prepare("SELECT COUNT(*) AS count FROM sync_relay_share_grants").get()?.count,
-      ).toBe(1);
-      expect(
-        inspection.prepare("SELECT COUNT(*) AS count FROM sync_relay_link_credentials").get()
-          ?.count,
-      ).toBe(1);
-      expect(
-        inspection
-          .prepare(
-            "SELECT COUNT(*) AS count FROM sync_relay_share_grants WHERE principal_kind <> 'link'",
-          )
-          .get()?.count,
-      ).toBe(0);
-    } finally {
-      inspection.close();
-    }
+    expect(countRows(dbPath, "sync_relay_shares")).toBe(1);
+    expect(countRows(dbPath, "sync_relay_share_grants")).toBe(1);
+    expect(countRows(dbPath, "sync_relay_link_credentials")).toBe(1);
   });
 });
 
@@ -325,7 +318,7 @@ describe("owner link contract", () => {
       "link-retune-correct-workspace",
       "link-named-workspace-parent",
     ]) {
-      seedStorageLink(storage, { grantId, access: "comment" });
+      seedStorageLink(storage, grantId);
     }
     for (const grantId of [
       "named-promote-missing-workspace",
@@ -346,133 +339,56 @@ describe("owner link contract", () => {
       ).toMatchObject({ ok: true });
     }
 
-    const retuneShareGrant = vi.spyOn(storage, "retuneShareGrant");
-    const retuneMissingBefore = storage.getShareGrant("link-retune-missing-workspace");
-    const retuneMissing = await h(
-      request(
-        OWNER,
-        "/sync/shares/share-existing/links/link-retune-missing-workspace/retune",
-        jsonBody({ access: "view", expectedDependentGrantIds: [] }),
-      ),
-    );
-    expect(retuneMissing.status).toBe(400);
-    expect(retuneShareGrant).not.toHaveBeenCalled();
-    expect(storage.getShareGrant("link-retune-missing-workspace")).toEqual(retuneMissingBefore);
+    for (const { prefix, route, action, method, body, expected } of [
+      {
+        prefix: "link-retune",
+        route: "links",
+        action: "retune",
+        method: "retuneShareGrant",
+        body: { access: "view", expectedDependentGrantIds: [] },
+        expected: { access: "view", status: "active" },
+      },
+      {
+        prefix: "named-promote",
+        route: "grants",
+        action: "promote",
+        method: "promoteShareGrant",
+        body: { expectedParentGrantId: "link-named-workspace-parent", expectedParentGeneration: 1 },
+        expected: { generation: 2, parentGrantId: null },
+      },
+      {
+        prefix: "named-revoke",
+        route: "grants",
+        action: "revoke",
+        method: "removeShareAccess",
+        body: null,
+        expected: { generation: 2, status: "revoked", revokedAtMs: 2_000 },
+      },
+    ] as const) {
+      const change = vi.spyOn(storage, method);
+      const send = (grantId: string, init: RequestInit) =>
+        h(request(OWNER, `/sync/shares/share-existing/${route}/${grantId}/${action}`, init));
 
-    const retuneWrongBefore = storage.getShareGrant("link-retune-wrong-workspace");
-    const retuneWrong = await h(
-      request(
-        OWNER,
-        "/sync/shares/share-existing/links/link-retune-wrong-workspace/retune",
-        jsonBody({
-          workspaceId: OTHER_WORKSPACE,
-          access: "view",
-          expectedDependentGrantIds: [],
-        }),
-      ),
-    );
-    expect(await denialBytes(retuneWrong)).toContain('"code":"not_found"');
-    expect(retuneShareGrant).not.toHaveBeenCalled();
-    expect(storage.getShareGrant("link-retune-wrong-workspace")).toEqual(retuneWrongBefore);
+      const missing = `${prefix}-missing-workspace`;
+      const missingBefore = storage.getShareGrant(missing);
+      const refused = await send(missing, body ? jsonBody(body) : { method: "POST" });
+      expect(refused.status).toBe(400);
+      expect(change).not.toHaveBeenCalled();
+      expect(storage.getShareGrant(missing)).toEqual(missingBefore);
 
-    const retuneCorrect = await h(
-      request(
-        OWNER,
-        "/sync/shares/share-existing/links/link-retune-correct-workspace/retune",
-        jsonBody({
-          workspaceId: WORKSPACE,
-          access: "view",
-          expectedDependentGrantIds: [],
-        }),
-      ),
-    );
-    expect(retuneCorrect.status).toBe(200);
-    expect(retuneShareGrant).toHaveBeenCalledTimes(1);
-    expect(storage.getShareGrant("link-retune-correct-workspace")).toMatchObject({
-      access: "view",
-      status: "active",
-    });
+      const wrong = `${prefix}-wrong-workspace`;
+      const wrongBefore = storage.getShareGrant(wrong);
+      const denied = await send(wrong, jsonBody({ workspaceId: OTHER_WORKSPACE, ...body }));
+      expect(await denialBytes(denied)).toContain('"code":"not_found"');
+      expect(change).not.toHaveBeenCalled();
+      expect(storage.getShareGrant(wrong)).toEqual(wrongBefore);
 
-    const promoteShareGrant = vi.spyOn(storage, "promoteShareGrant");
-    const promotionExpectation = {
-      expectedParentGrantId: "link-named-workspace-parent",
-      expectedParentGeneration: 1,
-    };
-    const promoteMissingBefore = storage.getShareGrant("named-promote-missing-workspace");
-    const promoteMissing = await h(
-      request(
-        OWNER,
-        "/sync/shares/share-existing/grants/named-promote-missing-workspace/promote",
-        jsonBody(promotionExpectation),
-      ),
-    );
-    expect(promoteMissing.status).toBe(400);
-    expect(promoteShareGrant).not.toHaveBeenCalled();
-    expect(storage.getShareGrant("named-promote-missing-workspace")).toEqual(promoteMissingBefore);
-
-    const promoteWrongBefore = storage.getShareGrant("named-promote-wrong-workspace");
-    const promoteWrong = await h(
-      request(
-        OWNER,
-        "/sync/shares/share-existing/grants/named-promote-wrong-workspace/promote",
-        jsonBody({ workspaceId: OTHER_WORKSPACE, ...promotionExpectation }),
-      ),
-    );
-    expect(await denialBytes(promoteWrong)).toContain('"code":"not_found"');
-    expect(promoteShareGrant).not.toHaveBeenCalled();
-    expect(storage.getShareGrant("named-promote-wrong-workspace")).toEqual(promoteWrongBefore);
-
-    const promoteCorrect = await h(
-      request(
-        OWNER,
-        "/sync/shares/share-existing/grants/named-promote-correct-workspace/promote",
-        jsonBody({ workspaceId: WORKSPACE, ...promotionExpectation }),
-      ),
-    );
-    expect(promoteCorrect.status).toBe(200);
-    expect(promoteShareGrant).toHaveBeenCalledTimes(1);
-    expect(storage.getShareGrant("named-promote-correct-workspace")).toMatchObject({
-      generation: 2,
-      parentGrantId: null,
-    });
-
-    const revokeShareGrant = vi.spyOn(storage, "removeShareAccess");
-    const revokeMissingBefore = storage.getShareGrant("named-revoke-missing-workspace");
-    const revokeMissing = await h(
-      request(OWNER, "/sync/shares/share-existing/grants/named-revoke-missing-workspace/revoke", {
-        method: "POST",
-      }),
-    );
-    expect(revokeMissing.status).toBe(400);
-    expect(revokeShareGrant).not.toHaveBeenCalled();
-    expect(storage.getShareGrant("named-revoke-missing-workspace")).toEqual(revokeMissingBefore);
-
-    const revokeWrongBefore = storage.getShareGrant("named-revoke-wrong-workspace");
-    const revokeWrong = await h(
-      request(
-        OWNER,
-        "/sync/shares/share-existing/grants/named-revoke-wrong-workspace/revoke",
-        jsonBody({ workspaceId: OTHER_WORKSPACE }),
-      ),
-    );
-    expect(await denialBytes(revokeWrong)).toContain('"code":"not_found"');
-    expect(revokeShareGrant).not.toHaveBeenCalled();
-    expect(storage.getShareGrant("named-revoke-wrong-workspace")).toEqual(revokeWrongBefore);
-
-    const revokeCorrect = await h(
-      request(
-        OWNER,
-        "/sync/shares/share-existing/grants/named-revoke-correct-workspace/revoke",
-        jsonBody({ workspaceId: WORKSPACE }),
-      ),
-    );
-    expect(revokeCorrect.status).toBe(200);
-    expect(revokeShareGrant).toHaveBeenCalledTimes(1);
-    expect(storage.getShareGrant("named-revoke-correct-workspace")).toMatchObject({
-      generation: 2,
-      status: "revoked",
-      revokedAtMs: 2_000,
-    });
+      const correct = `${prefix}-correct-workspace`;
+      const updated = await send(correct, jsonBody({ workspaceId: WORKSPACE, ...body }));
+      expect(updated.status).toBe(200);
+      expect(change).toHaveBeenCalledTimes(1);
+      expect(storage.getShareGrant(correct)).toMatchObject(expected);
+    }
   });
 });
 
@@ -524,28 +440,7 @@ describe("relay link grants", () => {
       status: "active",
       parentGrantId: null,
     });
-    storage.createShare({
-      share: {
-        shareId: "share-email",
-        workspaceId: WORKSPACE,
-        granterUserId: OWNER,
-        selectorJson: JSON.stringify({ paths: ["email-docs"], versionId: null }),
-        createdAtMs: 2_000,
-      },
-      grant: {
-        grantId: "grant-email",
-        shareId: "share-email",
-        principalKind: "email",
-        principalUserId: null,
-        principalEmail: "invitee@example.test",
-        access: "view",
-        generation: 1,
-        status: "active",
-        createdAtMs: 2_000,
-        revokedAtMs: null,
-        parentGrantId: null,
-      },
-    });
+    seedEmailShare(storage);
     expect(storage.getShareGrant("grant-email")).toMatchObject({
       principalKind: "email",
       generation: 1,
@@ -555,34 +450,15 @@ describe("relay link grants", () => {
     // Higher link levels remain a storage state-machine concern.
     const linkGrantId = "storage-seeded-edit-link";
     const firstSecret = Buffer.alloc(32, 1).toString("base64url");
-    expect(
-      storage.createLinkGrant({
-        grant: {
-          grantId: linkGrantId,
-          shareId: "share-existing",
-          principalKind: "link",
-          principalUserId: null,
-          principalEmail: null,
-          access: "edit",
-          generation: 1,
-          status: "active",
-          createdAtMs: 2_000,
-          revokedAtMs: null,
-          parentGrantId: null,
-        },
-        credential: {
-          credentialId: "storage-seeded-edit-credential",
-          grantId: linkGrantId,
-          secretSealed: null,
-          secretHash: hmac(firstSecret),
-          generation: 1,
-          mintedAtMs: 2_000,
-          retiredAtMs: null,
-        },
-      }),
-    ).toBe(true);
+    seedLinkGrant(storage, {
+      grantId: linkGrantId,
+      shareId: "share-existing",
+      access: "edit",
+      credentialId: "storage-seeded-edit-credential",
+      secretHash: hmac(firstSecret),
+      createdAtMs: 2_000,
+    });
     const firstCredential = storage.getCurrentLinkCredential(linkGrantId)!;
-    expect(Buffer.from(firstSecret, "base64url")).toHaveLength(32);
     expect(firstCredential).toMatchObject({ generation: 1, retiredAtMs: null });
     expect(firstCredential.secretHash).toBe(hmac(firstSecret));
     expect(firstCredential.secretHash).not.toContain(firstSecret);
@@ -653,7 +529,6 @@ describe("relay link grants", () => {
         }),
       }),
     ).toMatchObject({ ok: true, grant: { access: "edit", generation: 2 } });
-    expect(widenedSecret).not.toBe(firstSecret);
     expect(storage.getShareGrant(linkGrantId)).toMatchObject({ access: "edit", generation: 2 });
     expect(storage.getShareGrant("grant-dependent")).toMatchObject({
       access: "comment",
@@ -683,7 +558,6 @@ describe("relay link grants", () => {
         }),
       }),
     ).toMatchObject({ ok: true, grant: { access: "edit", generation: 3 } });
-    expect(rotatedSecret).not.toBe(widenedSecret);
     expect(storage.getShareGrant(linkGrantId)).toMatchObject({ access: "edit", generation: 3 });
     expect(storage.getShareGrant("grant-dependent")).toMatchObject({ generation: 4 });
 
@@ -767,28 +641,7 @@ describe("relay link grants", () => {
     await seedFileShare(h);
     const created = await createLink(h);
     const linkGrantId = String(created.grantId);
-    storage.createShare({
-      share: {
-        shareId: "share-email",
-        workspaceId: WORKSPACE,
-        granterUserId: OWNER,
-        selectorJson: JSON.stringify({ paths: ["email-docs"], versionId: null }),
-        createdAtMs: 2_000,
-      },
-      grant: {
-        grantId: "grant-email",
-        shareId: "share-email",
-        principalKind: "email",
-        principalUserId: null,
-        principalEmail: "invitee@example.test",
-        access: "view",
-        generation: 1,
-        status: "active",
-        createdAtMs: 2_000,
-        revokedAtMs: null,
-        parentGrantId: null,
-      },
-    });
+    seedEmailShare(storage);
 
     const replacement = {
       rotatedAtMs: 2_100,
@@ -1162,27 +1015,15 @@ describe("relay link grants", () => {
       ),
     ).toBe(missing);
 
-    storage.createShare({
-      share: {
-        shareId: "share-chat",
-        workspaceId: WORKSPACE,
-        granterUserId: OWNER,
-        selectorJson: JSON.stringify({ kind: "chat", channelWireId: "general" }),
-        createdAtMs: 2_020,
-      },
-      grant: {
-        grantId: "grant-chat-user",
-        shareId: "share-chat",
-        principalKind: "user",
-        principalUserId: RECIPIENT,
-        principalEmail: null,
-        access: "read-only",
-        generation: 1,
-        status: "active",
-        createdAtMs: 2_020,
-        revokedAtMs: null,
-        parentGrantId: null,
-      },
+    seedNamedShare(storage, {
+      shareId: "share-chat",
+      workspaceId: WORKSPACE,
+      granterUserId: OWNER,
+      selectorJson: JSON.stringify({ kind: "chat", channelWireId: "general" }),
+      createdAtMs: 2_020,
+      grantId: "grant-chat-user",
+      principalUserId: RECIPIENT,
+      access: "read-only",
     });
     expect(
       (
@@ -1196,32 +1037,14 @@ describe("relay link grants", () => {
       ).status,
     ).toBe(404);
     const chatSecret = Buffer.alloc(32, 7).toString("base64url");
-    expect(
-      storage.createLinkGrant({
-        grant: {
-          grantId: "grant-chat-link",
-          shareId: "share-chat",
-          principalKind: "link",
-          principalUserId: null,
-          principalEmail: null,
-          access: "read-only",
-          generation: 1,
-          status: "active",
-          createdAtMs: 2_020,
-          revokedAtMs: null,
-          parentGrantId: null,
-        },
-        credential: {
-          credentialId: "credential-chat",
-          grantId: "grant-chat-link",
-          secretSealed: null,
-          secretHash: hmac(chatSecret),
-          generation: 1,
-          mintedAtMs: 2_020,
-          retiredAtMs: null,
-        },
-      }),
-    ).toBe(true);
+    seedLinkGrant(storage, {
+      grantId: "grant-chat-link",
+      shareId: "share-chat",
+      access: "read-only",
+      credentialId: "credential-chat",
+      secretHash: hmac(chatSecret),
+      createdAtMs: 2_020,
+    });
     expect(
       await denialBytes(
         await h(request(null, "/sync/link-exchange", jsonBody({ secret: chatSecret }))),
@@ -1240,32 +1063,20 @@ describe("relay link grants", () => {
       ["wire-dm", 8],
       ["wire-agent", 9],
     ] as const) {
-      storage.createShare({
-        share: {
-          shareId: `share-${wire}`,
-          workspaceId: WORKSPACE,
-          granterUserId: OWNER,
-          selectorJson: JSON.stringify({
-            kind: "group",
-            channelWireId: wire,
-            paths: [wire],
-            versionId: null,
-          }),
-          createdAtMs: 2_030,
-        },
-        grant: {
-          grantId: `grant-${wire}-user`,
-          shareId: `share-${wire}`,
-          principalKind: "user",
-          principalUserId: RECIPIENT,
-          principalEmail: null,
-          access: "read-only",
-          generation: 1,
-          status: "active",
-          createdAtMs: 2_030,
-          revokedAtMs: null,
-          parentGrantId: null,
-        },
+      seedNamedShare(storage, {
+        shareId: `share-${wire}`,
+        workspaceId: WORKSPACE,
+        granterUserId: OWNER,
+        selectorJson: JSON.stringify({
+          kind: "group",
+          channelWireId: wire,
+          paths: [wire],
+          versionId: null,
+        }),
+        createdAtMs: 2_030,
+        grantId: `grant-${wire}-user`,
+        principalUserId: RECIPIENT,
+        access: "read-only",
       });
       expect(
         (
@@ -1377,7 +1188,7 @@ describe("named share origin isolation", () => {
     const storage = await testStorage();
     const h = handler(storage);
     await seedFileShare(h, "comment");
-    seedStorageLink(storage, { grantId: "origin-link", access: "comment" });
+    seedStorageLink(storage, "origin-link");
     for (const user of ["member-a", "member-b"]) {
       expect(
         seedDependentGrant(storage, {

@@ -1,6 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { hashLinkBearer } from "./linkSecurity";
-import { DiscussionActivityHub } from "./discussionActivity";
 import { type SyncRelayHandler } from "./server";
 import type { SyncRelayStorage } from "./storage";
 import {
@@ -9,13 +8,14 @@ import {
   closeTestStorage,
   closeTestStorages,
   countRows as count,
-  inspect,
+  discussionUsage,
   inspectDatabase,
   json as body,
   jsonBody as jsonRequest,
   reopenTestStorage,
   request as rawRequest,
   seedLinkGrant,
+  seedNamedShare,
   seedLinkSession,
   storagePath,
   testHandler,
@@ -38,7 +38,6 @@ const PROFILE_B = "q".repeat(43);
 afterEach(closeTestStorages);
 
 type LinkFixture = {
-  access: "view" | "comment" | "edit";
   grantId: string;
   secret: string;
   capabilityToken: string;
@@ -49,10 +48,8 @@ type Fixture = {
   dbPath: string;
   handler: SyncRelayHandler;
   makeHandler: (storage: SyncRelayStorage) => SyncRelayHandler;
-  discussionActivity: DiscussionActivityHub;
   view: LinkFixture;
   comment: LinkFixture;
-  edit: LinkFixture;
 };
 
 function secret(character: string): string {
@@ -79,32 +76,20 @@ async function fixture(): Promise<Fixture> {
       createdAtMs: 1_000,
     }),
   ).toBe("created");
-  storage.createShare({
-    share: {
-      shareId: SHARE,
-      workspaceId: WORKSPACE,
-      granterUserId: OWNER,
-      selectorJson: JSON.stringify({ paths: ["docs"], versionId: null }),
-      createdAtMs: 1_001,
-    },
-    grant: {
-      grantId: "named-comment-grant-sentinel",
-      shareId: SHARE,
-      principalKind: "user",
-      principalUserId: COMMENTER,
-      principalEmail: null,
-      access: "comment",
-      generation: 1,
-      status: "active",
-      createdAtMs: 1_001,
-      revokedAtMs: null,
-      parentGrantId: null,
-    },
+  seedNamedShare(storage, {
+    shareId: SHARE,
+    workspaceId: WORKSPACE,
+    granterUserId: OWNER,
+    selectorJson: JSON.stringify({ paths: ["docs"], versionId: null }),
+    createdAtMs: 1_001,
+    grantId: "named-comment-grant-sentinel",
+    principalUserId: COMMENTER,
+    access: "comment",
   });
 
-  const view = seedDiscussionLink(storage, "view", "view", "a", "d", 1_010);
-  const comment = seedDiscussionLink(storage, "comment", "comment", "b", "e", 1_010);
-  const edit = seedDiscussionLink(storage, "edit", "edit", "c", "f", 1_010);
+  const view = seedDiscussionLink(storage, "view", "a", "d");
+  const comment = seedDiscussionLink(storage, "comment", "b", "e");
+  const edit = seedDiscussionLink(storage, "edit", "c", "f");
   expect(
     seedDependentGrant(storage, {
       shareId: SHARE,
@@ -126,7 +111,6 @@ async function fixture(): Promise<Fixture> {
 
   let id = 0;
   let clock = 10_000;
-  const discussionActivity = new DiscussionActivityHub();
   const names: Record<string, string> = {
     [OWNER]: "Owner Name",
     [COMMENTER]: "Commenter Name",
@@ -135,7 +119,6 @@ async function fixture(): Promise<Fixture> {
   };
   const makeHandler = (targetStorage: SyncRelayStorage): SyncRelayHandler =>
     testHandler(targetStorage, {
-      discussionActivity,
       resolveUserIdByEmail: undefined,
       lookupUserEmail: (userId) => `${userId}@email-sentinel.test`,
       lookupUserDisplayName: (userId) => names[userId] ?? null,
@@ -151,22 +134,19 @@ async function fixture(): Promise<Fixture> {
     dbPath,
     handler,
     makeHandler,
-    discussionActivity,
     view,
     comment,
-    edit,
   };
 }
 
 function seedDiscussionLink(
   storage: SyncRelayStorage,
-  access: LinkFixture["access"],
-  suffix: string,
+  access: "view" | "comment" | "edit",
   secretCharacter: string,
   capabilityCharacter: string,
-  createdAtMs: number,
 ): LinkFixture {
-  const grantId = `link-${suffix}-grant-sentinel`;
+  const createdAtMs = 1_010;
+  const grantId = `link-${access}-grant-sentinel`;
   const linkSecret = secret(secretCharacter);
   const capabilityToken = secret(capabilityCharacter);
   seedLinkGrant(storage, {
@@ -174,17 +154,17 @@ function seedDiscussionLink(
     shareId: SHARE,
     access,
     createdAtMs,
-    credentialId: `credential-${suffix}-sentinel`,
+    credentialId: `credential-${access}-sentinel`,
     secretSealed: null,
     secretHash: hashLinkBearer(linkSecret, LINK_KEY),
   });
   seedLinkSession(storage, {
     grantId,
     capabilityHash: hashLinkBearer(capabilityToken, LINK_KEY),
-    sessionId: `session-${suffix}-sentinel`,
+    sessionId: `session-${access}-sentinel`,
     mintedAtMs: createdAtMs + 1,
   });
-  return { access, grantId, secret: linkSecret, capabilityToken };
+  return { grantId, secret: linkSecret, capabilityToken };
 }
 
 function request(userId: string | null, path: string, init: RequestInit = {}): Request {
@@ -265,24 +245,6 @@ async function exchangeLink(test: Fixture, linkSecret: string): Promise<string> 
   return String((await body(response)).capabilityToken);
 }
 
-function discussionUsage(dbPath: string): number {
-  return inspect(dbPath, (db) => {
-    const messages = Number(
-      db
-        .prepare(
-          "SELECT COALESCE(SUM(storage_bytes), 0) AS bytes FROM sync_relay_share_discussion_messages",
-        )
-        .get()?.bytes ?? 0,
-    );
-    const principals = Number(
-      db
-        .prepare("SELECT COALESCE(SUM(storage_bytes), 0) AS bytes FROM sync_relay_link_principals")
-        .get()?.bytes ?? 0,
-    );
-    return messages + principals;
-  });
-}
-
 function updateWorkspaceOwner(dbPath: string, ownerUserId: string): void {
   const db = inspectDatabase(dbPath);
   try {
@@ -335,27 +297,15 @@ function seedCrossShareHandles(storage: SyncRelayStorage): {
   const shareId = "cross-share-sentinel";
   const grantId = "cross-share-link-grant-sentinel";
   const capabilityToken = secret("y");
-  storage.createShare({
-    share: {
-      shareId,
-      workspaceId: WORKSPACE,
-      granterUserId: OWNER,
-      selectorJson: JSON.stringify({ paths: ["other"], versionId: null }),
-      createdAtMs: 2_000,
-    },
-    grant: {
-      grantId: "cross-share-named-grant-sentinel",
-      shareId,
-      principalKind: "user",
-      principalUserId: COMMENTER,
-      principalEmail: null,
-      access: "comment",
-      generation: 1,
-      status: "active",
-      createdAtMs: 2_000,
-      revokedAtMs: null,
-      parentGrantId: null,
-    },
+  seedNamedShare(storage, {
+    shareId,
+    workspaceId: WORKSPACE,
+    granterUserId: OWNER,
+    selectorJson: JSON.stringify({ paths: ["other"], versionId: null }),
+    createdAtMs: 2_000,
+    grantId: "cross-share-named-grant-sentinel",
+    principalUserId: COMMENTER,
+    access: "comment",
   });
   seedLinkGrant(storage, {
     grantId,
