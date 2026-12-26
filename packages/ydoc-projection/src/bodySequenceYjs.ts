@@ -16,8 +16,6 @@ import {
   BODY_SEQUENCE_FIELD,
 } from "./bodySequenceStore.js";
 
-type StoredList = { readonly _start: Y.Item | null };
-
 function attributesOf(element: Y.XmlElement): SequenceAttrs {
   return Object.fromEntries(
     [...element._map.keys()].map((key): [string, unknown] => [key, storedValue(element, key)]),
@@ -25,7 +23,8 @@ function attributesOf(element: Y.XmlElement): SequenceAttrs {
 }
 
 /** The block element a stored item holds, when the item is the live start of a block. */
-export function boundaryOf(item: Y.Item): Y.XmlElement | null {
+export function boundaryOf(item: Y.Item | null): Y.XmlElement | null {
+  if (!item) return null;
   const content = item.content;
   return !item.deleted &&
     content instanceof Y.ContentType &&
@@ -75,19 +74,6 @@ export function visitPieces(
 }
 
 /**
- * The pieces of a body sequence, in order: boundaries, letters with their marks, and inline items.
- * With `markNames`, formatting under any other key is left out.
- */
-export function piecesOfSequence(
-  sequence: StoredList,
-  markNames?: ReadonlySet<string>,
-): SequencePiece[] {
-  const pieces: SequencePiece[] = [];
-  visitPieces(sequence._start, null, new Map(), markNames, (piece) => pieces.push(piece));
-  return pieces;
-}
-
-/**
  * Each live boundary of a format-2 note, in order, with the containers the reader places its line
  * in, outermost first, each with the type the reader gives it, and the type its line reads as.
  * Declares no root.
@@ -126,12 +112,16 @@ export function placedBoundaries(
 export function readBodySequence(schema: Schema, doc: Y.Doc): ProseMirrorNode {
   const sequence = doc.share.get(BODY_SEQUENCE_FIELD);
   const records = doc.share.get(BODY_CONTAINERS_FIELD);
+  const pieces: SequencePiece[] = [];
+  visitPieces(
+    sequence?._start ?? null,
+    null,
+    new Map(),
+    new Set(Object.keys(schema.marks)),
+    (piece) => pieces.push(piece),
+  );
   return readBodyLeaves(
     schema,
-    leavesOfSequence(
-      schema,
-      sequence ? piecesOfSequence(sequence, new Set(Object.keys(schema.marks))) : [],
-      { get: (key) => storedValue(records, key) },
-    ),
+    leavesOfSequence(schema, pieces, { get: (key) => storedValue(records, key) }),
   );
 }

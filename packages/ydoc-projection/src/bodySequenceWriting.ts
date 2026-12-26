@@ -25,6 +25,7 @@ import {
   bodySequenceRoomPolicy,
 } from "./bodySequenceIntake.js";
 import {
+  formattingAt,
   isBox,
   isItem,
   isList,
@@ -41,7 +42,7 @@ import {
   LIVE_UPDATE_MAX_BYTES,
   WORKER_LIVE_VALIDATION_POLICY,
 } from "./liveValidationPolicy.js";
-import { visitPieces } from "./bodySequenceYjs.js";
+import { boundaryOf, visitPieces } from "./bodySequenceYjs.js";
 import {
   blockHolding,
   blockStartingAt,
@@ -368,19 +369,6 @@ function markChange(was: readonly Mark[], now: readonly Mark[]): Attributes {
   return change;
 }
 
-function formattingInForceAfter(sequence: Y.Text, index: number): Attributes {
-  const formatting = new Map<string, unknown>();
-  let left = index;
-  for (let item = sequence._start; item !== null && left > 0; item = item.right) {
-    if (item.deleted) continue;
-    const content = item.content;
-    if (!(content instanceof Y.ContentFormat)) left -= item.length;
-    else if (content.value === null) formatting.delete(content.key);
-    else formatting.set(content.key, content.value);
-  }
-  return Object.fromEntries(formatting);
-}
-
 function elementFor(name: string, attributes: ProseMirrorNode["attrs"]): SequenceElement {
   const element: SequenceElement = new Y.XmlElement(name);
   for (const [key, value] of Object.entries(attributes)) element.setAttribute(key, value);
@@ -445,7 +433,7 @@ function insertBoundary(
     ...retain(index),
     {
       insert: boundaryFor(block, path),
-      attributes: formattingInForceAfter(writing.sequence, index),
+      attributes: formattingAt(writing.sequence, index),
     },
   ]);
 }
@@ -462,10 +450,15 @@ function giveBoundary(writing: BodyWriting, reading: BodyReading, block: number)
   insertBoundary(writing, index, paragraph, reading.paths[block]!);
 }
 
+/** Repeated letters can make the common prefix and suffix overlap. */
+export function diffEnds(before: ProseMirrorNode, after: ProseMirrorNode, start: number) {
+  const { a, b } = before.content.findDiffEnd(after.content)!;
+  const overlap = Math.max(0, start - Math.min(a, b));
+  return { a: a + overlap, b: b + overlap };
+}
+
 function isParagraphAfterItsLeaf(reading: BodyReading, block: number): boolean {
-  return (
-    block < reading.blocks.length && reading.lines[block]?.read?.after === reading.blocks[block]
-  );
+  return reading.lines[block]?.read?.after === reading.blocks[block];
 }
 
 function staysTheAddedParagraph(
@@ -532,13 +525,10 @@ function writeRange(
     reader.touch(boundary - 1, boundary + 1);
     const changes = [
       ...retain(boundary),
-      ...inserts(before, path, formattingInForceAfter(sequence, boundary)),
+      ...inserts(before, path, formattingAt(sequence, boundary)),
     ];
     if (behind.length > 0)
-      changes.push(
-        { retain: 1 },
-        ...inserts(behind, path, formattingInForceAfter(sequence, boundary + 1)),
-      );
+      changes.push({ retain: 1 }, ...inserts(behind, path, formattingAt(sequence, boundary + 1)));
     apply(sequence, changes);
     if ("block" in ending)
       setBoundary(
@@ -572,7 +562,7 @@ function writeRange(
     const kept = boundaryAt(reading, ends);
     const continued = tokens.map((token) => "block" in token).lastIndexOf(true);
     const path = pathAt(reading, oldStart);
-    const behind = formattingInForceAfter(sequence, kept + 1);
+    const behind = formattingAt(sequence, kept + 1);
     const own = continuesLaterBlock && opened >= 0 ? boundaryElement(reading, opened) : null;
     const keepsItsOwn =
       own !== null && startsWithBlock && keepsTheStartItReplaces(reading, opened, ends, tokens);
@@ -580,7 +570,7 @@ function writeRange(
     const at = keepsItsOwn ? index + 1 : index;
     apply(sequence, [
       ...retain(at),
-      ...inserts(tokens.slice(taken, continued), path, formattingInForceAfter(sequence, at)),
+      ...inserts(tokens.slice(taken, continued), path, formattingAt(sequence, at)),
       ...(kept > at ? [{ delete: kept - at }] : []),
       { retain: 1 },
       ...inserts(tokens.slice(continued + 1), path, behind),
@@ -621,7 +611,7 @@ function writeRange(
     ...inserts(
       rest,
       startsBlock ? pathAt(reading, oldStart) : [],
-      needsInForce ? formattingInForceAfter(sequence, index) : {},
+      needsInForce ? formattingAt(sequence, index) : {},
     ),
     ...(count > 0 ? [{ delete: count }] : []),
   ]);
@@ -831,11 +821,6 @@ function writeContainersThatDiffer(
     const boundary = elementOf(leaf) as Y.XmlElement | null;
     return {
       boundary,
-      bare: boundary ? "" : "spill",
-      start: 0,
-      text: "",
-      type: "",
-      attrs: {},
       path: chain.map(containerOf),
       ids: [...reading.paths[shown[leaf]!]!],
     };
@@ -925,12 +910,7 @@ function writeBlockStartsThatDiffer(writing: BodyWriting, after: ProseMirrorNode
       reader.adopt(after);
       return true;
     }
-    let { a, b } = read.content.findDiffEnd(after.content)!;
-    const overlap = differs - Math.min(a, b);
-    if (overlap > 0) {
-      a += overlap;
-      b += overlap;
-    }
+    const { a, b } = diffEnds(read, after, differs);
     const $differs = read.resolve(differs);
     const start = $differs.parent.isTextblock ? $differs.before() : differs;
     const stored = unitsBetween(read, start, a);
@@ -1413,8 +1393,7 @@ function whatStepsTouch(reading: BodyReading, transactions: readonly Transform[]
           edits.add(started >= 0 ? started : blockHolding(reading, pos));
       } else {
         step.getMap().forEach((oldStart, oldEnd) => {
-          touched.from = Math.min(touched.from, back(oldStart, -1));
-          touched.to = Math.max(touched.to, back(oldEnd, 1));
+          near(back(oldStart, -1), back(oldEnd, 1));
         });
         for (const [oldStart, oldEnd, newStart, newEnd] of rangesOf(
           was,
@@ -1597,11 +1576,6 @@ export function linesWithNoBoundary({ sequence, reader }: BodyWriting): LineWith
   }));
 }
 
-const boundaryIn = (item: Y.Item | null) => {
-  const type = item?.content instanceof Y.ContentType ? item.content.type : null;
-  return type instanceof Y.XmlElement && type.nodeName === BLOCK_ELEMENT ? type : null;
-};
-
 /**
  * The lines with no boundary of their own that a change brought into being: those of `now` with
  * no counterpart in `before`, both from `linesWithNoBoundary`. A line's counterpart holds one of
@@ -1667,12 +1641,12 @@ export function linesLeftWanting(
   const isMadeByTheChange = (item: Y.Item | null) =>
     item !== null && item.id.clock >= (state.get(item.id.client) ?? 0);
   const boundaryTheChangeMade = (item: Y.Item | null) =>
-    isMadeByTheChange(item) ? boundaryIn(item) : null;
+    isMadeByTheChange(item) ? boundaryOf(item) : null;
   const standsNextTo = (item: Y.Item, side: "left" | "right", butWhatTheChangeTyped = false) => {
     const isPassed = (next: Y.Item) =>
       next.deleted ||
       !next.countable ||
-      (butWhatTheChangeTyped && isMadeByTheChange(next) && !boundaryIn(next));
+      (butWhatTheChangeTyped && isMadeByTheChange(next) && !boundaryOf(next));
     let next = item[side];
     while (next !== null && isPassed(next)) next = next[side];
     return next;
@@ -1728,14 +1702,14 @@ export function linesLeftWanting(
     if (!head) return;
     if (head.id.clock > head.item.id.clock) return;
     const under = standsBefore(head.item);
-    const boundary = boundaryIn(under);
+    const boundary = boundaryOf(under);
     const joinedItsBlock =
       under === depended &&
       (storedValue(boundary ?? undefined, "type") ?? "paragraph") === line.ownerKind;
     const tookAnothersBoundary =
       boundary !== null && !joinedItsBlock && boundaryTheChangeMade(standsBefore(under!)) !== null;
     let heading: Y.Item | null = head.item.left;
-    while (heading !== null && (heading.deleted || !boundaryIn(heading))) heading = heading.left;
+    while (heading !== null && (heading.deleted || !boundaryOf(heading))) heading = heading.left;
     if (isMadeByTheChange(heading)) headed(own);
     else if (tookAnothersBoundary) dependsOnAChangedBlock();
     else if (isUnsettled && depended?.deleted) readInAnotherLine.push(own);
@@ -2130,7 +2104,6 @@ function markSetWeight(marks: readonly Mark[], limit: number): number {
  * skip creating a trial `Y.Doc`.
  */
 function isBoundedInlineEdit(writing: BodyWriting, transactions: readonly Transform[]): boolean {
-  if (transactions.length === 0) return false;
   const reading = writing.reader.reading();
   if (reading.hasForeignFormats) return false;
 
@@ -2154,7 +2127,6 @@ function isBoundedInlineEdit(writing: BodyWriting, transactions: readonly Transf
 
   for (const transaction of transactions) {
     if (transaction.before !== expectedDoc) return false;
-    if (transaction.docs.length !== transaction.steps.length) return false;
     totalSteps += transaction.steps.length;
     if (totalSteps > FAST_PATH_MAX_STEPS) return false;
 

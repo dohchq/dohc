@@ -38,6 +38,7 @@ import {
 } from "./bodySequenceStore.js";
 import { BODY_SEQUENCE_CHANGE_MAX_VALUES, bodySequenceChangeLimit } from "./bodySequenceIntake.js";
 import {
+  diffEnds,
   giveBoundaries,
   howToWrite,
   keepsPairs,
@@ -578,12 +579,7 @@ export function bodySequencePlugin(options: BodySequenceOptions): Plugin<readonl
         let transaction = view.state.tr;
         if (start === null) reader.adopt(current);
         else {
-          let { a, b } = current.content.findDiffEnd(reading.doc.content)!;
-          const overlap = start - Math.min(a, b);
-          if (overlap > 0) {
-            a += overlap;
-            b += overlap;
-          }
+          const { a, b } = diffEnds(current, reading.doc, start);
           const step = new ReplaceStep(start, a, reading.doc.slice(start, b));
           let same = !transaction.maybeStep(step).failed && transaction.doc.eq(reading.doc);
           if (!same) {
