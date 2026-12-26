@@ -74,6 +74,17 @@ describe("workspaceInboxLinks (CommonMark AST)", () => {
     }
   });
 
+  it("preserves YAML properties and keeps query parentheses inside the destination", () => {
+    const moves = [{ fromPath: "Incoming/files/a.pdf", toPath: "Filed/a.pdf" }];
+    const header = '---\nAttachment: &doc !!str "Incoming/files/a.pdf"  # keep\nCopy: *doc\n---\n';
+    expect(rewriteInboxMovedNoteMarkdown(header, moves)).toBe(
+      "---\nAttachment: &doc !!str Filed/a.pdf  # keep\nCopy: *doc\n---\n",
+    );
+    expect(rewriteInboxMovedNoteMarkdown("[doc](<files/a.pdf?q=(draft>)", moves)).toBe(
+      "[doc](a.pdf?q=%28draft)",
+    );
+  });
+
   it("distinguishes spaces from literal percent escapes when moving attachments", () => {
     const note = "[one](files/a%20b.pdf#one) [two](files/a%2520b.pdf) [three](files/a%20b.pdf)";
     expect(extractInboxAttachmentLinks(note)).toEqual([

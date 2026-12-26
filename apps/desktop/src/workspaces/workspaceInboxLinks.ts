@@ -316,14 +316,18 @@ function rewriteFrontmatterAttachment(
     (line, key: string, value: string) => {
       try {
         const [, scalar] = parseEvents(value, { maxDepth: 4 });
-        if (scalar?.type !== EVENT_SCALAR || scalar.anchorStart >= 0 || scalar.tagStart >= 0)
-          return line;
+        if (scalar?.type !== EVENT_SCALAR) return line;
         const path = getScalarValue(value, scalar);
         const moved = moves.find((move) => move.fromPath === path);
         if (!moved) return line;
-        // Quoted scalar offsets omit the quotes. Keep inline comments and spacing after the value.
-        const end = scalar.valueEnd + (scalar.style === SCALAR_STYLE_PLAIN ? 0 : 1);
-        return key + dump(moved.toPath, { lineWidth: -1 }).trimEnd() + value.slice(end);
+        // Offsets omit quotes. Keep any tag, anchor, spacing, and comment around the scalar.
+        const quote = scalar.style === SCALAR_STYLE_PLAIN ? 0 : 1;
+        return (
+          key +
+          value.slice(0, scalar.valueStart - quote) +
+          dump(moved.toPath, { lineWidth: -1 }).trimEnd() +
+          value.slice(scalar.valueEnd + quote)
+        );
       } catch {
         return line;
       }
@@ -343,7 +347,7 @@ function splitUrlSuffix(url: string): { pathPart: string; suffix: string } {
 }
 
 function encodeMarkdownSuffix(suffix: string): string {
-  return suffix.replace(/[\s()<>]/gu, (ch) => encodeURIComponent(ch));
+  return suffix.replace(/[\s()<>]/gu, encodeMarkdownTarget);
 }
 
 // Keep leading .. segments even when a link points outside the workspace.
