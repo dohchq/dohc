@@ -21,30 +21,13 @@ import { fileURLToPath } from "node:url";
 
 const scriptPath = fileURLToPath(import.meta.url);
 
-export function playwrightCliPath() {
-  const requireFromHere = createRequire(import.meta.url);
-  return join(dirname(requireFromHere.resolve("playwright/package.json")), "cli.js");
-}
-
-// Overrides any inherited PWTEST_CACHE_DIR on purpose: per-run isolation is
-// this wrapper's contract. To pin a cache directory, run the CLI directly.
-export function playwrightRunEnv(baseEnv, cacheDir) {
-  return { ...baseEnv, PWTEST_CACHE_DIR: cacheDir };
-}
-
-export function requirePlaywrightCli(cliPath, resolveCli = playwrightCliPath) {
-  let resolved = cliPath ?? null;
-  if (resolved === null) {
-    try {
-      resolved = resolveCli();
-    } catch (error) {
-      throw new Error(
-        "Could not resolve the playwright package. The e2e scripts need it installed; run pnpm install.",
-        { cause: error },
-      );
-    }
-  }
-  if (!existsSync(resolved)) {
+function requirePlaywrightCli(){
+ let resolved;
+ try{
+ const requireFromHere=createRequire(import.meta.url);
+ resolved=join(dirname(requireFromHere.resolve("playwright/package.json")),"cli.js");
+ }catch(error){throw new Error("Could not resolve the playwright package. The e2e scripts need it installed. Run pnpm install.",{cause:error});}
+ if(!existsSync(resolved)) {
     throw new Error(
       `Could not launch the Playwright CLI at ${resolved}. The e2e scripts need the playwright package installed; run pnpm install.`,
     );
@@ -52,85 +35,25 @@ export function requirePlaywrightCli(cliPath, resolveCli = playwrightCliPath) {
   return resolved;
 }
 
-// Runs the CLI with a per-run transform cache and resolves to the process
-// exit code. The seams exist for the tests; production passes only argv.
-/**
- * @param {string[]} args
- * @param {{
- *   env?: NodeJS.ProcessEnv,
- *   cliPath?: string,
- *   platform?: NodeJS.Platform,
- *   spawnImpl?: typeof spawn,
- *   mkdtempImpl?: typeof mkdtempSync,
- *   rmImpl?: typeof rmSync,
- *   onTermination?: (forward: (signal: string) => void) => (() => void) | void,
- * }} [options]
- * @returns {Promise<number>}
- */
-export async function runPlaywright(
-  args,
-  {
-    env = process.env,
-    cliPath,
-    platform = process.platform,
-    spawnImpl = spawn,
-    mkdtempImpl = mkdtempSync,
-    rmImpl = rmSync,
-    onTermination = (forward) => {
-      /** @type {Array<[NodeJS.Signals, () => void]>} */
-      const registered = [];
-      for (const signal of /** @type {NodeJS.Signals[]} */ (["SIGINT", "SIGTERM"])) {
-        const handler = () => forward(signal);
-        registered.push([signal, handler]);
-        process.on(signal, handler);
-      }
-      return () => {
-        for (const [signal, handler] of registered) process.off(signal, handler);
-      };
-    },
-  } = {},
-) {
-  const cli = requirePlaywrightCli(cliPath);
-  const cacheDir = mkdtempImpl(join(tmpdir(), "dohc-playwright-cache-"));
-  const child = spawnImpl(process.execPath, [cli, "test", ...args], {
-    stdio: "inherit",
-    env: playwrightRunEnv(env, cacheDir),
-  });
-  // The wrapper PID must be enough to stop the whole run, and the cleanup
-  // below must run on the cancel path too. On POSIX that means forwarding
-  // the signal and staying alive until the child exits. On Windows the
-  // console has already delivered Ctrl+C to the child, and kill() would be
-  // TerminateProcess — a hard kill on top of Playwright's own graceful
-  // shutdown, truncating report and trace flushes — while the libuv job
-  // object already ends the child if the wrapper dies. So Windows only
-  // waits. A hard kill of the wrapper itself can still leak the directory,
-  // which costs disk; a shared directory costs the run.
-  const disposeTermination = onTermination((signal) => {
-    if (platform !== "win32") child.kill(signal);
-  });
-  try {
-    const [code, signal] = await once(child, "exit");
-    if (code !== null) return code;
-    // A signal exit keeps its conventional code: 128 + signal number.
-    const signalNumber = osConstants.signals[signal];
-    return signalNumber ? 128 + signalNumber : 1;
-  } catch (error) {
-    const code =
-      error instanceof Error ? /** @type {NodeJS.ErrnoException} */ (error).code : undefined;
-    if (code === "ENOENT") {
-      throw new Error(
-        `Could not launch the Playwright CLI at ${cli}. The e2e scripts need the playwright package installed; run pnpm install.`,
-        { cause: error },
-      );
-    }
-    throw new Error(
-      `Could not launch the Playwright CLI at ${cli}: ${code ?? "spawn failed"} — ${error instanceof Error ? error.message : String(error)}`,
-      { cause: error },
-    );
-  } finally {
-    disposeTermination?.();
-    rmImpl(cacheDir, { recursive: true, force: true });
-  }
+async function runPlaywright(args){
+const cli=requirePlaywrightCli();
+const cacheDir=mkdtempSync(join(tmpdir(),"dohc-playwright-cache-"));
+const registered=new Map();
+try{
+const child=spawn(process.execPath,[cli,"test",...args],{stdio:"inherit",env:{...process.env,PWTEST_CACHE_DIR:cacheDir}});
+// The Windows console delivers Ctrl+C to the child. Killing it again would cut off report and trace writes.
+for(const signal of ["SIGINT","SIGTERM"]){
+const forward=()=>{if(process.platform!=="win32")child.kill(signal);};
+registered.set(signal,forward);
+process.on(signal,forward);
+}
+const [code,signal]=await once(child,"exit");
+if(code!==null)return code;
+const number=osConstants.signals[signal];return number?128+number:1;
+}finally{
+for(const [signal,handler] of registered)process.off(signal,handler);
+rmSync(cacheDir,{recursive:true,force:true});
+}
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === scriptPath) {

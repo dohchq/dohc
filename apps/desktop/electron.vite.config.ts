@@ -220,10 +220,6 @@ export default defineConfig(({ mode }) => {
   const targets: UserConfig = {
     main: {
       define: { __DOHC_REPORTING__: JSON.stringify(reportingBuild()) },
-      // Workspace packages, Effect, and build-time tools live in devDependencies
-      // so externalizeDepsPlugin bundles them automatically. electron-updater
-      // stays in dependencies for electron-builder's updater metadata, while
-      // main bundles its dynamic import here.
       plugins: [
         externalizeDepsPlugin({
           exclude: mainBundledRuntimeDeps,

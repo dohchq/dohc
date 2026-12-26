@@ -23,17 +23,6 @@ export function desktopDevEnvironment(source) {
   return environment;
 }
 
-export function workspaceEngineBuildEnvironment(source) {
-  const environment = { ...source };
-  for (const name of Object.keys(environment)) {
-    const upperName = name.toUpperCase();
-    if (upperName === "CARGO_BUILD_TARGET" || upperName === "CARGO_TARGET_DIR") {
-      delete environment[name];
-    }
-  }
-  return environment;
-}
-
 export function foregroundExitCode(result) {
   if (result.status !== null) {
     return result.status === windowsControlC || result.status === windowsControlC - 2 ** 32
@@ -61,7 +50,8 @@ function engineBinaryName(platform) {
   return `dohc-workspace-engine${platform === "win32" ? ".exe" : ""}`;
 }
 
-export function validateWorkspaceEngineBuild(output, root, platform = process.platform) {
+function validateWorkspaceEngineBuild(output, root) {
+ const platform=process.platform;
   const executable = workspaceEngineExecutable(output);
   // Keep this in sync with defaultEngineBinaryPath's unpackaged branch.
   const expected = resolve(root, "target", "debug", engineBinaryName(platform));
@@ -135,76 +125,31 @@ function runRequired(command, args, options, action) {
   }
 }
 
-async function buildWorkspaceEngine(environment, runCargo) {
-  const result = await runCargo("cargo", workspaceEngineBuildArguments(repoRoot), {
+async function buildWorkspaceEngine(environment) {
+  const result = await runProcess("cargo", workspaceEngineBuildArguments(repoRoot), {
     cwd: repoRoot,
-    env: workspaceEngineBuildEnvironment(environment),
+    env: environment,
     quietStdout: true,
   });
   validateWorkspaceEngineBuild(result.stdout, repoRoot);
 }
 
-export async function buildThenStartDesktop({
-  runCargo = runProcess,
-  startDev = () =>
-    spawnSync(
-      process.execPath,
-      [electronViteCliPath(), "dev", ...process.argv.slice(2)],
-      electronViteSpawnOptions(process.env),
-    ),
-} = {}) {
+async function buildThenStartDesktop(){
   const cancellation = cancellationScope("Desktop build");
   let interrupted;
   try {
-    await withBuildBudget((environment) => buildWorkspaceEngine(environment, runCargo));
+    await withBuildBudget(buildWorkspaceEngine);
   } finally {
     interrupted = await cancellation.dispose();
   }
   if (interrupted) throw interrupted;
-  return startDev();
+  return spawnSync(process.execPath,[electronViteCliPath(),"dev",...process.argv.slice(2)],electronViteSpawnOptions(process.env));
 }
 
 async function run() {
-  runRequired(
-    process.execPath,
-    [join(import.meta.dirname, "ensure-electron-installed.mjs")],
-    { stdio: "inherit" },
-    "verify the Electron installation",
-  );
-
-  runRequired(
-    process.execPath,
-    [join(import.meta.dirname, "stage-app-compiler.mjs")],
-    { stdio: "inherit" },
-    "stage the app compiler",
-  );
-  runRequired(
-    process.execPath,
-    [join(import.meta.dirname, "stage-engine-reader.mjs")],
-    { stdio: "inherit" },
-    "stage the Markdown reader",
-  );
-  runRequired(
-    process.execPath,
-    [join(import.meta.dirname, "stage-agent-probe.mjs")],
-    { stdio: "inherit" },
-    "stage the agent probe",
-  );
-  runRequired(
-    process.execPath,
-    [join(import.meta.dirname, "stage-app-backend-runtime.mjs")],
-    { stdio: "inherit" },
-    "stage the app backend runtime",
-  );
-  if (process.platform === "win32") {
-    runRequired(
-      process.execPath,
-      [join(import.meta.dirname, "build-cli-bin.mjs")],
-      { stdio: "inherit" },
-      "stage the CLI and MCP bundles",
-    );
-  }
-
+  const steps=[["ensure-electron-installed","verify the Electron installation"],["stage-app-compiler","stage the app compiler"],["stage-engine-reader","stage the Markdown reader"],["stage-agent-probe","stage the agent probe"],["stage-app-backend-runtime","stage the app backend runtime"]];
+ if(process.platform==="win32")steps.push(["build-cli-bin","stage the CLI and MCP bundles"]);
+ for(const [script,action] of steps)runRequired(process.execPath,[join(import.meta.dirname,script+".mjs")],{stdio:"inherit"},action);
   const devServer = await buildThenStartDesktop();
   if (devServer.error) fail("start electron-vite", devServer.error);
   process.exit(foregroundExitCode(devServer));

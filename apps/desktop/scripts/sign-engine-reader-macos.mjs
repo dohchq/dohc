@@ -85,35 +85,23 @@ export default async function signEngineReaderMacOS(
   manifest.runtime.sha256 = signedHash;
   const { sources, buildSha256, ...built } = manifest;
   manifest.buildSha256 = hash(JSON.stringify(built));
-  const temporaryManifest = join(oldRoot, `.manifest-signing-${process.pid}.json`);
-  await writeFile(temporaryManifest, JSON.stringify(manifest, null, 2) + "\n", {
-    mode: 0o644,
-    flag: "wx",
-  });
-  await rename(temporaryManifest, config.manifest);
-  await setMode(config.manifest, 0o644);
+  async function replaceJson(path,name,text){
+    const temporary=join(dirname(path),"."+name+"-signing-"+process.pid+".json");
+    await writeFile(temporary,text+"\n",{mode:0o644,flag:"wx"});
+    await rename(temporary,path);
+    await setMode(path,0o644);
+  }
+  await replaceJson(config.manifest,"manifest",JSON.stringify(manifest,null,2));
   const root = join(base, manifest.buildSha256);
   if (root !== oldRoot) await rename(oldRoot, root);
   const selection = join(base, "selection.json");
-  const temporarySelection = join(base, `.selection-signing-${process.pid}.json`);
-  await writeFile(temporarySelection, JSON.stringify({ generation: manifest.buildSha256 }) + "\n", {
-    mode: 0o644,
-    flag: "wx",
-  });
-  await rename(temporarySelection, selection);
-  await setMode(selection, 0o644);
+  await replaceJson(selection,"selection",JSON.stringify({generation:manifest.buildSha256}));
   await setMode(root, 0o755);
   await setMode(base, 0o755);
 
   // files.node identifies the signed app copy; nodeVersion and nodeSha256 retain the verified upstream identity.
   compilerManifest.files.node = signedHash;
-  const temporaryCompilerManifest = join(compilerDir, `.manifest-signing-${process.pid}.json`);
-  await writeFile(temporaryCompilerManifest, JSON.stringify(compilerManifest, null, 2) + "\n", {
-    mode: 0o644,
-    flag: "wx",
-  });
-  await rename(temporaryCompilerManifest, compilerManifestPath);
-  await setMode(compilerManifestPath, 0o644);
+  await replaceJson(compilerManifestPath,"manifest",JSON.stringify(compilerManifest,null,2));
   await setMode(compilerNode, 0o755);
   await setMode(compilerDir, 0o755);
 

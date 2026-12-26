@@ -1,3 +1,4 @@
+import {Arch} from "electron-builder";
 import { chmod, readFile, readdir, rm } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { requireEngineReader } from "./stage-engine-reader.mjs";
@@ -19,14 +20,7 @@ export default async function prepareEngineReader(context, { chmod: setMode = ch
         ]
       : [context.appOutDir, join(context.appOutDir, "resources")];
   const resources = ancestors.at(-1);
-  const arch =
-    context.arch === undefined
-      ? process.arch
-      : context.arch === 1
-        ? "x64"
-        : context.arch === 3
-          ? "arm64"
-          : "unsupported";
+  const arch=context?.arch===undefined?process.arch:Arch[context.arch]??"unsupported";
   const config = await requireEngineReader(resources, platform, arch);
   if (!config) {
     if (platform === "darwin")
@@ -49,5 +43,4 @@ export default async function prepareEngineReader(context, { chmod: setMode = ch
   await setMode(compilerDir, 0o755);
   await setMode(config.node, 0o755);
   await setMode(root, 0o755);
-  await setMode(base, 0o755);
 }

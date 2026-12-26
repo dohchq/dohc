@@ -1,3 +1,4 @@
+import {replaceStagedDirectory} from "./replace-staged-directory.mjs";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
@@ -6,9 +7,7 @@ import {
   mkdtemp,
   readFile,
   readdir,
-  rename,
   rm,
-  stat,
   writeFile,
 } from "node:fs/promises";
 import { createRequire } from "node:module";
@@ -122,30 +121,15 @@ export async function stageAppBackendRuntime({
       throw error;
     });
     if (current === (await readFile(join(staging, "manifest.json"), "utf8"))) {
-      await requireAppBackendRuntime(destination);
-      return { destination, changed: false };
+      // A matching manifest can outlive a missing or damaged resource.
+      try {
+        await requireAppBackendRuntime(destination);
+        return { destination, changed: false };
+      }catch(error){
+        if(error.code && error.code !== "ENOENT")throw error;
+      }
     }
-    const exists = await stat(destination).then(
-      () => true,
-      (error) => {
-        if (error.code === "ENOENT") return false;
-        throw error;
-      },
-    );
-    const previous = `${staging}.previous`;
-    if (exists) await rename(destination, previous);
-    try {
-      await rename(staging, destination);
-    } catch (error) {
-      if (exists) await rename(previous, destination);
-      throw error;
-    }
-    const retained = exists
-      ? await rm(previous, { recursive: true, force: true }).then(
-          () => null,
-          () => previous,
-        )
-      : null;
+    const retained=await replaceStagedDirectory(staging,destination);
     return { destination, changed: true, retained };
   } finally {
     await rm(staging, { recursive: true, force: true });
