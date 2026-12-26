@@ -423,6 +423,20 @@ function renderStrip({ data, running, finished, starts }) {
     machines = count((run) => machine(run.outcome));
   const oldest = Math.min(...data.queued.map((q) => Date.parse(q.submittedAt)));
   const clears = data.queued.length && data.typicalMs ? starts.at(-1) + data.typicalMs : null;
+  const clearTime = clears
+    ? data.pause
+      ? dur(clears - data.now)
+      : `≈ ${at(clears)}`
+    : data.queued.length
+      ? "Unknown"
+      : "Now";
+  const clearNote = clears
+    ? data.pause
+      ? "after resume"
+      : `in ${dur(clears - data.now)} if nothing new arrives`
+    : data.queued.length
+      ? "no typical time yet"
+      : "no backlog";
   const health = data.service?.health ?? {};
   const meter = (label, value, fill, cls = "") =>
     `<div class="meter"><span class="m-label">${label}</span><b>${value}</b><div class="m-bar"><i class="${cls}" style="width:${Math.max(0, Math.min(100, fill))}%"></i></div></div>`;
@@ -434,7 +448,7 @@ function renderStrip({ data, running, finished, starts }) {
     `
     <div class="stat"><div class="label">Running</div><div class="value">${busy} of ${lanes}</div><div class="sub">${busy >= lanes ? "every lane busy" : `${lanesText(lanes - busy)} free`}${data.lanes?.holders.some((h) => h.kind === "inline") ? ", with an inline gate" : ""}</div></div>
     <div class="stat"><div class="label">Waiting</div><div class="value${data.queued.length > 2 * lanes ? " warn" : ""}">${data.queued.length}</div><div class="sub">${data.queued.length ? `oldest waited ${esc(dur(data.now - oldest))}` : "nothing waiting"}</div></div>
-    <div class="stat"><div class="label">Line clears</div><div class="value${clears && clears - data.now > 2 * HOUR ? " warn" : ""}">${clears ? (data.pause ? esc(dur(clears - data.now)) : `≈ ${esc(at(clears))}`) : "Now"}</div><div class="sub">${clears ? (data.pause ? "after resume" : `in ${esc(dur(clears - data.now))} if nothing new arrives`) : "no backlog"}</div></div>
+    <div class="stat"><div class="label">Line clears</div><div class="value${clears && clears - data.now > 2 * HOUR ? " warn" : ""}">${esc(clearTime)}</div><div class="sub">${esc(clearNote)}</div></div>
     <div class="stat"><div class="label">Last 24 hours</div><div class="value">${day.length ? Math.round((passed / day.length) * 100) : 0}% <span class="muted" style="font-size:14px">passed</span></div>
       <div class="mini" title="${passed} passed, ${failed} failed, ${machines} machine failures"><i class="passed" style="width:${pct(passed, day.length)}"></i><i class="failed" style="width:${pct(failed, day.length)}"></i><i class="environment" style="width:${pct(machines, day.length)}"></i></div>
       <div class="sub">${passed} passed, ${failed} failed, ${machines} machine</div></div>
@@ -979,7 +993,7 @@ function renderQueue({ data, starts }) {
   patch(
     $("#queue-summary"),
     data.queued.length
-      ? `${data.queued.length} waiting.${owners > 1 ? ` ${owners} owners take turns.` : ""} Start times assume each run takes the typical ${esc(dur(data.typicalMs))}.`
+      ? `${data.queued.length} waiting.${owners > 1 ? ` ${owners} owners take turns.` : ""}${data.typicalMs ? ` Start times assume each run takes the typical ${esc(dur(data.typicalMs))}.` : ""}`
       : "",
   );
   patch(

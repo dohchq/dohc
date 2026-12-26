@@ -237,10 +237,7 @@ function get(
 
 test("the server answers reads only on this host's names and the tailnet", async (t) => {
   const root = await queueRoot(t);
-  const server = startMonitor({ root, port: 0, now: () => now });
-  t.after(() => server.close());
-  if (!server.listening) await once(server, "listening");
-  const { port } = server.address();
+  const { port } = await monitor(t, root);
   const page = await get(port, "/");
   assert.equal(page.status, 200);
   assert.match(page.body, /<title>Verification queue<\/title>/u);
@@ -306,6 +303,7 @@ async function monitor(t, root, options = {}) {
     port: 0,
     now: () => now,
     oneLane: false,
+    threadOf: () => null,
     ...options,
     slotRoot: slots,
   });

@@ -622,16 +622,23 @@ export function monitorState(
 const failureSummary =
   /^(✖ failing tests:|\s*⎯+ Failed Tests? \d+ ⎯+|\s*\d+ failed$|\s*Summary \[.*\].*failed)/mu;
 
+// Only missing files mean "unavailable". Let the server report other read errors so the
+// dashboard keeps the last good result while a file is locked or a write is in progress.
+function readOptional(read) {
+  try {
+    return read();
+  } catch (error) {
+    if (error.code === "ENOENT" || error.code === "ENOTDIR") return null;
+    throw error;
+  }
+}
+
 /** The real path of a log inside `folder`, or null for any path outside it, including through a link. */
 function inside(folder, path) {
   if (typeof path !== "string") return null;
-  try {
-    const full = realpathSync(resolve(folder, path));
-    const within = relative(realpathSync(folder), full);
-    return !within || within.startsWith("..") || isAbsolute(within) ? null : full;
-  } catch {
-    return null;
-  }
+  const full = realpathSync(resolve(folder, path));
+  const within = relative(realpathSync(folder), full);
+  return !within || within.startsWith("..") || isAbsolute(within) ? null : full;
 }
 
 /** The end of a file: its last `bytes`, without the partial first line when it was cut. Reads only that end, however large the file. */
@@ -651,9 +658,9 @@ function readEnd(path, bytes) {
 
 /** A failing log's test summary, or its last lines, without terminal colors. A runner prints its summary at the end, so only the last 2 MB are read. */
 function failureExcerpt(folder, path) {
-  const full = inside(folder, path);
-  if (!full) return null;
   try {
+    const full = inside(folder, path);
+    if (!full) return null;
     const lines = plain(readEnd(full, 2 * 1024 * 1024)).split(/\r?\n/u);
     const start = lines.findLastIndex((line) => failureSummary.test(line));
     return (start >= 0 ? lines.slice(start, start + 200) : lines.slice(-80))
@@ -682,13 +689,15 @@ const attemptFolder = (root, id, n) =>
 export function runDetails(root, id, n) {
   const folder = attemptFolder(root, id, n);
   if (!folder) return null;
-  const request = readJson(join(queuePaths(root).request(id), "request.json"));
-  const status = readJson(join(queuePaths(root).request(id), "status.json"));
+  const readRecord = (path) => readOptional(() => JSON.parse(readFileSync(path, "utf8")));
+  const dir = queuePaths(root).request(id);
+  const request = readRecord(join(dir, "request.json"));
+  const status = readRecord(join(dir, "status.json"));
   if (!request || !status) return null;
   const row = status.attempts.find((attempt) => attempt.n === Number(n));
   if (!row) return null;
-  const receipt = readJson(join(folder, "result.json"));
-  const js = readJson(join(folder, "js-tests", "result.json"));
+  const receipt = readRecord(join(folder, "result.json"));
+  const js = readRecord(join(folder, "js-tests", "result.json"));
   const step = (item, group) => ({
     group,
     ...stepRow(item, folder),
@@ -731,9 +740,10 @@ export function runLog(root, id, n, file) {
 
 /** The end of a log by its name inside `folder`, or null for any other name. */
 function logIn(folder, file) {
-  const full = folder && logName.test(file ?? "") ? inside(folder, file) : null;
-  if (!full) return null;
-  try {
+  if (!folder || !logName.test(file ?? "")) return null;
+  return readOptional(() => {
+    const full = inside(folder, file);
+    if (!full) return null;
     const stat = statSync(full);
     return {
       file,
@@ -741,9 +751,7 @@ function logIn(folder, file) {
       modifiedAt: new Date(stat.mtimeMs).toISOString(),
       text: tail(full),
     };
-  } catch {
-    return null;
-  }
+  });
 }
 
 /** The end of a log of the inline gate holding verification slot `slot`, found from the slot's own record. */
