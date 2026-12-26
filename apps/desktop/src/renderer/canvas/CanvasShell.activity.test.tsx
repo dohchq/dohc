@@ -791,6 +791,31 @@ it("keeps a file change broad when a status change shares its batch", async () =
   expect(reads).toMatchObject({ layouts: 3, walks: 1 });
 });
 
+it("refreshes a Library preview without a widget when activity omits paths", async () => {
+  const home = await openHome();
+  const path = "Costs.docx";
+  home.texts.set(path, "");
+  await home.after(() =>
+    home.notifyRenderer({ workspaceId: "home", paths: [path], pathSetChanged: true }),
+  );
+  const documentWith = (text: string) => ({
+    kind: "word",
+    legacy: false,
+    blocks: [{ text, heading: 0 }],
+  });
+  const read = vi.fn().mockResolvedValue(documentWith("First read"));
+  home.named.readDocumentPreview = read;
+  fireEvent.click(screen.getByRole("button", { name: "Add" }));
+  fireEvent.click(await screen.findByRole("button", { name: /Preview Costs/ }));
+  await screen.findByText("First read");
+  read.mockResolvedValue(documentWith("Second read"));
+  await home.after(() => home.notifyRenderer({ workspaceId: "home", paths: ["Other.pdf"] }));
+  expect(read).toHaveBeenCalledOnce();
+  await home.after(() => home.notifyRenderer({ workspaceId: "home" }));
+  expect(read).toHaveBeenCalledTimes(2);
+  expect(screen.getByText("Second read")).toBeTruthy();
+});
+
 it("shows a background an agent writes, reloads it when the file changes and lets the person put a style over it", async () => {
   const home = await openHome();
   const shown = () =>
@@ -827,15 +852,16 @@ it("shows a background an agent writes, reloads it when the file changes and let
   expect(current.dataset.paper).toBe("Dusk");
 });
 
+const press = async (key: string, more: KeyboardEventInit = {}) => {
+  fireEvent.keyDown(document.activeElement!, { key, code: key, ...more });
+  await act(async () => void (await vi.advanceTimersByTimeAsync(300)));
+};
+
 it("takes back a widget's move and removal with the Undo key, but not while a text field has focus", async () => {
   await openHome([card]);
   const canvas = document.querySelector<HTMLElement>("[data-current-canvas]")!;
   const widget = () => canvas.querySelector<HTMLElement>(`[data-cv-id="${card.id}"]`);
   const at = () => widget()?.style.transform;
-  const press = async (key: string, more: KeyboardEventInit = {}) => {
-    fireEvent.keyDown(document.activeElement!, { key, code: key, ...more });
-    await act(async () => void (await vi.advanceTimersByTimeAsync(300)));
-  };
   const undo = () => press("z", { code: "KeyZ", ctrlKey: true });
   const redo = () => press("y", { code: "KeyY", ctrlKey: true });
   const start = at();
@@ -964,10 +990,6 @@ it("saves several widgets moved or removed together into the open version", asyn
     bounds: { ...card.bounds, x: 500 },
   };
   const home = await openHome([card, other], undefined, "Cheaper trip");
-  const press = async (key: string, more: KeyboardEventInit = {}) => {
-    fireEvent.keyDown(document.activeElement!, { key, code: key, ...more });
-    await act(async () => void (await vi.advanceTimersByTimeAsync(300)));
-  };
   const last = () => home.writes.at(-1)!;
   const canvas = document.querySelector<HTMLElement>("[data-current-canvas]")!;
   act(() => canvas.querySelector<HTMLElement>(".cv-grip")!.focus());
@@ -979,6 +1001,53 @@ it("saves several widgets moved or removed together into the open version", asyn
   await press("Delete");
   await waitFor(() => expect(JSON.parse(last().text).cards).toEqual([]));
   expect(home.writes.every(({ expectedVersionId }) => expectedVersionId === "v1")).toBe(true);
+});
+
+it("resumes a duplicate with its own copy of the background and the chosen style after restart", async () => {
+  const home = await openHome();
+  const source = home.ids[0]!;
+  const picture = canvasFolder(source) + "/canvas.background.svg";
+  home.texts.set(picture, "<svg/>");
+  await home.after(() =>
+    home.notifyRenderer({ workspaceId: "home", paths: [picture], pathSetChanged: true }),
+  );
+  const menu = async (name: string) => {
+    fireEvent.contextMenu(screen.getByRole("button", { name: "Fair" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name, hidden: true }));
+  };
+  await menu("Canvas style");
+  fireEvent.click(await screen.findByRole("button", { name: "Dusk", hidden: true }));
+  home.named.createWorkspaceFolder = vi
+    .fn()
+    .mockRejectedValueOnce(new Error("interrupted"))
+    .mockResolvedValue({});
+  await menu("Duplicate layout");
+  const resume = { name: "Resume creating Fair copy" };
+  await screen.findAllByRole("button", resume);
+  await home.restart();
+  const copy = vi.fn().mockResolvedValue({});
+  home.named.writeWorkspaceAsset = copy;
+  home.named.createWorkspaceFile = async ({
+    relativePath,
+    initialText,
+  }: {
+    relativePath: string;
+    initialText: string;
+  }) => home.texts.set(relativePath, initialText);
+  home.named.createChatChannel = async () => ({ channel: { id: "new-room" } });
+  fireEvent.click((await screen.findAllByRole("button", resume))[0]!);
+  await home.settle();
+  const layout = JSON.parse(home.writes.at(-1)!.text) as Layout;
+  expect(layout.title).toBe("Fair copy");
+  expect(JSON.stringify(layout)).not.toContain(source);
+  expect(copy).toHaveBeenCalledWith({
+    workspaceId: "home",
+    relativePath: canvasFolder(layout.id) + "/canvas.background.svg",
+    copyOf: picture,
+  });
+  const prefs = JSON.parse(localStorage.getItem("dohc:canvas:home")!);
+  expect(prefs.styles[layout.id]).toBe("Dusk");
+  expect(prefs.plain).toContain(layout.id);
 });
 
 it("offers a canvas whose creation was interrupted only in the version it was started in", async () => {

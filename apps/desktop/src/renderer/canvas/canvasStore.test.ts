@@ -10,12 +10,10 @@ import {
   listHistoryCards,
   OccupiedFolder,
   loadHome,
-  openCanvas,
   readCanvases,
   saveCanvas,
   saveChanges,
   newCanvas,
-  resolveCards,
   resolveCardsReporting,
 } from "./canvasStore";
 
@@ -122,7 +120,8 @@ it("reapplies edits to untouched cards when another window changes the title", a
   };
   const saved = await saveChanges(home, first, { ...first.layout, cards: [card] });
   expect(saved.layout).toMatchObject({ title: "Updated", cards: [card] });
-  expect((await openCanvas(home, first.layout.id, desk.channels)).layout).toEqual(saved.layout);
+  const { records } = await readCanvases(home, [first.layout.id], desk.channels);
+  expect(records[0]?.layout).toEqual(saved.layout);
   await expect(saveChanges(home, first, { ...first.layout, title: "Conflicting" })).rejects.toThrow(
     /another edit/i,
   );
@@ -193,8 +192,8 @@ it("refuses to overwrite a concurrent layout", async () => {
   const first = await createCanvas(home, newCanvas("Shop"));
   await saveCanvas(home, { ...first.layout, title: "New title" }, first.hash);
   await expect(saveCanvas(home, first.layout, first.hash)).rejects.toThrow();
-  const restored = await openCanvas(home, first.layout.id, desk.channels);
-  expect(restored.layout.title).toBe("New title");
+  const { records } = await readCanvases(home, [first.layout.id], desk.channels);
+  expect(records[0]?.layout.title).toBe("New title");
 });
 
 it("reads the layout again when an agent's write replaces it mid-read", async () => {
@@ -271,7 +270,6 @@ it("keeps the widgets a lookup answered when another batch of them fails", async
         })),
       } as never;
     });
-  expect((await resolveCards(home, references)).size).toBe(64);
   // A reader that must not lose a widget learns that a batch went unread.
   const reported = await resolveCardsReporting(home, references);
   expect(reported.sources.size).toBe(64);
@@ -280,8 +278,10 @@ it("keeps the widgets a lookup answered when another batch of them fails", async
   expect((await resolveCardsReporting(home, references.slice(0, 64))).missed).toBe(false);
   const running = { kind: "app", path: "apps/stock" } as never;
   const kept = new Map([[references[64]!, running]]);
-  expect((await resolveCards(home, references, kept)).get(references[64]!)).toBe(running);
-  await expect(resolveCards(home, references.slice(64))).rejects.toThrow("could not read");
+  expect((await resolveCardsReporting(home, references, kept)).sources.get(references[64]!)).toBe(
+    running,
+  );
+  await expect(resolveCardsReporting(home, references.slice(64))).rejects.toThrow("could not read");
   describe.mockRestore();
 });
 it("keeps the cached source for a failed reference beside a missing and a valid widget", async () => {
@@ -343,7 +343,9 @@ it("names the version an app comes from only when it is not Main", async () => {
     ] as const) {
       const link = { reference, kind: "app", label: "garden", versionId };
       spy.mockResolvedValue({ links: [{ ...link, open: { to: "app", path: "garden" } }] } as never);
-      expect((await resolveCards(home, [reference])).get(reference)).toEqual(source);
+      expect((await resolveCardsReporting(home, [reference])).sources.get(reference)).toEqual(
+        source,
+      );
     }
   } finally {
     spy.mockRestore();

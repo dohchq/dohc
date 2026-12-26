@@ -130,27 +130,6 @@ const NO_PROPOSALS = [] as const;
 const NO_FILES: readonly WorkspaceFileEntry[] = [];
 const NO_FOLDERS: readonly string[] = [];
 
-function sameFiles(
-  a: readonly WorkspaceFileEntry[] | null,
-  b: readonly WorkspaceFileEntry[] | null,
-): boolean {
-  if (a === b) return true;
-  if (!a || !b || a.length !== b.length) return false;
-  for (let i = 0; i < a.length; i += 1) {
-    if (a[i]?.path !== b[i]?.path || a[i]?.kind !== b[i]?.kind) return false;
-  }
-  return true;
-}
-
-function sameStrings(a: readonly string[] | null, b: readonly string[] | null): boolean {
-  if (a === b) return true;
-  if (!a || !b || a.length !== b.length) return false;
-  for (let i = 0; i < a.length; i += 1) {
-    if (a[i] !== b[i]) return false;
-  }
-  return true;
-}
-
 // Main answers status as plain JSON, so equal text is an equal status.
 function sameJson(a: unknown, b: unknown): boolean {
   return JSON.stringify(a) === JSON.stringify(b);
@@ -273,12 +252,9 @@ export function CanvasRuntimeHost(props: {
   const deskRef = useRef<CanvasDeskCallbacks | null>(null);
   const registerDesk = useCallback((desk: CanvasDeskCallbacks | null) => {
     deskRef.current = desk;
-    const active = desk?.hasActiveCanvas ?? false;
-    setHasActiveCanvas((prev) => (prev === active ? prev : active));
-    const nextFiles = desk?.files ?? null;
-    setDeskFiles((prev) => (sameFiles(prev, nextFiles) ? prev : nextFiles));
-    const nextFolders = desk?.folders ?? null;
-    setDeskFolders((prev) => (sameStrings(prev, nextFolders) ? prev : nextFolders));
+    setHasActiveCanvas(desk?.hasActiveCanvas ?? false);
+    setDeskFiles(desk?.files ?? null);
+    setDeskFolders(desk?.folders ?? null);
     setDeskCanvasTitles(desk?.canvasTitles);
   }, []);
 

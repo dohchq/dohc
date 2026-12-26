@@ -202,7 +202,7 @@ type PickerProps = {
   ctx: CanvasContext;
   close: () => void;
   search?: boolean;
-  initialSection?: Section | "New list" | { address: string };
+  initialSection?: Section | { address: string };
   onOpenCanvas?: (folder: string) => void;
   findCanvases?: readonly Layout[];
   // `match`: where a Search match in the widget's file lands.
@@ -502,11 +502,9 @@ export function CanvasAdd({
   const [section, setSection] = useState<Section>(
     filePath
       ? "Files"
-      : initialSection === "New list"
-        ? "Table"
-        : typeof initialSection === "object"
-          ? "Library"
-          : (initialSection ?? "Library"),
+      : typeof initialSection === "object"
+        ? "Library"
+        : (initialSection ?? "Library"),
   );
   const [folder, setFolder] = useState(filePath ? dirnameOf(filePath) : "");
   const [selection, select] = useState<string | LibraryItem | undefined>(filePath);
@@ -529,11 +527,7 @@ export function CanvasAdd({
   );
   const [creating, setCreating] = useState(false);
   const [drafted, setDraft] = useState<ListKind | "browser" | undefined>(
-    initialSection === "New list"
-      ? "table"
-      : typeof initialSection === "object"
-        ? "browser"
-        : undefined,
+    typeof initialSection === "object" ? "browser" : undefined,
   );
   // The name of the list being made. A new home's files are recorded first, so it can take a while.
   const [making, setMaking] = useState("");

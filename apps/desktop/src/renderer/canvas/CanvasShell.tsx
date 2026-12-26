@@ -205,7 +205,6 @@ import {
   threadsOn,
   activityMovesSources,
   listHistoryCards,
-  resolveCards,
   resolveCardsReporting,
   OccupiedFolder,
   Layout,
@@ -250,7 +249,16 @@ import {
   startView,
   appVersion,
 } from "./canvasPlacement";
-import { beside, freeSpace, tidyCards, tidySome, viewport, world } from "./stageGeometry";
+import { sameStringList } from "./canvasPages";
+import {
+  beside,
+  enclosingBounds,
+  freeSpace,
+  tidyCards,
+  tidySome,
+  viewport,
+  world,
+} from "./stageGeometry";
 import {
   endTypeAhead,
   holdTypeAhead,
@@ -266,6 +274,11 @@ type CanvasActions = Required<
   // Answers once it has placed what it could.
   open: (...args: Parameters<CanvasContext["open"]>) => Promise<void>;
 };
+
+type HomeContext = Omit<
+  CanvasContext,
+  keyof CanvasActions | "channel" | "folder" | "title" | "directOpen" | "placeLater"
+>;
 
 type Props = {
   accountDeletion: AccountDeletion;
@@ -304,6 +317,14 @@ type Sheet =
   | "connections"
   | "publish"
   | "file";
+// Only this device needs the source to finish copying its style and background.
+// Plain creations and older pending copies stored the layout by itself.
+type Creation = { plan: Layout; sourceId?: string };
+const Creation = z.union([
+  Layout.transform((plan): Creation => ({ plan })),
+  z.object({ plan: Layout, sourceId: z.uuid() }),
+]);
+
 const Preferences = z.object({
   current: z.uuid().optional(),
   wheelZoom: z.boolean().optional(),
@@ -318,7 +339,19 @@ const CameraState = z.object({
   center: z.object({ x: z.number(), y: z.number() }),
   zoom: z.number().min(0.1).max(3),
 });
-type View = { key: string; canvas: string; title: string; kind: "app" | "browser" };
+type View = { key: string; canvas: string; kind: "app" | "browser" };
+
+function cardSource(card: Card, sources: ReadonlyMap<string, Source>): Source | undefined {
+  if (isBrowserCard(card)) return browserCardSource(card);
+  return card.reference === "room" ? { kind: "room" } : sources.get(card.reference);
+}
+
+function cardHeading(source: Source, running: boolean, title: string | undefined) {
+  if (source.kind === "file") return fileDisplayName(source.path);
+  // Relinking keeps the card ID, so its last reported title can belong to another app.
+  if (!running && source.kind === "app") return sourceName(source);
+  return widgetHeading(source, !running && source.kind === "browser" ? undefined : title);
+}
 const widgetCount = ({ cards }: Layout) =>
   cards.length === 1 ? "1 widget" : cards.length + " widgets";
 const toggle = (ids: string[], id: string) =>
@@ -421,7 +454,7 @@ function CanvasPaste({
         omitFileThreads: true,
       });
       const channel = channels.find((channel) => channel.id === ctx.channel.id);
-      return channel?.fileLinks?.kind === "any" && !roomUse(PRIVATE_HOME, channel).confirmPaste;
+      return channel?.fileLinks?.kind === "any" && !agentOff(channel);
     },
   });
   function paste() {
@@ -450,8 +483,6 @@ function CanvasPaste({
     </Panel>
   );
 }
-
-const PRIVATE_HOME = { drawHere: true, sync: false };
 
 /**
  * What a canvas offers by who reads its Room. While anyone else may, or dohc
@@ -698,53 +729,25 @@ function sameFileEntries(a: readonly WorkspaceFileEntry[], b: readonly Workspace
 /** How often the canvas asks where large files are while one is on its way. */
 const LARGE_FILES_POLL_MS = 5_000;
 
-function sameStringList(a: readonly string[], b: readonly string[]) {
-  if (a === b) return true;
-  if (a.length !== b.length) return false;
-  for (let i = 0; i < a.length; i += 1) if (a[i] !== b[i]) return false;
-  return true;
-}
-
 // The current canvas and the one shown before it keep their file and ink
 // widgets mounted, so going back and forth between two heavy canvases doesn't
 // rebuild every editor, document preview and ink scene. Any other hidden
 // canvas keeps only its running apps.
-export const MAX_WARM_WIDGET_CANVASES = 2;
+const MAX_WARM_WIDGET_CANVASES = 2;
 
-// The current canvas first, then the others still `open`, newest first.
-// Returns `previous` itself when nothing changed.
-export function nextWarmCanvases(
-  previous: readonly string[],
+// Desk remounts for each home. Drop closed canvases in the render that closes them.
+function useWarmCanvases(
   current: string | undefined,
   open: (canvas: string) => boolean,
 ): readonly string[] {
+  const [previous, setPrevious] = useState<readonly string[]>([]);
   const next = [
     ...(current === undefined ? [] : [current]),
     ...previous.filter((canvas) => canvas !== current && open(canvas)),
   ].slice(0, MAX_WARM_WIDGET_CANVASES);
-  return sameStringList(previous, next) ? previous : next;
-}
-
-// The warm canvases for this render. A settled, deleted or removed canvas
-// leaves at once, and a switch to another home starts over, so their widgets
-// unmount and free their memory in the same render.
-export function useWarmCanvases(
-  workspaceId: string,
-  current: string | undefined,
-  open: (canvas: string) => boolean,
-): readonly string[] {
-  const [warm, setWarm] = useState<{ workspaceId: string; canvases: readonly string[] }>(() => ({
-    workspaceId,
-    canvases: [],
-  }));
-  const canvases = nextWarmCanvases(
-    warm.workspaceId === workspaceId ? warm.canvases : EMPTY_FOLDERS,
-    current,
-    open,
-  );
-  if (warm.workspaceId !== workspaceId || warm.canvases !== canvases)
-    setWarm({ workspaceId, canvases });
-  return canvases;
+  if (sameStringList(previous, next)) return previous;
+  setPrevious(next);
+  return next;
 }
 
 function bump(set: Dispatch<SetStateAction<Record<string, number>>>, paths: readonly string[]) {
@@ -1097,14 +1100,7 @@ function Desk({
     const { center, size } = viewOf(canvas);
     const view = { x: center.x - size.width / 2, y: center.y - size.height / 2, ...size };
     if (!places.length || places.some((place) => overlaps(place, view))) return;
-    const x = Math.min(...places.map((b) => b.x));
-    const y = Math.min(...places.map((b) => b.y));
-    stage.current?.reveal({
-      x,
-      y,
-      width: Math.max(...places.map((b) => b.x + b.width)) - x,
-      height: Math.max(...places.map((b) => b.y + b.height)) - y,
-    });
+    stage.current?.reveal(enclosingBounds(places));
   }
   undo.desk = {
     edit: (canvas, change) =>
@@ -1147,7 +1143,7 @@ function Desk({
   const [sheetOwner, setSheetOwner] = useState<string>();
   if (sheetOwner !== id && typeof sheet === "string" && sheet !== "settings" && sheet !== "earlier")
     setSheet(null);
-  const [quick, setQuick] = useState<QuickSection | "New list" | { address: string }>();
+  const [quick, setQuick] = useState<QuickSection | { address: string }>();
   const [list, setList] = useState(false);
   const [menu, setMenu] = useState(false);
   const [archive, setArchive] = useState<"Settled" | "Deleted" | null>(null);
@@ -1269,8 +1265,11 @@ function Desk({
   // A canvas belongs to the version it was started in, so only that one resumes it.
   const versionId = initial.version.id;
   const pendingKey = localKey + ":pending" + (isMain(versionId) ? "" : ":" + versionId);
-  const [pendingPlan, setPendingPlan] = useState(() => readLocal(pendingKey, Layout));
-  const creatingPlan = useRef<Layout | null>(pendingPlan ?? null);
+  const [pending, setPending] = useState<Creation | undefined>(() =>
+    readLocal(pendingKey, Creation),
+  );
+  const pendingPlan = pending?.plan;
+  const creatingPlan = useRef<Creation | null>(pending ?? null);
   useFieldRemovalBlocker(() => !!creatingPlan.current || !!appEdits.pending.size);
   const selected = useRef(id);
   selected.current = id;
@@ -1320,7 +1319,7 @@ function Desk({
     const saved = initial.records.find(({ layout }) => layout.id === pendingPlan.id);
     if (!saved) return;
     creatingPlan.current = null;
-    setPendingPlan(undefined);
+    setPending(undefined);
     localStorage.removeItem(pendingKey);
   }, [pendingKey, pendingPlan]);
   const existing = useWorkspaceQuery(session, {
@@ -1369,7 +1368,6 @@ function Desk({
     return threadsOn(workspaceId, canvas).catch(() => []);
   }
   const warmCanvases = useWarmCanvases(
-    workspaceId,
     id,
     (canvas) => !settledSet.has(canvas) && records.some((r) => r.layout.id === canvas),
   );
@@ -1528,12 +1526,7 @@ function Desk({
   useEffect(() => {
     if (lookAgain && statusChanged.current) void lookup.retry();
   }, [lookAgain, lookup.value, lookup.error, lookup.retry]);
-  const sourceFor = (card: Card): Source | undefined =>
-    isBrowserCard(card)
-      ? browserCardSource(card)
-      : card.reference === "room"
-        ? { kind: "room" }
-        : (resolved ?? sources.current).get(card.reference);
+  const sourceFor = (card: Card) => cardSource(card, resolved ?? sources.current);
   useEffect(() => {
     if (lookup.error && !recording)
       report(
@@ -1550,7 +1543,7 @@ function Desk({
         const source = resolved.get(c.reference);
         const canvas = layout.id;
         return source?.kind === "app"
-          ? [{ canvas, key: appKey(canvas, c.id), title: sourceName(source), kind: "app" as const }]
+          ? [{ canvas, key: appKey(canvas, c.id), kind: "app" as const }]
           : [];
       }),
     );
@@ -1623,13 +1616,15 @@ function Desk({
   async function keepSource(reference: string, source: Source) {
     let here: Source | undefined = source;
     if (source.kind === "app")
-      here = (await resolveCards(workspaceId, [reference]).catch(() => null))?.get(reference);
+      here = (await resolveCardsReporting(workspaceId, [reference]).catch(() => null))?.sources.get(
+        reference,
+      );
     if (here && sourcesIn.current === openId) sources.current.set(reference, here);
   }
   function openApp(canvas: string, card: string, root: string, direct: boolean) {
     if (!limit || selected.current !== canvas) return;
     const key = appKey(canvas, card);
-    startRunning({ key, canvas, title: basenameOf(root), kind: "app" });
+    startRunning({ key, canvas, kind: "app" });
     if (!direct) return;
     const request = ++openRequest.current;
     const active = () => live.current && request === openRequest.current;
@@ -1744,7 +1739,7 @@ function Desk({
     // Bring it into view, as placing one from Add does, so the person sees what the agent drives.
     if (placedBounds) stage.current?.reveal(placedBounds);
     if (!wasRunning) launches.current.set(key, event.url);
-    startRunning({ key, canvas: canvasId, title: sourceName(source), kind: "browser" });
+    startRunning({ key, canvas: canvasId, kind: "browser" });
   });
   useEffect(() => bridge().onBrowserViewEvent((event) => void hostEvent(event)), []);
   const checking = useRef<string[]>([]);
@@ -2046,14 +2041,7 @@ function Desk({
     // A browser dragged here belongs in view even when the Room is far away.
     if (isBrowserCard(last)) return stage.current.reveal(b);
     const room = cards.find((c) => c.reference === "room")?.bounds ?? b;
-    const x = Math.min(room.x, b.x),
-      y = Math.min(room.y, b.y);
-    stage.current.reveal(b, {
-      x,
-      y,
-      width: Math.max(room.x + room.width, b.x + b.width) - x,
-      height: Math.max(room.y + room.height, b.y + b.height) - y,
-    });
+    stage.current.reveal(b, enclosingBounds([room, b]));
   }, [current, expanded]);
   // A Room opened at a message comes into view once its canvas has restored its own view.
   const [roomReveal, setRoomReveal] = useState<{ canvas: string; card: string } | null>(null);
@@ -2099,19 +2087,23 @@ function Desk({
     inFlight.current = true;
     setCreating(true);
     navigateOnCreate.current = true;
-    const plan = creatingPlan.current ?? starterLayout(allRecords, source);
-    creatingPlan.current = plan;
+    const creation = creatingPlan.current ?? {
+      plan: starterLayout(allRecords, source),
+      ...(source ? { sourceId: source.id } : {}),
+    };
+    creatingPlan.current = creation;
+    const { plan, sourceId } = creation;
     try {
-      localStorage.setItem(pendingKey, JSON.stringify(plan));
+      localStorage.setItem(pendingKey, JSON.stringify(sourceId ? creation : plan));
       const result = await createCanvas(workspaceId, plan, versionId);
       if (!live.current) return;
       const room = result.layout.cards.find((card) => card.reference === "room");
       localStorage.removeItem(pendingKey);
       creatingPlan.current = null;
-      setPendingPlan(undefined);
+      setPending(undefined);
       insert(result);
-      const style = source && prefs.styles?.[source.id];
-      const background = source && backgroundOf(source.id);
+      const style = sourceId && prefs.styles?.[sourceId];
+      const background = sourceId && backgroundOf(sourceId);
       if (background)
         void copyCanvasBackground(workspaceId, background, canvasFolder(plan.id)).catch((cause) => {
           if (live.current) report("Couldn’t copy the background to " + plan.title + ".", cause);
@@ -2120,7 +2112,7 @@ function Desk({
         ...p,
         order: [...(p.order ?? []), plan.id],
         styles: style ? { ...p.styles, [plan.id]: style } : p.styles,
-        plain: source && p.plain?.includes(source.id) ? [...p.plain, plan.id] : p.plain,
+        plain: sourceId && p.plain?.includes(sourceId) ? [...p.plain, plan.id] : p.plain,
       }));
       if (navigateOnCreate.current) {
         select(plan.id);
@@ -2134,13 +2126,13 @@ function Desk({
       if (!live.current) return;
       if (cause instanceof OccupiedFolder) {
         creatingPlan.current = null;
-        setPendingPlan(undefined);
+        setPending(undefined);
         localStorage.removeItem(pendingKey);
         report("Couldn’t use this folder. Try New canvas again.", cause);
       } else {
-        setPendingPlan(plan);
+        setPending(creation);
         report("Couldn’t create " + plan.title + ".", cause, () => {
-          if (creatingPlan.current === plan) void create(source);
+          if (creatingPlan.current === creation) void create();
         });
       }
     } finally {
@@ -2428,14 +2420,6 @@ function Desk({
         (positions.get(a.id) ?? -1) - (positions.get(b.id) ?? -1),
     );
   const tabs = ordered.filter((tab) => !tab.archive);
-  function headingFor(source: Source, key: string) {
-    if (source.kind === "file") return fileDisplayName(source.path);
-    const paused =
-      (source.kind === "app" || source.kind === "browser") && !running.some((v) => v.key === key);
-    // Relinking keeps the card ID, so its last reported title can belong to another app.
-    if (paused && source.kind === "app") return sourceName(source);
-    return widgetHeading(source, paused ? undefined : names[key]);
-  }
   // Compare the links already in the layouts. Opening Connections shouldn't
   // open or resolve the widgets on every other canvas in the home.
   function otherPlacements(layout: Layout) {
@@ -2443,7 +2427,12 @@ function Desk({
     for (const card of layout.cards) {
       const source = sourceFor(card);
       if (!source || source.kind === "room" || source.kind === "browser") continue;
-      const name = headingFor(source, appKey(layout.id, card.id));
+      const key = appKey(layout.id, card.id);
+      const name = cardHeading(
+        source,
+        source.kind === "app" && running.some((v) => v.key === key),
+        names[key],
+      );
       if (name) alsoOn.set(card.reference, { name, canvases: [] });
     }
     if (!alsoOn.size) return [];
@@ -2603,8 +2592,7 @@ function Desk({
           placedHere.current.add(added.id);
           if (isBrowserCard(added)) {
             const key = appKey(canvas, added.id);
-            const title = sourceName(browserCardSource(added));
-            pages.push({ key, canvas, title, kind: "browser" });
+            pages.push({ key, canvas, kind: "browser" });
           }
         }
         const focus = placed.focus;
@@ -2660,20 +2648,10 @@ function Desk({
             stage.current?.reveal(bounds, "nearest");
             return { ...now, cards: [...now.cards, { ...focus, bounds }] };
           }
-          const viewLeft = center.x - size.width / 2;
-          const viewRight = center.x + size.width / 2;
-          const viewTop = center.y - size.height / 2;
-          const viewBottom = center.y + size.height / 2;
+          const view = { x: center.x - size.width / 2, y: center.y - size.height / 2, ...size };
           const added = placed.layout.cards.slice(now.cards.length);
           const offscreenBatch =
-            added.length > 0 &&
-            added.every(
-              ({ bounds: b }) =>
-                b.x >= viewRight ||
-                b.x + b.width <= viewLeft ||
-                b.y >= viewBottom ||
-                b.y + b.height <= viewTop,
-            );
+            added.length > 0 && added.every(({ bounds }) => !overlaps(bounds, view));
           if (offscreenBatch) stage.current?.centerOn(added[0]!.bounds);
           else if (existing) stage.current?.reveal(focus.bounds);
         }
@@ -2717,12 +2695,22 @@ function Desk({
     };
     return {
       ...stable,
-      canvasTitles,
-      workspaceId,
+      ...homeContext,
       channel,
       folder: canvasFolder(canvas),
       title: layout.title,
       placeLater,
+      directOpen: opensDirectly(record),
+    };
+  }
+  const canvasTitles = useMemo(
+    () => new Map(allRecords.map((r) => [canvasFolder(r.layout.id), r.layout.title])),
+    [allRecords],
+  );
+  const homeContext = useMemo<HomeContext>(
+    () => ({
+      canvasTitles,
+      workspaceId,
       files,
       folders,
       settings,
@@ -2731,18 +2719,31 @@ function Desk({
       notice,
       refresh,
       appEdits,
-      directOpen: opensDirectly(record),
       sharePath: runtime.openSharePath,
       openToEditFor: runtime.openToEditFor,
       undoAgentRun: runtime.undoAgentRun,
       mountContentEpoch: runtime.mountContentEpoch,
       versionEpoch: runtime.versionEpoch,
       openVersion,
-    };
-  }
-  const canvasTitles = useMemo(
-    () => new Map(allRecords.map((r) => [canvasFolder(r.layout.id), r.layout.title])),
-    [allRecords],
+    }),
+    [
+      canvasTitles,
+      workspaceId,
+      files,
+      folders,
+      settings,
+      revision,
+      report,
+      notice,
+      refresh,
+      appEdits,
+      runtime.openSharePath,
+      runtime.openToEditFor,
+      runtime.undoAgentRun,
+      runtime.mountContentEpoch,
+      runtime.versionEpoch,
+      openVersion,
+    ],
   );
   const ctx = current && context(current);
   const needsYouStore = useNeedsYouStore(workspaceId, report);
@@ -2768,8 +2769,6 @@ function Desk({
       }}
     />
   );
-  const path = ctx && inkPath(ctx.folder);
-  const hasInk = !!path && filePaths.has(path);
   // Points an unavailable widget at the source chosen in its place, such as
   // a file renamed or moved outside dohc. The widget keeps its spot and view.
   async function pointWidgetAt(target: { canvas: string; card: string }, chosen: Source) {
@@ -3253,7 +3252,7 @@ function Desk({
         const canvas = record.layout.id;
         const visible = canvas === id;
         const warmHere = visible || warmCanvases.includes(canvas) || unsavedInk.includes(canvas);
-        const inkHere = visible ? hasInk : filePaths.has(inkPath(canvasFolder(canvas)));
+        const inkHere = filePaths.has(inkPath(canvasFolder(canvas)));
         const openingAppHere =
           openingApp && openingApp.key.startsWith(canvas + "/") ? openingApp : undefined;
         const background = shownBackground(canvas);
@@ -3306,22 +3305,7 @@ function Desk({
             filePaths={filePaths}
             largeFiles={largeFiles}
             missingFiles={missingFiles}
-            files={files}
-            folders={folders}
-            canvasTitles={canvasTitles}
-            workspaceId={workspaceId}
-            settings={settings}
-            revision={revision}
-            report={report}
-            notice={notice}
-            refresh={refresh}
-            appEdits={appEdits}
-            sharePath={runtime.openSharePath}
-            openToEditFor={runtime.openToEditFor}
-            undoAgentRun={runtime.undoAgentRun}
-            mountContentEpoch={runtime.mountContentEpoch}
-            versionEpoch={runtime.versionEpoch}
-            openVersion={openVersion}
+            homeContext={homeContext}
             openingAppHere={openingAppHere}
             stageRef={visible ? stage : null}
             zoomLabel={visible ? zoomLabel : undefined}
@@ -3729,7 +3713,7 @@ function Desk({
                   path={path}
                   {...(match ? { scrollTarget: match } : {})}
                   {...(landed ? { onScrollConsumed: landed } : {})}
-                  revision={(changedFiles[path] ?? 0) + (goneFiles[path] ?? 0)}
+                  revision={anyFile + (changedFiles[path] ?? 0) + (goneFiles[path] ?? 0)}
                 />
               )}
             />
@@ -4091,7 +4075,7 @@ interface LayerDeskBridge {
   setDrawing: Dispatch<SetStateAction<string | undefined>>;
   setFocusMode: Dispatch<SetStateAction<boolean>>;
   setRecordsFor: Dispatch<SetStateAction<string | undefined>>;
-  setQuick: Dispatch<SetStateAction<QuickSection | "New list" | { address: string } | undefined>>;
+  setQuick: Dispatch<SetStateAction<QuickSection | { address: string } | undefined>>;
   setRelink: Dispatch<SetStateAction<{ canvas: string; card: string } | null>>;
   setRoomFocus: Dispatch<
     SetStateAction<{ canvasId: string; threadId?: string; messageId?: string } | null>
@@ -4183,22 +4167,7 @@ type CanvasLayerProps = {
   filePaths: ReadonlySet<string>;
   largeFiles: ReadonlyMap<string, LargeFileSync>;
   missingFiles: ReadonlyMap<string, LargeFileSync>;
-  files: readonly WorkspaceFileEntry[];
-  folders: readonly string[];
-  canvasTitles: ReadonlyMap<string, string>;
-  workspaceId: string;
-  settings: DesktopUserSettingsResult | null;
-  revision: number;
-  report: CanvasContext["report"];
-  notice: CanvasContext["notice"];
-  refresh: CanvasContext["refresh"];
-  appEdits: NonNullable<CanvasContext["appEdits"]>;
-  sharePath: CanvasContext["sharePath"];
-  openToEditFor: CanvasContext["openToEditFor"];
-  undoAgentRun: CanvasContext["undoAgentRun"];
-  mountContentEpoch: CanvasContext["mountContentEpoch"];
-  versionEpoch: CanvasContext["versionEpoch"];
-  openVersion: CanvasContext["openVersion"];
+  homeContext: HomeContext;
   openingAppHere: OpenAppRequest | undefined;
   stageRef: RefObject<CanvasStageHandle | null> | null;
   zoomLabel: RefObject<HTMLButtonElement | null> | undefined;
@@ -4253,22 +4222,7 @@ const CanvasLayer = memo(function CanvasLayer({
   filePaths,
   largeFiles,
   missingFiles,
-  files,
-  folders,
-  canvasTitles,
-  workspaceId,
-  settings,
-  revision,
-  report,
-  notice,
-  refresh,
-  appEdits,
-  sharePath,
-  openToEditFor,
-  undoAgentRun,
-  mountContentEpoch,
-  versionEpoch,
-  openVersion,
+  homeContext,
   openingAppHere,
   stageRef,
   zoomLabel,
@@ -4277,61 +4231,20 @@ const CanvasLayer = memo(function CanvasLayer({
 }: CanvasLayerProps) {
   const canvas = record.layout.id;
   const folder = canvasFolder(canvas);
+  const { workspaceId, openVersion, report } = homeContext;
   const contextForCard = useMemo<CanvasContext>(
     () => ({
       ...actions,
-      canvasTitles,
-      workspaceId,
+      ...homeContext,
       channel: record.channel,
       folder,
       title: record.layout.title,
-      files,
-      folders,
-      settings,
-      revision,
-      report,
-      notice,
-      refresh,
-      appEdits,
       directOpen: canAsk && !openVersion,
-      sharePath,
-      openToEditFor,
-      undoAgentRun,
-      mountContentEpoch,
-      versionEpoch,
-      openVersion,
     }),
-    [
-      actions,
-      canvasTitles,
-      workspaceId,
-      record.channel,
-      folder,
-      record.layout.title,
-      files,
-      folders,
-      settings,
-      revision,
-      report,
-      notice,
-      refresh,
-      appEdits,
-      canAsk,
-      sharePath,
-      openToEditFor,
-      undoAgentRun,
-      mountContentEpoch,
-      versionEpoch,
-      openVersion,
-    ],
+    [actions, homeContext, record.channel, folder, record.layout.title, canAsk, openVersion],
   );
   const sourceFor = useCallback(
-    (card: Card): Source | undefined =>
-      isBrowserCard(card)
-        ? browserCardSource(card)
-        : card.reference === "room"
-          ? { kind: "room" }
-          : (resolved ?? sourcesRef.current).get(card.reference),
+    (card: Card) => cardSource(card, resolved ?? sourcesRef.current),
     [resolved, sourcesRef],
   );
   const cards = useMemo(() => record.layout.cards.filter(isKnownCard), [record.layout.cards]);
@@ -4592,14 +4505,7 @@ const CanvasLayer = memo(function CanvasLayer({
               ? Globe
               : Table2;
       const key = appKey(canvas, p.id);
-      let name: string;
-      if (source.kind === "file") name = fileDisplayName(source.path);
-      else {
-        const paused =
-          (source.kind === "app" || source.kind === "browser") && !runningKeys.has(key);
-        if (paused && source.kind === "app") name = sourceName(source);
-        else name = widgetHeading(source, paused ? undefined : canvasNames[key]);
-      }
+      const name = cardHeading(source, runningKeys.has(key), canvasNames[key]);
       return (
         <span className="cv-heading">
           {source.kind === "file" ? <CanvasFileIcon path={source.path} /> : <Icon size={16} />}
@@ -4756,7 +4662,6 @@ const CanvasLayer = memo(function CanvasLayer({
               deskRef.current.startRunning({
                 key,
                 canvas,
-                title: sourceName(source),
                 kind: "browser",
               })
             }

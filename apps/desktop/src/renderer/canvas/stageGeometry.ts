@@ -120,6 +120,20 @@ export function tidyCards<T extends { bounds: Bounds }>(
   });
 }
 
+export function enclosingBounds(places: readonly Bounds[]): Bounds {
+  let x = Infinity,
+    y = Infinity,
+    right = -Infinity,
+    bottom = -Infinity;
+  for (const b of places) {
+    x = Math.min(x, b.x);
+    y = Math.min(y, b.y);
+    right = Math.max(right, b.x + b.width);
+    bottom = Math.max(bottom, b.y + b.height);
+  }
+  return { x, y, width: right - x, height: bottom - y };
+}
+
 export function fitCamera(
   rect: DOMRect,
   placements: readonly Pick<Placement, "bounds">[],
@@ -128,20 +142,11 @@ export function fitCamera(
 ): Camera {
   if (!placements.length) return { x: 0, y: 0, zoom: 1 };
   const { width, height, center } = viewport(rect, tabs);
-  let left = Infinity,
-    top = Infinity,
-    right = -Infinity,
-    bottom = -Infinity;
-  for (const { bounds: b } of placements) {
-    left = Math.min(left, b.x);
-    top = Math.min(top, b.y);
-    right = Math.max(right, b.x + b.width);
-    bottom = Math.max(bottom, b.y + b.height);
-  }
-  const zoom = clamp(Math.min(width / (right - left), height / (bottom - top)), 0.1, maxZoom);
+  const box = enclosingBounds(placements.map((p) => p.bounds));
+  const zoom = clamp(Math.min(width / box.width, height / box.height), 0.1, maxZoom);
   return {
-    x: center.x - ((left + right) * zoom) / 2,
-    y: center.y - ((top + bottom) * zoom) / 2,
+    x: center.x - (box.x + box.width / 2) * zoom,
+    y: center.y - (box.y + box.height / 2) * zoom,
     zoom,
   };
 }
@@ -190,11 +195,10 @@ export function tidySome<T extends { id: string; bounds: Bounds }>(
   area: Pick<Bounds, "width" | "height">,
 ): T[] {
   const some = cards.filter((c) => picked.has(c.id));
+  if (!some.length) return [];
   const tidied = tidyCards(some, area);
-  const x = Math.min(...some.map((c) => c.bounds.x));
-  const y = Math.min(...some.map((c) => c.bounds.y));
-  const width = Math.max(...tidied.map(({ bounds: b }) => b.x + b.width));
-  const height = Math.max(...tidied.map(({ bounds: b }) => b.y + b.height));
+  const { x, y } = enclosingBounds(some.map((c) => c.bounds));
+  const { width, height } = enclosingBounds(tidied.map((c) => c.bounds));
   const at = freeSpace(
     cards.filter((c) => !picked.has(c.id)),
     { x, y, width, height },
