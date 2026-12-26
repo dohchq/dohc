@@ -885,12 +885,14 @@ it.each([
   "older page after app edit",
   "older page started during app edit",
   "newer page before app edit",
+  "newer page before failed lookup",
+  "newer page before failed app edit",
   "newer page after lookup",
   "another record selected",
 ])("keeps an open record lookup independent of a background refresh (%s)", async (scenario) => {
   const lookupFirst =
     scenario === "failed refresh" ||
-    scenario === "newer page before app edit" ||
+    scenario.startsWith("newer page before") ||
     scenario === "older page started during app edit";
   const newerPage = scenario.startsWith("newer page");
   const answer = deferred<{ result: AppBackendJson }>(),
@@ -961,17 +963,18 @@ it.each([
     });
   const pageFirst =
     scenario === "older page first" ||
-    scenario === "newer page before app edit" ||
+    scenario.startsWith("newer page before") ||
     scenario === "failed refresh";
   if (pageFirst) await completePage();
-  await act(async () =>
+  await act(async () => {
+    if (scenario.includes("before failed")) return answer.reject(Error("Offline"));
     answer.resolve({
       result: {
         rows: [{ id: 2, version: 3, values: { [name]: "Bea", [amount]: 2, [status]: "New" } }],
         nextCursor: null,
       },
-    }),
-  );
+    });
+  });
   if (!pageFirst) await completePage();
   if (scenario === "another record selected") {
     await screen.findByRole("complementary", { name: "Alicia" });

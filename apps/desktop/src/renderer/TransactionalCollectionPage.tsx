@@ -906,7 +906,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
   function beginLookup(key: string) {
     const lookup: RecordLookup = { key };
     latestLookup.current = lookup;
-    return (row: TransactionalRow) => {
+    function remember(row: TransactionalRow) {
       if (latestLookup.current !== lookup) return row;
       const visible = lookup.page?.rows.find((r) => r.id === row.id);
       if (visible && visible.version > row.version) row = visible;
@@ -915,7 +915,15 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
       lookup.row = row;
       setPage((current) => current && reconcile(current, row));
       return row;
-    };
+    }
+    // The refresh may already have found the record when the narrow read fails.
+    function fallback(match: (row: TransactionalRow) => boolean) {
+      return latestLookup.current === lookup ? lookup.page?.rows.find(match) : undefined;
+    }
+    function finish() {
+      if (latestLookup.current === lookup && !lookup.row) latestLookup.current = null;
+    }
+    return { remember, fallback, finish };
   }
   const draftPanel = useRef<HTMLElement | null>(null);
   // What the person gave the new record in the panel, by field id. A field they have not touched shows a new
@@ -1621,7 +1629,9 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
     }
     const abort = new AbortController();
     openRecordRead.current = abort;
-    const remember = beginLookup(key);
+    const { remember, fallback, finish } = beginLookup(key);
+    const matches = (row: TransactionalRow) =>
+      resolvingField ? row.values[lookup.fieldId] === lookup.value : JSON.stringify(row.id) === key;
     readingOpenKey.current = key;
     // A lookup and a background read can both finish. A successful page
     // refresh reconciles the open record in showOpenRecord.
@@ -1637,9 +1647,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
       if (!current()) return;
       const rowsFound = parsePage(response.result, lookupOp.fieldIds).rows;
       nowShows(asked, response);
-      let found = resolvingField
-        ? rowsFound.find((row) => row.values[lookup.fieldId] === lookup.value)
-        : rowsFound.find((row) => JSON.stringify(row.id) === key);
+      let found = rowsFound.find(matches);
       setPendingLookup(null);
       if (!found) {
         setDetailsUnavailable({ id: key, text: "This record is no longer in this Collection." });
@@ -1671,13 +1679,16 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
     } catch {
       if (current()) {
         setPendingLookup(null);
-        if (detailsRef.current === null)
+        const visible = fallback(matches);
+        if (visible) openPanel(remember(visible), resolvingField ? lookup : null);
+        else if (detailsRef.current === null)
           setDetailsUnavailable({
             id: key,
             text: "dohc could not read this record. Close it, then open it again.",
           });
       }
     } finally {
+      finish();
       if (openRecordRead.current === abort) readingOpenKey.current = null;
     }
   }
@@ -2919,21 +2930,28 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
     let row = (live.current?.rows ?? rows).get(key);
     if (!row) {
       if (!byKey || !fieldId) return;
-      const remember = beginLookup(key);
+      const { remember, fallback, finish } = beginLookup(key);
+      const matches = (r: TransactionalRow) => JSON.stringify(r.id) === key;
       try {
         const filters = [{ fieldId, value: JSON.parse(key) as string | number }];
         const reply = await invoke(
           request(byKey, { limit: 1, filters }, crypto.randomUUID()),
           new AbortController().signal,
         );
-        row = parsePage(reply.result, byKey.fieldIds).rows.find(
-          (r) => JSON.stringify(r.id) === key,
-        );
+        row = parsePage(reply.result, byKey.fieldIds).rows.find(matches);
       } catch {
+        row = fallback(matches);
+      }
+      if (
+        !row ||
+        !alive.current ||
+        editAsked.current !== mine ||
+        openKeyRef.current !== before ||
+        editorRef.current !== null
+      ) {
+        finish();
         return;
       }
-      if (!row || !alive.current || editAsked.current !== mine) return;
-      if (openKeyRef.current !== before || editorRef.current !== null) return;
       row = remember(row);
     }
     openPanel(row, null, () => showEdit((shown) => shown + 1));
