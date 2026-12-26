@@ -2024,7 +2024,7 @@ export function CollectionTable(props: {
     draft: DraftValue,
     label: string,
     onChange: (next: DraftValue, picked?: RelationOption) => void,
-    options?: { autoFocus?: boolean; disabled?: boolean; picker?: { edit: Editing; row: Row } },
+    options?: { autoFocus?: boolean; disabled?: boolean; picker?: Editing },
   ) => {
     if (field.type === "checkbox") {
       return (
@@ -2086,7 +2086,7 @@ export function CollectionTable(props: {
       return (
         <div className="named-attachment-input">
           <input
-            key={picker?.row.version}
+            key={picker?.version}
             type="file"
             aria-label={concealed ? undefined : label}
             disabled={busy}
@@ -2095,21 +2095,26 @@ export function CollectionTable(props: {
               const file = event.target.files?.[0];
               event.target.value = "";
               if (!file || uploadingField !== null) return;
-              const stillOpen = () =>
-                !picker ||
-                (input.isConnected &&
+              const stillOpen = () => {
+                if (!picker) return true;
+                // A background page can omit or advance the row. Only loading the
+                // row into this editor changes the version its draft belongs to.
+                const open = openEdit.current;
+                return (
+                  input.isConnected &&
                   mounted.current &&
-                  current(picker.edit.context) &&
-                  openEdit.current === picker.edit &&
-                  !picker.edit.saving &&
-                  picker.edit.copy === undefined &&
-                  picker.edit.fieldId === field.fieldId &&
-                  picker.edit.rowId === picker.row.id &&
-                  latestRows.current?.some(
-                    (row) => row.id === picker.row.id && row.version === picker.row.version,
-                  ) &&
-                  (!picker.edit.from ||
-                    lists?.get(picker.edit.from.id)?.request === picker.edit.from.request));
+                  open?.id === picker.id &&
+                  open.context === picker.context &&
+                  current(open.context) &&
+                  !open.saving &&
+                  open.copy === undefined &&
+                  open.fieldId === field.fieldId &&
+                  open.rowId === picker.rowId &&
+                  open.version === picker.version &&
+                  open.from?.request === picker.from?.request &&
+                  (!open.from || lists?.get(open.from.id)?.request === open.from.request)
+                );
+              };
               const upload = () => {
                 if (!stillOpen()) return;
                 uploads.current?.abort();
@@ -2187,7 +2192,7 @@ export function CollectionTable(props: {
               {currentFileId && (
                 <span className="named-attachment-current">
                   {/* A refreshed page only names attachments already saved to its rows. */}
-                  <span>{picker?.edit.draftText ?? files[currentFileId] ?? "Attached file"}</span>
+                  <span>{picker?.draftText ?? files[currentFileId] ?? "Attached file"}</span>
                   <button
                     type="button"
                     className="named-link"
@@ -2343,7 +2348,7 @@ export function CollectionTable(props: {
         {renderFieldInput(field, edit.draft, label, set, {
           autoFocus: true,
           disabled: edit.saving,
-          picker: protectDraft ? { edit, row } : undefined,
+          picker: protectDraft ? edit : undefined,
         })}
         {!concealed && (
           <>

@@ -1752,104 +1752,153 @@ describe("record actions across a refresh", () => {
     },
   );
 
-  it.each(["same", "other", "failed", "checking", "verified", "cancelled", "late"])(
-    "keeps a restored file picker mounted and waits for verification (%s)",
-    async (outcome) => {
-      labelField = "attachment";
-      const finish = await delayedAdd();
-      await press("Edit Detail: empty");
-      const input = () =>
-        host.querySelector<HTMLInputElement>('.named-cell-editor input[type="file"]')!;
-      async function select(file: HTMLInputElement, name: string) {
-        Object.defineProperty(file, "files", {
-          configurable: true,
-          value: [new File(["receipt"], name)],
-        });
-        await act(async () => {
-          file.dispatchEvent(new Event("change", { bubbles: true }));
-        });
-      }
-      const uploads = () =>
-        vi
-          .mocked(fetch)
-          .mock.calls.filter(([url]) =>
-            String(url).endsWith("/api/named/collection-attachment/upload"),
-          );
-      await select(input(), "Original.pdf");
-      await shows("Original.pdf");
-      history_ = RESTORED;
-      heldPath = "collectionRecords";
-      await act(async () => finish());
+  it.each([
+    "same",
+    "other",
+    "failed",
+    "checking",
+    "verified",
+    "cancelled",
+    "late",
+    "off page",
+    "same row",
+    "new version",
+    "quiet refresh",
+  ])("keeps a restored file picker mounted and waits for verification (%s)", async (outcome) => {
+    labelField = "attachment";
+    const finish = await delayedAdd();
+    let finishOther: (() => void) | undefined;
+    if (outcome === "quiet refresh") {
+      heldPath = "collectionCreate";
+      await add("Bus");
       await settle(() => !!letGo);
-      expect(host.querySelector(".named-kept-value")?.textContent).toBe("Original.pdf");
-      await act(async () => letGo!());
-      await settle(() => !!input());
-      const file = input();
-      const filename = () =>
-        file.closest("form")!.querySelector(".named-attachment-current span")?.textContent;
-      expect(filename()).toBe("Original.pdf");
-      await sleep();
-      expect(input()).toBe(file);
-      expect(file.closest("form")!.style.display).toBe("none");
-      expect(text()).not.toContain("Original.pdf");
-      expect(button("Save")).toBeUndefined();
-      if (outcome === "cancelled")
-        await act(async () => {
-          file.dispatchEvent(new Event("cancel", { bubbles: true }));
-        });
-      else if (!["checking", "verified", "late"].includes(outcome))
-        await select(file, "Second.pdf");
-      expect(uploads()).toHaveLength(1);
-      if (outcome === "other") user = { id: "lee", name: "Lee" };
-      sessionFails = outcome === "failed";
-      heldPath = "/api/account/session";
+      finishOther = letGo!;
       letGo = null;
-      await wake();
-      await settle(() => !!letGo);
+    }
+    await press("Edit Detail: empty");
+    const input = () =>
+      host.querySelector<HTMLInputElement>('.named-cell-editor input[type="file"]')!;
+    async function select(file: HTMLInputElement, name: string) {
+      Object.defineProperty(file, "files", {
+        configurable: true,
+        value: [new File(["receipt"], name)],
+      });
+      await act(async () => {
+        file.dispatchEvent(new Event("change", { bubbles: true }));
+      });
+    }
+    const uploads = () =>
+      vi
+        .mocked(fetch)
+        .mock.calls.filter(([url]) =>
+          String(url).endsWith("/api/named/collection-attachment/upload"),
+        );
+    await select(input(), "Original.pdf");
+    await shows("Original.pdf");
+    history_ = RESTORED;
+    const hotel = rows[0]!;
+    if (outcome === "off page") rows = rows.slice(1);
+    heldPath = "collectionRecords";
+    await act(async () => finish());
+    await settle(() => !!letGo);
+    expect([...host.querySelectorAll(".named-kept-value")].map((el) => el.textContent)).toContain(
+      "Original.pdf",
+    );
+    await act(async () => letGo!());
+    await settle(() => !!input());
+    const file = input();
+    const filename = () =>
+      file.closest("form")!.querySelector(".named-attachment-current span")?.textContent;
+    expect(filename()).toBe("Original.pdf");
+    if (outcome === "off page") {
+      expect(file.closest("tr")).toBeNull();
+      rows.unshift(hotel);
+      await press("Load current row");
+      expect(button("Load current row")).toBeUndefined();
+    }
+    await sleep();
+    expect(input()).toBe(file);
+    expect(file.closest("form")!.style.display).toBe("none");
+    expect(text()).not.toContain("Original.pdf");
+    expect(button("Save")).toBeUndefined();
+    if (finishOther) {
+      // A separate save refreshes the table, leaving the open draft on its original version.
+      rows[0] = { ...hotel, version: hotel.version + 1, values: { ...hotel.values, amount: 982 } };
+      await act(async () => finishOther());
+      await settle(() => !!button("Edit Amount: 982"));
+      expect(input()).toBe(file);
+    }
+    if (outcome === "cancelled")
+      await act(async () => {
+        file.dispatchEvent(new Event("cancel", { bubbles: true }));
+      });
+    else if (["same", "other", "failed", "off page", "quiet refresh"].includes(outcome))
+      await select(file, "Second.pdf");
+    expect(uploads()).toHaveLength(1);
+    if (outcome === "other") user = { id: "lee", name: "Lee" };
+    sessionFails = outcome === "failed";
+    heldPath = "/api/account/session";
+    letGo = null;
+    await wake();
+    await settle(() => !!letGo);
+    expect(uploads()).toHaveLength(1);
+    expect(file.closest("form")!.style.display).toBe("none");
+    if (outcome === "checking") await select(file, "Second.pdf");
+    expect(uploads()).toHaveLength(1);
+    await act(async () => letGo!());
+    if (outcome === "cancelled") {
+      expect(input()).toBe(file);
+      expect(filename()).toBe("Original.pdf");
+      expect(file.closest("form")!.style.display).toBe("");
       expect(uploads()).toHaveLength(1);
-      expect(file.closest("form")!.style.display).toBe("none");
-      if (outcome === "checking") await select(file, "Second.pdf");
-      expect(uploads()).toHaveLength(1);
-      await act(async () => letGo!());
-      if (outcome === "cancelled") {
-        expect(input()).toBe(file);
-        expect(filename()).toBe("Original.pdf");
-        expect(file.closest("form")!.style.display).toBe("");
-        expect(uploads()).toHaveLength(1);
+      expect(writes).toHaveLength(1);
+      return;
+    }
+    if (outcome === "verified") await select(file, "Second.pdf");
+    if (["late", "same row", "new version"].includes(outcome)) {
+      const reply = Promise.withResolvers<Response>();
+      vi.mocked(fetch).mockImplementationOnce(() => reply.promise);
+      await select(file, "Second.pdf");
+      expect(uploads()).toHaveLength(2);
+      if (outcome === "late") {
+        await press("Cancel", file.closest("form")!);
+        await press("Edit Detail: empty");
+      } else {
+        if (outcome === "new version") rows[0] = { ...hotel, version: hotel.version + 1 };
+        await press("Load current row");
+        expect(button("Load current row")).toBeUndefined();
+      }
+      await act(async () =>
+        reply.resolve(jsonResponse({ ok: true, result: { file: { fileId: "second" } } })),
+      );
+      if (outcome !== "same row") {
+        expect(text()).not.toContain("Second.pdf");
+        expect(input()).not.toBe(file);
         expect(writes).toHaveLength(1);
         return;
       }
-      if (outcome === "verified") await select(file, "Second.pdf");
-      if (outcome === "late") {
-        const reply = Promise.withResolvers<Response>();
-        vi.mocked(fetch).mockImplementationOnce(() => reply.promise);
-        await select(file, "Second.pdf");
-        await press("Cancel", file.closest("form")!);
-        await press("Edit Detail: empty");
-        await act(async () =>
-          reply.resolve(jsonResponse({ ok: true, result: { file: { fileId: "second" } } })),
-        );
-        expect(text()).not.toContain("Second.pdf");
-        expect(input()).not.toBe(file);
-        return;
-      }
-      if (outcome === "other") {
-        expect(uploads()).toHaveLength(1);
-        expect(input()).toBeNull();
-        return;
-      }
-      if (outcome === "failed") {
-        expect(uploads()).toHaveLength(1);
-        sessionFails = false;
-        await press("Try again");
-      }
-      await settle(() => uploads().length === 2);
-      await shows("Second.pdf");
-      expect(input()).toBe(file);
-      expect(file.closest("form")!.style.display).toBe("");
-      expect(writes).toHaveLength(1);
-    },
-  );
+    }
+    if (outcome === "other") {
+      expect(uploads()).toHaveLength(1);
+      expect(input()).toBeNull();
+      return;
+    }
+    if (outcome === "failed") {
+      expect(uploads()).toHaveLength(1);
+      sessionFails = false;
+      await press("Try again");
+    }
+    await settle(() => uploads().length === 2);
+    await shows("Second.pdf");
+    expect(input()).toBe(file);
+    expect(file.closest("form")!.style.display).toBe("");
+    expect(writes).toHaveLength(finishOther ? 2 : 1);
+    if (finishOther) {
+      await press("Save", file.closest("form")!);
+      expect(button("Load current row")).toBeDefined();
+      expect(writes).toHaveLength(2);
+    }
+  });
 
   function replace() {
     replaced = true;
