@@ -1,6 +1,7 @@
 import type { ClearRequest, FieldChange } from "../../modules/chat-composer";
 import type { ChatWrite } from "../server/chatWrites";
 import {
+  unfinished,
   emojiKey,
   OutboxError,
   type DiscardTarget,
@@ -284,10 +285,7 @@ export const reactionWaits = (record: OutboxRecord, messageId: string, emoji: st
   record.write.operation === "react" &&
   record.write.args.messageId === messageId &&
   emojiKey(record.write.args.emoji) === emojiKey(emoji) &&
-  unsettled(record);
-
-export const unsettled = (record: OutboxRecord) =>
-  record.stage === "queued" || record.stage === "sending" || record.stage === "stalled";
+  unfinished(record);
 
 /** What became of a reaction, as a submit, without text to keep. */
 export type ReactOutcome = {

@@ -63,10 +63,8 @@ export const readOpenQuestions = (
 
 export function createOpenQuestions(options: {
   readonly signIn: Pick<SignIn, "client" | "isCurrent">;
-  readonly recheckMs?: number;
 }): OpenQuestionStore {
   const { signIn } = options;
-  const recheckMs = options.recheckMs ?? OPEN_QUESTIONS_RECHECK_MS;
   const reads = requestGenerations();
   const listeners = new Set<() => void>();
   let state = NO_QUESTIONS;
@@ -107,7 +105,7 @@ export function createOpenQuestions(options: {
     const settle = (next: OpenQuestionList) => {
       if (!reads.isLatest(id) || !running()) return;
       // A server without the list won't grow one while the app is open.
-      if (!next.unsupported) timer = setTimeout(read, recheckMs);
+      if (!next.unsupported) timer = setTimeout(read, OPEN_QUESTIONS_RECHECK_MS);
       set(next);
     };
     void readOpenQuestions(signIn.client, signal).then(

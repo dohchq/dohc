@@ -13,7 +13,7 @@ import {
   type NoticeSenderKind,
   type NoticeTarget,
 } from "@dohc/workspace-contracts/relay";
-import { each, isFields, okAnswer, text } from "./api";
+import { count, each, isFields, okAnswer, text } from "./api";
 import { REQUEST_TIMEOUT_MS, type ConditionalResult, type ServerClient } from "./client";
 
 // The account's Notices as the phone reads and marks them (services/sync-relay/src/noticeRoutes.ts). Every request
@@ -61,8 +61,6 @@ export interface NoticePage {
   readonly replace: boolean;
 }
 
-const sequence = (value: unknown): value is number =>
-  typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 const time = (value: unknown): value is number =>
   typeof value === "number" && Number.isFinite(value);
 const timeOrNull = (value: unknown): value is number | null => value === null || time(value);
@@ -82,7 +80,7 @@ export function noticeRecord(item: unknown): NoticeRecord | null {
   if (
     !isFields(item) ||
     !isNoticeLine(item.noticeId, NOTICE_ID_MAX_CHARS) ||
-    !sequence(item.changeSeq) ||
+    !count(item.changeSeq) ||
     !idOrNull(item.workspaceId) ||
     !idOrNull(item.recipientShareId) ||
     (item.workspaceId === null) === (item.recipientShareId === null) ||
@@ -123,7 +121,7 @@ function noticeChange(item: unknown): NoticeChange | null {
     !isFields(item) ||
     typeof item.removed !== "boolean" ||
     !isNoticeLine(item.noticeId, NOTICE_ID_MAX_CHARS) ||
-    !sequence(item.changeSeq)
+    !count(item.changeSeq)
   )
     return null;
   // A removed row keeps its ID and sequence only; its other fields never leave this function.
@@ -135,20 +133,15 @@ function noticeChange(item: unknown): NoticeChange | null {
 
 export function noticePage(body: unknown): NoticePage | null {
   const answer = okAnswer(body);
+  const changes = each(answer?.notices, noticeChange);
   if (
     !answer ||
-    !Array.isArray(answer.notices) ||
+    !changes ||
     !text(answer.nextCursor, 64) ||
     typeof answer.hasMore !== "boolean" ||
     typeof answer.replace !== "boolean"
   )
     return null;
-  const changes: NoticeChange[] = [];
-  for (const item of answer.notices) {
-    const change = noticeChange(item);
-    if (!change) return null;
-    changes.push(change);
-  }
   return {
     changes,
     nextCursor: answer.nextCursor,

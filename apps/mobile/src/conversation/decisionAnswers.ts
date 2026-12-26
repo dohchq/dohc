@@ -1,7 +1,7 @@
 import { chatWords } from "@dohc/interface-words/notices";
 import { answerPlace, type AnswerPlace } from "@dohc/workspace-contracts/conversation";
 import type { ChatWrite } from "../server/chatWrites";
-import type { OutboxState } from "../server/outbox";
+import { unfinished, type OutboxState } from "../server/outbox";
 import type { ChatMessage } from "../server/workspaceReads";
 import type { OutboxRecord } from "./conversationWrites";
 import type { OutboxScope } from "./outboxMessages";
@@ -101,9 +101,6 @@ export function answerRecords(
   }
   return byQuestion;
 }
-
-const unfinished = (record: OutboxRecord) =>
-  record.stage === "queued" || record.stage === "sending" || record.stage === "stalled";
 
 const chosenOf = (record: OutboxRecord) =>
   record.write.operation === "reply" ? (record.write.args.resolves?.chosenOption ?? null) : null;

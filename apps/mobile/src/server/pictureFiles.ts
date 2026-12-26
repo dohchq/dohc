@@ -55,12 +55,10 @@ export type PictureFiles = ReturnType<typeof createPictureFiles>;
 export function createPictureFiles(
   options: {
     readonly maxBytes?: number;
-    readonly maxFiles?: number;
     readonly now?: () => number;
   } = {},
 ) {
   const maxBytes = options.maxBytes ?? PICTURE_CACHE_BYTES;
-  const maxFiles = options.maxFiles ?? PICTURE_CACHE_FILES;
   const now = options.now ?? Date.now;
   /** Null until first used. */
   let entries: Kept[] | null = null;
@@ -152,10 +150,10 @@ export function createPictureFiles(
     const all = load();
     let bytes = all.reduce((sum, kept) => sum + kept.bytes, 0);
     let files = all.length;
-    if (bytes <= maxBytes && files <= maxFiles) return;
+    if (bytes <= maxBytes && files <= PICTURE_CACHE_FILES) return;
     const over = new Set<Kept>();
     for (const kept of [...all].sort((a, b) => a.usedAt - b.usedAt)) {
-      if (bytes <= maxBytes && files <= maxFiles) break;
+      if (bytes <= maxBytes && files <= PICTURE_CACHE_FILES) break;
       if (!unheld(kept)) continue;
       over.add(kept);
       bytes -= kept.bytes;

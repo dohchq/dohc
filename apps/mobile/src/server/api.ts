@@ -18,6 +18,8 @@ type Frozen<T> = T extends readonly (infer U)[]
 
 export const isFields = (value: unknown): value is Fields =>
   typeof value === "object" && value !== null && !Array.isArray(value);
+export const count = (value: unknown, min = 0): value is number =>
+  typeof value === "number" && Number.isSafeInteger(value) && value >= min;
 export const okAnswer = (value: unknown): Fields | null =>
   isFields(value) && value.ok === true ? value : null;
 export const text = (value: unknown, max = 4096): value is string =>
@@ -281,8 +283,6 @@ export interface PersonalRoster {
 
 const isStatus = (value: unknown): value is PersonalAgentStatus =>
   value === "active" || value === "signed_out" || value === "removed";
-const isRevision = (value: unknown): value is number =>
-  typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 
 function readAgent(item: unknown): PersonalAgent | null {
   if (
@@ -316,7 +316,7 @@ export function listAgents(client: ServerClient): Promise<PersonalRoster> {
         ? { workspaceId: item.workspaceId, name: item.name, role: item.role }
         : null,
     );
-    return agents && workspaces && isRevision(answer?.revision)
+    return agents && workspaces && count(answer?.revision)
       ? { revision: answer.revision, agents, workspaces }
       : null;
   });
@@ -331,7 +331,7 @@ export interface AgentChanged {
 const readChanged = (body: unknown): AgentChanged | null => {
   const answer = okAnswer(body);
   const agent = readAgent(answer?.agent);
-  return agent && isRevision(answer?.revision) ? { revision: answer.revision, agent } : null;
+  return agent && count(answer?.revision) ? { revision: answer.revision, agent } : null;
 };
 
 export type AgentChange =

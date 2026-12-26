@@ -142,7 +142,6 @@ export function createAccount(options: {
   readonly store: SignInStore;
   readonly fetch: Fetch;
   readonly userAgent?: string;
-  readonly now?: () => number;
   readonly sleep?: (ms: number, signal: AbortSignal) => Promise<void>;
   /**
    * Sign out's own cleanup of `ending`, the account it signs out, or null after a 401. It calls `leave`, which ends the
@@ -157,7 +156,7 @@ export function createAccount(options: {
   readonly currentOwnerHome?: () => string | null;
 }): Account {
   const { store, fetch } = options;
-  const now = options.now ?? Date.now;
+  const now = Date.now;
   let generation = 0;
   let controller = new AbortController();
   let state: AccountState = { status: "loading" };

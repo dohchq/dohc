@@ -39,9 +39,6 @@ export type FilePreview =
   | { readonly kind: "csv"; readonly text: string; readonly delimiter: "," | "\t" }
   | { readonly kind: "other"; readonly reason?: "too-large" };
 
-export const isPdfMagic = (b: Uint8Array): boolean =>
-  b.byteLength >= 5 && appBackendFileSignatureMatches("application/pdf", b);
-
 const extensionOf = (name: string): string => {
   const dot = name.lastIndexOf(".");
   return dot > 0 && dot < name.length - 1 ? name.slice(dot + 1).toLowerCase() : "";
@@ -58,7 +55,10 @@ export function classifyFilePreview(
 ): FilePreview {
   const ext = extensionOf(name);
   if (isPictureName(name)) return { kind: "image" };
-  if (ext === "pdf") return isPdfMagic(bytes) ? { kind: "pdf" } : { kind: "other" };
+  if (ext === "pdf")
+    return appBackendFileSignatureMatches("application/pdf", bytes)
+      ? { kind: "pdf" }
+      : { kind: "other" };
   if (NON_TEXT_EXTS.has(ext)) return { kind: "other" };
   if (size > MAX_TEXT_PREVIEW_BYTES)
     return TEXT_EXTS.has(ext) ? { kind: "other", reason: "too-large" } : { kind: "other" };
@@ -119,7 +119,6 @@ export function clearBinaryFileCache(): void {
  */
 export function clearBinaryCacheOnSignInChange(
   account: Pick<Account, "state" | "subscribe">,
-  clear: () => void = clearBinaryFileCache,
 ): () => void {
   const key = (s: AccountState) =>
     s.status === "signed-in" ? `${s.signIn.origin}\0${s.signIn.userId}` : null;
@@ -128,7 +127,7 @@ export function clearBinaryCacheOnSignInChange(
     const next = key(account.state());
     if (next !== last) {
       last = next;
-      clear();
+      clearBinaryFileCache();
     }
   });
 }

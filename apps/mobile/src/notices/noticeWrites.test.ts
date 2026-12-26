@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { deferred } from "../server/testServer";
 import type { AccountWorkspace } from "../server/api";
 import type { NoticeRecord } from "../server/notices";
 import type { WorkspaceList } from "../server/workspaceList";
@@ -88,13 +89,6 @@ describe("which Notice offers Reply", () => {
   });
 });
 
-function deferred<T>() {
-  let resolve!: (value: T) => void;
-  const promise = new Promise<T>((yes) => {
-    resolve = yes;
-  });
-  return { promise, resolve };
-}
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 const answer = (value: ChatThread): Read<ChatThread | MissingChat> => ({
   value,

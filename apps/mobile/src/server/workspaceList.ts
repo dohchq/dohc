@@ -141,7 +141,11 @@ export function createWorkspaceList(
     const list = res.notModified ? (state.status === "ready" ? state.workspaces : null) : res.value;
     if (list) settle(list, afterChanges && state.status === "ready" ? state.problem : null);
   }
-  const read = (afterChanges: boolean) => void fetchList(afterChanges).catch(() => undefined);
+  let latest: Promise<void>;
+  function read(afterChanges: boolean) {
+    latest = fetchList(afterChanges);
+    void latest.catch(() => undefined);
+  }
 
   function failed(request: number, error: unknown) {
     lastEtag = null;
@@ -158,8 +162,17 @@ export function createWorkspaceList(
     },
     reload: () => read(false),
     async fresh() {
-      await fetchList(false);
-      return state.status === "ready" ? state.workspaces : [];
+      read(false);
+      // A foreground reload can supersede the read started by an alert tap. Wait for its answer too.
+      for (;;) {
+        const own = latest;
+        try {
+          await own;
+        } catch (error) {
+          if (own === latest) throw error;
+        }
+        if (own === latest) return state.status === "ready" ? state.workspaces : [];
+      }
     },
     setShowOnPhone(workspaceId, showOnPhone) {
       if (state.status !== "ready" || pending.has(workspaceId)) return;

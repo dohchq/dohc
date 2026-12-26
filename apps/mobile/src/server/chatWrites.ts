@@ -1,3 +1,4 @@
+import { sha256Hex } from "./sha256Hex";
 import { MAX_CHAT_MESSAGE_BODY_BYTES } from "@dohc/workspace-contracts/chat-message-body";
 import { isFields, okAnswer, segment, text, type Fields } from "./api";
 import { ServerError, type ServerClient } from "./client";
@@ -50,23 +51,17 @@ export type ChatWrite =
     };
 
 /** The closed list of reasons a refused write gives (services/sync-relay/src/operationPublication.ts). */
-export type RefusalReason =
-  | "already answered"
-  | "The message it replies to wasn't sent"
-  | "This workspace changed on your server"
-  | "This file changed or was replaced"
-  | "Couldn't send"
-  | "too old";
-const REASONS: ReadonlySet<string> = new Set<RefusalReason>([
+const REASONS = [
   "already answered",
   "The message it replies to wasn't sent",
   "This workspace changed on your server",
   "This file changed or was replaced",
   "Couldn't send",
   "too old",
-]);
+] as const;
+export type RefusalReason = (typeof REASONS)[number];
 export const isRefusalReason = (value: unknown): value is RefusalReason =>
-  typeof value === "string" && REASONS.has(value);
+  REASONS.some((reason) => reason === value);
 
 /**
  * A write's answer. `pending`: the relay holds the write and is still publishing it, so ask again with the same ID.
@@ -155,10 +150,7 @@ export async function derivedMessageId(
   const role = write.operation === "reply" ? "reply" : "post";
   // The relay's canonical JSON of an array of strings: each as JSON.stringify writes it, joined by commas, in brackets.
   const canonical = `[${[accountId, workspaceId, operationId, role, "message"].map((part) => JSON.stringify(part)).join(",")}]`;
-  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(canonical));
-  const hex = [...new Uint8Array(digest)]
-    .map((byte) => byte.toString(16).padStart(2, "0"))
-    .join("");
+  const hex = await sha256Hex(canonical);
   return `message-${hex.slice(0, 32)}`;
 }
 

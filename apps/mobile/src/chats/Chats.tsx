@@ -104,7 +104,7 @@ export function ServerChats() {
   const writtenRef = useRef(false);
   useEffect(() => {
     let settle: ReturnType<typeof setTimeout> | null = null;
-    const stop = cacheRows.onViewWritten?.(views.chats.id, () => {
+    const stop = cacheRows.onViewWritten(views.chats.id, () => {
       writtenRef.current = true;
       if (!focusedRef.current || settle !== null) return;
       settle = setTimeout(() => {
