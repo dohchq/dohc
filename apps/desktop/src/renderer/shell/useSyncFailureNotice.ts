@@ -4,7 +4,7 @@ import { syncFailureWords } from "../../workspaces/syncFailureWords";
 
 type SyncFailure = NonNullable<SyncStatusResult["syncFailure"]>;
 
-type SyncFailureNotice = {
+export type SyncFailureNotice = {
   title?: string;
   message: string;
   detail: string;

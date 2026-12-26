@@ -1,14 +1,10 @@
 import type {
   ChannelThreadRecord,
-  ChatAttachmentRecord,
   ChatChannelRecord,
   ChatDecisionRecord,
   ChatDispatchStateForThreadResult,
   ChatMessageRecord,
-  ChatRunRecord,
   DohcDesktopBridge,
-  JoinedSharedChannelRow,
-  ListChatChannelSharesResult,
   SendChatMessageResult,
   WorkspaceActivityEvent,
 } from "../../ipc/bridgeContract";
@@ -16,14 +12,7 @@ import type { ChatThreadPort } from "./chatThreadView";
 
 // The Room also starts threads and follows the signed-in account.
 type Port = ChatThreadPort &
-  Pick<
-    DohcDesktopBridge,
-    | "listChatChannels"
-    | "listChatChannelShares"
-    | "listJoinedSharedChannels"
-    | "startChannelThread"
-    | "onCloudSessionChanged"
-  >;
+  Pick<DohcDesktopBridge, "listChatChannels" | "startChannelThread" | "onCloudSessionChanged">;
 type Method = keyof Port;
 
 interface Thread {
@@ -32,8 +21,6 @@ interface Thread {
   revision: number;
   messages: ChatMessageRecord[];
   decisions: ChatDecisionRecord[];
-  attachments: ChatAttachmentRecord[];
-  runs: Record<string, ChatRunRecord>;
 }
 
 const IDLE: ChatDispatchStateForThreadResult = {
@@ -43,10 +30,8 @@ const IDLE: ChatDispatchStateForThreadResult = {
   paused: false,
 };
 
-// How the next send turns out: it saved while a later step failed, or the
-// named questions stayed open.
+// Questions that stay open after the next send.
 interface NextSend {
-  failure?: string;
   stillOpen?: readonly string[];
 }
 
@@ -63,17 +48,7 @@ export function inMemoryChat(workspaceId = "workspace-a") {
   let at = 0;
   let sent = 0;
   let next: NextSend = {};
-  // The Chats list: the workspace's channels, the shared channels it joined,
-  // and what the relay answers under which account.
   const channels: ChatChannelRecord[] = [];
-  const joined = new Map<string, JoinedSharedChannelRow>();
-  let relay: ListChatChannelSharesResult["relay"] = {
-    state: "answered",
-    granted: [],
-    received: [],
-    removed: [],
-  };
-  let sessionKey: string | null = "session-a";
 
   const answer = async <T>(method: Method, input: unknown, read: () => T): Promise<T> => {
     calls.push({ method, input });
@@ -106,8 +81,6 @@ export function inMemoryChat(workspaceId = "workspace-a") {
       revision: 0,
       messages: [],
       decisions: [],
-      attachments: [],
-      runs: {},
     });
   };
   const owns = (input: { workspaceId: string }) => {
@@ -150,13 +123,6 @@ export function inMemoryChat(workspaceId = "workspace-a") {
     saved.revision += 1;
     return { ...decision };
   };
-  // One answer per named channel: the grant this workspace joined, or null.
-  const joinedAnswers = (wireIds: Iterable<string>) =>
-    [...new Set(wireIds)].map((channelWireId) => {
-      const row = joined.get(channelWireId);
-      return { channelWireId, joined: row ? { ...row } : null };
-    });
-
   const port: Port = {
     listChannelThreads: (input) =>
       answer("listChannelThreads", input, () => {
@@ -184,11 +150,11 @@ export function inMemoryChat(workspaceId = "workspace-a") {
       })),
     listChatThreadAttachments: (input) =>
       answer("listChatThreadAttachments", input, () => ({
-        attachments: [...thread(input.threadId).attachments],
+        attachments: [],
       })),
     chatRunRecordsForThread: (input) =>
       answer("chatRunRecordsForThread", input, () => ({
-        runs: { ...thread(input.threadId).runs },
+        runs: {},
       })),
     chatDispatchStateForThread: (input) =>
       answer("chatDispatchStateForThread", input, () => ({ ...dispatch })),
@@ -211,9 +177,7 @@ export function inMemoryChat(workspaceId = "workspace-a") {
     retryStoppedRun: (input) =>
       answer("retryStoppedRun", input, () => {
         dispatch = { ...dispatch, failedRun: undefined };
-        return { retried: true } as unknown as Awaited<
-          ReturnType<ChatThreadPort["retryStoppedRun"]>
-        >;
+        return { queued: true };
       }),
     sendChatMessage: (input) =>
       answer("sendChatMessage", input, (): SendChatMessageResult => {
@@ -239,12 +203,6 @@ export function inMemoryChat(workspaceId = "workspace-a") {
           .map((each) => resolve(input.threadId, each.messageId, message.id, each.chosenOption));
         const resolveFailures = [...open].map((messageId) => ({ messageId, failure: "Busy" }));
         const failed = resolveFailures.length > 0 ? { resolveFailures } : {};
-        if (shape.failure !== undefined)
-          return {
-            message: { id: message.id, threadId: input.threadId },
-            failure: shape.failure,
-            ...failed,
-          };
         return {
           message: { ...message },
           ...(decision ? { decision: { ...decision } } : {}),
@@ -289,34 +247,14 @@ export function inMemoryChat(workspaceId = "workspace-a") {
         owns(input);
         return { channels: channels.map((each) => ({ ...each })), fileThreads: [] };
       }),
-    // A full share read also answers the invitations it lists, as main does.
-    listChatChannelShares: (input) =>
-      answer("listChatChannelShares", input, () => {
-        owns(input);
-        const invited = relay.state === "answered" ? relay.received : [];
-        return {
-          joined: joinedAnswers([
-            ...input.channelWireIds,
-            ...invited.map((row) => row.channelWireId),
-          ]),
-          sessionKey,
-          relay: structuredClone(relay),
-        };
-      }),
-    listJoinedSharedChannels: (input) =>
-      answer("listJoinedSharedChannels", input, () => {
-        owns(input);
-        return { joined: joinedAnswers(input.channelWireIds) };
-      }),
   };
 
   return {
     port,
     calls: (method: Method) =>
       calls.filter((call) => call.method === method).map((call) => call.input),
-    // A thread in a channel's chat lane, or among an agent DM's earlier posts.
-    addThread(id: string, channelId: string, lane: "chat" | "posts" = "chat") {
-      addThread(id, channelId, lane);
+    addThread(id: string, channelId: string) {
+      addThread(id, channelId, "chat");
     },
     // A message saved in a thread, unread until marked.
     post(threadId: string, id: string, body = id): ChatMessageRecord {
@@ -338,19 +276,6 @@ export function inMemoryChat(workspaceId = "workspace-a") {
         each.id === messageId ? { ...each, ...next } : each,
       );
       saved.revision += 1;
-    },
-    // A message is linked to the finished run it came from. No revision says so.
-    linkRun(threadId: string, messageId: string) {
-      at += 1;
-      thread(threadId).runs[messageId] = {
-        runId: `run-${messageId}`,
-        threadId,
-        triggerMessageId: messageId,
-        command: "nova reply",
-        startedAtMs: at,
-        endedAtMs: at,
-        exitCode: 0,
-      };
     },
     // An automation on this computer wrote a message, and its Collection is in
     // `collectionPath` now. No revision says so.
@@ -386,18 +311,6 @@ export function inMemoryChat(workspaceId = "workspace-a") {
     nextSend(shape: NextSend) {
       next = shape;
     },
-    // A file attached to a message.
-    attach(threadId: string, messageId: string, attachmentId: string) {
-      at += 1;
-      thread(threadId).attachments.push({
-        attachmentId,
-        threadId,
-        messageId,
-        targetKind: "file",
-        pathHint: `${attachmentId}.md`,
-        createdAtMs: at,
-      });
-    },
     // A Group in the workspace's list. Its wire id is its id unless given.
     addChannel(id: string, overrides: Partial<ChatChannelRecord> = {}): ChatChannelRecord {
       at += 1;
@@ -415,15 +328,6 @@ export function inMemoryChat(workspaceId = "workspace-a") {
       };
       channels.push(record);
       return record;
-    },
-    // This workspace joined a channel someone shared with it.
-    joinShared(row: JoinedSharedChannelRow) {
-      joined.set(row.channelWireId, row);
-    },
-    // What the relay answers from now on, under which account.
-    setRelay(next: ListChatChannelSharesResult["relay"], key: string | null = sessionKey) {
-      relay = next;
-      sessionKey = key;
     },
     setDispatch(next: Partial<ChatDispatchStateForThreadResult>) {
       dispatch = { ...IDLE, ...next };

@@ -185,9 +185,6 @@ interface WorkspaceNotices {
 
 const NO_SHARE_MOUNTS: NonNullable<WorkspaceSummary["shareMounts"]> = [];
 const NO_SUMMARIES: readonly string[] = [];
-// An owned home on the canvas has no explorer to update.
-const NO_EXPLORER = (): void => undefined;
-
 /**
  * Notices for an owned home on the canvas: one owner scoped to the
  * workspace, with the data-safety notices the workspace shell files, and the
@@ -414,7 +411,6 @@ export function useWorkspaceNotices(props: WorkspaceNoticesProps): WorkspaceNoti
     workspaceId,
     workspace.shareMounts ?? NO_SHARE_MOUNTS,
     props.refreshWorkspaceRegistry,
-    NO_EXPLORER,
     refreshFiles,
     reportShellError,
     showSuccessNotice,

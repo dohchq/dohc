@@ -227,6 +227,17 @@ function recordCommand(name: string): HTMLElement {
 }
 
 describe("a Data Collection's table", () => {
+  it("can lose and regain its read operation while open", async () => {
+    const { props, rerender } = setup();
+    await screen.findByText("Alice");
+    rerender(
+      <TransactionalCollectionPage {...props} dataset={{ ...props.dataset, operations: [] }} />,
+    );
+    expect(screen.getByText(/This Collection is unavailable/)).toBeTruthy();
+    rerender(<TransactionalCollectionPage {...props} />);
+    await screen.findByText("Alice");
+  });
+
   it("filters a numeric field including zero and exposes only fields the reader can see", async () => {
     const { invoke } = setup();
     await screen.findByText("Alice");

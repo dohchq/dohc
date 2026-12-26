@@ -67,19 +67,7 @@ export function UnreadPill(props: { count: number; testId: string; tone?: "ink" 
   );
 }
 
-// One sentence per over-limit lane, counting what the lane actually holds.
-//
-// The unit is SHARES, not channels. A relay lane carries one row per grant and
-// nothing deduplicates the channel — mapRelayShareListing keeps every row,
-// because each carries its own recipient — so one channel shared with 4097
-// people is 4097 rows. Saying "you share 4097 channels" names the wrong thing
-// and sends the user to reduce channels when the excess is grants on a single
-// channel they own. It is the same unit slip that made the deleted account
-// fixture wrong, arriving at the surface.
-//
-// The joined lane counts the other unit — mergeJoinedChannel matches on
-// channelWireId as well as shareId, so those rows really are one per channel —
-// and it has no limit to report at all now that it is read per channel.
+// A grant per recipient means a single channel can count as many shares.
 function overLimitSentences(failure: {
   lanes: ReadonlyArray<{ lane: "granted" | "received"; rows: number }>;
   limit: number;
@@ -357,9 +345,6 @@ export function GroupAccessMark(props: { level: "view" | "none"; size?: number }
   );
 }
 
-// Over an agent DM's composer, only when the agent can't answer: what's
-// wrong, and the one action that fixes it. An agent that's off is a state,
-// not a fault, so it reads without the warning.
 // Under an archived chat's header: it stays out of the sidebar's lists until
 // you unarchive it.
 export function ArchivedLine(props: { onUnarchive: () => void }) {

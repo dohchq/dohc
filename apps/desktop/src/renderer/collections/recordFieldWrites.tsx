@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { frontmatterEditsRefused } from "@dohc/ydoc-projection/frontmatter";
+import { frontmatterEditsRefused, sameFrontmatterValue } from "@dohc/ydoc-projection/frontmatter";
 import {
   frontmatterMapValues,
   patchFrontmatter,
@@ -560,35 +560,12 @@ const CHANGED_SELECTION_MESSAGE =
 const UNDO_CHANGED_MESSAGE = "This field changed after your edit, so Undo left it as it is.";
 export const EDITS_PAUSED_MESSAGE = "Editing is paused while dohc changes files in this workspace.";
 
-function sameCollectionValue(left: unknown, right: CollectionValue): boolean {
-  if (Object.is(left, right)) return true;
-  if (left === null || right === null || typeof left !== "object" || typeof right !== "object")
-    return false;
-  if (Array.isArray(right)) {
-    return (
-      Array.isArray(left) &&
-      left.length === right.length &&
-      right.every((value, index) => sameCollectionValue(left[index], value))
-    );
-  }
-  if (Array.isArray(left)) return false;
-  const keys = Object.keys(right);
-  return (
-    keys.length === Object.keys(left).length &&
-    keys.every(
-      (key) =>
-        Object.hasOwn(left, key) &&
-        sameCollectionValue((left as Record<string, unknown>)[key], right[key]!),
-    )
-  );
-}
-
 function sameSelectionValue(left: unknown, right: CollectionValue): boolean {
   const a = left ?? [];
   const b = right ?? [];
   // Flagged values can still be repaired. An unchanged raw value is safe
   // to replace even when it is not a valid selection yet.
-  if (sameCollectionValue(a, b)) return true;
+  if (sameFrontmatterValue(a, b)) return true;
   if (!Array.isArray(a) || !Array.isArray(b)) return false;
   const expected = new Set(b);
   return (
@@ -668,7 +645,7 @@ export function retainUnsavedCollectionRecord(
       id: nextWriteId,
       workspaceId,
       collectionPath,
-      lineage: collectionWriteLineage(workspaceId),
+      lineage: currentCollectionWriteLineage(workspaceId),
       message: `${message} ${COPY_UNSAVED_RECORD}`,
       recoveryOnly: true,
       newRecord: true,
@@ -704,7 +681,7 @@ export function retainUnsavedFieldText(
       id: nextWriteId,
       workspaceId,
       collectionPath,
-      lineage: collectionWriteLineage(workspaceId),
+      lineage: currentCollectionWriteLineage(workspaceId),
       message: `${message} ${COPY_UNSAVED_RECORD}`,
       recoveryOnly: true,
       change: { ...change, value: text },
@@ -739,24 +716,20 @@ export function setCollectionFieldWriteAccess(workspaceId: string, refusal: stri
   notify();
 }
 
-function collectionWriteLineage(workspaceId: string): number {
-  return workspaceLineages.get(workspaceId) ?? 0;
-}
-
 /** The workspace's lineage now, for a caller that checks a page's own before it starts work that ends in a field write. */
 export function currentCollectionWriteLineage(workspaceId: string): number {
-  return collectionWriteLineage(workspaceId);
+  return workspaceLineages.get(workspaceId) ?? 0;
 }
 
 // Called at the shell's confirmed version/restore boundary, before its
 // operation releases the pause. A failed preflight never advances it.
 export function advanceCollectionWriteLineage(workspaceId: string): void {
-  workspaceLineages.set(workspaceId, collectionWriteLineage(workspaceId) + 1);
+  workspaceLineages.set(workspaceId, currentCollectionWriteLineage(workspaceId) + 1);
   notify();
 }
 
 export function useCollectionWriteLineage(workspaceId: string): number {
-  return useSyncExternalStore(subscribe, () => collectionWriteLineage(workspaceId));
+  return useSyncExternalStore(subscribe, () => currentCollectionWriteLineage(workspaceId));
 }
 
 function keyFor(workspaceId: string, collectionPath: string): string {
@@ -794,7 +767,7 @@ export function enqueueCollectionFieldWrite(
   collectionPath: string,
   change: CollectionCellChange,
   createOption?: string,
-  lineage = collectionWriteLineage(workspaceId),
+  lineage = currentCollectionWriteLineage(workspaceId),
   onIndexed?: (before?: { value: CollectionValue | undefined }) => void,
   onDiscarded?: () => void,
   onRetained?: () => void,
@@ -822,10 +795,10 @@ export function enqueueCollectionFieldWrite(
   if (
     accessRefusals.has(workspaceId) ||
     pausedWorkspaces.has(workspaceId) ||
-    lineage !== collectionWriteLineage(workspaceId)
+    lineage !== currentCollectionWriteLineage(workspaceId)
   ) {
     const message =
-      lineage !== collectionWriteLineage(workspaceId)
+      lineage !== currentCollectionWriteLineage(workspaceId)
         ? STALE_LINEAGE_MESSAGE
         : pausedWorkspaces.has(workspaceId)
           ? PAUSED_REFUSAL_MESSAGE
@@ -913,7 +886,7 @@ function failCollectionFieldWrite(
 type FailureRetry = "ready" | "paused" | "refused" | "never";
 function failureNow(failure: CollectionWriteFailure): { message: string; retry: FailureRetry } {
   const refusal = accessRefusals.get(failure.workspaceId);
-  return failure.lineage !== collectionWriteLineage(failure.workspaceId)
+  return failure.lineage !== currentCollectionWriteLineage(failure.workspaceId)
     ? { message: STALE_LINEAGE_MESSAGE, retry: "never" }
     : failure.superseded
       ? { message: SUPERSEDED_MESSAGE, retry: "never" }
@@ -1037,7 +1010,7 @@ export async function settlePreviousWorkspace(workspaceId: string, cancelled: ()
     settleSharedMoves(COLLECTION_WRITE_STALL_MS),
     settleTableSaves(workspaceId, TABLE_SAVES_MS),
   ]);
-  const settled = await settleCollectionFieldWrites(workspaceId, {
+  const settled = await settleWrites((entry) => entry.workspaceId !== workspaceId, {
     stallMs: COLLECTION_WRITE_STALL_MS,
   });
   if (cancelled()) return;
@@ -1106,46 +1079,6 @@ export function abandonPendingCollectionFieldWrites(
   notify();
 }
 
-/**
- * Rename/move remap (remapWorkbenchPaths precedent): queued and retained
- * writes name their record and collection by PATH, so they follow the same
- * projection as tabs — otherwise a write replays against the path the move
- * vacated. A null projection (deletion) keeps the original path: the write
- * then fails there and is retained for the user to discard.
- */
-export function remapCollectionFieldWritePaths(
-  workspaceId: string,
-  project: (path: string) => string | null,
-): void {
-  const remap = <T extends WriteTarget>(write: T): T => {
-    if (write.workspaceId !== workspaceId) return write;
-    const recordPath = project(write.change.recordPath) ?? write.change.recordPath;
-    const collectionPath = project(write.collectionPath) ?? write.collectionPath;
-    if (recordPath === write.change.recordPath && collectionPath === write.collectionPath) {
-      return write;
-    }
-    return { ...write, collectionPath, change: { ...write.change, recordPath } };
-  };
-  queue = queue.map(remap);
-  failures = failures.map(remap);
-  landed = landed.flatMap((entry) =>
-    entry.workspaceId === workspaceId && project(entry.collectionPath) === null
-      ? []
-      : [remap(entry)],
-  );
-  const movedStatuses: Array<[string, CollectionWriteStatus]> = [];
-  for (const [key, status] of statuses) {
-    const [statusWorkspaceId, collectionPath] = JSON.parse(key) as [string, string];
-    if (statusWorkspaceId !== workspaceId) continue;
-    const projectedPath = project(collectionPath);
-    if (projectedPath === collectionPath) continue;
-    statuses.delete(key);
-    if (projectedPath !== null) movedStatuses.push([keyFor(workspaceId, projectedPath), status]);
-  }
-  for (const [key, status] of movedStatuses) statuses.set(key, status);
-  notify();
-}
-
 export type CollectionWriteSettleReport = {
   // EVERY retained failure in scope at resolution — including ones from
   // before the wait — so a boundary that must not continue over an
@@ -1191,23 +1124,6 @@ function settleWrites(
     });
     armStall();
   });
-}
-
-/**
- * Resolves once every queued write has settled — or, with `exceptWorkspaceId`,
- * once no queued write needs a DIFFERENT workspace's renderer session (the
- * admission gate: `openWorkspace` revokes the previous workspace's session,
- * so that workspace's accepted writes must land first; the new workspace's
- * own writes settle fine after admission).
- */
-export function settleCollectionFieldWrites(
-  exceptWorkspaceId?: string,
-  options?: { stallMs?: number },
-): Promise<CollectionWriteSettleReport> {
-  return settleWrites(
-    (entry) => exceptWorkspaceId === undefined || entry.workspaceId !== exceptWorkspaceId,
-    options,
-  );
 }
 
 export type CollectionWriteOperationGuard = {
@@ -1302,7 +1218,7 @@ export function createCollectionCellStatuses(
   const ours = (write: WriteTarget) =>
     write.workspaceId === workspaceId &&
     write.collectionPath === collectionPath &&
-    write.lineage === collectionWriteLineage(workspaceId);
+    write.lineage === currentCollectionWriteLineage(workspaceId);
   const update = () => {
     const next: typeof shown = new Map();
     const put = (write: WriteTarget, signature: string, status: () => TableCellStatus) => {

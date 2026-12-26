@@ -4,8 +4,7 @@ import type { UpdateStateEvent } from "../ipc/bridgeContract";
 import { readError } from "../ipc/errorWords";
 import { bridge } from "./bridge";
 import { onRestartStopped, requestGuardedUpdateInstall } from "./RecoveryCloseGuard";
-import type { ErrorDetailField } from "./shell/copyDetails";
-import type { ReportShellFailure, ShellErrorKind } from "./shell/useShellError";
+import type { ReportShellFailure } from "./shell/useShellError";
 import { useDesktopUpdateStateFeed } from "./useDesktopUpdateStateFeed";
 
 export type UpdateAction = "check" | "download" | "install";
@@ -224,16 +223,6 @@ export function useDesktopUpdate(report: ReportShellFailure | null): DesktopUpda
   );
 }
 
-type ReportUpdateFailure = (failure: {
-  kind: ShellErrorKind;
-  title?: string;
-  message: string;
-  command?: string;
-  details: ReadonlyArray<ErrorDetailField>;
-  retry: () => void;
-  quiet?: boolean;
-}) => void;
-
 // Failure ids this renderer already toasted. The workspace shell remounts on
 // every switch, so a failure it showed returns as a row without a toast.
 const toastedFailures = new Set<number>();
@@ -245,7 +234,7 @@ const toastedFailures = new Set<number>();
 export function useUpdateFailureNotices(
   update: DesktopUpdate,
   scope: string,
-  report: ReportUpdateFailure,
+  report: ReportShellFailure,
   clear: () => void,
   success?: (message: string) => void,
 ): void {

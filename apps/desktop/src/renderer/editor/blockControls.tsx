@@ -691,22 +691,6 @@ export function turnBlockInto(editor: Editor | null, pos: number, id: BlockMenuT
 }
 
 /**
- * The top-level block position (the same "pos" the block gutter/context menu
- * operate on) containing the current selection, or null when there isn't one
- * (e.g. no editor, or a selection somehow at doc depth). `$from.before(1)` is
- * the position just before the depth-1 ancestor regardless of how deep the
- * selection actually sits (list item, table cell, ...), matching the "act on
- * the enclosing top-level block" semantics the block menu already has.
- */
-export function topLevelBlockPos(editor: Editor | null): number | null {
-  const view = editor?.view;
-  if (!view) return null;
-  const { $from } = view.state.selection;
-  if ($from.depth < 1) return null;
-  return $from.before(1);
-}
-
-/**
  * Which turn-into entry describes the block a position sits in — the bubble
  * menu's turn-into label, for the selection's start, which is the block
  * `turnBlockInto` converts. It reads only the position's ancestors, so it

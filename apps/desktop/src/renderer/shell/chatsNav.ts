@@ -35,32 +35,6 @@ export function canonicalChatsNav(nav: ChatsNav): ChatsNav {
   };
 }
 
-function chatsDestinationKey(nav: ChatsNav | null): string {
-  if (!nav) return "channels";
-  if (nav.level === "channel") return `channel:${nav.channel.id}`;
-  if (nav.level === "thread") return `thread:${nav.thread.id}`;
-  return nav.level;
-}
-
-// Drafts follow the conversation, including jumps between its messages.
-export function chatsNavigationLeavesConversation(
-  current: ChatsNav | null,
-  next: ChatsNav,
-): boolean {
-  return chatsDestinationKey(current) !== chatsDestinationKey(next);
-}
-
-export function chatsNavigationRequiresRemount(current: ChatsNav | null, next: ChatsNav): boolean {
-  if (chatsDestinationKey(current) !== chatsDestinationKey(next)) return true;
-  // Message backlinks are commands, not durable conversation identity. Even
-  // when the destination thread is already live, remount it with the new
-  // focus target so ChatsView gets another chance to scroll (and so clicking
-  // the same backlink twice remains useful after the user has scrolled away).
-  // Naming a channel's chat lane is a command too.
-  if (next.level === "channel") return Boolean(next.focusMessageId || next.lane);
-  return next.level === "thread" && Boolean(next.focusMessageId || next.answer);
-}
-
 // When a Group post's first message is deleted, the engine titles the post
 // "New chat" unless someone named it. The post is then named for its Group.
 export function threadHeading(nav: Extract<ChatsNav, { level: "thread" }>): string {

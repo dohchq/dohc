@@ -12,12 +12,7 @@ import type { EngineRemovalInProgress } from "./collab/useEngineDoc";
 import { DocumentMenu } from "./DocumentMenu";
 import { useInWidget, WidgetMenuItems } from "./canvas/WidgetSettings";
 import { IconButton, SecondaryButton } from "./ui/controls";
-import {
-  NARROW_GROUP_HIDDEN,
-  usePlainActionsRow,
-  useShareIntent,
-  useTabRowActionsSlot,
-} from "./workbench/tabRowActions";
+import { NARROW_GROUP_HIDDEN, useTabRowActionsSlot } from "./workbench/tabRowActions";
 import { SegmentedControl } from "./ui/SegmentedControl";
 import { useShownAfter } from "./ui/useShownAfter";
 import { PROPERTIES_READ_ONLY_REASON } from "./markdown/frontmatter";
@@ -48,8 +43,6 @@ export function ViewActions(props: {
   actions?: ReactNode;
 }) {
   const slot = useTabRowActionsSlot();
-  const plain = usePlainActionsRow();
-  const onShareIntent = useShareIntent();
   const inWidget = useInWidget();
   const content = (
     <>
@@ -84,8 +77,6 @@ export function ViewActions(props: {
           data-testid="file-share"
           aria-label="Share file"
           title="Share file"
-          onPointerEnter={onShareIntent}
-          onFocus={onShareIntent}
           onClick={props.onShare}
           className={`shrink-0 ${NARROW_GROUP_HIDDEN}`}
         >
@@ -100,7 +91,7 @@ export function ViewActions(props: {
     return (
       <div
         data-testid="view-actions"
-        className={`flex items-center justify-end gap-1 pl-2 pr-1 ${plain ? "h-8 border-t border-line" : "h-9 border-b border-line bg-panel"}`}
+        className="flex h-9 items-center justify-end gap-1 border-b border-line bg-panel pl-2 pr-1"
       >
         {content}
       </div>

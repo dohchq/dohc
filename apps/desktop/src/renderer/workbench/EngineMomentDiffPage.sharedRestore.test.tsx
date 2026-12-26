@@ -4,7 +4,6 @@ import { afterEach, expect, it, vi } from "vitest";
 import { engineMomentDetailForIpc } from "../../ipc/engineHistoryIpc";
 import type { WorkspaceEngineMomentDetail } from "../../workspaces/workspaceEngineCapture";
 import { EngineMomentDiffPage } from "./EngineMomentDiffPage";
-import { momentDiffTabPath } from "./workbenchState";
 import { neutralHistoryPresentations } from "../../testing/historyPageFixture";
 
 afterEach(() => {
@@ -50,7 +49,7 @@ async function open(detail: WorkspaceEngineMomentDetail, opensOthers = true) {
   render(
     <EngineMomentDiffPage
       workspaceId="workspace"
-      tabPath={momentDiffTabPath(moment.id)}
+      momentId={moment.id}
       onBeforeRestore={async () => noop}
       onOpenFile={opensOthers ? noop : undefined}
       onOpenRulesFile={noop}

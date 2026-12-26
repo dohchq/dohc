@@ -1,3 +1,8 @@
+import {
+  type ATTACHMENT_LOCATIONS,
+  WORKSPACE_SETTINGS_DEFAULTS,
+} from "@dohc/workspace-contracts/workspace-settings-values";
+import { WRITE_ASSET_MAX_BYTES } from "../../ipc/bridgeConstants";
 import { nameSlug } from "@dohc/workspace-contracts/names";
 import { validateUserWritePath } from "@dohc/workspace-core/paths";
 import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
@@ -17,19 +22,17 @@ import { documentDir } from "./imageSrc";
 //   per-document  — a subfolder next to the document (`<folder>/x.png`)
 //   global-folder — one folder at the workspace root (`../<folder>/x.png`)
 //   same-folder   — directly beside the document (`x.png`)
-type AttachmentLocation = "per-document" | "global-folder" | "same-folder";
-
 type AttachmentSettings = {
-  location: AttachmentLocation;
+  location: (typeof ATTACHMENT_LOCATIONS)[number];
   // Subfolder name (per-document) or root folder name (global-folder). Ignored
   // for same-folder. Sanitized to a single safe path segment at use time.
   folderName: string;
 };
 
-const DEFAULT_ATTACHMENT_FOLDER = "assets";
+const DEFAULT_ATTACHMENT_FOLDER = WORKSPACE_SETTINGS_DEFAULTS.files.attachmentFolderName;
 
 const DEFAULT_ATTACHMENT_SETTINGS: AttachmentSettings = {
-  location: "per-document",
+  location: WORKSPACE_SETTINGS_DEFAULTS.files.attachmentLocation,
   folderName: DEFAULT_ATTACHMENT_FOLDER,
 };
 
@@ -73,10 +76,6 @@ export function computeAttachmentPaths(
     relativeSrc: `${folder}/${filename}`,
   };
 }
-
-// Refuse anything over 20MB: this matches the main-process asset write bound,
-// and images that large are almost never a paste the user meant.
-const MAX_IMAGE_BYTES = 20 * 1024 * 1024;
 
 // Extension by mime type, for clipboard images that arrive without a filename.
 const MIME_EXTENSIONS: Record<string, string> = {
@@ -138,21 +137,10 @@ function pickedImageSource(picked: PickedImage): ImageSource {
 }
 
 export type ImagePasteContext = {
-  workspaceId: string;
   // Current document's workspace-relative path (e.g. `notes/plan.md`).
   docPath: string;
   writeAsset: WriteWorkspaceAsset;
-  // Where saved attachments go — read AT use time, never cached by the editor.
-  //
-  // The setting lives in workspace settings, which the user can change (in the
-  // settings dialog) while this editor stays mounted, and which differs per
-  // workspace. A copy cached when the editor mounted goes stale on both counts:
-  // it would keep writing to the old location after the setting changed, and to
-  // workspace A's location right after a switch to B. Asking for the value at
-  // the moment we write removes the cache — and the staleness — entirely.
-  //
-  // Absent → the per-document/"assets" default, so callers that never set it
-  // (and any failure to read) keep working.
+  // Read at write time so an open editor follows workspace setting changes.
   readAttachments?: () => Promise<AttachmentSettings>;
   // Reconcile any peer edit that landed while an async picker, read, or asset
   // write was pending. The insertion then applies to the current document.
@@ -714,9 +702,9 @@ export async function placeImageFiles(
   const attachments = await resolveAttachmentSettings(context);
   let pos = startPos;
   for (const source of sources) {
-    if (source.size > MAX_IMAGE_BYTES) {
+    if (source.size > WRITE_ASSET_MAX_BYTES) {
       console.warn(
-        `[dohc] image "${source.name}" is ${source.size} bytes; skipping (max ${MAX_IMAGE_BYTES}).`,
+        `[dohc] image "${source.name}" is ${source.size} bytes; skipping (max ${WRITE_ASSET_MAX_BYTES}).`,
       );
       continue;
     }
@@ -727,7 +715,7 @@ export async function placeImageFiles(
       console.warn(`[dohc] could not read image "${source.name}":`, error);
       continue;
     }
-    if (bytes.byteLength === 0 || bytes.byteLength > MAX_IMAGE_BYTES) continue;
+    if (bytes.byteLength === 0 || bytes.byteLength > WRITE_ASSET_MAX_BYTES) continue;
 
     const filename = generateAssetFilename(source.name, source.mimeType, bytes);
     // The setting picks the write target; the node/markdown src stays the
