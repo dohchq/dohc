@@ -144,8 +144,8 @@ export async function serializeAutomationSave(input: {
       return { status: "reformats" };
     saved = parsed.entries.flatMap((entry) => (entry.status === "valid" ? [entry.automation] : []));
   }
+  const pinned = await input.pinOperations(input.automations, saved);
   try {
-    const pinned = await input.pinOperations(input.automations, saved);
     const written = writeAutomationsFile(
       pinned.map((automation) => ({ status: "valid", automation })),
     );

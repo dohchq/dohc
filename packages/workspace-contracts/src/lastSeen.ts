@@ -61,9 +61,8 @@ export function compactLastSeenCursor(
   };
   while (kept.length > LAST_SEEN_MAX_OBJECTS) evictOldest();
   const build = (): WorkspaceLastSeenCursor => {
-    const objects: Record<string, number> = Object.create(null);
-    for (const [k, ts] of [...kept].sort((a, b) => a[0].localeCompare(b[0]))) objects[k] = ts;
-    return { version: LAST_SEEN_FORMAT_VERSION, workspaceSeenAtMs: floor, objects: { ...objects } };
+    const objects = Object.fromEntries([...kept].sort((a, b) => a[0].localeCompare(b[0])));
+    return { version: LAST_SEEN_FORMAT_VERSION, workspaceSeenAtMs: floor, objects };
   };
   let cursor = build();
   while (kept.length > 0 && serializedCursorBytes(cursor) > LAST_SEEN_MAX_SERIALIZED_BYTES) {
@@ -75,16 +74,11 @@ export function compactLastSeenCursor(
 
 export function mergeLastSeenCursors(
   left: WorkspaceLastSeenCursor | null,
-  right: WorkspaceLastSeenCursor | null,
-  maxAtMs?: number,
-): WorkspaceLastSeenCursor | null {
-  if (!left && !right) return null;
-  if (!left) {
-    return compactLastSeenCursor(right!.workspaceSeenAtMs, Object.entries(right!.objects), maxAtMs);
-  }
-  if (!right) {
-    return compactLastSeenCursor(left.workspaceSeenAtMs, Object.entries(left.objects), maxAtMs);
-  }
+  right: WorkspaceLastSeenCursor,
+  maxAtMs: number,
+): WorkspaceLastSeenCursor {
+  if (!left)
+    return compactLastSeenCursor(right.workspaceSeenAtMs, Object.entries(right.objects), maxAtMs);
   return compactLastSeenCursor(
     Math.max(left.workspaceSeenAtMs, right.workspaceSeenAtMs),
     [...Object.entries(left.objects), ...Object.entries(right.objects)],

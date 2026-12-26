@@ -26,14 +26,10 @@ export const LIVE_NOTE_WRITE_DECLARATIONS = {
       verb: "liveResume",
       input: z.object({ path: DOCUMENT_PATH }),
       result: z.discriminatedUnion("ok", [
-        z
-          .object({
-            ok: z.literal(true),
-            path: z.string().min(1),
-            already: z.literal(true).optional(),
-            ended: z.literal(true).optional(),
-          })
-          .strict(),
+        ResumeOwnerLiveDocumentResult.extend({
+          ok: z.literal(true),
+          path: z.string().min(1),
+        }).strict(),
         z.object({ ok: z.literal(false), reason: z.string().min(1) }).strict(),
       ]),
       admission: {

@@ -15,8 +15,14 @@ import {
   isForbiddenHttpHeader,
 } from "./httpHeaders";
 import { RECORD_ID_FRONTMATTER_KEY } from "./collection";
-import { isNormalizedRelativePath, yamlKeyText } from "./collectionValues";
-import { isTimeZoneName } from "./timeZone";
+import {
+  isNormalizedRelativePath,
+  isEmptyYamlDocument,
+  propertyPath as pointer,
+  yamlKeyText,
+} from "./collectionValues";
+import { DAY_TIME, HOUR_TIME } from "./automationSchedule";
+import { canonicalTimeZoneName } from "./timeZone";
 import { WORKSPACE_SECRET_NAME_PATTERN, validateSecretHttpUrl } from "./workspaceSecrets";
 
 // The on-disk contract for `automations.yaml`, the file in a Collection's
@@ -400,16 +406,6 @@ export function hasPersonalStep(automation: Automation): boolean {
   return walk(automation.do);
 }
 
-/** Whether an automation contains any outbound HTTP webhook step at any depth. */
-export function hasHttpStep(automation: Automation): boolean {
-  const walk = (steps: readonly AutomationStep[]): boolean =>
-    steps.some(
-      (step) =>
-        step.kind === "http" || (step.kind === "if" && (walk(step.do) || walk(step.otherwise))),
-    );
-  return walk(automation.do);
-}
-
 /** Safe display target for an HTTP step; never exposes an unsealed secret URL. */
 export function httpStepTargetLabel(step: Pick<AutomationHttpStep, "url">): string {
   if (step.url.kind === "secret") return `secret ${step.url.secret}`;
@@ -550,8 +546,6 @@ const AUTOMATIONS_YAML_SCHEMA = CORE_SCHEMA.withTags(MAP_TAG);
 const MAX_YAML_DEPTH = 32;
 const ID_PATTERN = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const BINDING_NAME_PATTERN = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/;
-const DAY_TIME_PATTERN = /^(?:[01]\d|2[0-3]):[0-5]\d$/;
-const HOUR_TIME_PATTERN = /^:[0-5]\d$/;
 
 const TRIGGER_OPTIONS = {
   "record-added": ["table"],
@@ -602,19 +596,8 @@ interface StepContext {
   boundNames: Set<string>;
 }
 
-function pointer(parent: string, key: string | number): string {
-  return `${parent}/${String(key).replaceAll("~", "~0").replaceAll("/", "~1")}`;
-}
-
 function keyPointer(parent: string, key: unknown): string {
   return pointer(parent, yamlKeyText(key) ?? "<non-text-key>");
-}
-
-function isEmptyYamlDocument(text: string): boolean {
-  return text.split(/\r?\n/u).every((line) => {
-    const trimmed = line.trim();
-    return trimmed.length === 0 || trimmed.startsWith("#");
-  });
 }
 
 function unreadable(code: AutomationDiagnosticCode, path: string, line?: number) {
@@ -861,11 +844,11 @@ function readFieldList(value: unknown, path: string, issues: Issues): string[] |
   return fields;
 }
 
-function readFieldValues(
+function readNonEmptyMap(
   value: unknown,
   path: string,
   issues: Issues,
-): AutomationFieldValue[] | null {
+): Map<unknown, unknown> | null {
   if (value === null || (value instanceof Map && value.size === 0)) {
     issues.push({ code: "empty-value", path });
     return null;
@@ -874,8 +857,18 @@ function readFieldValues(
     issues.push({ code: "expected-mapping", path });
     return null;
   }
+  return value;
+}
+
+function readFieldValues(
+  value: unknown,
+  path: string,
+  issues: Issues,
+): AutomationFieldValue[] | null {
+  const entries = readNonEmptyMap(value, path, issues);
+  if (!entries) return null;
   const values: AutomationFieldValue[] = [];
-  for (const [key, entry] of value) {
+  for (const [key, entry] of entries) {
     const keyText = yamlKeyText(key);
     const fieldPath = keyPointer(path, key);
     if (keyText === null) {
@@ -899,26 +892,18 @@ function readFieldValues(
 // An action's input. An absent `input` is an empty one.
 function readInput(value: unknown, path: string, issues: Issues): AutomationInputValue[] | null {
   if (value === undefined) return [];
-  if (value === null || (value instanceof Map && value.size === 0)) {
-    issues.push({ code: "empty-value", path });
-    return null;
-  }
-  if (!(value instanceof Map)) {
-    issues.push({ code: "expected-mapping", path });
-    return null;
-  }
-  if (value.size > MAX_ACTION_INPUT_KEYS) {
+  const entries = readNonEmptyMap(value, path, issues);
+  if (!entries) return null;
+  if (entries.size > MAX_ACTION_INPUT_KEYS) {
     issues.push({ code: "too-many-inputs", path });
     return null;
   }
   const input: AutomationInputValue[] = [];
-  let valid = true;
-  for (const [key, entry] of value) {
+  for (const [key, entry] of entries) {
     const keyText = yamlKeyText(key);
     const keyPath = keyPointer(path, key);
     if (keyText === null) {
       issues.push({ code: "expected-text", path: keyPath });
-      valid = false;
       continue;
     }
     // A key that starts with "=" is refused as a formula marker: only a
@@ -927,18 +912,14 @@ function readInput(value: unknown, path: string, issues: Issues): AutomationInpu
     const keyValue = readValue(entry, keyPath, issues);
     if (name !== null && RESERVED_KEYS.has(name)) {
       issues.push({ code: "reserved-input-key", path: keyPath });
-      valid = false;
     } else if (input.some((existing) => existing.key === name)) {
       // Keys such as 2024 and "2024" differ in YAML but name one key.
       issues.push({ code: "duplicate-key", path: keyPath });
-      valid = false;
     } else if (name !== null && keyValue !== null) {
       input.push({ key: name, value: keyValue });
-    } else {
-      valid = false;
     }
   }
-  return valid ? input : null;
+  return input.length === entries.size ? input : null;
 }
 
 const utf8ByteLength = (text: string): number => new TextEncoder().encode(text).byteLength;
@@ -955,27 +936,13 @@ function readHttpTarget(value: unknown, path: string, issues: Issues): Automatio
     }
     return secret === null ? null : { kind: "secret", secret };
   }
-  if (value === null || value === undefined) {
-    issues.push({ code: "empty-value", path });
-    return null;
-  }
-  if (typeof value !== "string") {
-    issues.push({ code: "expected-text", path });
-    return null;
-  }
-  if (value.trim().length === 0) {
-    issues.push({ code: "empty-value", path });
-    return null;
-  }
-  if (value.startsWith("=")) {
-    issues.push({ code: "unexpected-formula-marker", path });
-    return null;
-  }
-  if (/[{}]/u.test(value) || validateSecretHttpUrl(value) === null) {
+  const target = readText(value ?? null, path, Infinity, issues);
+  if (target === null) return null;
+  if (/[{}]/u.test(target) || validateSecretHttpUrl(target) === null) {
     issues.push({ code: "invalid-http-url", path });
     return null;
   }
-  return { kind: "literal", url: value };
+  return { kind: "literal", url: target };
 }
 
 function readHttpHeaderName(
@@ -1021,50 +988,38 @@ function readHttpHeaders(
   issues: Issues,
 ): AutomationHttpHeader[] | null {
   if (value === undefined) return [];
-  if (value === null || (value instanceof Map && value.size === 0)) {
-    issues.push({ code: "empty-value", path });
-    return null;
-  }
-  if (!(value instanceof Map)) {
-    issues.push({ code: "expected-mapping", path });
-    return null;
-  }
+  const entries = readNonEmptyMap(value, path, issues);
+  if (!entries) return null;
   const headers: AutomationHttpHeader[] = [];
-  let valid = true;
-  for (const [key, entry] of value) {
+  for (const [key, entry] of entries) {
     const fieldPath = keyPointer(path, key);
     const name = readHttpHeaderName(key, fieldPath, seenHeaders, issues);
     const headerValue = readValue(entry, fieldPath, issues);
     if (name === null || headerValue === null) {
-      valid = false;
       continue;
     }
     if (headerValue.kind === "literal") {
       if (Array.isArray(headerValue.value)) {
         issues.push({ code: "expected-scalar", path: fieldPath });
-        valid = false;
         continue;
       }
       if (headerValue.value === null) {
         issues.push({ code: "empty-value", path: fieldPath });
-        valid = false;
         continue;
       }
       const formatted = String(headerValue.value);
       if (!HTTP_HEADER_VALUE_PATTERN.test(formatted)) {
         issues.push({ code: "control-characters", path: fieldPath });
-        valid = false;
         continue;
       }
       if (utf8ByteLength(formatted) > MAX_HTTP_HEADER_VALUE_BYTES) {
         issues.push({ code: "too-long", path: fieldPath });
-        valid = false;
         continue;
       }
     }
     headers.push({ name, value: headerValue });
   }
-  return valid ? headers : null;
+  return headers.length === entries.size ? headers : null;
 }
 
 function readHttpSecretHeaders(
@@ -1074,29 +1029,20 @@ function readHttpSecretHeaders(
   issues: Issues,
 ): AutomationHttpSecretHeader[] | null {
   if (value === undefined) return [];
-  if (value === null || (value instanceof Map && value.size === 0)) {
-    issues.push({ code: "empty-value", path });
-    return null;
-  }
-  if (!(value instanceof Map)) {
-    issues.push({ code: "expected-mapping", path });
-    return null;
-  }
+  const entries = readNonEmptyMap(value, path, issues);
+  if (!entries) return null;
   const secretHeaders: AutomationHttpSecretHeader[] = [];
-  let valid = true;
-  for (const [key, entry] of value) {
+  for (const [key, entry] of entries) {
     const fieldPath = keyPointer(path, key);
     const name = readHttpHeaderName(key, fieldPath, seenHeaders, issues);
     const mapping = readMapping(entry, fieldPath, ["secret", "prefix"], issues);
     if (name === null || mapping === null) {
-      valid = false;
       continue;
     }
     const secretPath = pointer(fieldPath, "secret");
     const secret = readText(required(mapping, "secret", fieldPath, issues), secretPath, 64, issues);
     if (secret !== null && !WORKSPACE_SECRET_NAME_PATTERN.test(secret)) {
       issues.push({ code: "invalid-secret-name", path: secretPath });
-      valid = false;
       continue;
     }
     let prefix: string | null = null;
@@ -1109,23 +1055,20 @@ function readHttpSecretHeaders(
         issues,
       );
       if (parsedPrefix === null) {
-        valid = false;
         continue;
       }
       if (!HTTP_HEADER_VALUE_PATTERN.test(parsedPrefix)) {
         issues.push({ code: "control-characters", path: prefixPath });
-        valid = false;
         continue;
       }
       prefix = parsedPrefix;
     }
     if (secret === null) {
-      valid = false;
       continue;
     }
     secretHeaders.push({ name, secret, prefix });
   }
-  return valid ? secretHeaders : null;
+  return secretHeaders.length === entries.size ? secretHeaders : null;
 }
 
 function readHttpBody(
@@ -1190,14 +1133,14 @@ function readSchedule(
   let at: string = frequency === "hour" ? ":00" : "00:00";
   if (entries.has("at")) {
     const rawAt = entries.get("at");
-    const pattern = frequency === "hour" ? HOUR_TIME_PATTERN : DAY_TIME_PATTERN;
+    const pattern = frequency === "hour" ? HOUR_TIME : DAY_TIME;
     if (typeof rawAt === "string" && pattern.test(rawAt)) at = rawAt;
     else issues.push({ code: "invalid-time", path: pointer(path, "at") });
   }
 
   const timezonePath = pointer(path, "timezone");
   const timezone = readReference(required(entries, "timezone", path, issues), timezonePath, issues);
-  if (timezone !== null && !isTimeZoneName(timezone)) {
+  if (timezone !== null && canonicalTimeZoneName(timezone) === null) {
     issues.push({ code: "invalid-timezone", path: timezonePath });
   }
   if (timezone === null) return null;
@@ -1875,7 +1818,8 @@ const SEXAGESIMAL = /^\d+(?::\d+)+$/;
 function quoteScalars(documents: YamlDocument[]): void {
   visit(documents, (node) => {
     if (node.kind === "scalar" && (node.value.startsWith("=") || SEXAGESIMAL.test(node.value))) {
-      node.style.singleQuoted = true;
+      if (/[\r\n]/u.test(node.value)) node.style.doubleQuoted = true;
+      else node.style.singleQuoted = true;
     }
   });
 }

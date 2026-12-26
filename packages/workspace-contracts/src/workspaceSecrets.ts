@@ -8,7 +8,6 @@ export const MAX_SECRET_ALLOWED_HOSTS = 10;
 
 const HEADER_VALUE_PATTERN = /^[\x20-\x7e]+$/u;
 const RESERVED_LOCAL_SUFFIXES = [".local", ".internal", ".localhost", ".home.arpa"] as const;
-const IPV4_LITERAL_PATTERN = /^(?:\d{1,3}\.){3}\d{1,3}$/u;
 const NUMERIC_LABEL_PATTERN = /^(?:0x[0-9a-f]+|\d+)$/iu;
 
 const utf8ByteLength = (value: string): number => new TextEncoder().encode(value).byteLength;
@@ -16,22 +15,12 @@ const utf8ByteLength = (value: string): number => new TextEncoder().encode(value
 function isIpLiteralHostname(hostname: string): boolean {
   const bare = hostname.replace(/^\[|\]$/gu, "");
   if (bare.includes(":")) return true;
-  if (IPV4_LITERAL_PATTERN.test(bare)) return true;
-  const labels = bare.split(".");
-  if (labels.length > 0 && labels.every((label) => NUMERIC_LABEL_PATTERN.test(label))) return true;
-  return false;
+  return bare.split(".").every((label) => NUMERIC_LABEL_PATTERN.test(label));
 }
 
 function isAllowedPublicHost(hostname: string): boolean {
   const lower = hostname.toLowerCase();
-  if (
-    lower.length === 0 ||
-    lower.length > 253 ||
-    lower.startsWith(".") ||
-    lower.endsWith(".") ||
-    lower.includes("..") ||
-    !lower.includes(".")
-  ) {
+  if (lower.length > 253 || !lower.includes(".")) {
     return false;
   }
   if (lower.split(".").some((label) => label.length === 0 || label.length > 63)) return false;
@@ -164,16 +153,7 @@ const HttpHeaderWriteInput = z.discriminatedUnion("mode", [
   z
     .object({
       name: WorkspaceSecretName,
-      mode: z.literal("create"),
-      usage: z.literal("http-header"),
-      value: HttpHeaderValueField,
-      allowedHosts: WorkspaceSecretAllowedHosts,
-    })
-    .strict(),
-  z
-    .object({
-      name: WorkspaceSecretName,
-      mode: z.literal("replace"),
+      mode: WorkspaceSecretWriteMode,
       usage: z.literal("http-header"),
       value: HttpHeaderValueField,
       allowedHosts: WorkspaceSecretAllowedHosts,

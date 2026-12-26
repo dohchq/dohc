@@ -1,3 +1,4 @@
+import { CANVAS_FLAG } from "./operationDeclaration";
 import { CanvasListInput, CanvasListResult, CanvasReadInput, CanvasReadResult } from "./canvas";
 import type { OperationFamily } from "./operationDeclaration";
 
@@ -36,13 +37,7 @@ export const CANVAS_DECLARATIONS = {
       command: ["canvas", "show"],
       summary: "Show a canvas, its Sketch and widget placements.",
       operands: "",
-      flags: [
-        {
-          name: "--canvas",
-          value: "folder",
-          text: "Target this canvas folder (defaults to the Room canvas or the only canvas).",
-        },
-      ],
+      flags: [CANVAS_FLAG],
       example: [],
     },
     mcp: {

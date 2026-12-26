@@ -78,15 +78,7 @@ export const PlanUndoAgentRunResult = z
   .strict();
 export type PlanUndoAgentRunResult = z.infer<typeof PlanUndoAgentRunResult>;
 
-export const UndoAgentRunTarget = z
-  .object({
-    objectId: OPAQUE_ID,
-    path: PATH_STRING,
-    earliestMomentId: OPAQUE_ID,
-    latestMomentId: OPAQUE_ID,
-    action: z.enum(["restore", "delete"]),
-  })
-  .strict();
+export const UndoAgentRunTarget = AgentRunUndoPlanItem.omit({ momentCount: true });
 export type UndoAgentRunTarget = z.infer<typeof UndoAgentRunTarget>;
 
 export const UndoAgentRunIpcInput = z
@@ -97,7 +89,6 @@ export const UndoAgentRunIpcInput = z
     reviewPaths: z.array(PATH_STRING).max(MAX_AGENT_RUN_UNDO_FILES).optional(),
   })
   .strict();
-export type UndoAgentRunIpcInput = z.infer<typeof UndoAgentRunIpcInput>;
 
 export const UndoAgentRunSocketInput = z
   .object({
@@ -106,7 +97,6 @@ export const UndoAgentRunSocketInput = z
     planToken: OPAQUE_ID,
   })
   .strict();
-export type UndoAgentRunSocketInput = z.infer<typeof UndoAgentRunSocketInput>;
 
 export const UndoAgentRunRestoredItem = z
   .object({
@@ -142,4 +132,3 @@ export const UndoAgentRunSocketResult = z.union([
   UndoAgentRunResult.extend({ ok: z.literal(true) }).strict(),
   z.object({ ok: z.literal(false), reason: z.string().min(1) }).strict(),
 ]);
-export type UndoAgentRunSocketResult = z.infer<typeof UndoAgentRunSocketResult>;
