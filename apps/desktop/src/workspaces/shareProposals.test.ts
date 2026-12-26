@@ -2,27 +2,14 @@ import { describe, expect, it } from "vitest";
 import type { ShareAccess } from "@dohc/security-contract/share-selector";
 import { assertShareProposalGranter, requireShareViewMembership } from "./shareProposals";
 
-function marker(
-  overrides: {
-    access?: ShareAccess | null;
-    ended?: boolean;
-    shareId?: string;
-    recipientUserId?: string;
-    paths?: string[];
-  } = {},
-): Record<string, unknown> {
-  const access = overrides.access === undefined ? "edit" : overrides.access;
+function marker(access: ShareAccess | null = "edit") {
   return {
-    shareId: overrides.shareId ?? "share-1",
-    recipientUserId: overrides.recipientUserId ?? "recipient-1",
+    shareId: "share-1",
+    recipientUserId: "recipient-1",
     granterEmail: "granter@example.com",
     relayUrl: "https://relay.example.com",
-    ended: overrides.ended ?? false,
-    grantedSelector:
-      access === null
-        ? // Damage: a selector whose level the relay could not have issued.
-          { paths: overrides.paths ?? ["docs"], versionId: null, access: "owner" }
-        : { paths: overrides.paths ?? ["docs"], versionId: null, access },
+    ended: false,
+    grantedSelector: { paths: ["docs"], versionId: null, access: access ?? "owner" },
   };
 }
 
@@ -34,7 +21,7 @@ function marker(
 describe("requireShareViewMembership (seeing and taking back)", () => {
   it("resolves the share at every level, including the ones that cannot send", () => {
     for (const access of ["view", "comment", "edit"] as const) {
-      const scope = requireShareViewMembership(marker({ access }));
+      const scope = requireShareViewMembership(marker(access));
       expect(
         scope.shareId,
         `${access}: a level test here loses the reverse path to a downgrade`,
@@ -46,12 +33,7 @@ describe("requireShareViewMembership (seeing and taking back)", () => {
 
 describe("assertShareProposalGranter (the granter lane)", () => {
   it("refuses every share view, edit included", () => {
-    for (const shareView of [
-      marker(),
-      marker({ access: "view" }),
-      marker({ access: null }),
-      null,
-    ]) {
+    for (const shareView of [marker(), marker("view"), marker(null), null]) {
       expect(
         () => assertShareProposalGranter(shareView),
         "a share view accepting its own changes writes into someone else's workspace",

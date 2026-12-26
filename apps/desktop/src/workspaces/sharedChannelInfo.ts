@@ -4,13 +4,11 @@ import { relayRequest } from "./relayRequest";
 
 export interface SharedChannelInfo {
   shareId: string;
-  granterUserId: string;
   granterEmail: string | null;
   channelWireId: string;
   access: ChatShareAccess;
   // A group grant carries the channel's folder too; joining one mounts it.
   kind: "chat" | "group";
-  createdAtMs: number;
 }
 
 export async function fetchSharedChannelInfo(input: {
@@ -38,11 +36,9 @@ export async function fetchSharedChannelInfo(input: {
   }
   return {
     shareId: String(body.shareId ?? input.shareId),
-    granterUserId: String(body.granterUserId ?? ""),
     granterEmail: typeof body.granterEmail === "string" ? body.granterEmail : null,
     channelWireId: selector.channelWireId,
     access: body.access,
     kind: selector.kind,
-    createdAtMs: Number(body.createdAtMs ?? 0),
   };
 }

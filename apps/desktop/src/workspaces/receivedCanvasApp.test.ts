@@ -255,9 +255,8 @@ it("names a Collection as the app did, or not at all", async () => {
     );
     return post("/backend", body, proof);
   };
-  const { dataset: _, ...unnamed } = invoke as typeof invoke & { dataset?: string };
-  await ask("read", unnamed);
-  await ask("write", { ...unnamed, dataset: "trips" });
+  await ask("read", invoke);
+  await ask("write", { ...invoke, dataset: "trips" });
   const events = f.onData.mock.calls.map(([event]) => event);
   expect(events.find(({ kind }) => kind === "read").dataset).toBe("");
   expect(events.at(-1).saved).toEqual({ dataset: "trips", revision: 1 });

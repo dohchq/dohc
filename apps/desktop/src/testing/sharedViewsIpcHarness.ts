@@ -37,7 +37,6 @@ export const info: ShareViewInfo = {
   granterEmail: "granter@example.test",
   genericChatWritable: true,
   selector: { paths: ["docs"], versionId: null, access: "edit" },
-  createdAtMs: 1,
 };
 export const outcome = {
   ok: true as const,

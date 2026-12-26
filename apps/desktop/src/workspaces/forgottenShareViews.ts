@@ -110,24 +110,7 @@ function parseRecord(value: unknown): ForgottenShareView | null {
 // As workspaceTrust spells a root: one folder, whichever slashes main used.
 const spelling = (rootPath: string) => normalizeRootPath(rootPath, process.platform);
 
-export function createForgottenShareViews(dependencies: {
-  file: string;
-  identify?: (rootPath: string) => Promise<string | null>;
-  // Tests replace the file system calls.
-  readText?: (file: string) => Promise<string>;
-  writeText?: (file: string, text: string) => Promise<void>;
-  warn?: (message: string, error: unknown) => void;
-}) {
-  const identify = dependencies.identify ?? folderIdentity;
-  const readText = dependencies.readText ?? ((file: string) => readFile(file, "utf8"));
-  const writeText =
-    dependencies.writeText ??
-    (async (file: string, text: string) => {
-      await mkdir(dirname(file), { recursive: true });
-      await atomicReplaceFile(file, (temporary) => writeFile(temporary, text));
-    });
-  const warn =
-    dependencies.warn ?? ((message: string, error: unknown) => console.warn(message, error));
+export function createForgottenShareViews({ file }: { file: string }) {
   // Forget and Open run one at a time, so neither acts on a record the other
   // has already replaced.
   let queue: Promise<unknown> = Promise.resolve();
@@ -140,7 +123,7 @@ export function createForgottenShareViews(dependencies: {
   async function load(): Promise<ForgottenShareView[]> {
     let text: string;
     try {
-      text = await readText(dependencies.file);
+      text = await readFile(file, "utf8");
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
       throw error;
@@ -158,11 +141,11 @@ export function createForgottenShareViews(dependencies: {
       : [];
   }
 
-  const save = (records: ForgottenShareView[]) =>
-    writeText(
-      dependencies.file,
-      `${JSON.stringify({ version: 1, forgotten: records }, null, 2)}\n`,
-    );
+  async function save(records: ForgottenShareView[]) {
+    const text = JSON.stringify({ version: 1, forgotten: records }, null, 2) + "\n";
+    await mkdir(dirname(file), { recursive: true });
+    await atomicReplaceFile(file, (temporary) => writeFile(temporary, text));
+  }
 
   // The record for this workspace in this folder, or null. A file or folder
   // dohc cannot read matches nothing.
@@ -176,7 +159,7 @@ export function createForgottenShareViews(dependencies: {
         (each) => each.workspaceId === workspace.workspaceId && each.rootPath === rootPath,
       );
       if (!record) return null;
-      return (await identify(workspace.rootPath)) === record.folder ? record : null;
+      return (await folderIdentity(workspace.rootPath)) === record.folder ? record : null;
     } catch {
       return null;
     }
@@ -202,7 +185,7 @@ export function createForgottenShareViews(dependencies: {
       return null;
     let folder: string | null;
     try {
-      folder = await identify(workspace.rootPath);
+      folder = await folderIdentity(workspace.rootPath);
     } catch {
       return null;
     }
@@ -274,7 +257,7 @@ export function createForgottenShareViews(dependencies: {
           return workspace;
         }
         if (record.skippedOps === null) {
-          warn(
+          console.warn(
             "[desktop] a forgotten share's skipped-content record was damaged, so its notice is gone",
             record.workspaceId,
           );
@@ -304,7 +287,7 @@ export function createForgottenShareViews(dependencies: {
         try {
           await save((await load()).filter((each) => each.workspaceId !== workspace.workspaceId));
         } catch (error) {
-          warn("[desktop] could not remove a reopened share's record", error);
+          console.warn("[desktop] could not remove a reopened share's record", error);
         }
         return entry;
       });

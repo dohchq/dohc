@@ -59,7 +59,6 @@ export interface ShareViewInfo {
    * `ShareSelectorInvalidError`.
    */
   selector: ShareViewSelector | null;
-  createdAtMs: number;
 }
 
 /**
@@ -188,7 +187,6 @@ export async function fetchShareViewInfo(input: {
     // A relay older than this field says nothing, and the copy's provenance stays unknown.
     ...(typeof body.fromLink === "boolean" ? { fromLink: body.fromLink } : {}),
     selector,
-    createdAtMs: Number(body.createdAtMs ?? 0),
   };
 }
 
