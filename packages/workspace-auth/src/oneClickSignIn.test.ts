@@ -432,6 +432,37 @@ describeWithPostgres("emailed sign-in links", () => {
   });
 });
 
+describeWithPostgres("sign-up analytics", () => {
+  it.each(["closed link", "open then closed", "open email"] as const)(
+    "counts the first verified mailbox once (%s)",
+    async (route) => {
+      const events: string[] = [];
+      const closed = authWith({ admission: () => "admitted", events });
+      const auth = route === "closed link" ? closed : authWith({ events });
+      const email = unique();
+      await auth.api.signUpEmail({ body: { email, password: "test-password-123", name: "Pat" } });
+      expect(events).not.toContain("signup_completed");
+      if (route === "closed link") {
+        await post(closed, "/sign-in/magic-link", { email });
+        expect((await openLink(closed, email)).status).toBe(302);
+      } else if (route === "open then closed") {
+        await closed.api.requestPasswordReset({ body: { email } });
+        await closed.api.resetPassword({
+          body: {
+            token: lastLinkTo(email).searchParams.get("token")!,
+            newPassword: "updated-password-123",
+          },
+        });
+      } else {
+        await auth.api.verifyEmail({
+          query: { token: lastLinkTo(email).searchParams.get("token")! },
+        });
+      }
+      expect(events.filter((event) => event === "signup_completed")).toHaveLength(1);
+    },
+  );
+});
+
 describeWithPostgres("emailed sign-in links on a closed server", () => {
   it("sends nothing to an address it would not admit, and answers the same", async () => {
     const asked: string[] = [];

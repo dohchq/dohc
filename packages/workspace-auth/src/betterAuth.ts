@@ -305,11 +305,11 @@ export function createWorkspaceAuth(options: WorkspaceAuthOptions) {
               await admitAccount(user.email, headers?.get(SIGN_UP_INVITE_LINK_HEADER) || null),
             );
           },
-          after: async (_user, context: { path?: string } | null) => {
-            // A closed server counts a password sign-up once its owner sets the
-            // password. A provider or a link proves the address at once.
-            if (!closed || isOAuthCallback(context?.path) || context?.path === "/magic-link/verify")
-              options.onAuthEvent?.({ kind: "signup_completed" });
+          after: async (user) => {
+            // Count the first verified mailbox even if sign-up policy changes
+            // between account creation and verification. Providers and new
+            // magic-link users already have one at creation.
+            if (user.emailVerified) options.onAuthEvent?.({ kind: "signup_completed" });
           },
         },
         update: {
@@ -332,6 +332,7 @@ export function createWorkspaceAuth(options: WorkspaceAuthOptions) {
               updated.id,
               context.context.newSession?.session.id,
             );
+            options.onAuthEvent?.({ kind: "signup_completed" });
           },
         },
       },
@@ -476,6 +477,9 @@ export function createWorkspaceAuth(options: WorkspaceAuthOptions) {
     },
     emailVerification: {
       sendOnSignUp: true,
+      afterEmailVerification: async () => {
+        options.onAuthEvent?.({ kind: "signup_completed" });
+      },
       expiresIn: EMAIL_LINK_TTL_SECONDS,
       sendVerificationEmail: async ({ user, token, url: originalUrl }) => {
         const next = emailedLinkNextPage(originalUrl);
@@ -654,10 +658,6 @@ export function createWorkspaceAuth(options: WorkspaceAuthOptions) {
         // Checked when a code is issued and again when it is exchanged, which
         // also requires the same ID the code was issued to.
         validateClient: (clientId) => DEVICE_CLIENT_KINDS.has(clientId),
-        // better-auth 1.6.16 quirk: the options validator marks `schema` as
-        // required (z.custom without .optional()); an empty object means
-        // "no table overrides".
-        schema: {},
       }),
     ],
   });
