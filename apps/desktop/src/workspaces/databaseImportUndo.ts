@@ -1,7 +1,6 @@
-import { createHash } from "node:crypto";
-import { createReadStream } from "node:fs";
 import { lstat } from "node:fs/promises";
 import { join } from "node:path";
+import { fileSha256 } from "./fileSha256";
 import { resolveWorkspaceFile } from "./workspaceAssets";
 
 export interface DatabaseImportRecord {
@@ -41,9 +40,7 @@ export async function assertDatabaseImportUnchanged(
       `dohc could not undo this import. ${record.path} changed after the import. Keep it or delete it yourself.`,
     );
   if (entry.size !== record.size) throw changed();
-  const hash = createHash("sha256");
-  for await (const chunk of createReadStream(realTarget)) hash.update(chunk);
-  if (hash.digest("hex") !== record.sha256) throw changed();
+  if ((await fileSha256(realTarget)) !== record.sha256) throw changed();
   for (const suffix of ["-wal", "-shm", "-journal"]) {
     const sidecar = await lstat(realTarget + suffix).catch((error) => {
       if (error.code === "ENOENT") return null;

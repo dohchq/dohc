@@ -1,6 +1,4 @@
-import { createEngineFileResolver, workspaceFileRef } from "./resolveEngineFiles";
-import type { WorkspaceFileRef } from "@dohc/workspace-contracts/workspace-ref";
-import { VersionedLiveAdapter } from "@dohc/workspace-engine-client";
+import { workspaceFileRef } from "./resolveEngineFiles";
 import { lstat, mkdir, readFile, readdir, rename, symlink, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { basename, dirname, join, sep } from "node:path";
@@ -65,9 +63,7 @@ const refusedFor = (method: string, path: string) => (request: Request) => {
 
 async function fixture(
   options: {
-    nativeMove?: boolean;
     beforeRequest?: (request: Request) => void | Promise<void>;
-    afterRequest?: (request: Request) => void | Promise<void>;
   } = {},
 ) {
   const rootPath = await createTestScratch("dohc-file-moves-");
@@ -93,9 +89,8 @@ async function fixture(
     rootPath,
     workspaceId,
     loopback: new VersionedLoopbackEngine(),
-    nativeMove: options.nativeMove ?? true,
+    nativeMove: true,
     ...(options.beforeRequest ? { beforeRequest: options.beforeRequest } : {}),
-    ...(options.afterRequest ? { afterRequest: options.afterRequest } : {}),
   });
   const engine = () => {
     capture ??= createWorkspaceEngineCapture({
@@ -146,15 +141,6 @@ async function fixture(
     if (entry === undefined) throw new Error(`${name} is not in the system trash`);
     return join(systemTrash, entry);
   };
-  const resolveRefs = createEngineFileResolver<{
-    workspaceId: string;
-    rootPath: string;
-    attachmentId: symbol;
-  }>((workspace, work) =>
-    sessions.run(workspace, (binding) =>
-      work(new VersionedLiveAdapter(binding.client, binding.workspace, { workspaceId })),
-    ),
-  );
   const reference = async (path: string) => {
     const objectId = await engine().fileObjectIdForPath(path);
     if (!objectId) throw new Error("Fixture path is untracked: " + path);
@@ -162,8 +148,6 @@ async function fixture(
   };
   return {
     reference,
-    resolve: (refs: WorkspaceFileRef[]) =>
-      resolveRefs({ workspaceId, rootPath, attachmentId }, refs),
     rootPath,
     systemTrash,
     systemTrashed,
@@ -247,6 +231,25 @@ describe("agent moves and deletes", () => {
     expect(await f.workspaceTrash()).toEqual([]);
     expect(f.markDeleted.mock.calls).toEqual([["person.txt"], ["notes"], ["photo.bin"]]);
     await f.engine().stop();
+  });
+
+  it("reports where to recover a replacement when the system trash refuses it", async () => {
+    const f = await fixture();
+    await write(f.rootPath, "source.txt", "new");
+    await write(f.rootPath, "dest.txt", "previous");
+    await f.start();
+    try {
+      f.trashItem.mockRejectedValueOnce(new Error("Trash unavailable"));
+      const result = await f.move("source.txt", "dest.txt", named, true);
+      expect(result).toMatchObject({
+        ok: true,
+        replaced: { path: "dest.txt", trashed: false, withoutHistory: [] },
+      });
+      if (!result.ok || !result.replaced?.trashPath) throw new Error("Missing recovery path");
+      expect(await readFile(join(f.rootPath, result.replaced.trashPath), "utf8")).toBe("previous");
+    } finally {
+      await f.engine().stop();
+    }
   });
 
   it("stops a folder delete at the file History refuses, puts the rest back, and names the files deleted", async () => {
@@ -338,7 +341,12 @@ describe("a file that grew too large to sync", () => {
     await outgrow(f);
     try {
       const moved = await f.engine().fileObjectIdForPath("other.txt");
-      await f.move("other.txt", "grown.txt", named, true);
+      const result = await f.move("other.txt", "grown.txt", named, true);
+      expect(result.ok && result.replaced).toStrictEqual({
+        path: "grown.txt",
+        trashed: true,
+        withoutHistory: ["grown.txt"],
+      });
       expect(await readFile(join(f.rootPath, "grown.txt"), "utf8")).toBe("other\n");
       expect(await f.engine().fileObjectIdForPath("grown.txt")).toBe(moved);
     } finally {
@@ -483,7 +491,6 @@ describe("agent move and delete admission", () => {
     };
     return {
       ...f,
-      changePathsAs,
       recorded: engine,
       move: (fromPath: string, toPath: string, overwrite?: boolean) =>
         prepareMoveWorkspacePathAs(

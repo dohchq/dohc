@@ -1,7 +1,6 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { folderMarkerText } from "@dohc/security-contract/access-rules";
 import { expect, it } from "vitest";
 import { createTestScratch } from "./testTemp";
 import { AccessChangeError, moveAccessWarning } from "./moveAccessWarning";
@@ -9,8 +8,6 @@ import { moveWorkspacePathByHand } from "./workspaceFileMoves";
 import type { WorkspaceEngineCapture } from "./workspaceEngineCapture";
 
 const person = { kind: "human" as const, humanId: "local:installation" };
-const MARKER = folderMarkerText(`fr_${"1".repeat(32)}`, 1);
-const MARKER_2 = folderMarkerText(`fr_${"2".repeat(32)}`, 1);
 
 const INTO_TEAM =
   "Moving Plan.md into Team may change who can see it. People who could read it may keep a copy.";
@@ -22,19 +19,11 @@ async function workspace() {
     "Team/.dohc-access",
     "Team/Notes/Old.md",
     "Team/Plan2.md",
-    "TeamMirror/.dohc-access",
-    "TeamMirror/Copy.md",
     "Projects/Team2/.dohc-access",
     "Projects/Team2/Brief.md",
   ]) {
     await mkdir(dirname(join(rootPath, file)), { recursive: true });
-    const content =
-      file === "Projects/Team2/.dohc-access"
-        ? MARKER_2
-        : file.endsWith(".dohc-access")
-          ? MARKER
-          : file;
-    await writeFile(join(rootPath, file), content);
+    await writeFile(join(rootPath, file), file);
   }
   // The capture runs each change without History, as the move does with no capture.
   let captured = 0;

@@ -1,6 +1,5 @@
 import { workspaceDestinationError } from "@dohc/workspace-contracts/workspace-paths";
-import { createHash, randomUUID } from "node:crypto";
-import { createReadStream } from "node:fs";
+import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import {
   MAX_FILE_WRITE_BYTES,
@@ -13,6 +12,7 @@ import { liveDocumentKindForPath } from "@dohc/workspace-contracts/live-document
 import { VersionedTextStoreError, type MomentWriteAuthor } from "@dohc/workspace-contracts/engine";
 import type { WorkspaceAuthorityOperation } from "./workspaceAuthorityOwner";
 import { withOrderedWorkspaceTargetPath } from "./workspaceAssets";
+import { fileSha256 } from "./fileSha256";
 import { assertResolvedWorkspacePath } from "./workspaceRealPath";
 import {
   historyAdmission,
@@ -158,7 +158,7 @@ export async function writeWorkspaceFilesAs<
       error instanceof AuthoredTextChangedError &&
       !(error instanceof HistoryBehindDiskError && !error.writeAgainHelps) &&
       failedAbsolute
-        ? await currentFileHash(failedAbsolute).catch(() => null)
+        ? await fileSha256(failedAbsolute).catch(() => null)
         : undefined;
     // A person's create keeps its own words.
     const notOnDisk =
@@ -181,10 +181,4 @@ export async function writeWorkspaceFilesAs<
       ...(currentSha256 !== undefined ? { currentSha256 } : {}),
     };
   }
-}
-
-async function currentFileHash(path: string): Promise<string> {
-  const hash = createHash("sha256");
-  for await (const chunk of createReadStream(path)) hash.update(chunk);
-  return hash.digest("hex");
 }
