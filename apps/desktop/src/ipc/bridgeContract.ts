@@ -7994,7 +7994,7 @@ export const LargeFileSync = z.discriminatedUnion("state", [
       usage: z.object({ usedBytes: USAGE_COUNT, limitBytes: USAGE_COUNT }).strict(),
     })
     .strict(),
-  z.object({ state: z.literal("refused") }).strict(),
+  z.object({ state: z.literal("refused"), requiredCopy: RequiredCopy }).strict(),
 ]);
 export type LargeFileSync = z.infer<typeof LargeFileSync>;
 export const MAX_MISSING_WIDGETS = 512;

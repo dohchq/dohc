@@ -569,8 +569,12 @@ describe("access", () => {
       ]);
     };
     /** A request through a link to one of the shares. */
-    const linked = async (access: "view" | "edit", reader: SyncRelayHandler = f.h) => {
-      const links = `/sync/${HOME}/shares/${shares[access]}/links`;
+    const linked = async (
+      access: "view" | "edit",
+      reader: SyncRelayHandler = f.h,
+      shareId = shares[access],
+    ) => {
+      const links = `/sync/${HOME}/shares/${shareId}/links`;
       const link = await json(await f.h(request(OWNER, links, jsonBody({ access }))));
       const exchange = await json(
         await f.h(
@@ -1353,6 +1357,69 @@ describe("access", () => {
     expect((await propose(change(note))).status).toBe(400);
   });
 
+  function ownerBrowser(storage: Awaited<ReturnType<typeof home>>["storage"]) {
+    const browser = handler(storage, {
+      relayExchangeKey: RELAY_EXCHANGE_KEY,
+      resolveActor: async (_incoming, workspaceId) => ({ userId: OWNER, workspaceId }),
+    });
+    const headers = {
+      authorization: `DohcOwner ${HOME}`,
+      cookie: "session=owner",
+      origin: SHARE_WEB_ORIGIN,
+      "x-dohc-relay-exchange-key": RELAY_EXCHANGE_KEY,
+    };
+    return (path: string) => browser(request(null, `/sync/link${path}`, { headers }));
+  }
+
+  it("dates a new large file for its owner alone", async () => {
+    const { storage, write, linked } = await shared();
+    const link = await linked("view");
+    const owner = ownerBrowser(storage);
+    await write("docs/new.mov", null, file.sha256, "new");
+    for (const path of ["/current", "/share"]) {
+      expect(await json(await link(path))).toMatchObject({ lastSettledAtMs: 1000 });
+      expect(await json(await owner(path))).toMatchObject({ lastSettledAtMs: 1001 });
+    }
+  });
+
+  it.each([true, false])(
+    "keeps a draft link's date when a hidden copy arrives late (merge only %s)",
+    async (forkBaseOnly) => {
+      const { h, now, write, linked } = await shared();
+      const versionId = "copy";
+      await write("docs/note.md", null, note, "note", undefined, { versionId });
+      const share = await createShare(h, OWNER, HOME, {
+        recipientUserId: "reader",
+        paths: ["docs"],
+        access: "view",
+        versionId,
+      });
+      const link = await linked("view", h, share);
+      expect(await json(await link("/share"))).toMatchObject({ lastSettledAtMs: 1001 });
+      const version = { versionId, name: "Copy", kind: "named", createdAtMs: 1 };
+      const forkSnapshots = [
+        {
+          path: "docs/old.mov",
+          objectId: "old",
+          blobSha256: file.sha256,
+          contentKind: "binary",
+          updatedAtMs: 1,
+          latestMomentId: "old-1",
+          metadata: {},
+          forkBaseOnly,
+        },
+      ];
+      const op = {
+        ...logOp("version.create", { ...version, forkSnapshots }),
+        originSeq: 0,
+        recordedAtMs: 1,
+      };
+      const response = await now.append([op], "origin-b");
+      expect(response.status, await response.clone().text()).toBe(200);
+      expect(await json(await link("/current"))).toMatchObject({ lastSettledAtMs: 1001 });
+    },
+  );
+
   it("counts no large file toward how many files a link lists", async () => {
     const { storage, write, linked } = await shared();
     for (let i = 0; i < 10; i++) await write(`docs/a${i}.mov`, null, file.sha256, `a${i}`);
@@ -1388,18 +1455,9 @@ describe("access", () => {
     expect(changed.ops).toMatchObject([{ opKind: "file.current", payload: { file: null } }]);
 
     // The owner, reading their own workspace in a browser, still sees it.
-    const browser = handler(f.storage, {
-      relayExchangeKey: RELAY_EXCHANGE_KEY,
-      resolveActor: async (_incoming, workspaceId) => ({ userId: OWNER, workspaceId }),
-    });
+    const read = ownerBrowser(f.storage);
     for (const path of ["/current", "/log?current=true&since=0&limit=500"]) {
-      const headers = {
-        authorization: `DohcOwner ${HOME}`,
-        cookie: "session=owner",
-        origin: SHARE_WEB_ORIGIN,
-        "x-dohc-relay-exchange-key": RELAY_EXCHANGE_KEY,
-      };
-      const own = await browser(request(null, `/sync/link${path}`, { headers }));
+      const own = await read(path);
       expect(own.status, await own.clone().text()).toBe(200);
       expect(await own.text()).toContain(file.sha256);
     }

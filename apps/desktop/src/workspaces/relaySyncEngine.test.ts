@@ -937,7 +937,7 @@ describe("relaySyncEngine", () => {
         syncFailure: {
           cause: "files-blocked",
           detail:
-            "Uploads from this computer are waiting for a file over 10 MB. Ask the server operator to allow large files again. dohc will keep trying.",
+            "Uploads are waiting. Ask the server operator to allow files over 10 MB. dohc will retry.",
         },
       });
       await vi.advanceTimersByTimeAsync(500);

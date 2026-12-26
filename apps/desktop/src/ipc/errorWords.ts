@@ -218,6 +218,8 @@ export const ERROR_WORDS: Readonly<Record<string, Readonly<Record<string, Words>
   DaemonRefusalError: {
     ...ENGINE_CODE_WORDS,
     ...CHAT_MENTION_PAGE_CHANGED_WORDS,
+    "relay-large-files-unsupported":
+      "Ask the server operator to allow files over 10 MB, then try again.",
     "held-change-shared-owner":
       "dohc cannot drop or restore held changes in shared notes yet. Open the note to continue editing.",
     "held-change-stale":

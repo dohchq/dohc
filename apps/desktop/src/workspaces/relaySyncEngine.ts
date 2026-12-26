@@ -34,7 +34,7 @@ function blockedFilesWords(error: unknown): string | null {
       at.wireCode === "RELAY_METHOD_NOT_ALLOWED" &&
       at.message === "relay-large-files-unsupported"
     )
-      return "Uploads from this computer are waiting for a file over 10 MB. Ask the server operator to allow large files again. dohc will keep trying.";
+      return "Uploads are waiting. Ask the server operator to allow files over 10 MB. dohc will retry.";
   }
   return null;
 }

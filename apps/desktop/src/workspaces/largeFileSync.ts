@@ -124,7 +124,7 @@ export async function readLargeFileSync(input: {
           usage: answer.usage,
           ...dependency,
         };
-      if (refusal) return { state: "refused" };
+      if (refusal) return { state: "refused", ...dependency };
     }
     const upload = answer.uploads.find(
       (u) =>

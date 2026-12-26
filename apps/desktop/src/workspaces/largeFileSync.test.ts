@@ -162,9 +162,9 @@ it("shows the copy a draft needs first, then forgets its refusal once that copy 
 it("shows why a smaller replacement waits, including a copy needed by another version", async () => {
   const smaller = { ...file, path: "film.mov", byteLength: 2 * MB };
   const other = { ...file, versionId: "draft", sha256: "b".repeat(64) };
-  const check = async (blocked: boolean, accepted: boolean, quota: boolean) => {
+  const check = async (blocked: boolean, accepted: boolean, code?: string) => {
     const copy = blocked ? other : smaller;
-    const refused = quota ? [{ ...copy, code: "QUOTA_EXCEEDED" }] : [];
+    const refused = code ? [{ ...copy, code }] : [];
     const result = await readLargeFileSync({
       workspaceId: "home",
       files: { unsent: [blocked ? { ...smaller, requiredCopy: other } : smaller], missing: [] },
@@ -180,16 +180,17 @@ it("shows why a smaller replacement waits, including a copy needed by another ve
     });
     return largeFileNote(result.files[0]!.sync);
   };
-  expect(await check(true, false, false)).toContain("another version");
-  expect(await check(true, true, true)).toBe(
+  expect(await check(true, false)).toContain("another version");
+  expect(await check(true, true, "QUOTA_EXCEEDED")).toBe(
     "Not enough storage for a 48 MB copy in another version. 1012 MB of 1 GB used.",
   );
-  expect(await check(true, true, false)).toBe("Syncing a copy in another version… 25%");
+  expect(await check(true, true)).toBe("Syncing a copy in another version… 25%");
+  expect(await check(true, true, "INVALID_PARAMS")).toContain("copy in another version");
   for (const accepted of [true, false]) {
-    expect(await check(false, accepted, true)).toBe(
+    expect(await check(false, accepted, "QUOTA_EXCEEDED")).toBe(
       "Not enough storage to sync this 2 MB file. 1012 MB of 1 GB used.",
     );
-    expect(await check(false, accepted, false)).toBe("Waiting to sync");
+    expect(await check(false, accepted)).toBe("Waiting to sync");
   }
 });
 

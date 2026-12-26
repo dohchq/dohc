@@ -34,6 +34,10 @@ export function largeFileNote(sync: LargeFileSync): string {
       return `${reason} ${formatStorage(usage.usedBytes)} of ${formatStorage(usage.limitBytes)} used.`;
     }
     case "refused":
+      if (sync.requiredCopy === "starting-copy")
+        return "The server didn’t take the copy this draft started with. dohc will try again.";
+      if (sync.requiredCopy === "other-version")
+        return "The server didn’t take a copy in another version. dohc will try again.";
       return "Not synced. The server didn’t take this file. dohc will try again.";
     default:
       return "Waiting to sync";
