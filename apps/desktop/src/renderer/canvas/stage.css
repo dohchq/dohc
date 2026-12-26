@@ -24,10 +24,11 @@
     &::after {content:"";position:absolute;inset:0}
     & .cv-ink-tools {z-index:1}
   }
-  /* The stage captures the pointer. Setting the cursor on every descendant
-     restyles the contents of every note when a pan starts and ends. */
+  /* The cover shows grabbing over a widget before the first move transfers
+     pointer capture to the stage. Restyling every note here drops frames. */
   &[data-cv-panning] {
     cursor: grabbing;
+    &::after {content:"";position:absolute;inset:0}
   }
   &[data-cv-dragging] {
     user-select: none;
