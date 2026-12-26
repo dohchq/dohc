@@ -66,11 +66,12 @@ const median = (values) => {
 };
 const clip = (text, length) =>
   typeof text === "string" && text.length > length ? `${text.slice(0, length)}…` : (text ?? null);
-const names = (path) => {
+// A busy log should not prevent the overview from showing the other lanes.
+const bestEffort = (read) => {
   try {
-    return readdirSync(path);
+    return read();
   } catch {
-    return [];
+    return null;
   }
 };
 // A request's last move for its mark's tooltip: who moved it on the first line, why on the second.
@@ -109,24 +110,21 @@ function historyReader(root) {
 }
 
 /** An attempt's logs, newest first, as paths relative to its folder. */
-function attemptLogs(folder) {
+function attemptLogs(folder, read) {
   return ["", "js-tests"]
     .flatMap((dir) =>
-      names(join(folder, dir))
+      (read(() => readdirSync(join(folder, dir))) ?? [])
         .filter((name) => name.endsWith(".log"))
         .flatMap((name) => {
-          try {
-            const stat = statSync(join(folder, dir, name));
-            return [
-              {
-                file: dir ? `${dir}/${name}` : name,
-                size: stat.size,
-                modifiedAt: new Date(stat.mtimeMs).toISOString(),
-              },
-            ];
-          } catch {
-            return [];
-          }
+          const stat = read(() => statSync(join(folder, dir, name)));
+          if (!stat) return [];
+          return [
+            {
+              file: dir ? `${dir}/${name}` : name,
+              size: stat.size,
+              modifiedAt: new Date(stat.mtimeMs).toISOString(),
+            },
+          ];
         }),
     )
     .sort((a, b) => Date.parse(b.modifiedAt) - Date.parse(a.modifiedAt));
@@ -155,7 +153,7 @@ function liveSteps(folder) {
     packages: (readJson(join(folder, "js-tests", "result.json"))?.steps ?? []).map((step) =>
       stepRow(step, folder),
     ),
-    logs: attemptLogs(folder),
+    logs: attemptLogs(folder, bestEffort),
   };
 }
 
@@ -275,7 +273,8 @@ function checkoutBranch(checkout) {
 /** An inline gate's evidence folder: the newest in its checkout for the commit it verifies. */
 function inlineFolder(checkout, commit) {
   const dir = join(checkout, ".agent-artifacts", "verification");
-  for (const name of names(dir).sort().reverse().slice(0, 6)) {
+  const names = bestEffort(() => readdirSync(dir)) ?? [];
+  for (const name of names.sort().reverse().slice(0, 6)) {
     const receipt = readJson(join(dir, name, "result.json"));
     if (receipt && (!commit || receipt.commit === commit)) return join(dir, name);
   }
@@ -729,7 +728,7 @@ export function runDetails(root, id, n) {
     ],
     flaky: receipt?.flaky ?? [],
     slowest: (receipt?.slowest ?? []).slice(0, 10),
-    logs: attemptLogs(folder),
+    logs: attemptLogs(folder, readOptional),
   };
 }
 
