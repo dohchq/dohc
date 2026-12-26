@@ -1,10 +1,8 @@
-import { test, expect, chromium } from "@playwright/test";
+import { test, expect } from "@playwright/test";
 import { createHash } from "node:crypto";
-import https from "node:https";
 import { inflateSync } from "node:zlib";
 import { compileClosedApp } from "../../../apps/desktop/src/workspaces/closedAppCompiler";
-import { createAppLaunchHandler } from "../src/appLaunch";
-import { testCertificate } from "./testCertificate";
+import { serveApp } from "./appHttps";
 
 const sharedAppSource = `
 import { useState } from "react";
@@ -52,18 +50,20 @@ function SharedApp() {
           }
         }}>Full screen</button>
         <button id="wall-btn" type="button" onClick={async () => {
-          const started = performance.now();
           const photos = Promise.allSettled(
             Array.from({ length: 100 }, (_, i) =>
               client.file("photo-" + String(i).padStart(12, "0"), "photo"),
             ),
           );
-          const call = client.invoke("register", {}, "seat-2").catch(() => null);
-          await call;
-          const callMs = Math.round(performance.now() - started);
+          try {
+            await client.invoke("register", {}, "seat-2");
+            setWall("unexpected-ok");
+          } catch (err: any) {
+            setWall(err?.status + ":" + err?.refusal?.code);
+          }
           const results = await photos;
           const loaded = results.filter((r) => r.status === "fulfilled").length;
-          setWall(loaded + ":" + callMs + ":" + Math.round(performance.now() - started));
+          setWall(loaded + " loaded");
         }}>Photo wall</button>
       </div>
       <p id="wall">{wall}</p>
@@ -184,97 +184,39 @@ test("share-web app copyText and multi-page print work over HTTPS without weaken
     contentType: file.contentType,
   }));
   const blobs = new Map(compiled.files.map((file) => [file.sha256, file]));
-  const viewer = "https://viewer.example.com";
   const publicationId = "b".repeat(64);
   const photo = Buffer.alloc(64 * 1024, 7);
-  const appHandler = createAppLaunchHandler({
-    config: { viewerOrigin: viewer, appDomain: "example.net" },
-    relayUrl: "https://relay.example.org",
-    resolveMaterial: async (_d, cookie) =>
-      cookie?.includes("viewer=session")
-        ? {
-            ok: true,
-            capabilityToken: "private-server-capability",
-            profileSecret: "private-profile",
-            setCookie: null,
-            currentCapability: async () => "private-server-capability",
-          }
-        : { ok: false, status: 404 },
-    fetchRelay: async (request) => {
-      const path = new URL(request.url).pathname;
-      if (path.endsWith("/backend/invoke"))
-        return Response.json({ code: "full", message: "Every seat is taken." }, { status: 409 });
-      if (path.endsWith("/backend/file")) {
-        const { fileId } = (await request.json()) as { fileId: string };
-        await new Promise((resolve) => setTimeout(resolve, 20));
-        const file = {
-          fileId,
-          name: "photo.jpg",
-          contentType: "image/jpeg",
-          byteLength: photo.byteLength,
-          sha256: createHash("sha256").update(photo).digest("hex"),
-        };
-        return new Response(photo, {
-          headers: {
-            "content-type": "application/octet-stream",
-            "content-length": String(photo.byteLength),
-            "x-dohc-app-file": encodeURIComponent(JSON.stringify(file)),
-          },
-        });
-      }
-      if (path.includes("/blobs/")) {
-        const sha = path.split("/").at(-1)!;
-        const blob = blobs.get(sha)!;
-        return new Response(Buffer.from(blob.bytes), {
-          headers: { "content-type": blob.contentType },
-        });
-      }
-      return Response.json({ publicationId, authorityRevision: 1, files });
-    },
-  });
-  const { tls, spki } = await testCertificate("dohc-host-actions-share", [
-    "viewer.example.com",
-    "*.example.net",
-  ]);
-  const server = https.createServer(tls, async (req, res) => {
-    const host = req.headers.host!;
-    const path = req.url!;
-    if (host === "viewer.example.com" && path === "/") {
-      res.writeHead(200, {
-        "content-type": "text/html",
-        "set-cookie": "viewer=session; Secure; HttpOnly; SameSite=Strict; Path=/",
+  const photos = Promise.withResolvers<void>();
+  const { browser, viewer, close } = await serveApp(publicationId, async (request) => {
+    const path = new URL(request.url).pathname;
+    if (path.endsWith("/backend/invoke"))
+      return Response.json({ code: "full", message: "Every seat is taken." }, { status: 409 });
+    if (path.endsWith("/backend/file")) {
+      const { fileId } = (await request.json()) as { fileId: string };
+      await photos.promise;
+      const file = {
+        fileId,
+        name: "photo.jpg",
+        contentType: "image/jpeg",
+        byteLength: photo.byteLength,
+        sha256: createHash("sha256").update(photo).digest("hex"),
+      };
+      return new Response(photo, {
+        headers: {
+          "content-type": "application/octet-stream",
+          "content-length": String(photo.byteLength),
+          "x-dohc-app-file": encodeURIComponent(JSON.stringify(file)),
+        },
       });
-      res.end(
-        `<!doctype html><button id="open">Open app</button><script>document.getElementById('open').onclick=async()=>{const r=await fetch('/api/apps/launch',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({discriminator:'abcdefghijkl',publicationId:'${publicationId}'})});const launch=await r.json();const f=document.createElement('form');f.method='POST';f.action=launch.action;const i=document.createElement('input');i.type='hidden';i.name='handoff';i.value=launch.handoff;f.append(i);document.body.append(f);f.submit();};</script>`,
-      );
-      return;
     }
-    const chunks: Buffer[] = [];
-    for await (const chunk of req) chunks.push(Buffer.from(chunk));
-    const headers = new Headers();
-    for (const [name, value] of Object.entries(req.headers))
-      if (value !== undefined) headers.set(name, Array.isArray(value) ? value.join(",") : value);
-    const response = await appHandler.handle(
-      new Request(`https://${host}${path}`, {
-        method: req.method!,
-        headers,
-        ...(req.method === "POST" ? { body: Buffer.concat(chunks) } : {}),
-      }),
-    );
-    res.writeHead(response.status, Object.fromEntries(response.headers));
-    res.end(Buffer.from(await response.arrayBuffer()));
-  });
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  const address = server.address();
-  if (!address || typeof address === "string") throw Error("No address");
-  const browser = await chromium.launch({
-    headless: true,
-    ignoreDefaultArgs: ["--disable-features=ThirdPartyStoragePartitioning"],
-    args: [
-      `--ignore-certificate-errors-spki-list=${spki}`,
-      `--host-resolver-rules=MAP viewer.example.com 127.0.0.1:${address.port},MAP *.example.net 127.0.0.1:${address.port}`,
-      "--no-proxy-server",
-    ],
+    if (path.includes("/blobs/")) {
+      const sha = path.split("/").at(-1)!;
+      const blob = blobs.get(sha)!;
+      return new Response(Buffer.from(blob.bytes), {
+        headers: { "content-type": blob.contentType },
+      });
+    }
+    return Response.json({ publicationId, authorityRevision: 1, files });
   });
   try {
     const context = await browser.newContext({
@@ -331,12 +273,10 @@ test("share-web app copyText and multi-page print work over HTTPS without weaken
     await expect(app.locator("#refusal")).toHaveText("409:full");
 
     await app.locator("#wall-btn").click();
-    await expect(app.locator("#wall")).toHaveText(/^100:\d+:\d+$/, { timeout: 20_000 });
-    const [, callMs, wallMs] = (await app.locator("#wall").textContent())!.split(":").map(Number);
-    console.log(
-      `photo wall: 100 reads in ${wallMs} ms, a call during the load settled in ${callMs} ms`,
-    );
-    expect(callMs).toBeLessThan(wallMs!);
+    // The call must settle while all photo responses are still held.
+    await expect(app.locator("#wall")).toHaveText("409:full");
+    photos.resolve();
+    await expect(app.locator("#wall")).toHaveText("100 loaded", { timeout: 20_000 });
 
     expect(await page.locator("iframe").getAttribute("allow")).toBe("fullscreen");
     await app.locator("#fullscreen-btn").click();
@@ -353,8 +293,7 @@ test("share-web app copyText and multi-page print work over HTTPS without weaken
     expect(consoleErrors).toEqual([]);
     expect(pageErrors).toEqual([]);
   } finally {
-    await browser.close();
-    server.closeAllConnections();
-    await new Promise<void>((resolve) => server.close(() => resolve()));
+    photos.resolve();
+    await close();
   }
 });

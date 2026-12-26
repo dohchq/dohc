@@ -213,7 +213,7 @@ async function stopService(service: ServiceProcess): Promise<void> {
   }
 }
 
-async function listen(server: Server | HttpsServer, host: string): Promise<number> {
+export async function listen(server: Server | HttpsServer, host: string): Promise<number> {
   server.listen(0, host);
   await once(server, "listening");
   const address = server.address();
@@ -421,7 +421,7 @@ export function ownerHeaders(ownerUserId: string, json = false): Headers {
   return headers;
 }
 
-async function expectHttpOk(response: Response, operation: string): Promise<Response> {
+export async function expectHttpOk(response: Response, operation: string): Promise<Response> {
   if (response.ok) return response;
   const responseBody = await response.text();
   throw new Error(

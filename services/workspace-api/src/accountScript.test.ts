@@ -5,7 +5,7 @@ import { ACCOUNT_JS } from "./assets";
 const TOKEN = "AbCdEfGhIjKlMnOpQrStUv";
 
 // Run the sign-up page script against a minimal page and return the headers of the sign-up request.
-async function signUpHeaders(next: string, stored: string | null, storageThrows = false) {
+async function signUpHeaders() {
   let submit: ((event: { preventDefault(): void }) => Promise<void>) | null = null;
   const input = (value: string) => ({ value });
   const elements: Record<string, unknown> = {
@@ -23,17 +23,14 @@ async function signUpHeaders(next: string, stored: string | null, storageThrows 
   const requests: { path: string; headers: Record<string, string> }[] = [];
   runInNewContext(ACCOUNT_JS, {
     document: {
-      body: { dataset: { page: "sign-up", next } },
+      body: { dataset: { page: "sign-up", next: "/join" } },
       getElementById: (id: string) => elements[id] ?? null,
       // No fields to fit with a Show button: this test reads the sign-up request only.
       querySelectorAll: () => [],
     },
     location: { host: "server.example.test", assign: () => {} },
     sessionStorage: {
-      getItem: (key: string) => {
-        if (storageThrows) throw new Error("blocked");
-        return key === "dohc.join.token" ? stored : null;
-      },
+      getItem: (key: string) => (key === "dohc.join.token" ? TOKEN : null),
     },
     fetch: async (path: string, init: { headers: Record<string, string> }) => {
       requests.push({ path, headers: init.headers });
@@ -50,7 +47,7 @@ async function signUpHeaders(next: string, stored: string | null, storageThrows 
 
 describe("sign-up page", () => {
   it("sends the invite link token when the person came from the join page", async () => {
-    expect(await signUpHeaders("/join", TOKEN)).toEqual({
+    expect(await signUpHeaders()).toEqual({
       "content-type": "application/json",
       "x-dohc-invite-link": TOKEN,
     });

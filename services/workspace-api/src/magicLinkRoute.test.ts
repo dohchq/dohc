@@ -100,15 +100,15 @@ describe.skipIf(!postgresReady)("emailed sign-in link confirmation", () => {
     const shown = await pageResponse.text();
     for (const [, href] of shown.matchAll(/href="([^"]+)"/g))
       expect((await route(new Request(new URL(href!, ORIGIN)))).status).toBeLessThan(500);
-    const confirm = () =>
+    const confirm = (base = ORIGIN, address = "192.0.2.11") =>
       route(
-        new Request(`${ORIGIN}/account/magic-link`, {
+        new Request(`${base}/account/magic-link`, {
           method: "POST",
           headers: {
             "content-type": "application/x-www-form-urlencoded",
             origin: ORIGIN,
             "sec-fetch-site": "same-origin",
-            [CLIENT_IP_HEADER]: "192.0.2.11",
+            [CLIENT_IP_HEADER]: address,
           },
           body: new URLSearchParams({
             token: link.searchParams.get("token")!,
@@ -127,21 +127,7 @@ describe.skipIf(!postgresReady)("emailed sign-in link confirmation", () => {
     expect(again.headers.getSetCookie().join()).not.toContain("session_token=");
     // Behind HTTPS termination, the upstream HTTP request URL differs from
     // `descriptor.authUrl` (`ownOrigin`), yet spent-link redirects still keep `next`.
-    const proxiedAgain = await route(
-      new Request("http://workspace-api:3001/account/magic-link", {
-        method: "POST",
-        headers: {
-          "content-type": "application/x-www-form-urlencoded",
-          origin: ORIGIN,
-          "sec-fetch-site": "same-origin",
-          [CLIENT_IP_HEADER]: "192.0.2.12",
-        },
-        body: new URLSearchParams({
-          token: link.searchParams.get("token")!,
-          next: link.searchParams.get("next")!,
-        }).toString(),
-      }),
-    );
+    const proxiedAgain = await confirm("http://workspace-api:3001", "192.0.2.12");
     const proxiedFailed = new URL(proxiedAgain.headers.get("location")!, ORIGIN);
     expect(proxiedFailed.pathname).toBe("/account/sign-in");
     expect(proxiedFailed.searchParams.get("next")).toBe(next);
