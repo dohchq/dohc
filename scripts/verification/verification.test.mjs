@@ -871,7 +871,7 @@ async function rateLimitedPostgres(
   const runs = [];
   const command = async (_executable, args, options) => {
     if (args[0] === "run") {
-      runs.push(options.log);
+      runs.push({ log: options.log, at: Date.now() });
       if (runs.length <= limited)
         throw Object.assign(new Error("docker failed (125)."), {
           commandExitFailure: true,
@@ -907,18 +907,16 @@ test("a rate-limited Postgres image pull retries with growing waits and logs eac
   const { database, runs, warnings } = await rateLimitedPostgres(t, tries - 1);
   assert.equal(database.url, "postgres://dohc:dohc@127.0.0.1:55432/dohc");
   assert.deepEqual(
-    runs.map((log) => log.split(/[\\/]/u).at(-1)),
+    runs.map(({ log }) => log.split(/[\\/]/u).at(-1)),
     [
       "postgres-start.log",
       ...POSTGRES_PULL_WAITS_SECONDS.map((_, retry) => `postgres-retry-${retry + 1}.log`),
     ],
   );
-  // Each wait is at least the one before, and they fit well inside a worker's 25-minute job.
   assert.deepEqual(
-    POSTGRES_PULL_WAITS_SECONDS.toSorted((a, b) => a - b),
-    POSTGRES_PULL_WAITS_SECONDS,
+    runs.slice(1).map((run, i) => (run.at - runs[i].at) / 1000),
+    [5, 10, 15, 30],
   );
-  assert.ok(POSTGRES_PULL_WAITS_SECONDS.reduce((sum, seconds) => sum + seconds) <= 60);
   assert.equal(warnings.length, tries - 1);
   assert.match(
     warnings[0],
