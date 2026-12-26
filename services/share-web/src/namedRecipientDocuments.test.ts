@@ -1,3 +1,4 @@
+import { testBrowserLimits } from "./testing/liveLimits";
 import { afterEach, expect, it, vi } from "vitest";
 import { getCookies } from "better-auth/cookies";
 import { UnauthorizedError, type ResolveActor } from "@dohc/workspace-auth/session";
@@ -20,31 +21,7 @@ const limits = {
   maxResponseBytes: 8192,
   timeoutMs: 1000,
 };
-const browserLimits = {
-  provider: {
-    frames: {
-      receive: {
-        maxFrameBytes: 1024,
-        maxStateVectorBytes: 4096,
-        maxUpdateBytes: 8192,
-        maxSyncBytes: 16384,
-      },
-      maxQueuedBytes: 16384,
-      maxQueuedFrames: 64,
-      maxControlBytes: 4096,
-      maxControlFrames: 8,
-      maxAssemblyBytes: 16384,
-    },
-    maxPendingUpdateBytes: 16384,
-    maxPendingUpdates: 8,
-    maxDeliveryAttempts: 4,
-  },
-  maxHttpResponseBytes: 16384,
-  maxSocketBufferedBytes: 16384,
-  connectTimeoutMs: 2000,
-  sendTimeoutMs: 500,
-  drainPollMs: 10,
-};
+const browserLimits = testBrowserLimits();
 function request(user = "alice", body: unknown = { grantId: "grant" }) {
   return new Request(`${origin}/api/live/named-documents`, {
     method: "POST",

@@ -1,3 +1,4 @@
+import { testBrowserLimits } from "../../src/testing/liveLimits";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createHash } from "node:crypto";
 import * as Y from "yjs";
@@ -32,29 +33,8 @@ const binding: LiveObjectBinding = {
   restoreFenceGeneration: 0,
 };
 const limits = (): NamedLiveBrowserLimits => ({
-  provider: {
-    frames: {
-      receive: {
-        maxFrameBytes: 1024,
-        maxStateVectorBytes: 4096,
-        maxUpdateBytes: 8192,
-        maxSyncBytes: 16384,
-      },
-      maxQueuedBytes: 16384,
-      maxQueuedFrames: 64,
-      maxControlBytes: 4096,
-      maxControlFrames: 8,
-      maxAssemblyBytes: 16384,
-    },
-    maxPendingUpdateBytes: 16384,
-    maxPendingUpdates: 8,
-    maxDeliveryAttempts: 4,
-  },
+  ...testBrowserLimits(),
   maxHttpResponseBytes: 4096,
-  maxSocketBufferedBytes: 16384,
-  connectTimeoutMs: 2000,
-  sendTimeoutMs: 500,
-  drainPollMs: 10,
 });
 type Session = ReturnType<ReturnType<typeof createNamedLiveBrowserTransport>["select"]>;
 const cleanup: (() => void)[] = [];
@@ -85,7 +65,6 @@ class Socket extends EventTarget {
   binaryType: BinaryType = "blob";
   frames: Uint8Array[] = [];
   onSend?: (bytes: Uint8Array) => void;
-  closed = 0;
   listenerCount = 0;
   override addEventListener(...args: Parameters<EventTarget["addEventListener"]>) {
     this.listenerCount++;
@@ -102,7 +81,6 @@ class Socket extends EventTarget {
     this.onSend?.(value);
   }
   close() {
-    this.closed++;
     this.readyState = 3;
     this.dispatchEvent(new Event("close"));
   }
@@ -114,21 +92,14 @@ class Socket extends EventTarget {
     this.dispatchEvent(new MessageEvent("message", { data: value }));
   }
 }
-function fixture(
-  input = limits(),
-  authorize?: Parameters<
-    typeof createNamedLiveBrowserTransport<NamedLiveSelection>
-  >[0]["authorize"],
-  reopenOnLineage = false,
-) {
+function fixture() {
   const sockets: Socket[] = [],
     requests: { path: string; init: RequestInit }[] = [],
     protocols: string[][] = [],
     urls: string[] = [];
   let account = "reader",
     sessionCount = 0,
-    ticketCount = 0,
-    sessionMs = 12 * 60 * 60_000;
+    ticketCount = 0;
   let intercept:
     | ((path: string, init: RequestInit) => Promise<Response> | Response | undefined)
     | undefined;
@@ -143,7 +114,7 @@ function fixture(
     if (path === "/api/live/named-session")
       return Response.json({
         discriminator: (++sessionCount).toString().padStart(12, "0"),
-        expiresAtMs: Date.now() + sessionMs,
+        expiresAtMs: Date.now() + 12 * 60 * 60_000,
       });
     if (path === "/api/live/named-ticket")
       return Response.json({
@@ -160,10 +131,8 @@ function fixture(
   });
   const manager = createNamedLiveBrowserTransport<NamedLiveSelection>({
     publicOrigin: "https://share.example",
-    limits: input,
+    limits: limits(),
     fetch: fetcher,
-    reopenOnLineage,
-    ...(authorize ? { authorize } : {}),
     openSocket(url, offered) {
       const socket = new Socket();
       sockets.push(socket);
@@ -189,20 +158,14 @@ function fixture(
   const value = manager.select(selection);
   cleanup.push(() => value.doc.destroy());
   return {
-    manager,
     value,
     sockets,
     requests,
     protocols,
     urls,
-    fetcher,
     socketAt,
     account(id: string) {
       account = id;
-    },
-    issued: () => sessionCount,
-    sessionLifetime(ms: number) {
-      sessionMs = ms;
     },
     intercept(callback: typeof intercept) {
       intercept = callback;
@@ -210,7 +173,8 @@ function fixture(
   };
 }
 type Transfer = { begin: LiveFrameBegin; bytes: Uint8Array };
-function host(socket: Socket, value: Session, epoch = 1, policy = limits().provider.frames) {
+function host(socket: Socket, value: Session, epoch = 1) {
+  const policy = limits().provider.frames;
   const server = createLiveFrameSession("server", policy),
     transfers: Transfer[] = [],
     frames: LiveFrame[] = [];
@@ -257,9 +221,6 @@ function host(socket: Socket, value: Session, epoch = 1, policy = limits().provi
   }
   const submissions = () => transfers.filter((row) => row.begin.purpose === "submit-update");
   return {
-    send,
-    frames,
-    submissions,
     async greet() {
       await until(() => frames.some((frame) => frame.kind === "hello"));
       send({ kind: "welcome", hostEpoch: parseHostEpoch(epoch), receivePolicy: policy.receive });
@@ -297,24 +258,6 @@ function host(socket: Socket, value: Session, epoch = 1, policy = limits().provi
         });
       await waitState(value, (state) => ["live", "quarantined"].includes(state.status));
     },
-    applied(bytes: Uint8Array, cursor: number) {
-      const id = transferId++;
-      send({
-        kind: "begin",
-        purpose: "applied-update",
-        transferId: id,
-        totalBytes: bytes.length,
-        digest: hash(bytes),
-        journalCursor: cursor,
-      });
-      for (let offset = 0; offset < bytes.length; offset += 900)
-        send({
-          kind: "chunk",
-          transferId: id,
-          offset,
-          bytes: bytes.subarray(offset, offset + 900),
-        });
-    },
     async submitted(count = 1) {
       await until(() => submissions().length >= count);
       return submissions()[count - 1]!;
@@ -347,8 +290,8 @@ function edit(value: Session, text: string) {
     content.insert(content.length, text);
   });
 }
-async function live(authorize?: Parameters<typeof fixture>[1], reopenOnLineage = false) {
-  const f = fixture(limits(), authorize, reopenOnLineage),
+async function live() {
+  const f = fixture(),
     connecting = f.value.reconnect(),
     socket = await f.socketAt(0),
     peer = host(socket, f.value),

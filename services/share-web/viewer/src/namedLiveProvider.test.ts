@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import { createHash } from "node:crypto";
 import * as Y from "yjs";
 import { parseHostEpoch } from "@dohc/live-session-contract/host-control";
@@ -10,32 +10,11 @@ import {
   type LiveFrameBegin,
 } from "@dohc/live-session-contract/live-frame";
 import type { LiveObjectBinding } from "@dohc/live-session-contract/live-object-binding";
-import {
-  createNamedLiveProvider,
-  type NamedLiveProviderLimits,
-} from "@dohc/ydoc-projection/named-live-provider";
-import type { LiveAuthorContext } from "@dohc/live-session-contract";
+import { testBrowserLimits } from "../../src/testing/liveLimits";
+import { createNamedLiveProvider } from "@dohc/ydoc-projection/named-live-provider";
 import { markdownToYDoc } from "@dohc/ydoc-projection";
 import { bodySequenceReading } from "@dohc/ydoc-projection/body-sequence-yjs";
 
-const limits = (): NamedLiveProviderLimits => ({
-  frames: {
-    receive: {
-      maxFrameBytes: 1024,
-      maxStateVectorBytes: 4096,
-      maxUpdateBytes: 8192,
-      maxSyncBytes: 16384,
-    },
-    maxQueuedBytes: 16384,
-    maxQueuedFrames: 64,
-    maxControlBytes: 4096,
-    maxControlFrames: 8,
-    maxAssemblyBytes: 16384,
-  },
-  maxPendingUpdateBytes: 16384,
-  maxPendingUpdates: 8,
-  maxDeliveryAttempts: 4,
-});
 const binding: LiveObjectBinding = {
   workspaceId: "workspace",
   mainVersionId: "main",
@@ -51,10 +30,9 @@ type Received = { begin: LiveFrameBegin; bytes: Uint8Array };
 const cleanup: (() => void)[] = [];
 afterEach(() => {
   for (const stop of cleanup.splice(0)) stop();
-  vi.useRealTimers();
 });
-function provider(options = limits(), context?: LiveAuthorContext) {
-  const value = createNamedLiveProvider(options, undefined, context);
+function provider() {
+  const value = createNamedLiveProvider(testBrowserLimits().provider);
   cleanup.push(() => {
     value.close();
     value.doc.destroy();
@@ -70,67 +48,33 @@ function edit(value: Provider, text: string) {
   const sequence = value.doc.getText("sequence");
   sequence.insert(sequence.length, text);
 }
-function peer(
-  value: Provider,
-  epoch = 1,
-  options: { policy?: NamedLiveProviderLimits["frames"]; replenish?: boolean } = {},
-) {
-  const policy = options.policy ?? limits().frames;
+function peer(value: Provider, epoch = 1) {
+  const policy = testBrowserLimits().provider.frames;
   const server = createLiveFrameSession("server", policy);
   cleanup.push(() => server.close());
   const frames: LiveFrame[] = [],
     transfers: Received[] = [];
-  const frameBytes: number[] = [];
   const watchers = new Set<() => void>();
-  let closed = false,
-    nextTransfer = 1,
+  let nextTransfer = 1,
     vector: Uint8Array | undefined;
-  let creditBytes = policy.maxQueuedBytes,
-    creditFrames = policy.maxQueuedFrames;
-  let stalled: (() => void) | undefined;
-  let stall: false | "all" | "chunks" = false,
-    sendsInFlight = 0;
   const route = value.connect({
     async send(bytes) {
-      sendsInFlight++;
+      const received = server.receive(bytes);
       try {
-        const received = server.receive(bytes);
-        try {
-          frames.push(received.value.frame);
-          frameBytes.push(bytes.length);
-          if (received.value.transfer) {
-            const transfer = received.value.transfer.value;
-            transfers.push({ begin: transfer.begin, bytes: transfer.bytes.slice() });
-            if (transfer.begin.purpose === "client-vector") vector = transfer.bytes.slice();
-          }
-        } finally {
-          received.value.transfer?.release();
-          received.release();
-        }
-        if (
-          options.replenish &&
-          (received.value.frame.kind === "begin" || received.value.frame.kind === "chunk")
-        ) {
-          creditBytes += bytes.length;
-          creditFrames++;
-          await send({ kind: "credit", grantedBytes: creditBytes, grantedFrames: creditFrames });
-        }
-        for (const notify of watchers) notify();
-        if (stall === "all" || (stall === "chunks" && received.value.frame.kind === "chunk")) {
-          await new Promise<void>((resolve) => {
-            stalled = resolve;
-          });
+        frames.push(received.value.frame);
+        if (received.value.transfer) {
+          const transfer = received.value.transfer.value;
+          transfers.push({ begin: transfer.begin, bytes: transfer.bytes.slice() });
+          if (transfer.begin.purpose === "client-vector") vector = transfer.bytes.slice();
         }
       } finally {
-        sendsInFlight--;
-        for (const notify of watchers) notify();
+        received.value.transfer?.release();
+        received.release();
       }
+      for (const notify of watchers) notify();
     },
     close() {
-      closed = true;
       server.close();
-      stalled?.();
-      stalled = undefined;
     },
   });
   function until(check: () => boolean) {
@@ -202,7 +146,7 @@ function peer(
     await until(() => submissions().length >= count);
     return submissions()[count - 1]!;
   }
-  async function ack(item: Received, acceptingHostEpoch = epoch, cursor = 1) {
+  async function ack(item: Received) {
     if (item.begin.purpose !== "submit-update") throw new Error("Expected submit update.");
     await send({
       kind: "result",
@@ -210,8 +154,8 @@ function peer(
       ack: {
         deliveryId: item.begin.deliveryId,
         updateDigest: item.begin.digest,
-        journalCursor: cursor,
-        acceptingHostEpoch: parseHostEpoch(acceptingHostEpoch),
+        journalCursor: 1,
+        acceptingHostEpoch: parseHostEpoch(epoch),
         localYDocSequence: 1,
         applicationReplayed: false,
       },
@@ -219,43 +163,23 @@ function peer(
   }
   return {
     route,
-    server,
-    frames,
-    frameBytes,
     transfers,
-    send,
     initial,
     transfer,
     submitted,
-    submissions,
     ack,
     until,
-    sendsInFlight: () => sendsInFlight,
-    isClosed: () => closed,
-    async greet(grant = true) {
+    async greet() {
       await send({
         kind: "welcome",
         hostEpoch: parseHostEpoch(epoch),
         receivePolicy: policy.receive,
       });
-      if (grant)
-        await send({ kind: "credit", grantedBytes: creditBytes, grantedFrames: creditFrames });
-    },
-    async credit(bytes = 16384, count = 64) {
-      creditBytes += bytes;
-      creditFrames += count;
-      await send({ kind: "credit", grantedBytes: creditBytes, grantedFrames: creditFrames });
-    },
-    stall() {
-      stall = "all";
-    },
-    stallChunks() {
-      stall = "chunks";
-    },
-    release() {
-      stall = false;
-      stalled?.();
-      stalled = undefined;
+      await send({
+        kind: "credit",
+        grantedBytes: policy.maxQueuedBytes,
+        grantedFrames: policy.maxQueuedFrames,
+      });
     },
   };
 }
@@ -380,7 +304,7 @@ describe("named live browser provider", () => {
           hostVector: Y.encodeStateVector(doc),
           missingStateUpdate: Y.encodeStateAsUpdate(provider().doc),
         },
-        limits().frames.receive,
+        testBrowserLimits().provider.frames.receive,
       ),
       0,
     );

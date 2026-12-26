@@ -1,3 +1,4 @@
+import { testBrowserLimits } from "./testing/liveLimits";
 import { afterEach, expect, it, vi } from "vitest";
 import { LINK_REFUSALS, linkRefusalBody } from "@dohc/security-contract/link-refusal";
 import { createLinkLiveHttp } from "../../sync-relay/src/linkLiveHttp";
@@ -32,31 +33,7 @@ const transport = {
   idleTimeoutMs: 5000,
   drainTimeoutMs: 100,
 };
-const editor = {
-  provider: {
-    frames: {
-      receive: {
-        maxFrameBytes: 1024,
-        maxStateVectorBytes: 4096,
-        maxUpdateBytes: 8192,
-        maxSyncBytes: 16384,
-      },
-      maxQueuedBytes: 16384,
-      maxQueuedFrames: 64,
-      maxControlBytes: 4096,
-      maxControlFrames: 8,
-      maxAssemblyBytes: 16384,
-    },
-    maxPendingUpdateBytes: 16384,
-    maxPendingUpdates: 8,
-    maxDeliveryAttempts: 4,
-  },
-  maxHttpResponseBytes: 16384,
-  maxSocketBufferedBytes: 16384,
-  connectTimeoutMs: 2000,
-  sendTimeoutMs: 500,
-  drainPollMs: 10,
-};
+const editor = testBrowserLimits();
 const cleanup: (() => Promise<void>)[] = [];
 afterEach(async () => {
   vi.restoreAllMocks();

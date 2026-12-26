@@ -1,3 +1,4 @@
+import { testBrowserLimits } from "./testing/liveLimits";
 import { afterEach, expect, it } from "vitest";
 import { once } from "node:events";
 import { createHash } from "node:crypto";
@@ -13,31 +14,7 @@ import { parseHostEpoch } from "@dohc/live-session-contract/host-control";
 import { createLinkLiveClient } from "./linkLiveClient";
 import { remoteLiveDocument } from "./remoteLiveDocument";
 
-const limits = {
-  provider: {
-    frames: {
-      receive: {
-        maxFrameBytes: 1024,
-        maxStateVectorBytes: 4096,
-        maxUpdateBytes: 8192,
-        maxSyncBytes: 16384,
-      },
-      maxQueuedBytes: 16384,
-      maxQueuedFrames: 64,
-      maxControlBytes: 4096,
-      maxControlFrames: 8,
-      maxAssemblyBytes: 16384,
-    },
-    maxPendingUpdateBytes: 16384,
-    maxPendingUpdates: 8,
-    maxDeliveryAttempts: 4,
-  },
-  maxHttpResponseBytes: 16384,
-  maxSocketBufferedBytes: 16384,
-  connectTimeoutMs: 2000,
-  sendTimeoutMs: 500,
-  drainPollMs: 10,
-};
+const limits = testBrowserLimits();
 const cleanup: (() => Promise<void>)[] = [];
 afterEach(async () => {
   for (const stop of cleanup.splice(0)) await stop();

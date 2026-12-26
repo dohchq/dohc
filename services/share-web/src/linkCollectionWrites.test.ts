@@ -1,3 +1,4 @@
+import { testBrowserLimits } from "./testing/liveLimits";
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import {
   appendLog,
@@ -39,31 +40,7 @@ const liveLimits = {
     maxResponseBytes: 8192,
     timeoutMs: 1000,
   },
-  editor: {
-    provider: {
-      frames: {
-        receive: {
-          maxFrameBytes: 1024,
-          maxStateVectorBytes: 4096,
-          maxUpdateBytes: 8192,
-          maxSyncBytes: 16384,
-        },
-        maxQueuedBytes: 16384,
-        maxQueuedFrames: 64,
-        maxControlBytes: 4096,
-        maxControlFrames: 8,
-        maxAssemblyBytes: 16384,
-      },
-      maxPendingUpdateBytes: 16384,
-      maxPendingUpdates: 8,
-      maxDeliveryAttempts: 4,
-    },
-    maxHttpResponseBytes: 16384,
-    maxSocketBufferedBytes: 16384,
-    connectTimeoutMs: 2000,
-    sendTimeoutMs: 500,
-    drainPollMs: 10,
-  },
+  editor: testBrowserLimits(),
 };
 
 const clients: Client[] = [];
