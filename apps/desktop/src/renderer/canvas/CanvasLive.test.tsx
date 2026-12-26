@@ -7,6 +7,7 @@ import { collectionsRefusalError } from "../../ipc/errorWords";
 import { deferred } from "../../testing/deferred";
 import { registerPendingEditorDraft } from "../pendingEditorDrafts";
 import { WorkspaceSessionProvider } from "../workspace/workspaceSession";
+import { ShellErrorReporter, ShellNoticeClear } from "../shell/useShellError";
 import { CanvasAdd } from "./CanvasAdd";
 import { CanvasLive, openStandaloneApp } from "./CanvasLive";
 import type { CanvasContext, Placement } from "./types";
@@ -695,12 +696,18 @@ it("keeps an unapproved app stopped, then runs its own view without editor actio
           }
         : { kind: "listed", publications: [], nextCursor: null },
   });
+  const reportFailure = vi.fn();
+  const clear = vi.fn();
   const show = (focused: boolean) => (
     <WorkspaceSessionProvider workspaceId="home">
-      <CanvasLive expanded={false} ctx={ctx} placement={placement} focused={focused} visible />
+      <ShellErrorReporter.Provider value={reportFailure}>
+        <ShellNoticeClear.Provider value={clear}>
+          <CanvasLive expanded={false} ctx={ctx} placement={placement} focused={focused} visible />
+        </ShellNoticeClear.Provider>
+      </ShellErrorReporter.Provider>
     </WorkspaceSessionProvider>
   );
-  const { rerender, container } = render(show(false));
+  const { rerender, container, unmount } = render(show(false));
   fireEvent.click(await screen.findByRole("button", { name: "App access" }));
   const dialog = await screen.findByRole("dialog", { name: "Order form" });
   expect(container.contains(dialog)).toBe(false);
@@ -743,6 +750,21 @@ it("keeps an unapproved app stopped, then runs its own view without editor actio
     [{ kind: "file", path: "orders/info.md" }],
     [{ kind: "table", path: "orders/dataset.json", datasetId: "stock", tableId: "item" }],
   ]);
+  act(() => emit({viewId,kind:"download-blocked",filename:"report.csv"}));
+  expect(reportFailure).toHaveBeenCalledWith(expect.objectContaining({
+    identity: `app-view-download:${viewId}`,
+    title:"dohc did not download report.csv",
+    action:expect.objectContaining({label:"Open in browser",run:expect.any(Function)}),
+  }));
+  act(() => emit({viewId,kind:"app-crashed",message:"Order unavailable"}));
+  expect(reportFailure).toHaveBeenCalledWith(expect.objectContaining({
+    identity: `app-view:${viewId}`,
+    details:[["App error","Order unavailable"]],
+    retry:expect.any(Function),
+  }));
+  clear.mockClear();
+  unmount();
+  expect(clear).toHaveBeenCalledWith(`app-view:${viewId}`);
 });
 
 it("wires canvas app agent setup, chat open, and Room agent selection", async () => {

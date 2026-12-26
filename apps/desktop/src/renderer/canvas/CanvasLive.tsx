@@ -1,6 +1,7 @@
 import {
   memo,
   useCallback,
+  useContext,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -13,7 +14,8 @@ import type { AppDatasetCapability } from "@dohc/security-contract/dataset";
 import { Clock, RefreshCw } from "lucide-react";
 import { AppViewBody, useAppView } from "../AppView";
 import type { AppViewVisitor } from "../../ipc/bridgeContract";
-import { AppInspectionError, readAppInspectionError } from "../../ipc/errorWords";
+import { AppInspectionError, readAppInspectionError, withErrorWords } from "../../ipc/errorWords";
+import { ShellErrorReporter, ShellNoticeClear } from "../shell/useShellError";
 import { bridge } from "../bridge";
 import { pendingEditorDraftPaths } from "../pendingEditorDrafts";
 import { retainedOrphanedDraftPaths } from "../orphanedDrafts";
@@ -387,6 +389,8 @@ function CanvasApp({
     [workspaceId],
   );
   const roomAgentId = useRoomAgentId(workspaceId, ctx.channel, ctx.settings);
+  const reportFailure = useContext(ShellErrorReporter);
+  const clearNotice = useContext(ShellNoticeClear);
   const view = useAppView({
     workspaceId,
     appRoot,
@@ -407,9 +411,16 @@ function CanvasApp({
     onOpenChat: (channelId) => ctx.openChat?.({ channelId }),
     reportError: report,
     notices: {
-      report: ({ message, cause, retry }) => report(message, cause, retry),
+      report: (failure) => {
+        const { message, cause, retry, identity, details, action } = failure;
+        if (reportFailure) {
+          reportFailure(cause === undefined ? failure : { ...failure, message: withErrorWords(message, cause) });
+        } else {
+          report(message, cause, retry, identity, details, action);
+        }
+      },
       appNotice: ({ message, detail }) => report(`${title}: ${message}`, detail),
-      clear() {},
+      clear: (identity) => clearNotice?.(identity),
     },
   });
   const lastOpen = useRef<OpenAppRequest | undefined>(undefined);
