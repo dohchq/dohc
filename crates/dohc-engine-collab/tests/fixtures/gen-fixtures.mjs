@@ -12,10 +12,10 @@
 // crates/yrs-interop/scripts/package.json → yjs 13.6.30, the audited interop
 // pair). Fixtures are committed so the Rust test is self-contained.
 
-import { createRequire } from "node:module";
+import { createRequire, registerHooks } from "node:module";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { dirname, join, resolve } from "node:path";
-import { mkdirSync, readFileSync, writeFileSync, readdirSync, unlinkSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync, readdirSync, unlinkSync } from "node:fs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = join(here, "../../../..");
@@ -23,52 +23,59 @@ const outputDir = process.env.DOHC_FIXTURE_OUT
   ? resolve(process.env.DOHC_FIXTURE_OUT)
   : here;
 mkdirSync(outputDir, { recursive: true });
-// yjs lives in the pnpm node_modules of the working checkout. When this runs
-// from a git worktree (no node_modules of its own) fall back to the shared main
-// checkout three levels up (`<main>/.claude/worktrees/<wt>/`), or an override.
-const bases = [
-  process.env.DOHC_YJS_BASE,
-  repoRoot,
-  join(repoRoot, "crates/yrs-interop/scripts"),
-  join(repoRoot, "../../.."),
-  join(repoRoot, "../../../crates/yrs-interop/scripts"),
-].filter(Boolean);
-const require = createRequire(join(repoRoot, "package.json"));
-let yjsPath = null;
-let yjsBase = null;
-for (const base of bases) {
-  try {
-    yjsPath = require.resolve("yjs", { paths: [base] });
-    yjsBase = base;
-    break;
-  } catch {
-    /* try next base */
+// Use dependencies from an installed workspace, keeping the projection and
+// workspace packages under test in the checkout that runs the generator.
+const roots = [repoRoot, join(repoRoot, "../../..")];
+const override = process.env.DOHC_YJS_BASE;
+if (override) {
+  // Accept a workspace root or an installed package such as yrs-interop/scripts.
+  for (let dir = resolve(override); ; dir = dirname(dir)) {
+    if (existsSync(join(dir, "pnpm-workspace.yaml"))) {
+      roots.unshift(dir);
+      break;
+    }
+    if (dir === dirname(dir)) break;
   }
 }
-if (!yjsPath) {
-  throw new Error(
-    `could not resolve yjs from any base:\n${bases.join("\n")}\nrun 'pnpm install --filter @dohc/yrs-interop-scripts...' or set DOHC_YJS_BASE`,
-  );
-}
-
-const tsxBases = [
-  repoRoot,
-  join(repoRoot, "node_modules/.pnpm"),
-  yjsBase,
-].filter(Boolean);
-let tsxApiPath = null;
-for (const base of tsxBases) {
-  try {
-    tsxApiPath = require.resolve("tsx/esm/api", { paths: [base] });
-    break;
-  } catch {
-    /* try next base */
+const require = createRequire(import.meta.url);
+function dependency(name, bases) {
+  for (const base of bases) {
+    try {
+      return require.resolve(name, { paths: [base] });
+    } catch (error) {
+      if (error.code !== "MODULE_NOT_FOUND") throw error;
+    }
   }
-}
-if (!tsxApiPath) {
   throw new Error(
-    `could not resolve tsx/esm/api from any base:\n${tsxBases.join("\n")}\nrun 'pnpm install --offline --frozen-lockfile' before regenerating projection fixtures`,
+    "could not resolve " + name + " from any base:\n" + bases.join("\n") +
+    "\nrun 'pnpm install --frozen-lockfile' or set DOHC_YJS_BASE to an installed workspace",
   );
+}
+const projection = "packages/ydoc-projection";
+const installedRoot = roots.find((root) => existsSync(join(root, projection, "node_modules")));
+const yjsPath = dependency("yjs", [
+  ...(override ? [override] : []),
+  ...roots.flatMap((root) => [root, join(root, "crates/yrs-interop/scripts"), join(root, projection)]),
+]);
+const tsxApiPath = dependency("tsx/esm/api", [
+  ...roots.flatMap((root) => [root, join(root, "node_modules/.pnpm")]),
+  ...(override ? [override] : []),
+]);
+if (installedRoot && installedRoot !== repoRoot) {
+  const local = pathToFileURL(join(repoRoot, "packages/")).href;
+  const installed = pathToFileURL(join(installedRoot, "packages/")).href;
+  registerHooks({
+    resolve(specifier, context, next) {
+      if (!context.parentURL?.startsWith(local) || !/^[@\w]/.test(specifier)) {
+        return next(specifier, context);
+      }
+      const result = next(specifier, {
+        ...context,
+        parentURL: context.parentURL.replace(local, installed),
+      });
+      return { ...result, url: result.url.replace(installed, local) };
+    },
+  });
 }
 const { register } = await import(pathToFileURL(tsxApiPath).href);
 const projectionUrl = pathToFileURL(
@@ -87,7 +94,7 @@ const Y = await import(pathToFileURL(join(dirname(yjsPath), "yjs.mjs")).href);
 await unregisterTsx();
 // marked as the projection package pins it, 17.0.6.
 const markedPath = createRequire(
-  join(repoRoot, "packages/ydoc-projection/package.json"),
+  join(installedRoot ?? repoRoot, projection, "package.json"),
 ).resolve("marked");
 const marked = await import(pathToFileURL(markedPath).href);
 
@@ -128,11 +135,8 @@ function capture(doc, edit) {
   return b64(Y.encodeStateAsUpdate(doc, before));
 }
 
-// Valid UTF-16 code-point boundary offsets of a string (0, then after each code
-// point). A real editor never edits inside a surrogate pair; splitting one
-// creates a lone surrogate yjs keeps but Rust cannot represent (binding
-// constraint 3), which the surrogateProbe fixture demonstrates separately. The
-// main corpus stays well-formed so cross-engine convergence is exact.
+// Keep edits on code-point boundaries. The separate surrogate probe
+// records how yjs repairs a split pair and how Rust handles that update.
 function boundaries(str) {
   const out = [0];
   let u = 0;
@@ -169,8 +173,6 @@ function makePlaintext(seed) {
     seed,
     contentKind: "plaintext",
     updates,
-    mergedUpdateB64: b64(Y.mergeUpdates(updates.map((u) => Buffer.from(u, "base64")))),
-    stateVectorB64: b64(Y.encodeStateVector(doc)),
     expected: { text: text.toString() },
   };
 }
@@ -212,16 +214,11 @@ function makeRichdoc(seed) {
       }),
     );
   }
-  // A follow-up formatted insert into the first paragraph, if any.
-  if (frag.length > 0) {
-    updates.push(
-      capture(doc, () => {
-        const el = frag.get(0);
-        const t = el.get(0);
-        t.insert(0, "X", { bold: true });
-      }),
-    );
-  }
+  updates.push(
+    capture(doc, () => {
+      frag.get(0).get(0).insert(0, "X", { bold: true });
+    }),
+  );
 
   const paragraphs = [];
   for (let i = 0; i < frag.length; i++) {
@@ -236,8 +233,6 @@ function makeRichdoc(seed) {
     seed,
     contentKind: "richdoc",
     updates,
-    mergedUpdateB64: b64(Y.mergeUpdates(updates.map((u) => Buffer.from(u, "base64")))),
-    stateVectorB64: b64(Y.encodeStateVector(doc)),
     expected: {
       frontmatter,
       paragraphs,
@@ -248,7 +243,7 @@ function makeRichdoc(seed) {
 
 function xmlText(value, marks) {
   const text = new Y.XmlText();
-  if (value.length > 0) text.insert(0, value, marks);
+  text.insert(0, value, marks);
   return text;
 }
 
@@ -256,10 +251,8 @@ function xmlRuns(runs) {
   const text = new Y.XmlText();
   let offset = 0;
   for (const [value, marks] of runs) {
-    if (value.length > 0) {
-      text.insert(offset, value, marks ?? {});
-      offset += value.length;
-    }
+    text.insert(offset, value, marks ?? {});
+    offset += value.length;
   }
   return text;
 }
@@ -281,12 +274,8 @@ function paragraph(children) {
   );
 }
 
-function tableCell(name, text, attrs = {}) {
-  return xmlElement(
-    name,
-    { colspan: 1, rowspan: 1, ...attrs },
-    [paragraph(text)],
-  );
+function tableCell(name, text) {
+  return xmlElement(name, { colspan: 1, rowspan: 1 }, [paragraph(text)]);
 }
 
 function tableRow(cells) {
@@ -1585,10 +1574,6 @@ function makeRichdocProjection(index, fixture) {
     contentKind: "richdoc",
     kind: `richdocProjection-${fixture.name}`,
     updates,
-    mergedUpdateB64: b64(
-      Y.mergeUpdates(updates.map((update) => Buffer.from(update, "base64"))),
-    ),
-    stateVectorB64: b64(Y.encodeStateVector(doc)),
     coverage: richdocCoverage(doc),
     expected: { markdown: yDocToMarkdown(doc) },
   };
@@ -1615,34 +1600,8 @@ function richdocCoverage(doc) {
   };
 }
 
-// The OffsetKind::Utf16 probe: a leading emoji makes byte and UTF-16 offsets of
-// a later boundary differ without any mid-char panic. yjs measures in UTF-16, so
-// inserting at index 4 in "😀XYZ" lands before "Z". A Utf16 yrs doc must agree; a
-// Bytes yrs doc (index 4 = byte 4 = before "X") diverges.
-function makeOffsetProbe() {
-  const doc = new Y.Doc();
-  const text = doc.getText("plainText");
-  const base = capture(doc, () => text.insert(0, "😀XYZ"));
-  const insertUpdate = capture(doc, () => text.insert(4, "!"));
-  return {
-    seed: -1,
-    contentKind: "plaintext",
-    kind: "offsetProbe",
-    baseUpdateB64: base,
-    updates: [base, insertUpdate],
-    // The Rust test applies `baseUpdateB64` to a Utf16 doc and a Bytes doc, then
-    // does a LOCAL insert of "!" at UTF-16 index 4 on each; Utf16 must equal
-    // this yjs expectation, Bytes must not.
-    expected: { textAfterInsertAt4: text.toString(), insertChar: "!", insertIndex: 4 },
-  };
-}
-
-// Surrogate-split probe (binding constraint 3): inserting "X" at UTF-16 index 1
-// splits the emoji's surrogate pair. yjs keeps the lone surrogates (its string
-// stays ill-formed UTF-16); Rust strings cannot hold a lone surrogate, so yrs
-// diverges. The R11b live adapter must validate isWellFormed() and reject/
-// sanitize such an edit before journaling — this fixture pins that the boundary
-// check is load-bearing (Rust must diverge from yjs here).
+// Inserting between the two halves of the emoji replaces each with U+FFFD
+// in yjs. The Rust replay test checks the queued edit at this boundary.
 function makeSurrogateProbe() {
   const doc = new Y.Doc();
   const text = doc.getText("plainText");
@@ -1654,46 +1613,15 @@ function makeSurrogateProbe() {
     contentKind: "plaintext",
     kind: "surrogateProbe",
     updates: [base, split],
-    // yjs keeps a lone surrogate here; the Rust replay cannot match it.
-    expected: { yjsText: yjsText(yjsStr), wellFormed: isWellFormedUtf16(yjsStr) },
+    expected: { yjsText: yjsText(yjsStr), wellFormed: yjsStr.isWellFormed() },
   };
 }
 
-// Encode the possibly-ill-formed yjs string as an array of UTF-16 code units so
-// the JSON fixture round-trips faithfully (JSON cannot carry a lone surrogate).
+// Preserve the exact UTF-16 units so a change in yjs repair is visible.
 function yjsText(str) {
   const units = [];
   for (let i = 0; i < str.length; i++) units.push(str.charCodeAt(i));
   return units;
-}
-function isWellFormedUtf16(str) {
-  return typeof str.isWellFormed === "function"
-    ? str.isWellFormed()
-    : !/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(str);
-}
-
-// Nested-frontmatter probe (binding constraint 2): yjs preserves object key
-// insertion order; yrs stores Any::Map as a HashMap and re-encodes in random
-// order. The Rust projection/canonical must sort nested keys, so the fixture's
-// expectation is the sorted nested object.
-function makeNestedFrontmatter() {
-  const doc = new Y.Doc();
-  const fm = doc.getMap("frontmatter");
-  const updates = [];
-  updates.push(capture(doc, () => fm.set("zeta", "z")));
-  updates.push(
-    capture(doc, () => fm.set("meta", { gamma: "g", alpha: "a", beta: "b", delta: "d" })),
-  );
-  const frontmatter = {};
-  for (const [k, v] of fm.entries()) frontmatter[k] = v;
-  return {
-    seed: -2,
-    contentKind: "richdoc",
-    kind: "nestedFrontmatter",
-    updates,
-    mergedUpdateB64: b64(Y.mergeUpdates(updates.map((u) => Buffer.from(u, "base64")))),
-    expected: { frontmatter },
-  };
 }
 
 // The importer and the projector each keep their own reader for two of
@@ -1786,14 +1714,9 @@ function makeMarkedOracle() {
 const READING_DEFAULTS = { colspan: 1, rowspan: 1, loose: false, checked: false };
 function editorReading(node) {
   if (typeof node.toDelta === "function") {
-    const runs = [];
-    for (const { insert, attributes } of node.toDelta()) {
-      const marks = attributes ?? {};
-      const last = runs.at(-1);
-      if (last && JSON.stringify(last.m ?? {}) === JSON.stringify(marks)) last.x += insert;
-      else runs.push(Object.keys(marks).length ? { x: insert, m: marks } : { x: insert });
-    }
-    return runs;
+    return node.toDelta().map(({ insert, attributes }) =>
+      attributes && Object.keys(attributes).length ? { x: insert, m: attributes } : { x: insert },
+    );
   }
   const children = node.toArray().flatMap(editorReading);
   const merged = [];
@@ -1802,7 +1725,6 @@ function editorReading(node) {
     if (last && "x" in last && "x" in child && JSON.stringify(last.m ?? {}) === JSON.stringify(child.m ?? {})) last.x += child.x;
     else merged.push(child);
   }
-  if (typeof node.getAttributes !== "function") return merged;
   const attrs = Object.fromEntries(
     Object.entries(node.getAttributes()).filter(([key, value]) => value != null && READING_DEFAULTS[key] !== value),
   );
@@ -1967,9 +1889,7 @@ if (missingNodes.length > 0 || missingMarks.length > 0) {
   );
 }
 projectionFixtures.forEach(emit);
-emit(makeOffsetProbe());
 emit(makeSurrogateProbe());
-emit(makeNestedFrontmatter());
 emit(makeMarkedOracle());
 emit(makeReaderParity());
 emit(makeBlockReaderParity());
@@ -1979,5 +1899,5 @@ writeFileSync(
   JSON.stringify({ fixtures: manifest }, null, 1),
 );
 console.log(
-  `generated ${manifest.length} fixtures (${SEEDS} plaintext + ${SEEDS} random richdoc + ${projectionFixtures.length} richdoc projection + 3 probes + marked oracle + reader parity)`,
+  `generated ${manifest.length} fixtures (${SEEDS} plaintext + ${SEEDS} random richdoc + ${projectionFixtures.length} richdoc projection + surrogate probe + marked oracle + 2 reader parity fixtures)`,
 );

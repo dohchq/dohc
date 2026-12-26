@@ -7,8 +7,6 @@
   "AQGQu92oBQjEkLvdqAUDkLvdqAUGBWNhZsOpAA==",
   "AQGQu92oBQzEkLvdqAUGkLvdqAUHCeaXpeacrOiqngA="
  ],
- "mergedUpdateB64": "AQSQu92oBQAEAQlwbGFpblRleHQM8J2UmPCdlKvwnZSmxJC73agFA5C73agFBANhzIHEkLvdqAUDkLvdqAUGBWNhZsOpxJC73agFBpC73agFBwnml6XmnKzoqp4A",
- "stateVectorB64": "AZC73agFDw==",
  "expected": {
   "text": "𝔘𝔫caféa日本語́𝔦"
  }

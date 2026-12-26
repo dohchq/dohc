@@ -6,9 +6,7 @@
 //! 1. **`OffsetKind::Utf16` everywhere.** [`Ydoc::wire`] is the only constructor
 //!    a durable/replicated doc may use; it hard-codes `OffsetKind::Utf16`. The
 //!    default `OffsetKind::Bytes` is wire-unsafe against Yjs (positional
-//!    divergence and a struct-store panic on non-ASCII). Only the cross-engine
-//!    `offsetProbe` test reaches it, through [`Ydoc::with_mode`] with
-//!    [`OffsetMode::Bytes`], to pin the divergence.
+//!    divergence and a struct-store panic on non-ASCII).
 //! 2. **Nested `Any::Map` entries are written in key order.** The vendored yrs
 //!    encodes a map's entries sorted by key (`vendor/yrs-0.27.3/DOHC-PATCH.md`),
 //!    so the same document gives the same bytes. [`Ydoc::canonical_content`]
