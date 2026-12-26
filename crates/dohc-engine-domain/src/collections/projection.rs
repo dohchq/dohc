@@ -86,6 +86,7 @@ pub fn project_collections_in_tx(
     let read_text = |hash: &str| -> Result<String, crate::DomainError> {
         text::read(tx, hash).map_err(crate::DomainError::sql_corrupt)
     };
+    let mut projected_paths = Vec::with_capacity(changed_schemas.len());
     for collection_path in &changed_schemas {
         let schema_path = if collection_path.is_empty() {
             COLLECTION_SCHEMA_FILENAME.to_owned()
@@ -99,15 +100,14 @@ pub fn project_collections_in_tx(
             } else {
                 parse_collection_schema(&read_text(hash)?)
             };
-            let reasons = serde_json::to_string(&parsed.reasons).map_err(|error| {
-                crate::DomainError::Storage(StorageError::persist_public(error))
-            })?;
+            let reasons = json_text(&parsed.reasons)?;
             tx.execute("INSERT INTO collections (workspace_id,version_id,collection_path,schema_path,schema_status,degradation_reasons_json) VALUES (?1,?2,?3,?4,?5,?6) ON CONFLICT(workspace_id,version_id,collection_path) DO UPDATE SET schema_path=excluded.schema_path,schema_status=excluded.schema_status,degradation_reasons_json=excluded.degradation_reasons_json",
                 params![workspace_id, version_id, if collection_path.is_empty() { ROOT_COLLECTION_DIAGNOSTIC_PATH } else { collection_path }, schema_path,
                     if parsed.status == CollectionSchemaStatus::Valid { "valid" } else { "degraded" }, reasons])
                 .map_err(crate::DomainError::sql_persist)?;
             next.schemas.insert(collection_path.clone(), parsed);
         }
+        projected_paths.push(schema_path);
     }
     let mut affected_records: BTreeMap<_, _> = heads
         .keys()
@@ -137,10 +137,7 @@ pub fn project_collections_in_tx(
     // Remove the old bindings together, so a rename retains the owner's id.
     for path in affected_records.keys() {
         if let Some(record_id) = old_bindings.remove(path).flatten() {
-            tx.execute("DELETE FROM collection_record_fields WHERE workspace_id=?1 AND version_id=?2 AND record_id=?3",
-                params![workspace_id, version_id, record_id]).map_err(crate::DomainError::sql_persist)?;
-            tx.execute("DELETE FROM collection_relation_edges WHERE workspace_id=?1 AND version_id=?2 AND source_record_id=?3",
-                params![workspace_id, version_id, record_id]).map_err(crate::DomainError::sql_persist)?;
+            delete_record_index(tx, workspace_id, version_id, &record_id)?;
         }
         tx.execute("DELETE FROM collection_records WHERE workspace_id=?1 AND version_id=?2 AND file_path=?3",
             params![workspace_id, version_id, path]).map_err(crate::DomainError::sql_persist)?;
@@ -152,26 +149,14 @@ pub fn project_collections_in_tx(
                 .map_err(crate::DomainError::sql_persist)?;
         }
     }
-    let mut projected_paths: Vec<String> = changed_schemas
-        .iter()
-        .map(|path| {
-            if path.is_empty() {
-                COLLECTION_SCHEMA_FILENAME.to_owned()
-            } else {
-                format!("{path}/{COLLECTION_SCHEMA_FILENAME}")
-            }
-        })
-        .collect();
     for (path, head) in affected_records {
         next.duplicates.remove(&path);
         let collection_path = parent_path(&path);
-        let Some(parsed) = next.schemas.get(collection_path).filter(|parsed| {
-            !collection_path.is_empty()
-                && !parsed
-                    .reasons
-                    .iter()
-                    .any(|reason| reason.code == CollectionSchemaReasonCode::UnsupportedVersion)
-        }) else {
+        let Some(parsed) = next
+            .schemas
+            .get(collection_path)
+            .filter(|parsed| !collection_path.is_empty() && !uses_newer_version(&parsed.reasons))
+        else {
             continue;
         };
         projected_paths.push(path.clone());
