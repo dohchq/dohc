@@ -57,6 +57,12 @@ impl Obligation {
             .or_else(|| self.retry_inputs.get("failedSave")?.as_str())
     }
 
+    pub(crate) fn audited_retry(&self) -> Result<AuditedRetry, CollabError> {
+        AuditedRetry::deserialize(&self.retry_inputs).map_err(|_| CollabError::Corrupt {
+            reason: "Markdown audited retry is invalid".into(),
+        })
+    }
+
     /// The inputs an ordinary settle runs again with. Every field defaults and unknown fields are ignored, so rows
     /// written without `headUpdateSeq` read back, and an audited row's `headUpdateSeq` reads the same way.
     pub fn settle_retry(&self) -> Result<SettleRetry, CollabError> {
@@ -179,10 +185,7 @@ pub fn record_audited_in(
     owed: &Obligation,
     now_ms: i64,
 ) -> Result<(), CollabError> {
-    let mut retry: AuditedRetry =
-        serde_json::from_value(owed.retry_inputs.clone()).map_err(|_| CollabError::Corrupt {
-            reason: "Markdown audited retry is invalid".into(),
-        })?;
+    let mut retry = owed.audited_retry()?;
     let mut row = owed.clone();
     row.operation_id = retry.operation_id();
     row.kind = Kind::AuditedSettle;
@@ -237,10 +240,9 @@ pub fn pending_in(conn: &Connection, workspace_id: &str) -> Result<Vec<Obligatio
     ))
         .map_err(crate::durable::map_sql)?;
     let rows = statement
-        .query_map([workspace_id], read_row)
+        .query([workspace_id])
         .map_err(crate::durable::map_sql)?;
-    rows.map(|row| decode(workspace_id, row.map_err(crate::durable::map_sql)?))
-        .collect()
+    read_obligations(workspace_id, rows)
 }
 
 /// The held saves at one path in order, read without decoding the
@@ -260,78 +262,43 @@ pub fn held_at_in(
         ))
         .map_err(crate::durable::map_sql)?;
     let rows = statement
-        .query_map(params![workspace_id, version_id, path], read_row)
+        .query(params![workspace_id, version_id, path])
         .map_err(crate::durable::map_sql)?;
-    rows.map(|row| decode(workspace_id, row.map_err(crate::durable::map_sql)?))
-        .collect()
+    read_obligations(workspace_id, rows)
 }
 
-type Row = (
-    i64,
-    String,
-    String,
-    String,
-    String,
-    String,
-    String,
-    String,
-    Option<String>,
-    Option<String>,
-    Option<String>,
-    Option<String>,
-);
-
-fn read_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Row> {
-    Ok((
-        row.get(0)?,
-        row.get(1)?,
-        row.get(2)?,
-        row.get(3)?,
-        row.get(4)?,
-        row.get(5)?,
-        row.get(6)?,
-        row.get(7)?,
-        row.get(8)?,
-        row.get(9)?,
-        row.get(10)?,
-        row.get(11)?,
-    ))
-}
-
-fn decode(workspace_id: &str, row: Row) -> Result<Obligation, CollabError> {
-    let (
-        order,
-        version,
-        object,
-        lineage_claim_id,
-        operation_id,
-        kind,
-        path,
-        inputs,
-        held_checkpoint_sha256,
-        held_head_sha256,
-        source_sha256,
-        settled_head_sha256,
-    ) = row;
-    Ok(Obligation {
-        order,
-        key: DocKey::new(workspace_id, version, object)?,
-        lineage_claim_id,
-        operation_id,
-        kind: serde_json::from_value(serde_json::Value::String(kind)).map_err(|_| {
-            CollabError::Corrupt {
-                reason: "Markdown write obligation kind is invalid".into(),
-            }
-        })?,
-        path,
-        retry_inputs: serde_json::from_str(&inputs).map_err(|_| CollabError::Corrupt {
-            reason: "Markdown write obligation inputs are invalid".into(),
-        })?,
-        held_checkpoint_sha256,
-        held_head_sha256,
-        source_sha256,
-        settled_head_sha256,
-    })
+fn read_obligations(
+    workspace_id: &str,
+    mut rows: rusqlite::Rows<'_>,
+) -> Result<Vec<Obligation>, CollabError> {
+    use crate::durable::map_sql;
+    let mut obligations = Vec::new();
+    while let Some(row) = rows.next().map_err(map_sql)? {
+        let version: String = row.get(1).map_err(map_sql)?;
+        let object: String = row.get(2).map_err(map_sql)?;
+        let kind: String = row.get(5).map_err(map_sql)?;
+        let inputs: String = row.get(7).map_err(map_sql)?;
+        obligations.push(Obligation {
+            order: row.get(0).map_err(map_sql)?,
+            key: DocKey::new(workspace_id, version, object)?,
+            lineage_claim_id: row.get(3).map_err(map_sql)?,
+            operation_id: row.get(4).map_err(map_sql)?,
+            kind: serde_json::from_value(serde_json::Value::String(kind)).map_err(|_| {
+                CollabError::Corrupt {
+                    reason: "Markdown write obligation kind is invalid".into(),
+                }
+            })?,
+            path: row.get(6).map_err(map_sql)?,
+            retry_inputs: serde_json::from_str(&inputs).map_err(|_| CollabError::Corrupt {
+                reason: "Markdown write obligation inputs are invalid".into(),
+            })?,
+            held_checkpoint_sha256: row.get(8).map_err(map_sql)?,
+            held_head_sha256: row.get(9).map_err(map_sql)?,
+            source_sha256: row.get(10).map_err(map_sql)?,
+            settled_head_sha256: row.get(11).map_err(map_sql)?,
+        });
+    }
+    Ok(obligations)
 }
 
 pub fn complete_in(conn: &Connection, owed: &Obligation, now_ms: i64) -> Result<(), CollabError> {
@@ -362,12 +329,7 @@ pub fn complete_covered_audited_in(
         if owed.key != *key || owed.kind != Kind::AuditedSettle {
             continue;
         }
-        let retry: AuditedRetry =
-            serde_json::from_value(owed.retry_inputs.clone()).map_err(|_| {
-                CollabError::Corrupt {
-                    reason: "Markdown audited retry is invalid".into(),
-                }
-            })?;
+        let retry = owed.audited_retry()?;
         if retry.covered_in(conn)? {
             complete_in(conn, &owed, now_ms)?;
         }
@@ -472,7 +434,7 @@ mod tests {
         record_audited_in(&conn, &owed, 3).unwrap();
         let rows = pending_in(&conn, "w").unwrap();
         assert_eq!(rows.len(), 1);
-        let held: AuditedRetry = serde_json::from_value(rows[0].retry_inputs.clone()).unwrap();
+        let held = rows[0].audited_retry().unwrap();
         assert_eq!((held.terminal_cursor, held.head_update_seq), (9, 14));
         conn.execute(
             "INSERT INTO live_empty_settlements VALUES ('relay','w','main','note','claim',13,?1)",
