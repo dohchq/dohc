@@ -1,4 +1,4 @@
-import { fatal, installShutdown, parseGracePeriodMs, withConnectRetry } from "@dohc/service-http";
+import { fatal, installShutdown, withConnectRetry } from "@dohc/service-http";
 import { createServiceAnalyticsClient } from "@dohc/service-http/telemetry";
 import {
   createWorkspaceAuth,
@@ -33,8 +33,7 @@ try {
   config = readConfig(process.env);
 } catch (error) {
   if (!(error instanceof ConfigError)) throw error;
-  console.error(`FATAL: ${error.message}`);
-  process.exit(1);
+  fatal(`FATAL: ${error.message}`);
 }
 
 // NODE_ENV=test may capture mail in memory so a test can read the link back.
@@ -114,8 +113,7 @@ if (config.signUp) {
   try {
     await signOutUnverifiedAccounts(pool);
   } catch {
-    console.error("FATAL: Signing out accounts without a verified email failed.");
-    process.exit(1);
+    fatal("FATAL: Signing out accounts without a verified email failed.");
   }
 }
 
@@ -213,12 +211,7 @@ server.listen(config.port, config.bindHost, () => {
 });
 
 installShutdown(server, {
-  gracePeriodMs: parseGracePeriodMs(
-    process.env.NODE_ENV === "test"
-      ? process.env.DOHC_WORKSPACE_API_TEST_SHUTDOWN_GRACE_PERIOD_MS
-      : undefined,
-    10_000,
-  ),
+  gracePeriodMs: 10_000,
   onClosed: async () => {
     try {
       await Promise.allSettled([analytics?.flush(), pool.end()]);

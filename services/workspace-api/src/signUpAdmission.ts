@@ -13,15 +13,14 @@ const INVITE_CHECK_TIMEOUT_MS = 10_000;
 // presented; a relay that cannot answer refuses nothing for good, so the
 // person can try again.
 export function createSignUpAdmission(
-  options: ClosedSignUp & { key: string; fetch?: typeof fetch },
+  options: ClosedSignUp & { key: string; fetch: typeof fetch },
 ): AdmitAccount {
-  const send = options.fetch ?? fetch;
   const url = new URL(SIGN_UP_INVITE_PATH, options.relayUrl);
   return async (email, inviteToken) => {
     const address = normalizeEmail(email);
     if (options.emails.has(address)) return "admitted";
     try {
-      const response = await send(url, {
+      const response = await options.fetch(url, {
         method: "POST",
         headers: { "content-type": "application/json", [SIGN_UP_INVITE_KEY_HEADER]: options.key },
         body: JSON.stringify(

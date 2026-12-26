@@ -218,27 +218,7 @@ function readSignUp(emails: string | undefined, relayUrl: string | undefined): C
 }
 
 function readInternalRelayOrigin(relayUrl: string): string {
-  let url: URL;
-  try {
-    url = new URL(relayUrl);
-  } catch {
-    throw new ConfigError(
-      `WORKSPACE_API_RELAY_URL must be an absolute http(s) origin, got "${relayUrl}".`,
-    );
-  }
-  if (
-    (url.protocol !== "http:" && url.protocol !== "https:") ||
-    url.username ||
-    url.password ||
-    url.search ||
-    url.hash ||
-    url.pathname !== "/"
-  ) {
-    throw new ConfigError(
-      `WORKSPACE_API_RELAY_URL must be an http(s) origin with no path or credentials, got "${relayUrl}".`,
-    );
-  }
-  return url.origin;
+  return parseOrigin(relayUrl, "WORKSPACE_API_RELAY_URL").origin;
 }
 
 function readTrustedProxies(value: string | undefined): Set<string> {
@@ -268,7 +248,7 @@ function readPort(value: string | undefined): number {
 }
 
 /** An absolute http(s) origin: scheme and host only, no path, no credentials. */
-function readOrigin(value: string, name: string): string {
+function parseOrigin(value: string, name: string): URL {
   let url: URL;
   try {
     url = new URL(value);
@@ -281,6 +261,11 @@ function readOrigin(value: string, name: string): string {
   if (url.username || url.password || url.search || url.hash || !["", "/"].includes(url.pathname)) {
     throw new ConfigError(`${name} must be an origin with no path or credentials, got "${value}".`);
   }
+  return url;
+}
+
+function readOrigin(value: string, name: string): string {
+  const url = parseOrigin(value, name);
   if (url.protocol === "http:" && !isLoopback(url.hostname))
     throw new ConfigError(`${name} must use HTTPS unless it is loopback.`);
   return url.origin;

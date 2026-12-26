@@ -283,7 +283,7 @@ describe("crash reports", () => {
         insert: async () => {
           throw new Error(`insert failed for ${REPORT}`);
         },
-        deleteExpired: async () => 0,
+        deleteExpired: async () => undefined,
       },
     });
     const response = await router({ crashReports })(send());
