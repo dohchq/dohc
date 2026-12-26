@@ -444,7 +444,11 @@ describe("undo of a dataset run", () => {
     expect(sent).toHaveLength(3);
     expect(sent[0]?.input).toMatchObject({ expectedVersion: 3 });
     expect(sent[1]?.input).toMatchObject({ expectedVersion: 4 });
-    expect(sent[2]).toEqual(sent[1]);
+    expect(sent[2]).toMatchObject({
+      operationId: EDIT,
+      input: sent[1]!.input,
+      idempotencyKey: sent[1]!.idempotencyKey,
+    });
   });
 
   it("keeps a field someone changed after the runs' last write to it, even where it matches an earlier write", async () => {
