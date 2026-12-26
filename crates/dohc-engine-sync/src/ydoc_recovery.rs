@@ -1069,6 +1069,7 @@ fn create_recovery_with_correlation_in_tx(
         key,
         &identity,
         &recovered_path,
+        Preimage::Absent,
         markdown,
         author_json,
         recorded_at_ms,
@@ -1152,21 +1153,26 @@ fn free_recovered_path(
     }
 }
 
-/// Write the recovered text as a moment of a new object at `recovered_path`,
-/// with its search row, its absent-preimage materialization and, where the
-/// workspace journals file moments, its outbound entry.
+/// Create or update a recovery copy with its search row and optional journal
+/// entry. The disk write expects an absent file for a new copy or the previous
+/// contents for an update.
 #[allow(clippy::too_many_arguments)]
 fn write_recovery_in_tx(
     tx: &rusqlite::Transaction<'_>,
     key: &DocKey,
     identity: &RecoveryIdentity,
     recovered_path: &str,
+    preimage: Preimage,
     markdown: &str,
     author_json: Option<&str>,
     recorded_at_ms: i64,
     cause: RecoveryCause,
     search_policy: Option<&SearchPolicySnapshot>,
 ) -> Result<(), SyncError> {
+    let failure = match &preimage {
+        Preimage::Absent => "Y.Doc recovery write failed",
+        _ => "Y.Doc recovery update failed",
+    };
     let result = write_text_in_tx(
         tx,
         &WriteText {
@@ -1184,7 +1190,7 @@ fn write_recovery_in_tx(
             request_id: None,
         },
     )
-    .map_err(|error| map_domain_payload_error(error, "Y.Doc recovery write failed"))?;
+    .map_err(|error| map_domain_payload_error(error, failure))?;
     if !result.deduped {
         upsert_file_search_index(
             tx,
@@ -1195,7 +1201,7 @@ fn write_recovery_in_tx(
             Some(&result.snapshot.text),
             search_policy,
         )?;
-        enqueue_write(tx, &result, Preimage::Absent, "sync").map_err(map_domain_hard_error)?;
+        enqueue_write(tx, &result, preimage, "sync").map_err(map_domain_hard_error)?;
         if crate::journal::workspace_journals_file_moments_in_tx(tx, &key.workspace_id)? {
             crate::outbound::journal_moment_append_in_tx(
                 tx,
@@ -1244,7 +1250,7 @@ pub(crate) fn recover_inactive_projection_in_tx(
           AND d.version_id=snapshots.version_id AND d.object_id=snapshots.object_id) ORDER BY updated_at_ms DESC LIMIT 1",
         params![key.workspace_id,key.version_id,correlation,previous_sha],|row| Ok((row.get(0)?,row.get(1)?,row.get(2)?)),
     ).optional().map_err(SyncError::corrupt)?;
-    let Some((object_id, path, previous)) = existing else {
+    let Some((object_id, recovered_path, previous)) = existing else {
         create_recovery_with_correlation_in_tx(
             tx,
             key,
@@ -1262,48 +1268,24 @@ pub(crate) fn recover_inactive_projection_in_tx(
     };
     let moment =
         dohc_engine_storage::hex_sha256(format!("{identity}\0{object_id}\0{state_sha}").as_bytes());
-    let result = write_text_in_tx(
+    let recovery = RecoveryIdentity {
+        object_id,
+        moment_id: format!("{INACTIVE_RECOVERY_MOMENT_PREFIX}{moment}"),
+        summary: recovery_summary(RecoveryCause::RelayArbitration, path),
+        correlation_id: correlation,
+    };
+    write_recovery_in_tx(
         tx,
-        &WriteText {
-            workspace_id: key.workspace_id.clone(),
-            version_id: key.version_id.clone(),
-            object_id,
-            path: path.clone(),
-            text: content.to_owned(),
-            moment_id: format!("{INACTIVE_RECOVERY_MOMENT_PREFIX}{moment}"),
-            metadata_origin: "sync".to_owned(),
-            metadata_summary: Some(recovery_summary(
-                RecoveryCause::RelayArbitration,
-                path.as_str(),
-            )),
-            metadata_correlation_id: Some(correlation),
-            author_json: author_json.map(str::to_owned),
-            now_ms,
-            request_id: None,
-        },
+        key,
+        &recovery,
+        &recovered_path,
+        Preimage::Present(previous),
+        content,
+        author_json,
+        now_ms,
+        RecoveryCause::RelayArbitration,
+        search_policy,
     )
-    .map_err(|error| map_domain_payload_error(error, "Y.Doc recovery update failed"))?;
-    if !result.deduped {
-        enqueue_write(tx, &result, Preimage::Present(previous), "sync")
-            .map_err(map_domain_hard_error)?;
-        upsert_file_search_index(
-            tx,
-            &key.workspace_id,
-            &key.version_id,
-            &result.snapshot.object_id,
-            &result.snapshot.path,
-            Some(content),
-            search_policy,
-        )?;
-        if crate::journal::workspace_journals_file_moments_in_tx(tx, &key.workspace_id)? {
-            crate::outbound::journal_moment_append_in_tx(
-                tx,
-                &key.workspace_id,
-                &result.moment.moment_id,
-            )?;
-        }
-    }
-    Ok(())
 }
 
 /// Select the recovery jobs that must reach disk before their paths are
@@ -1554,6 +1536,7 @@ fn relocate_collided_local_recovery_in_tx(
         &key,
         &identity,
         &recovered_path,
+        Preimage::Absent,
         &markdown,
         author_json.as_deref(),
         recorded_at_ms,
@@ -1726,25 +1709,15 @@ fn relocate_conflicted_recovery_in_tx(
                     materialization_job_id: format!("sync-mat_{}", decision.recovery_moment_id),
                 }));
             }
-            if job_status != "conflict" {
-                return Err(local_corruption(
-                    "Y.Doc recovery materialization status is invalid",
-                ));
-            }
             return Err(SyncError::RetryableState {
                 reason: "recovery disk occupant has not been captured",
             });
         }
-        None if job_status == "conflict"
+        // A different occupant may have arrived after the user moved the
+        // copy. Only capture over the recovery moment calls for relocation.
+        _ if job_status == "conflict"
             && captured_over(tx, workspace_id, &decision.recovery_moment_id)? => {}
-        None => return Ok(None),
-        Some(_) if job_status == "pending" => return Ok(None),
-        Some(_) if job_status == "conflict" => {}
-        Some(_) => {
-            return Err(local_corruption(
-                "Y.Doc recovery materialization status is invalid",
-            ));
-        }
+        _ => return Ok(None),
     }
     verify_recovery(tx, &key, &decision, &recovery_markdown)?;
     let first_collision_ordinal = decision

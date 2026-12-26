@@ -2,6 +2,15 @@ use super::*;
 
 #[test]
 fn captured_disk_occupant_relocates_the_recovery_exactly_once() {
+    capture_over_recovery(false);
+}
+
+#[test]
+fn a_renamed_recovery_is_not_recreated_when_its_old_path_is_captured() {
+    capture_over_recovery(true);
+}
+
+fn capture_over_recovery(rename: bool) {
     let (_scratch, _path, mut engine) = open_store();
     VersionedTextStore::new(&mut engine)
         .ensure_main_version("ws", "main", 1_000, &NoFaults)
@@ -106,6 +115,23 @@ fn captured_disk_occupant_relocates_the_recovery_exactly_once() {
                 [&first_recovery_moment],
             )
             .map_err(SyncError::persist)?;
+            if rename {
+                let input = dohc_engine_domain::RenameTextFile {
+                    workspace_id: "ws".into(),
+                    version_id: "main".into(),
+                    from_path: first_recovery_path.clone(),
+                    to_path: "notes/kept.md".into(),
+                    moment_id: "rename-recovery".into(),
+                    request_id: None,
+                    metadata_origin: "local-file".into(),
+                    metadata_summary: None,
+                    metadata_correlation_id: None,
+                    author_json: None,
+                    now_ms: 2_000,
+                };
+                dohc_engine_domain::rename_text_in_tx(tx, &input, |_, _| Ok(()))
+                    .map_err(SyncError::corrupt)?;
+            }
             dohc_engine_domain::capture_ingest_in_tx(
                 tx,
                 &dohc_engine_domain::CaptureIngest {
@@ -126,6 +152,25 @@ fn captured_disk_occupant_relocates_the_recovery_exactly_once() {
             Ok::<_, SyncError>(())
         })
         .expect("capture unexpected disk occupant");
+
+    if rename {
+        let repaired = repair_conflicted_ydoc_recoveries(&mut engine, "ws", &NoFaults).unwrap();
+        assert!(
+            repaired.is_empty(),
+            "the recovered copy was already renamed: {repaired:?}"
+        );
+        let path: String = engine
+            .read_with(|conn| {
+                conn.query_row(
+                    "SELECT path FROM snapshots WHERE workspace_id='ws' AND object_id=?1",
+                    [&first_recovery_object],
+                    |row| row.get(0),
+                )
+            })
+            .unwrap();
+        assert_eq!(path, "notes/kept.md");
+        return;
+    }
 
     let after_commit = ScriptedFaults::crash_at(FaultPoint::StorageAfterCommitBeforeAck);
     assert!(matches!(
