@@ -900,36 +900,17 @@ jobs:
         timeout-minutes: 10
         run: pnpm --filter @dohc/share-web test:e2e
       # From here on, each step runs when the step it needs passed, also after the share page's tests failed.
-      - id: wait-prepared
-        name: Wait for shared preparation
+      - id: download-prepared
+        name: Download the prepared engine and share page
         if: ${{ !cancelled() && steps.install-browser.outcome == 'success' }}
         env:
           GITHUB_TOKEN: ${{ github.token }}
-        run: node scripts/verification/wait-preparation.mjs js
-      - id: prepared-download
-        if: ${{ !cancelled() && steps.wait-prepared.outcome == 'success' }}
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-        timeout-minutes: 2
-        continue-on-error: true
-        with:
-          name: ${{ steps.wait-prepared.outputs.name }}
-          path: ${{ runner.temp }}
-          run-id: ${{ github.run_id }}
-          github-token: ${{ github.token }}
-      - id: prepared-download-again
-        name: Download the prepared engine and share page again
-        if: ${{ !cancelled() && steps.prepared-download.outcome == 'failure' }}
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-        timeout-minutes: 3
-        with:
-          name: ${{ steps.wait-prepared.outputs.name }}
-          path: ${{ runner.temp }}
-          run-id: ${{ github.run_id }}
-          github-token: ${{ github.token }}
+        run: node scripts/verification/wait-preparation.mjs
       - id: unpack-prepared
         name: Unpack the prepared engine and share page
-        if: ${{ !cancelled() && (steps.prepared-download.outcome == 'success' || steps.prepared-download-again.outcome == 'success') }}
+        if: ${{ !cancelled() && steps.download-prepared.outcome == 'success' }}
         run: |
+          unzip -o -j "$RUNNER_TEMP/javascript-prepared.zip" javascript-prepared.tar.zst -d "$RUNNER_TEMP"
           tar -I zstd -xf "$RUNNER_TEMP/javascript-prepared.tar.zst"
           mkdir -p apps/desktop/target/debug
           cp target/debug/dohc-workspace-engine apps/desktop/target/debug/dohc-workspace-engine

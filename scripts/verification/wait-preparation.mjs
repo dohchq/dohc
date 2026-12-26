@@ -1,6 +1,9 @@
-import { appendFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { createWriteStream } from "node:fs";
+import { Readable } from "node:stream";
+import { pipeline } from "node:stream/promises";
 import { setTimeout } from "node:timers/promises";
-import { resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { carriedOver, cloudApi, QUEUED_STATUSES, WorkflowAllowanceError } from "./cloud-api.mjs";
 
 export async function waitForPreparation(
@@ -10,7 +13,7 @@ export async function waitForPreparation(
     request = fetch,
     pause = setTimeout,
     now = Date.now,
-    download = false,
+    download,
     artifact = "javascript-prepared",
     minutes = 15,
   } = {},
@@ -124,36 +127,32 @@ export async function waitForPreparation(
                 await response.body?.cancel();
                 throw new Error(`Cannot download the prepared artifact: HTTP ${response.status}.`);
               }
-              if (download) {
-                transferStartedAt ??= now();
-                attempts++;
-                try {
-                  return { artifact, value: await download(response) };
-                } catch (cause) {
-                  const seconds = (now() - transferStartedAt) / 1000;
-                  if (
-                    attempts < 2 &&
-                    now() < deadline &&
-                    (["AbortError", "TimeoutError", "TypeError"].includes(cause.name) ||
-                      cause.code === "ERR_STREAM_PREMATURE_CLOSE")
-                  ) {
-                    console.log(
-                      `Retrying preparation artifact ${name} body transfer after ${seconds}s: ${cause.message}`,
-                    );
-                    downloadDeadline = Math.min(deadline, now() + 30_000);
-                    if (cause.name === "TimeoutError") transferTimeoutMs = 120_000;
-                    sawUnavailable = false;
-                    lastRequestError = undefined;
-                    continue;
-                  }
-                  throw new Error(
-                    `Preparation artifact ${name} (${artifact.id}) body transfer failed after ${seconds}s (${attempts} attempt${attempts === 1 ? "" : "s"}).`,
-                    { cause },
+              transferStartedAt ??= now();
+              attempts++;
+              try {
+                return { artifact, value: await download(response) };
+              } catch (cause) {
+                const seconds = (now() - transferStartedAt) / 1000;
+                if (
+                  attempts < 2 &&
+                  now() < deadline &&
+                  (["AbortError", "TimeoutError", "TypeError"].includes(cause.name) ||
+                    cause.code === "ERR_STREAM_PREMATURE_CLOSE")
+                ) {
+                  console.log(
+                    `Retrying preparation artifact ${name} body transfer after ${seconds}s: ${cause.message}`,
                   );
+                  downloadDeadline = Math.min(deadline, now() + 30_000);
+                  if (cause.name === "TimeoutError") transferTimeoutMs = 120_000;
+                  sawUnavailable = false;
+                  lastRequestError = undefined;
+                  continue;
                 }
+                throw new Error(
+                  `Preparation artifact ${name} (${artifact.id}) body transfer failed after ${seconds}s (${attempts} attempt${attempts === 1 ? "" : "s"}).`,
+                  { cause },
+                );
               }
-              await response.body.cancel();
-              return { artifact };
             }
             sawUnavailable = true;
             await response.body?.cancel();
@@ -173,15 +172,21 @@ export async function waitForPreparation(
   }
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === import.meta.filename) {
-  waitForPreparation(process.argv[2]).then(
-    ({ artifact }) => {
-      if (process.env.GITHUB_OUTPUT)
-        appendFileSync(process.env.GITHUB_OUTPUT, `name=${artifact.name}\n`);
+// Keep the first working response. A new lookup can still return 404 just after upload.
+export async function downloadPreparedZip(path, options) {
+  const { artifact, value: digest } = await waitForPreparation("js", {
+    ...options,
+    download: async (response) => {
+      const hash = createHash("sha256");
+      const body = Readable.fromWeb(response.body);
+      body.on("data", (chunk) => hash.update(chunk));
+      await pipeline(body, createWriteStream(path));
+      return "sha256:" + hash.digest("hex");
     },
-    (error) => {
-      console.error(error);
-      process.exitCode = 1;
-    },
-  );
+  });
+  if (artifact.digest !== digest)
+    throw new Error(`Missing or mismatched digest for ${artifact.name}.`);
 }
+
+if (process.argv[1] && resolve(process.argv[1]) === import.meta.filename)
+  await downloadPreparedZip(join(process.env.RUNNER_TEMP, "javascript-prepared.zip"));
