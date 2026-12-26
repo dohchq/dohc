@@ -46,19 +46,12 @@ export function bridgeNoAtomicPlacement(
 ): () => void {
   return daemon.onEvent((event) => {
     if (event.name !== CAPTURE_NO_ATOMIC_PLACEMENT_EVENT) return;
-    const payload = event.payload;
-    if (
-      typeof payload === "object" &&
-      payload !== null &&
-      !Array.isArray(payload) &&
-      typeof payload.workspaceId === "string"
-    ) {
-      note(payload.workspaceId);
-    }
+    const scope = scopeOf(event.payload);
+    if (scope) note(scope.workspaceId);
   });
 }
 
-const DEFAULT_DEBOUNCE_MS = 100;
+const DEBOUNCE_MS = 100;
 
 // What one debounce window accumulated for a workspace. `paths` is null once
 // any event in the window arrived truncated (the daemon caps at
@@ -100,18 +93,12 @@ export function scopeOf(payload: unknown): { workspaceId: string; paths: string[
   return { workspaceId: record.workspaceId, paths: truncated ? null : rawPaths };
 }
 
-// The daemon records capture moments autonomously — no TS write path runs, so
-// nothing else pings the renderer's workspace-activity channel when one lands
-// and the history timeline would stay stale forever. Bridge the daemon's
-// capture events onto the existing notify seam, debounced per window so a
-// multi-file reconcile costs one repaint, and forward the payload's
-// workspaceId+paths so only that workspace's windows repaint. An event whose
-// payload cannot name a workspace degrades to one global notify for the
-// window — under-notifying is the staleness bug this bridge exists to prevent.
+// Workspace activity already delivers capture moments. Batch projection and
+// first-read completions so each workspace repaints once per window. If an
+// event lacks a workspace id, refresh all windows to avoid a stale view.
 export function bridgeCaptureEventsToRenderer(
   daemon: { onEvent(handler: (event: Event) => void): () => void },
   notify: (scope?: WorkspaceActivityScope) => void,
-  debounceMs = DEFAULT_DEBOUNCE_MS,
 ): () => void {
   let timer: ReturnType<typeof setTimeout> | null = null;
   const pendingByWorkspace = new Map<string, PendingActivity>();
@@ -138,11 +125,7 @@ export function bridgeCaptureEventsToRenderer(
   }
 
   const unsubscribe = daemon.onEvent((event) => {
-    if (
-      event.name !== CAPTURE_MOMENT_RECORDED_EVENT &&
-      event.name !== COLLECTIONS_PROJECTED_EVENT &&
-      event.name !== CAPTURE_INITIAL_SETTLED_EVENT
-    )
+    if (event.name !== COLLECTIONS_PROJECTED_EVENT && event.name !== CAPTURE_INITIAL_SETTLED_EVENT)
       return;
     const scope = scopeOf(event.payload);
     if (!scope) {
@@ -160,7 +143,7 @@ export function bridgeCaptureEventsToRenderer(
       pendingByWorkspace.set(scope.workspaceId, pending);
     }
     if (timer) return;
-    timer = setTimeout(flush, debounceMs);
+    timer = setTimeout(flush, DEBOUNCE_MS);
     timer.unref?.();
   });
   return () => {

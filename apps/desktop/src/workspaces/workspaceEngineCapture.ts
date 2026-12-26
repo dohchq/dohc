@@ -1004,11 +1004,8 @@ export interface WorkspaceEngineCaptureOptions extends RestartSafeYDocSessionHoo
   // capture/version/restore write. Omitted ⇒ a real randomUUID, identical to
   // today's behavior.
   createId?: () => string;
-  // Test seams, set only by the desktop's DOHC_TEST_* switches. How long an
-  // edit waits before its settle (omitted uses the provider's default), and a
-  // gate the open-time settle of an unsettled document waits on.
+  // Editor tests can delay automatic settlement.
   settleDebounceMs?: number;
-  openSettleGate?: () => Promise<void>;
   onError?: (context: string, error: unknown) => void;
   discardUnsentState?: (draftId: string) => Promise<void>;
   // A version change kept this page's unsaved text in Notices.
@@ -5705,17 +5702,16 @@ export function createWorkspaceEngineCapture(
       const settleOnOpen = (): void => {
         reportSaveState("settling", 0, "status");
         const startsBefore = settleStarts;
-        void (async () => {
-          await options.openSettleGate?.();
-          return await session.settleNow();
-        })().catch((error: unknown) => {
-          // A settle that started reports its own outcome. One refused
-          // before it started (a removal under way, a closed session, a
-          // failed revive) reports nothing, so close the "settling" above.
-          if (settleStarts === startsBefore) {
-            reportSaveState(settleFailureSaveState(error), 0, "status");
-          }
-        });
+        void Promise.resolve()
+          .then(() => session.settleNow())
+          .catch((error: unknown) => {
+            // A settle that started reports its own outcome. One refused
+            // before it started (a removal under way, a closed session, a
+            // failed revive) reports nothing, so close the "settling" above.
+            if (settleStarts === startsBefore) {
+              reportSaveState(settleFailureSaveState(error), 0, "status");
+            }
+          });
       };
       let initialUpdate = session.initialUpdate;
       if (head === "present") {
