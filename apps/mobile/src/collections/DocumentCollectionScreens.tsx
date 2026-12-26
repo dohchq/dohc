@@ -1012,7 +1012,6 @@ function CreateNameSheet(props: {
       open={props.open}
       title={props.title}
       placeholder={props.placeholder}
-      initialName=""
       savingLabel={collectionWords.creating}
       actionLabel={collectionWords.create}
       onClose={props.onClose}

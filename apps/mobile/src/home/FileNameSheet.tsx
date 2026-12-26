@@ -51,7 +51,7 @@ export interface FileTarget {
 
 type SheetState =
   | { readonly mode: "create"; readonly onCreated: (path: string) => void }
-  | ({ readonly mode: "rename" } & FileTarget);
+  | ({ readonly mode: "rename"; readonly initialPath: string } & FileTarget);
 
 const undoDeleteToast = (path: string, deleteMomentId: string) =>
   `deleted:${path}:${deleteMomentId}`;
@@ -183,9 +183,14 @@ export function useFileLifecycle(
         const view = fileExtension(target.path) === ".excalidraw" ? views.sketch : views.page;
         active.invalidate(view(target.path), true);
         active.invalidate(view(result.path), true);
-        if (mountedRef.current && (!currentSheet.current || currentRequest.current === requestId)) {
+        if (!mountedRef.current) return { ok: true };
+        const sheet = currentSheet.current;
+        if (!sheet || currentRequest.current === requestId) {
           setSheetState(null);
           if (focusedRef.current) target.onDone?.(result.path);
+        } else if (sheet.mode === "rename" && sheet === target) {
+          // The name changed during the write. Keep the draft, but rename the file where it now lives.
+          setSheetState({ ...sheet, path: result.path, objectId: result.objectId });
         }
         return { ok: true };
       } catch (error) {
@@ -362,7 +367,7 @@ export function useFileLifecycle(
     [setSheetState],
   );
   const openRename = useCallback(
-    (target: FileTarget) => setSheetState({ mode: "rename", ...target }),
+    (target: FileTarget) => setSheetState({ mode: "rename", initialPath: target.path, ...target }),
     [setSheetState],
   );
   const openActions = useCallback(
@@ -408,12 +413,15 @@ export function useFileLifecycle(
         );
         return result.ok ? { ok: true, value: result.path } : result;
       }}
-      initialName={sheetState?.mode === "rename" ? editableStem(sheetState.path) : ""}
+      initialPath={sheetState?.mode === "rename" ? sheetState.initialPath : undefined}
       currentPath={sheetState?.mode === "rename" ? sheetState.path : undefined}
       onClose={() => {
         const prev = sheetState;
         setSheetState(null);
-        if (prev?.mode === "rename") prev.onCancel?.();
+        if (prev?.mode === "rename") {
+          if (prev.path !== prev.initialPath && focusedRef.current) prev.onDone?.(prev.path);
+          else prev.onCancel?.();
+        }
       }}
       onSubmit={async (targetPath, requestId) => {
         if (!data || !sheetState) return { ok: false, error: documentWords.couldntCreate };
@@ -573,7 +581,7 @@ export function NameSheet(props: {
   readonly actionLabel: string;
   readonly placeholder: string;
   readonly validate: (name: string) => { ok: true; value: string } | { ok: false; error: string };
-  readonly initialName: string;
+  readonly initialPath?: string;
   readonly currentPath?: string;
   readonly onClose: () => void;
   readonly onSubmit: (
@@ -584,7 +592,7 @@ export function NameSheet(props: {
   const {
     open,
     title,
-    initialName,
+    initialPath,
     currentPath,
     onClose,
     onSubmit,
@@ -595,7 +603,7 @@ export function NameSheet(props: {
     validate,
   } = props;
   const theme = useTheme();
-  const [name, setName] = useState(initialName);
+  const [name, setName] = useState(initialPath ? editableStem(initialPath) : "");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const requestId = props.currentRequest;
@@ -604,11 +612,11 @@ export function NameSheet(props: {
   const mounted = useMounted();
   useEffect(() => {
     inFlight.current = null;
-    setName(initialName);
+    setName(initialPath ? editableStem(initialPath) : "");
     setSaving(false);
     setError(null);
     requestId.current = null;
-  }, [open, initialName, currentPath, requestId]);
+  }, [open, initialPath, requestId]);
 
   const submit = async () => {
     if (inFlight.current !== null) return;
@@ -643,7 +651,7 @@ export function NameSheet(props: {
       saving={saving}
       savingLabel={savingLabel}
       actionLabel={actionLabel}
-      dirty={name !== initialName}
+      dirty={name !== (currentPath ? editableStem(currentPath) : "")}
       avoidKeyboard
       onClose={onClose}
       onAction={() => void submit()}
