@@ -83,13 +83,13 @@ function scaleRatio(value: number, min: number, max: number): number {
   return halfSpan === 0 ? 0 : (value / 2 - min / 2) / halfSpan;
 }
 
-function niceScale(minValue: number, maxValue: number, ticks = 4) {
-  const safeTicks = Math.max(1, Math.floor(ticks));
+function niceScale(minValue: number, maxValue: number) {
+  const ticks = 4;
   const finiteMin = Number.isFinite(minValue) ? minValue : 0;
   const finiteMax = Number.isFinite(maxValue) ? maxValue : 1;
   const low = Math.min(0, finiteMin);
   const high = finiteMax <= low ? (Number.isFinite(low + 1) ? low + 1 : 0) : Math.max(0, finiteMax);
-  const rawStep = high / safeTicks - low / safeTicks;
+  const rawStep = high / ticks - low / ticks;
   if (!Number.isFinite(rawStep) || rawStep <= 0) {
     return { min: low, max: high, values: low === high ? [low] : [low, high] };
   }
@@ -100,21 +100,21 @@ function niceScale(minValue: number, maxValue: number, ticks = 4) {
   const max = Math.ceil(high / step) * step;
   if (!Number.isFinite(step) || step <= 0 || !Number.isFinite(min) || !Number.isFinite(max)) {
     const fallbackValues: number[] = [];
-    for (let index = 0; index <= safeTicks; index += 1) {
-      const ratio = index / safeTicks;
+    for (let index = 0; index <= ticks; index += 1) {
+      const ratio = index / ticks;
       const value = low * (1 - ratio) + high * ratio;
       fallbackValues.push(Number.isFinite(value) ? value : index === 0 ? low : high);
     }
     return { min: low, max: high, values: fallbackValues };
   }
-  const count = Math.min(Math.round((max - min) / step), safeTicks * 3 + 2);
+  const count = Math.min(Math.round((max - min) / step), ticks * 3 + 2);
   const values: number[] = [];
   for (let index = 0; index <= count; index += 1) {
     const current = min + index * step;
     if (!Number.isFinite(current)) break;
     values.push(Math.abs(current) < step * 1e-9 ? 0 : Number(current.toPrecision(12)));
   }
-  return { min, max, values: values.length > 0 ? values : [min, max] };
+  return { min, max, values };
 }
 
 function stepIndex(
@@ -156,6 +156,137 @@ export interface ChartPoint {
   readonly color?: string;
 }
 
+function plotFrame(
+  width: number,
+  height: number,
+  scale: ReturnType<typeof niceScale>,
+  count: number,
+) {
+  const pad = { top: 14, right: 16, bottom: 28, left: 54 };
+  const plotW = Math.max(120, width - pad.left - pad.right);
+  const plotH = Math.max(80, height - pad.top - pad.bottom);
+  const yOf = (value: number) => pad.top + plotH - scaleRatio(value, scale.min, scale.max) * plotH;
+  const maxLabels = Math.max(2, Math.floor(plotW / 52));
+  const labelStep = Math.max(1, Math.ceil(count / maxLabels));
+  const lastRegularLabel = Math.floor((count - 1) / labelStep) * labelStep;
+  return { pad, plotW, plotH, yOf, scale, labelStep, lastRegularLabel };
+}
+
+function gridLines(
+  { scale, pad, plotW, yOf }: ReturnType<typeof plotFrame>,
+  formatValue: (value: number) => string,
+) {
+  return scale.values.map((tick) => {
+    const y = yOf(tick);
+    return (
+      <g key={tick}>
+        <line
+          x1={pad.left}
+          y1={y}
+          x2={pad.left + plotW}
+          y2={y}
+          className={tick === 0 ? "kit-chart-zero" : "kit-chart-grid"}
+        />
+        <text x={pad.left - 8} y={y + 4} textAnchor="end" className="kit-chart-axis">
+          {formatValue(tick)}
+        </text>
+      </g>
+    );
+  });
+}
+
+function EmptyChart({ ariaLabel }: { ariaLabel: string }) {
+  return (
+    <div className="kit-chart-empty" role="img" aria-label={ariaLabel}>
+      No chart data yet.
+    </div>
+  );
+}
+
+function useChartFocus(count: number) {
+  const [activeIndex, setActiveIndex] = useState<number | null>(null);
+  const [keyboardFocused, setKeyboardFocused] = useState(false);
+  const selected =
+    activeIndex !== null && activeIndex >= 0 && activeIndex < count ? activeIndex : null;
+  const handleHover = useCallback((index: number) => {
+    setKeyboardFocused(false);
+    setActiveIndex(index);
+  }, []);
+  const focusProps = {
+    onFocus() {
+      setKeyboardFocused(true);
+      setActiveIndex((current) =>
+        current !== null && current >= 0 && current < count ? current : 0,
+      );
+    },
+    onBlur() {
+      setKeyboardFocused(false);
+      setActiveIndex(null);
+    },
+    onKeyDown(event: KeyboardEvent<HTMLDivElement>) {
+      setKeyboardFocused(true);
+      stepIndex(event, count, selected, setActiveIndex);
+    },
+  };
+  return { selected, keyboardFocused, setActiveIndex, handleHover, focusProps };
+}
+
+function SeriesDetails({
+  width,
+  anchorX,
+  labels,
+  series,
+  selected,
+  formatValue,
+  pointColor,
+}: {
+  width: number;
+  anchorX: number;
+  labels: readonly string[];
+  series: readonly ChartSeries[];
+  selected: number | null;
+  formatValue: (value: number) => string;
+  pointColor?: string;
+}) {
+  return (
+    <>
+      {selected !== null ? (
+        <div className="kit-chart-tooltip" style={{ left: tooltipLeft(anchorX, width), top: 8 }}>
+          <strong>{labels[selected]}</strong>
+          {series.map((entry, seriesIndex) => {
+            const val = finiteOrNull(entry.values[selected]);
+            return (
+              <div key={`${seriesIndex}-${entry.name}`} className="kit-chart-legend-item">
+                <span
+                  className="kit-chart-swatch"
+                  style={{ background: pointColor || colorAt(seriesIndex, entry.color) }}
+                />
+                <span>
+                  {series.length > 1 ? `${entry.name}: ` : ""}
+                  {val === null ? "—" : formatValue(val)}
+                </span>
+              </div>
+            );
+          })}
+        </div>
+      ) : null}
+      {series.length > 1 ? (
+        <div className="kit-chart-legend">
+          {series.map((entry, seriesIndex) => (
+            <span key={`${seriesIndex}-${entry.name}`} className="kit-chart-legend-item">
+              <span
+                className="kit-chart-swatch"
+                style={{ background: colorAt(seriesIndex, entry.color) }}
+              />
+              <span>{entry.name}</span>
+            </span>
+          ))}
+        </div>
+      ) : null}
+    </>
+  );
+}
+
 export interface LineChartProps {
   readonly labels?: readonly string[];
   readonly series?: readonly ChartSeries[];
@@ -183,8 +314,6 @@ export function LineChart({
 }: LineChartProps) {
   const chartId = useId();
   const { ref, width } = useContainerWidth(560);
-  const [activeIndex, setActiveIndex] = useState<number | null>(null);
-  const [keyboardFocused, setKeyboardFocused] = useState(false);
 
   const labels = useMemo(
     () => rawLabels ?? data?.map((item) => item.label) ?? [],
@@ -194,8 +323,9 @@ export function LineChart({
     () => rawSeries ?? (data ? [{ name: "Value", values: data.map((item) => item.value) }] : []),
     [rawSeries, data],
   );
-  const selected =
-    activeIndex !== null && activeIndex >= 0 && activeIndex < labels.length ? activeIndex : null;
+  const { selected, keyboardFocused, setActiveIndex, handleHover, focusProps } = useChartFocus(
+    labels.length,
+  );
   const marker =
     markerIndex !== undefined &&
     Number.isInteger(markerIndex) &&
@@ -226,20 +356,19 @@ export function LineChart({
     }
     if (labels.length === 0 || series.length === 0 || !hasFinite) return null;
 
-    const scale = niceScale(minVal, maxVal, 4);
-    const pad = { top: 14, right: 16, bottom: 28, left: 54 };
-    const plotW = Math.max(120, width - pad.left - pad.right);
-    const plotH = Math.max(80, height - pad.top - pad.bottom);
+    const scale = niceScale(minVal, maxVal);
+    const { pad, plotW, plotH, yOf, labelStep, lastRegularLabel } = plotFrame(
+      width,
+      height,
+      scale,
+      labels.length,
+    );
 
     const xOf = (index: number) =>
       labels.length === 1 ? pad.left + plotW / 2 : pad.left + (index / (labels.length - 1)) * plotW;
-    const yOf = (value: number) =>
-      pad.top + plotH - scaleRatio(value, scale.min, scale.max) * plotH;
+
     const baselineY = yOf(Math.max(scale.min, Math.min(scale.max, 0)));
 
-    const maxLabels = Math.max(2, Math.floor(plotW / 52));
-    const labelStep = Math.max(1, Math.ceil(labels.length / maxLabels));
-    const lastRegularLabel = Math.floor((labels.length - 1) / labelStep) * labelStep;
     const areaTopOpacity = series.length > 1 ? 0.09 : 0.18;
     const zeroPct = Math.max(0, Math.min(100, ((baselineY - pad.top) / plotH) * 100));
     const sliceW = labels.length === 1 ? plotW : plotW / (labels.length - 1);
@@ -298,7 +427,6 @@ export function LineChart({
   const staticSvg = useMemo(() => {
     if (!geometry) return null;
     const {
-      scale,
       pad,
       plotW,
       plotH,
@@ -337,23 +465,7 @@ export function LineChart({
           </defs>
         ) : null}
 
-        {scale.values.map((tick) => {
-          const y = yOf(tick);
-          return (
-            <g key={tick}>
-              <line
-                x1={pad.left}
-                y1={y}
-                x2={pad.left + plotW}
-                y2={y}
-                className={tick === 0 ? "kit-chart-zero" : "kit-chart-grid"}
-              />
-              <text x={pad.left - 8} y={y + 4} textAnchor="end" className="kit-chart-axis">
-                {formatValue(tick)}
-              </text>
-            </g>
-          );
-        })}
+        {gridLines(geometry, formatValue)}
 
         {validGoal ? (
           <g>
@@ -447,24 +559,17 @@ export function LineChart({
                 width={Math.min(sliceW, plotW)}
                 height={plotH}
                 fill="transparent"
-                onMouseEnter={() => {
-                  setKeyboardFocused(false);
-                  setActiveIndex(index);
-                }}
+                onMouseEnter={() => handleHover(index)}
               />
             </g>
           );
         })}
       </>
     );
-  }, [geometry, variant, chartId, formatValue, validGoal, marker, labels, height]);
+  }, [geometry, variant, chartId, formatValue, validGoal, marker, labels, height, handleHover]);
 
   if (!geometry) {
-    return (
-      <div className="kit-chart-empty" role="img" aria-label={ariaLabel}>
-        No chart data yet.
-      </div>
-    );
+    return <EmptyChart ariaLabel={ariaLabel} />;
   }
 
   const { pad, plotH, xOf, seriesGeometry } = geometry;
@@ -486,20 +591,7 @@ export function LineChart({
       role="group"
       aria-label={marker === null ? ariaLabel : `${ariaLabel}, marked ${labels[marker]}`}
       tabIndex={0}
-      onFocus={() => {
-        setKeyboardFocused(true);
-        setActiveIndex((current) =>
-          current !== null && current >= 0 && current < labels.length ? current : 0,
-        );
-      }}
-      onBlur={() => {
-        setKeyboardFocused(false);
-        setActiveIndex(null);
-      }}
-      onKeyDown={(event) => {
-        setKeyboardFocused(true);
-        stepIndex(event, labels.length, selected, setActiveIndex);
-      }}
+      {...focusProps}
     >
       <span className="kit-sr-only" aria-live="polite">
         {readout}
@@ -542,43 +634,14 @@ export function LineChart({
         ) : null}
       </svg>
 
-      {selected !== null ? (
-        <div
-          className="kit-chart-tooltip"
-          style={{ left: tooltipLeft(xOf(selected), width), top: 8 }}
-        >
-          <strong>{labels[selected]}</strong>
-          {series.map((entry, seriesIndex) => {
-            const val = finiteOrNull(entry.values[selected]);
-            return (
-              <div key={`${seriesIndex}-${entry.name}`} className="kit-chart-legend-item">
-                <span
-                  className="kit-chart-swatch"
-                  style={{ background: colorAt(seriesIndex, entry.color) }}
-                />
-                <span>
-                  {series.length > 1 ? `${entry.name}: ` : ""}
-                  {val === null ? "—" : formatValue(val)}
-                </span>
-              </div>
-            );
-          })}
-        </div>
-      ) : null}
-
-      {series.length > 1 ? (
-        <div className="kit-chart-legend">
-          {series.map((entry, seriesIndex) => (
-            <span key={`${seriesIndex}-${entry.name}`} className="kit-chart-legend-item">
-              <span
-                className="kit-chart-swatch"
-                style={{ background: colorAt(seriesIndex, entry.color) }}
-              />
-              <span>{entry.name}</span>
-            </span>
-          ))}
-        </div>
-      ) : null}
+      <SeriesDetails
+        width={width}
+        anchorX={selected === null ? 0 : xOf(selected)}
+        labels={labels}
+        series={series}
+        selected={selected}
+        formatValue={formatValue}
+      />
     </div>
   );
 }
@@ -664,8 +727,6 @@ export function BarChart({
   ariaLabel = "Bar chart",
 }: BarChartProps) {
   const { ref, width } = useContainerWidth(560);
-  const [activeIndex, setActiveIndex] = useState<number | null>(null);
-  const [keyboardFocused, setKeyboardFocused] = useState(false);
 
   const labels = useMemo(
     () => rawLabels ?? data?.map((item) => item.label) ?? [],
@@ -675,8 +736,9 @@ export function BarChart({
     () => rawSeries ?? (data ? [{ name: "Value", values: data.map((item) => item.value) }] : []),
     [rawSeries, data],
   );
-  const selected =
-    activeIndex !== null && activeIndex >= 0 && activeIndex < labels.length ? activeIndex : null;
+  const { selected, keyboardFocused, setActiveIndex, handleHover, focusProps } = useChartFocus(
+    labels.length,
+  );
 
   const model = useMemo(() => {
     const rawValues = series.map((entry) =>
@@ -708,47 +770,25 @@ export function BarChart({
         }
       }
     }
-    const scale = niceScale(domainMin, domainMax, 4);
+    const scale = niceScale(domainMin, domainMax);
     return { rawValues, cleanValues, scale };
   }, [labels, series, stacked]);
 
   const verticalStaticGrid = useMemo(() => {
     if (!model || orientation === "horizontal") return null;
-    const pad = { top: 14, right: 16, bottom: 28, left: 54 };
-    const plotW = Math.max(120, width - pad.left - pad.right);
-    const plotH = Math.max(80, height - pad.top - pad.bottom);
-    const yOf = (value: number) =>
-      pad.top + plotH - scaleRatio(value, model.scale.min, model.scale.max) * plotH;
-    return model.scale.values.map((tick) => {
-      const y = yOf(tick);
-      return (
-        <g key={tick}>
-          <line
-            x1={pad.left}
-            y1={y}
-            x2={pad.left + plotW}
-            y2={y}
-            className={tick === 0 ? "kit-chart-zero" : "kit-chart-grid"}
-          />
-          <text x={pad.left - 8} y={y + 4} textAnchor="end" className="kit-chart-axis">
-            {formatValue(tick)}
-          </text>
-        </g>
-      );
-    });
-  }, [model, orientation, width, height, formatValue]);
+    return gridLines(plotFrame(width, height, model.scale, labels.length), formatValue);
+  }, [model, orientation, width, height, labels.length, formatValue]);
 
   const verticalBars = useMemo(() => {
     if (!model || orientation === "horizontal") return null;
-    const pad = { top: 14, right: 16, bottom: 28, left: 54 };
-    const plotW = Math.max(120, width - pad.left - pad.right);
-    const plotH = Math.max(80, height - pad.top - pad.bottom);
+    const { pad, plotW, plotH, yOf, labelStep, lastRegularLabel } = plotFrame(
+      width,
+      height,
+      model.scale,
+      labels.length,
+    );
     const groupW = plotW / labels.length;
-    const maxLabels = Math.max(2, Math.floor(plotW / 52));
-    const labelStep = Math.max(1, Math.ceil(labels.length / maxLabels));
-    const lastRegularLabel = Math.floor((labels.length - 1) / labelStep) * labelStep;
-    const yOf = (value: number) =>
-      pad.top + plotH - scaleRatio(value, model.scale.min, model.scale.max) * plotH;
+
     const zeroY = yOf(0);
     return labels.map((label, index) => {
       const groupX = pad.left + index * groupW;
@@ -823,17 +863,8 @@ export function BarChart({
     });
   }, [model, orientation, width, height, labels, series, stacked, data]);
 
-  const handleHover = useCallback((index: number) => {
-    setKeyboardFocused(false);
-    setActiveIndex(index);
-  }, []);
-
   if (!model) {
-    return (
-      <div className="kit-chart-empty" role="img" aria-label={ariaLabel}>
-        No chart data yet.
-      </div>
-    );
+    return <EmptyChart ariaLabel={ariaLabel} />;
   }
 
   const { rawValues, cleanValues, scale } = model;
@@ -865,20 +896,7 @@ export function BarChart({
         role="group"
         aria-label={ariaLabel}
         tabIndex={0}
-        onFocus={() => {
-          setKeyboardFocused(true);
-          setActiveIndex((current) =>
-            current !== null && current >= 0 && current < labels.length ? current : 0,
-          );
-        }}
-        onBlur={() => {
-          setKeyboardFocused(false);
-          setActiveIndex(null);
-        }}
-        onKeyDown={(event) => {
-          setKeyboardFocused(true);
-          stepIndex(event, labels.length, selected, setActiveIndex);
-        }}
+        {...focusProps}
       >
         <span className="kit-sr-only" aria-live="polite">
           {readout}
@@ -910,13 +928,7 @@ export function BarChart({
             const labelAnchor = maxBarRight + 6 > width - 48 ? "end" : "start";
 
             return (
-              <g
-                key={`${label}-${index}`}
-                onMouseEnter={() => {
-                  setKeyboardFocused(false);
-                  setActiveIndex(index);
-                }}
-              >
+              <g key={`${label}-${index}`} onMouseEnter={() => handleHover(index)}>
                 {selected === index ? (
                   <path
                     className="kit-chart-hover-band"
@@ -986,43 +998,17 @@ export function BarChart({
           })}
         </svg>
 
-        {selected !== null ? (
-          <div
-            className="kit-chart-tooltip"
-            style={{ left: tooltipLeft(pad.left + plotW / 2, width), top: 8 }}
-          >
-            <strong>{labels[selected]}</strong>
-            {series.map((entry, seriesIndex) => {
-              const val = rawValues[seriesIndex]![selected]!;
-              return (
-                <div key={`${seriesIndex}-${entry.name}`} className="kit-chart-legend-item">
-                  <span
-                    className="kit-chart-swatch"
-                    style={{ background: colorAt(seriesIndex, entry.color) }}
-                  />
-                  <span>
-                    {series.length > 1 ? `${entry.name}: ` : ""}
-                    {val === null ? "—" : formatValue(val)}
-                  </span>
-                </div>
-              );
-            })}
-          </div>
-        ) : null}
-
-        {series.length > 1 ? (
-          <div className="kit-chart-legend">
-            {series.map((entry, seriesIndex) => (
-              <span key={`${seriesIndex}-${entry.name}`} className="kit-chart-legend-item">
-                <span
-                  className="kit-chart-swatch"
-                  style={{ background: colorAt(seriesIndex, entry.color) }}
-                />
-                <span>{entry.name}</span>
-              </span>
-            ))}
-          </div>
-        ) : null}
+        <SeriesDetails
+          width={width}
+          anchorX={pad.left + plotW / 2}
+          labels={labels}
+          series={series}
+          selected={selected}
+          formatValue={formatValue}
+          pointColor={
+            series.length === 1 && selected !== null ? data?.[selected]?.color : undefined
+          }
+        />
       </div>
     );
   }
@@ -1038,20 +1024,7 @@ export function BarChart({
       role="group"
       aria-label={ariaLabel}
       tabIndex={0}
-      onFocus={() => {
-        setKeyboardFocused(true);
-        setActiveIndex((current) =>
-          current !== null && current >= 0 && current < labels.length ? current : 0,
-        );
-      }}
-      onBlur={() => {
-        setKeyboardFocused(false);
-        setActiveIndex(null);
-      }}
-      onKeyDown={(event) => {
-        setKeyboardFocused(true);
-        stepIndex(event, labels.length, selected, setActiveIndex);
-      }}
+      {...focusProps}
     >
       <span className="kit-sr-only" aria-live="polite">
         {readout}
@@ -1078,46 +1051,15 @@ export function BarChart({
         ))}
       </svg>
 
-      {selected !== null ? (
-        <div
-          className="kit-chart-tooltip"
-          style={{
-            left: tooltipLeft(pad.left + selected * groupW + groupW / 2, width),
-            top: 8,
-          }}
-        >
-          <strong>{labels[selected]}</strong>
-          {series.map((entry, seriesIndex) => {
-            const val = rawValues[seriesIndex]![selected]!;
-            return (
-              <div key={`${seriesIndex}-${entry.name}`} className="kit-chart-legend-item">
-                <span
-                  className="kit-chart-swatch"
-                  style={{ background: colorAt(seriesIndex, entry.color) }}
-                />
-                <span>
-                  {series.length > 1 ? `${entry.name}: ` : ""}
-                  {val === null ? "—" : formatValue(val)}
-                </span>
-              </div>
-            );
-          })}
-        </div>
-      ) : null}
-
-      {series.length > 1 ? (
-        <div className="kit-chart-legend">
-          {series.map((entry, seriesIndex) => (
-            <span key={`${seriesIndex}-${entry.name}`} className="kit-chart-legend-item">
-              <span
-                className="kit-chart-swatch"
-                style={{ background: colorAt(seriesIndex, entry.color) }}
-              />
-              <span>{entry.name}</span>
-            </span>
-          ))}
-        </div>
-      ) : null}
+      <SeriesDetails
+        width={width}
+        anchorX={selected === null ? 0 : pad.left + selected * groupW + groupW / 2}
+        labels={labels}
+        series={series}
+        selected={selected}
+        formatValue={formatValue}
+        pointColor={series.length === 1 && selected !== null ? data?.[selected]?.color : undefined}
+      />
     </div>
   );
 }
@@ -1139,8 +1081,6 @@ export function DonutChart({
   formatValue = defaultFormatValue,
   ariaLabel = "Breakdown chart",
 }: DonutChartProps) {
-  const [activeIndex, setActiveIndex] = useState<number | null>(null);
-  const [keyboardFocused, setKeyboardFocused] = useState(false);
   const radius = size / 2 - 14;
   const circumference = 2 * Math.PI * radius;
   const { items, total, slices } = useMemo(() => {
@@ -1163,15 +1103,12 @@ export function DonutChart({
     });
     return { items: valid, total: sum, slices: computed };
   }, [data, circumference]);
-  const selected =
-    activeIndex !== null && activeIndex >= 0 && activeIndex < items.length ? activeIndex : null;
+  const { selected, keyboardFocused, setActiveIndex, handleHover, focusProps } = useChartFocus(
+    items.length,
+  );
 
   if (items.length === 0 || total <= 0) {
-    return (
-      <div className="kit-chart-empty" role="img" aria-label={ariaLabel}>
-        No chart data yet.
-      </div>
-    );
+    return <EmptyChart ariaLabel={ariaLabel} />;
   }
 
   const focused = selected !== null ? items[selected]! : null;
@@ -1186,20 +1123,7 @@ export function DonutChart({
       role="group"
       aria-label={ariaLabel}
       tabIndex={0}
-      onFocus={() => {
-        setKeyboardFocused(true);
-        setActiveIndex((current) =>
-          current !== null && current >= 0 && current < items.length ? current : 0,
-        );
-      }}
-      onBlur={() => {
-        setKeyboardFocused(false);
-        setActiveIndex(null);
-      }}
-      onKeyDown={(event) => {
-        setKeyboardFocused(true);
-        stepIndex(event, items.length, selected, setActiveIndex);
-      }}
+      {...focusProps}
     >
       <span className="kit-sr-only" aria-live="polite">
         {readout}
@@ -1233,10 +1157,7 @@ export function DonutChart({
             strokeDashoffset={offset}
             opacity={selected === null || selected === index ? 1 : 0.55}
             transform={`rotate(-90 ${size / 2} ${size / 2})`}
-            onMouseEnter={() => {
-              setKeyboardFocused(false);
-              setActiveIndex(index);
-            }}
+            onMouseEnter={() => handleHover(index)}
           />
         ))}
         <text
@@ -1260,10 +1181,7 @@ export function DonutChart({
           <div
             key={`${item.label}-${index}`}
             className={selected === index ? "kit-donut-row kit-donut-row-active" : "kit-donut-row"}
-            onMouseEnter={() => {
-              setKeyboardFocused(false);
-              setActiveIndex(index);
-            }}
+            onMouseEnter={() => handleHover(index)}
             onMouseLeave={() => setActiveIndex(null)}
           >
             <span className="kit-chart-legend-item">
