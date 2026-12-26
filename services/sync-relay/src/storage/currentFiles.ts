@@ -59,6 +59,57 @@ function initializeRecordIdentitySchema(db: SqliteDb): void {
   );
 }
 
+function recordStatements(db: SqliteDb) {
+  return {
+    records:
+      db.prepare(`SELECT f.path, substr(b.content, 1, 65536) AS frontmatter FROM sync_relay_current_files f
+      JOIN sync_relay_blobs b ON b.workspace_id=f.workspace_id AND b.sha256=f.blob_sha256
+      WHERE f.workspace_id=? AND f.version_id=? AND f.path>=? AND f.path<?
+        AND instr(substr(f.path,length(?)+1),'/')=0 AND f.content_kind='text' AND lower(f.path) LIKE '%.md'`),
+    recordId: db.prepare(RECORD_IDENTITY_INSERT_SQL),
+  };
+}
+
+function indexFolderRecords(
+  statements: ReturnType<typeof recordStatements>,
+  workspaceId: string,
+  versionId: string,
+  folder: string,
+  start = folder,
+) {
+  // "/" sorts immediately before "0", including for names starting with an emoji.
+  const end = `${folder.slice(0, -1)}0`;
+  for (const record of statements.records.iterate(workspaceId, versionId, start, end, folder)) {
+    const id = recordIdentity(record.frontmatter);
+    if (id) statements.recordId.run(workspaceId, versionId, String(record.path), id);
+  }
+}
+
+function repairUnicodeRecordIdentities(db: SqliteDb): void {
+  const migration = "current-record-identities-unicode-v2";
+  if (db.prepare("SELECT 1 FROM sync_relay_migrations WHERE migration_id = ?").get(migration))
+    return;
+  // Older manifest writes stopped at U+FFFF. Only revisit the missed suffix
+  // of each Collection, leaving the original migration and source files alone.
+  const statements = recordStatements(db);
+  const manifests = db.prepare(`SELECT workspace_id, version_id, path FROM sync_relay_current_files
+    WHERE path GLOB '*/collection.yaml'`);
+  for (const row of manifests.iterate()) {
+    const folder = String(row.path).slice(0, -"collection.yaml".length);
+    indexFolderRecords(
+      statements,
+      String(row.workspace_id),
+      String(row.version_id),
+      folder,
+      `${folder}\uffff`,
+    );
+  }
+  db.prepare("INSERT INTO sync_relay_migrations (migration_id, completed_at_ms) VALUES (?, ?)").run(
+    migration,
+    Date.now(),
+  );
+}
+
 const CURRENT_FILE_KEYS_MIGRATION_ID = "current-file-collision-keys-v1";
 // A new fold needs a new migration id: the fill below then keys every
 // current file again.
@@ -73,6 +124,7 @@ const CURRENT_FILE_KEY_INSERT_SQL = `
 // file. The first start with this table fills it from the current files.
 export function initializeCurrentFileKeySchema(db: SqliteDb): void {
   initializeRecordIdentitySchema(db);
+  repairUnicodeRecordIdentities(db);
   db.exec(`
     CREATE TABLE IF NOT EXISTS sync_relay_current_file_keys (
       workspace_id TEXT NOT NULL,
@@ -261,28 +313,13 @@ function putCurrentFile(
     const folder = row.path.slice(0, -"collection.yaml".length);
     // A manifest may arrive after its records. Read their bounded prefixes
     // once on manifest changes, never on unrelated Markdown saves.
-    for (const record of statements.records.all(
-      row.workspaceId,
-      row.versionId,
-      folder,
-      // "/" sorts immediately before "0", including for names starting with an emoji.
-      `${folder.slice(0, -1)}0`,
-      folder,
-    )) {
-      const path = String(record.path);
-      const id = recordIdentity(record.frontmatter);
-      if (id) statements.recordId.run(row.workspaceId, row.versionId, path, id);
-    }
+    indexFolderRecords(statements, row.workspaceId, row.versionId, folder);
   }
 }
 
 export function currentFileStatements(db: SqliteDb) {
   return {
-    records:
-      db.prepare(`SELECT f.path, substr(b.content, 1, 65536) AS frontmatter FROM sync_relay_current_files f
-      JOIN sync_relay_blobs b ON b.workspace_id=f.workspace_id AND b.sha256=f.blob_sha256
-      WHERE f.workspace_id=? AND f.version_id=? AND f.path>=? AND f.path<?
-        AND instr(substr(f.path,length(?)+1),'/')=0 AND f.content_kind='text' AND lower(f.path) LIKE '%.md'`),
+    ...recordStatements(db),
     get: db.prepare(
       `SELECT blob_sha256
        FROM sync_relay_current_files
@@ -301,7 +338,6 @@ export function currentFileStatements(db: SqliteDb) {
     frontmatter: db.prepare(
       "SELECT substr(content, 1, 65536) AS frontmatter FROM sync_relay_blobs WHERE workspace_id = ? AND sha256 = ?",
     ),
-    recordId: db.prepare(RECORD_IDENTITY_INSERT_SQL),
     removeRecordId: db.prepare(
       "DELETE FROM sync_relay_current_record_ids WHERE workspace_id = ? AND version_id = ? AND path = ?",
     ),

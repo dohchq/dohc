@@ -168,7 +168,7 @@ describe("named browser chat authorization and replication", () => {
       const response = await f.call(url);
       expect(response.status).toBe(200);
       return (await response.json()) as {
-        messages: { authorDisplayName: string; relaySeq: number }[];
+        messages: { authorDisplayName: string; relaySeq: number; body: string | null }[];
         olderCursor: number;
       };
     };
@@ -178,6 +178,11 @@ describe("named browser chat authorization and replication", () => {
     expect(first.olderCursor).toBeGreaterThan(7);
     const next = await read(`${history}&before=${first.olderCursor}`);
     expect(next.messages[0]!.relaySeq).toBe(first.olderCursor - 1);
+    const seeded = [...first.messages, ...next.messages].filter((message) => message.relaySeq > 7);
+    expect(seeded.map((message) => message.relaySeq)).toEqual(
+      Array.from({ length: 100 }, (_, i) => 107 - i),
+    );
+    expect(seeded.every((message) => message.body === "x".repeat(1650))).toBe(true);
   });
 
   it("returns a conflict when a new post reuses a reply id", async () => {

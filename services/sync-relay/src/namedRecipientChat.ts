@@ -1408,6 +1408,12 @@ export async function readSharedChannelPage<Message extends { relaySeq: number }
     const projected = project(message);
     const projectedBytes = jsonBytes(projected);
     const fits = prefix + projectedBytes <= available(projected);
+    // Leave a message that fits by itself for the next page. A placeholder
+    // advances the cursor past its body and is only for oversized messages.
+    if (!fits && projectedBytes <= available(projected)) {
+      truncated = true;
+      break;
+    }
     messages.push(fits ? projected : omitted);
     used = prefix + (fits ? projectedBytes : omittedBytes);
   }

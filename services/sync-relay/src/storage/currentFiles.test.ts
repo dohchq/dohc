@@ -93,6 +93,13 @@ it("maintains and backfills record identities across edits, deletes, and a UTF-8
       largeFilesOf(storageDb),
     );
     expect(ids()).toEqual([{ record_id: "rec_aaaaaaaaaaaaaaaaaaaaaaaaaa" }]);
+    // An existing relay has already run v1 but missed this record when the
+    // manifest arrived later. Repair it without rerunning the original migration.
+    db.exec(
+      "DELETE FROM sync_relay_current_record_ids; DELETE FROM sync_relay_migrations WHERE migration_id='current-record-identities-unicode-v2'",
+    );
+    initializeCurrentFileKeySchema(storageDb);
+    expect(ids()).toEqual([{ record_id: "rec_aaaaaaaaaaaaaaaaaaaaaaaaaa" }]);
     put("rec_bbbbbbbbbbbbbbbbbbbbbbbbbb");
     expect(ids()).toEqual([{ record_id: "rec_bbbbbbbbbbbbbbbbbbbbbbbbbb" }]);
     db.exec(
