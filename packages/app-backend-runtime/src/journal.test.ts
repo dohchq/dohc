@@ -9,7 +9,6 @@ import {
   type CommitOperationInput,
   type DatasetCursor,
   type DatasetScope,
-  type JournalOptions,
   type TransitionCheckpointInput,
 } from "./journal.ts";
 
@@ -23,10 +22,7 @@ afterEach(() => {
 });
 const schemaSql =
   "CREATE TABLE stock(id TEXT PRIMARY KEY NOT NULL,remaining INTEGER NOT NULL CHECK(remaining>=0)); INSERT INTO stock VALUES('item',3); CREATE TABLE orders(id TEXT PRIMARY KEY NOT NULL,quantity INTEGER NOT NULL);";
-function fixture(
-  limits: Partial<JournalOptions> = {},
-  approvalAgent?: import("@dohc/security-contract/approval-provenance").ApprovalAgent,
-) {
+function fixture() {
   const directory = mkdtempSync(join(tmpdir(), "dohc-journal-"));
   const opened = new Set<DatabaseSync>();
   const open = (name: string) => {
@@ -76,10 +72,9 @@ function fixture(
   const authorize = () => {
     if (db.prepare("SELECT allowed FROM grants").get()!.allowed !== 1) throw Error("denied");
   };
-  let journal = createDatasetJournal({ db, transaction, nowMs: () => 123, ...limits });
+  let journal = createDatasetJournal({ db, transaction, nowMs: () => 123 });
   const scope: DatasetScope = { workspaceId: "workspace", datasetId: "inventory" };
   const initialization = {
-    ...(approvalAgent ? { approvalAgent } : {}),
     scope,
     hostEpoch: "host-1",
     approvedRevisionHash: digest("approved"),
@@ -122,7 +117,6 @@ function fixture(
     initialization,
     prepare,
     authorize,
-    transaction,
     get db() {
       return db;
     },
@@ -139,7 +133,7 @@ function fixture(
       db.close();
       opened.delete(db);
       db = open("journal.sqlite");
-      journal = createDatasetJournal({ db, transaction, nowMs: () => 123, ...limits });
+      journal = createDatasetJournal({ db, transaction, nowMs: () => 123 });
     },
     materialize() {
       const exported = journal.checkpoint({ scope, authorize });
@@ -153,23 +147,16 @@ function fixture(
   };
 }
 
-function materializationStage(
-  f: ReturnType<typeof fixture>,
-  bytes: Uint8Array = f.initialization.checkpoint,
-  accounted = true,
-) {
+function materializationStage(f: ReturnType<typeof fixture>) {
+  const bytes = f.initialization.checkpoint;
   const stage = f.journal.stageCheckpoint({
     scope: f.scope,
     expectedBytes: bytes.byteLength,
     sha256: digest(bytes),
     authorize: f.authorize,
-    ...(accounted
-      ? {
-          account: ({ bytes }: { bytes: number }) => {
-            f.db.prepare("UPDATE accounting SET bytes=bytes+?").run(bytes);
-          },
-        }
-      : {}),
+    account: ({ bytes }) => {
+      f.db.prepare("UPDATE accounting SET bytes=bytes+?").run(bytes);
+    },
   });
   for (let offset = 0, index = 0; offset < bytes.byteLength; offset += stage.chunkSize, index++)
     f.journal.appendCheckpointChunk({

@@ -1,3 +1,4 @@
+import { transactions } from "./transaction.test-helper";
 import { createHash } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -44,17 +45,8 @@ function fixture() {
       };
     },
   };
-  function transaction<T>(work: () => T): T {
-    db.exec("BEGIN IMMEDIATE");
-    try {
-      const value = work();
-      db.exec("COMMIT");
-      return value;
-    } catch (error) {
-      db.exec("ROLLBACK");
-      throw error;
-    }
-  }
+  // Reopen replaces the database handle while callers keep this function.
+  const transaction = <T>(run: () => T) => transactions(db)(run);
   let journal = createDatasetJournal({ db: wrapped, transaction });
   const account = ({ bytes }: { bytes: number }) => {
     db.prepare("UPDATE quota SET bytes=bytes+?").run(bytes);
@@ -86,29 +78,15 @@ function stage(
   bytes: Uint8Array,
   accounted = true,
 ): CheckpointStage {
+  return f.journal.sealCheckpoint({ stage: pendingStage(f, bytes, accounted), authorize });
+}
+function pendingStage(f: ReturnType<typeof fixture>, bytes: Uint8Array, accounted = true) {
   const staged = f.journal.stageCheckpoint({
     scope,
     expectedBytes: bytes.byteLength,
     sha256: hash(bytes),
     authorize,
     account: accounted ? f.account : undefined,
-  });
-  for (let offset = 0, index = 0; offset < bytes.byteLength; offset += chunkBytes, index++)
-    f.journal.appendCheckpointChunk({
-      stage: staged,
-      index,
-      bytes: bytes.subarray(offset, offset + chunkBytes),
-      authorize,
-    });
-  return f.journal.sealCheckpoint({ stage: staged, authorize });
-}
-function pendingStage(f: ReturnType<typeof fixture>, bytes: Uint8Array, sha256 = hash(bytes)) {
-  const staged = f.journal.stageCheckpoint({
-    scope,
-    expectedBytes: bytes.byteLength,
-    sha256,
-    authorize,
-    account: f.account,
   });
   for (let offset = 0, index = 0; offset < bytes.byteLength; offset += chunkBytes, index++)
     f.journal.appendCheckpointChunk({

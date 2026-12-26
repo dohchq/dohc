@@ -1,3 +1,4 @@
+import { transactions } from "./transaction.test-helper";
 import { createHash } from "node:crypto";
 import { privateFolder } from "./private-folder.test-helper";
 import { mkdtemp, readFile, readdir, rm } from "node:fs/promises";
@@ -74,17 +75,7 @@ async function fixture() {
   data.exec(schemaSql);
   data.close();
   const checkpoint = await readFile(join(directory, "seed.sqlite"));
-  const transaction = <T>(run: () => T): T => {
-    db.exec("BEGIN IMMEDIATE");
-    try {
-      const result = run();
-      db.exec("COMMIT");
-      return result;
-    } catch (error) {
-      db.exec("ROLLBACK");
-      throw error;
-    }
-  };
+  const transaction = transactions(db);
   const journal = createDatasetJournal({ db, transaction }),
     scope = { workspaceId: "workspace", datasetId: id(1) },
     revision = describeDatasetRevision({

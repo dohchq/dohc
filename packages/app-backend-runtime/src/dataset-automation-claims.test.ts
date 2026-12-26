@@ -1,3 +1,4 @@
+import { transactions } from "./transaction.test-helper";
 import { createHash } from "node:crypto";
 import { privateFolder } from "./private-folder.test-helper";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
@@ -60,19 +61,6 @@ function subscription(
   tableId = TASKS,
 ) {
   return { automationId, tableId, kinds, fieldIds, definitionHash: digest(automationId) };
-}
-function transactions(db: DatabaseSync) {
-  return <T>(run: () => T): T => {
-    db.exec("BEGIN IMMEDIATE");
-    try {
-      const result = run();
-      db.exec("COMMIT");
-      return result;
-    } catch (error) {
-      db.exec("ROLLBACK");
-      throw error;
-    }
-  };
 }
 // Everything the ledger retains for the dataset, as it charged it.
 function retained(db: DatabaseSync): number {
@@ -204,13 +192,12 @@ function ledger() {
   });
   const transaction = transactions(db);
   const wakes: Array<{ scope: DatasetScope; failed: boolean; inTransaction: boolean }> = [];
-  let clock = 1_000,
-    charged = 0;
+  let charged = 0;
   const open = () =>
     createDatasetAutomationClaims({
       db,
       transaction,
-      nowMs: () => clock,
+      nowMs: () => 1_000,
       account(key, bytes) {
         expect(key).toEqual(scope);
         expect(db.isTransaction).toBe(true);
@@ -278,9 +265,6 @@ function ledger() {
     },
     reopen() {
       claims = open();
-    },
-    tick(ms: number) {
-      clock += ms;
     },
   };
 }
@@ -608,68 +592,64 @@ type Context =
   | { authority: DatasetAuthority };
 
 const hostSchema = "CREATE TABLE items(id TEXT PRIMARY KEY NOT NULL,value TEXT NOT NULL);";
-async function host(operationSource = hostSource, definition = hostDefinition) {
+async function host() {
   const revision = describeDatasetRevision({
-    definition,
+    definition: hostDefinition,
     revision: 1,
     schemaSql: hostSchema,
-    operationSource,
+    operationSource: hostSource,
   });
   const directory = mkdtempSync(join(tmpdir(), "dohc-automation-host-"));
   const db = new DatabaseSync(join(directory, "host.sqlite"));
   db.exec("PRAGMA journal_mode=WAL;");
   const transaction = transactions(db);
   const journal = createDatasetJournal({ db, transaction });
-  let supervisor = await createDatasetSupervisor({
+  const supervisor = await createDatasetSupervisor({
     journal,
     directory: privateFolder(join(directory, "workers")),
   });
-  const wakes: DatasetScope[] = [],
-    storage = { bytes: 0, limit: Number.POSITIVE_INFINITY };
+  const storage = { bytes: 0, limit: Number.POSITIVE_INFINITY };
   cleanups.push(async () => {
     await supervisor.close();
     db.close();
     rmSync(directory, { recursive: true, force: true, maxRetries: 8, retryDelay: 25 });
   });
   const visitor = { kind: "link" as const, principalId: "visitor", grantId: "public-link" };
-  const create = () =>
-    createDatasetHost<Context>({
-      db,
-      transaction,
-      journal,
-      supervisor,
-      wakeAutomations: (woken) => wakes.push(woken),
-      accountAutomations(allocation) {
-        if (storage.bytes + allocation.bytes > storage.limit)
-          throw new Error("Collection storage is full.");
-        storage.bytes += allocation.bytes;
-      },
-      resolveAuthority(context, request) {
-        if (context === "owner")
-          return { caller: { kind: "owner", userId: "owner" }, principalKey: "owner" };
-        if (context === "visitor")
-          return {
-            caller: visitor,
-            principalKey: "visitor",
-            ...(request.access.kind === "app" ? { appId: request.access.appId } : {}),
-          };
-        if ("authority" in context) return context.authority;
+  const current = createDatasetHost<Context>({
+    db,
+    transaction,
+    journal,
+    supervisor,
+    accountAutomations(allocation) {
+      if (storage.bytes + allocation.bytes > storage.limit)
+        throw new Error("Collection storage is full.");
+      storage.bytes += allocation.bytes;
+    },
+    resolveAuthority(context, request) {
+      if (context === "owner")
+        return { caller: { kind: "owner", userId: "owner" }, principalKey: "owner" };
+      if (context === "visitor")
         return {
-          caller: context.visitor
-            ? visitor
-            : { kind: "automation", automationId: context.automationId },
-          principalKey: `automation:${context.automationId}`,
-          chainDepth: context.depth,
+          caller: visitor,
+          principalKey: "visitor",
           ...(request.access.kind === "app" ? { appId: request.access.appId } : {}),
         };
-      },
-    });
-  let current = create();
+      if ("authority" in context) return context.authority;
+      return {
+        caller: context.visitor
+          ? visitor
+          : { kind: "automation", automationId: context.automationId },
+        principalKey: `automation:${context.automationId}`,
+        chainDepth: context.depth,
+        ...(request.access.kind === "app" ? { appId: request.access.appId } : {}),
+      };
+    },
+  });
   await current.activate("owner", {
     workspaceId: scope.workspaceId,
     revision,
     schemaSql: hostSchema,
-    operationSource,
+    operationSource: hostSource,
   });
   const invoke = (context: Context, operationId: string, idempotencyKey: string, appId?: string) =>
     current.invoke(context, {
@@ -683,25 +663,11 @@ async function host(operationSource = hostSource, definition = hostDefinition) {
     });
   return {
     db,
-    journal,
-    wakes,
     storage,
     invoke,
     revision,
-    get host() {
-      return current;
-    },
-    get claims() {
-      return current.automationClaims;
-    },
-    async restart() {
-      await supervisor.close();
-      supervisor = await createDatasetSupervisor({
-        journal,
-        directory: privateFolder(join(directory, "workers")),
-      });
-      current = create();
-    },
+    host: current,
+    claims: current.automationClaims,
   };
 }
 

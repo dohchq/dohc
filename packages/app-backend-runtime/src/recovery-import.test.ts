@@ -1,3 +1,4 @@
+import { transactions } from "./transaction.test-helper";
 import { createHash } from "node:crypto";
 import { privateFolder } from "./private-folder.test-helper";
 import { mkdtemp, readFile, writeFile, readdir, rm } from "node:fs/promises";
@@ -94,17 +95,7 @@ async function fixture(large = false, mutable = false) {
       seed.prepare("INSERT INTO items(value) VALUES(?)").run(value);
     seed.exec("COMMIT");
   }
-  const transaction = <T>(fn: () => T) => {
-    db.exec("BEGIN IMMEDIATE");
-    try {
-      const result = fn();
-      db.exec("COMMIT");
-      return result;
-    } catch (error) {
-      db.exec("ROLLBACK");
-      throw error;
-    }
-  };
+  const transaction = transactions(db);
   const journal = createDatasetJournal({ db, transaction, nowMs: () => 1234 }),
     scope = { workspaceId: "workspace", datasetId: id(1) },
     revision = describeDatasetRevision({
@@ -271,17 +262,7 @@ function target(
   options: Partial<Parameters<typeof createRecoveryInstaller>[0]> = {},
 ) {
   const db = new DatabaseSync(join(f.directory, "target.sqlite"));
-  const transaction = <T>(run: () => T) => {
-    db.exec("BEGIN IMMEDIATE");
-    try {
-      const result = run();
-      db.exec("COMMIT");
-      return result;
-    } catch (error) {
-      db.exec("ROLLBACK");
-      throw error;
-    }
-  };
+  const transaction = transactions(db);
   const journal = createDatasetJournal({ db, transaction });
   for (const table of ["catalog", "catalog_history", "bindings", "data_grants", "lifecycle"])
     db.exec(
@@ -545,17 +526,7 @@ it("retries a fenced recovery import after the target store reopens mid-install 
     expect(
       db.prepare("SELECT phase FROM dohc_dataset_imports WHERE import_id=?").get(input.transferId),
     ).toMatchObject({ phase: "staging" });
-    const transaction = <T>(run: () => T) => {
-      db.exec("BEGIN IMMEDIATE");
-      try {
-        const result = run();
-        db.exec("COMMIT");
-        return result;
-      } catch (error) {
-        db.exec("ROLLBACK");
-        throw error;
-      }
-    };
+    const transaction = transactions(db);
     const journal = createDatasetJournal({ db, transaction });
     let restartDiscards = 0;
     const restarted = createRecoveryInstaller({

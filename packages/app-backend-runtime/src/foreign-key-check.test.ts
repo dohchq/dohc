@@ -1,3 +1,4 @@
+import { random } from "./random.test-helper";
 import { constants, DatabaseSync } from "node:sqlite";
 import { expect, it, vi } from "vitest";
 import { createForeignKeyCheck } from "./foreign-key-check.ts";
@@ -6,19 +7,6 @@ import { createForeignKeyCheck } from "./foreign-key-check.ts";
 const CASES = Number(process.env.FOREIGN_KEY_CASES ?? 4000);
 const SEED = Number(process.env.FOREIGN_KEY_SEED ?? 1);
 
-function random(seed: number) {
-  let state = seed >>> 0;
-  const next = () => {
-    state = (state + 0x6d2b79f5) >>> 0;
-    let mixed = Math.imul(state ^ (state >>> 15), state | 1);
-    mixed ^= mixed + Math.imul(mixed ^ (mixed >>> 7), mixed | 61);
-    return ((mixed ^ (mixed >>> 14)) >>> 0) / 2 ** 32;
-  };
-  return {
-    chance: (share: number) => next() < share,
-    pick: <T>(items: readonly T[]): T => items[Math.floor(next() * items.length)]!,
-  };
-}
 type Random = ReturnType<typeof random>;
 
 const TYPES = ["INTEGER", "TEXT", "REAL", "BLOB", "NUMERIC", "ANY"];

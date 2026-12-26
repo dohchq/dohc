@@ -1,3 +1,4 @@
+import { random } from "./random.test-helper";
 import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it } from "vitest";
 import type { DatasetDefinition, DatasetField } from "@dohc/security-contract/dataset";
@@ -7,18 +8,6 @@ import {
   type ChangesetRow,
   type ChangesetValue,
 } from "./dataset-change-facts.ts";
-
-// A small, seeded generator, so a failing case names its seed and repeats.
-function random(seed: number): () => number {
-  let state = seed >>> 0;
-  return () => {
-    state = (state + 0x6d2b79f5) >>> 0;
-    let value = state;
-    value = Math.imul(value ^ (value >>> 15), value | 1);
-    value ^= value + Math.imul(value ^ (value >>> 7), value | 61);
-    return ((value ^ (value >>> 14)) >>> 0) / 4_294_967_296;
-  };
-}
 
 type Stored = ChangesetValue;
 
@@ -133,10 +122,6 @@ function randomValue(next: () => number, numeric = false): Stored {
   }
 }
 
-function bind(value: Stored): Stored {
-  return value;
-}
-
 type ShapedTable = FuzzTable & { sql: string; integerKey: boolean; numeric?: boolean };
 
 function fuzzTables(next: () => number): ShapedTable[] {
@@ -213,11 +198,11 @@ function randomChanges(
       );
       db.prepare(
         `INSERT OR IGNORE INTO "${table.name}"(${table.columns.map((column) => `"${column}"`).join(",")}) VALUES(${table.columns.map(() => "?").join(",")})`,
-      ).run(...values.map(bind));
+      ).run(...values);
     } else if (choice < 0.75) {
       const column = extras[Math.floor(next() * extras.length)]!;
       db.prepare(`UPDATE "${table.name}" SET "${column}"=? WHERE ${where}`).run(
-        bind(randomValue(next, table.numeric)),
+        randomValue(next, table.numeric),
         ...keyValues,
       );
     } else if (choice < 0.85) {
@@ -239,7 +224,7 @@ function rowKey(row: ChangesetRow): string {
 
 describe("changeset decoder", () => {
   it("reads what a SQLite session recorded, seed 1", () => {
-    const next = random(1);
+    const { next } = random(1);
     const db = new DatabaseSync(":memory:");
     try {
       const tables = fuzzTables(next);

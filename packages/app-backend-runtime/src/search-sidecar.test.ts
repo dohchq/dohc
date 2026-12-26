@@ -1,7 +1,7 @@
 import { mkdtemp, mkdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createHash } from "node:crypto";
+import { initial, scope, event } from "./persistent.test-helper";
 import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it } from "vitest";
 import { openPersistentAppBackend } from "./persistent.ts";
@@ -9,18 +9,9 @@ import type {
   PersistentAppBackend,
   PersistentOpenInput,
   PersistentPrepareInput,
-  PreparedOperation,
 } from "./persistent.ts";
 import { ftsQuery } from "./search-sidecar.ts";
 
-const hash = (value: Uint8Array | string) => createHash("sha256").update(value).digest("hex");
-const initial = { revision: 0, digest: hash("initial") };
-const scope = {
-  workspaceId: "workspace",
-  datasetId: "dataset",
-  hostEpoch: "epoch-1",
-  approvedRevisionHash: hash("approved"),
-};
 const schemaSql =
   "CREATE TABLE items(id INTEGER PRIMARY KEY, title TEXT NOT NULL, secret TEXT, n INTEGER);" +
   "CREATE TABLE tags(name TEXT NOT NULL PRIMARY KEY COLLATE NOCASE, note text);" +
@@ -32,17 +23,6 @@ const source = `globalThis.operations={
 }`;
 
 type Cursor = { revision: number; digest: string };
-function event(prepared: PreparedOperation, previous: Cursor) {
-  return {
-    proposalId: prepared.proposalId,
-    previousDigest: previous.digest,
-    revision: previous.revision + 1,
-    digest: hash(previous.digest + prepared.changesetSha256),
-    changesetSha256: prepared.changesetSha256,
-    changeset: prepared.changeset,
-  };
-}
-
 async function fixture(
   run: (
     open: (input?: Partial<PersistentOpenInput>) => Promise<PersistentAppBackend>,

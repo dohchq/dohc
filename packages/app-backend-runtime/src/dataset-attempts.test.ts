@@ -1,3 +1,4 @@
+import { transactions } from "./transaction.test-helper";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it } from "vitest";
 import { createDatasetAttempts, type DatasetAttemptScope } from "./dataset-attempts.js";
@@ -18,17 +19,7 @@ function fixture(maxAttemptsPerDataset = 4096) {
   const options = {
     db,
     maxAttemptsPerDataset,
-    transaction<T>(run: () => T): T {
-      db.exec("BEGIN IMMEDIATE");
-      try {
-        const value = run();
-        db.exec("COMMIT");
-        return value;
-      } catch (error) {
-        db.exec("ROLLBACK");
-        throw error;
-      }
-    },
+    transaction: transactions(db),
     account(_scope: DatasetAttemptScope, bytes: number) {
       db.prepare("UPDATE usage SET bytes=bytes+?").run(bytes);
     },
