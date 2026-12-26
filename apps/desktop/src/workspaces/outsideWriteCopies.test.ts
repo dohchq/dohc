@@ -420,6 +420,30 @@ describe("materialization keeps outside bytes before replacement", () => {
     }
   });
 
+  it("checks every folded spelling when the kept name has no exact match", async () => {
+    const { rootPath, file, kept, copies, original } = await movedForSwitch();
+    const alias = kept.toLowerCase();
+    const fullWidth = kept.replace("A", "Ａ");
+    await writeFile(file(fullWidth), "other");
+    const actual = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
+    const root = await actual.realpath(rootPath);
+    // Model NTFS on a case-sensitive test disk too.
+    vi.mocked(lstat).mockImplementation((async (path: PathLike, options?: StatOptions) =>
+      actual.lstat(path === join(root, alias) ? file(kept) : path, options)) as typeof lstat);
+    await copies.switchVersion(
+      async () => [
+        { path: alias, sha256: hash("target") },
+        { path: fullWidth, sha256: hash("other") },
+      ],
+      async () => {
+        const notices = await readdir(file(".dohc/local/outside-write-copies"));
+        expect(notices).toContain(`switch-${hash(alias)}.${original[0]![2]}.json`);
+      },
+      vi.fn(),
+    );
+    expect(await copies.list()).toEqual(original);
+  });
+
   it("retires a notice on delayed engine replay after an unwritten switch", async () => {
     const { copies, workspace, original, targets, place } = await movedForSwitch();
     await expect(
@@ -450,6 +474,42 @@ describe("materialization keeps outside bytes before replacement", () => {
     expect(await copies.list()).toEqual([]);
   });
 
+  it("an uncertain move only blocks its own entry, even beside a hard link", async () => {
+    const { rootPath, copies, isRecorded } = await setup();
+    const file = (name: string) => join(rootPath, name);
+    const leaf = "a (kept copy).mov";
+    const kept = "Dir/" + leaf;
+    const twin = "Ｄir/" + leaf;
+    await mkdir(file("Dir"));
+    await mkdir(file("Ｄir"));
+    await writeFile(file("Dir/a.mov"), "local");
+    await expect(
+      copies.beforeWrite(
+        "Dir/a.mov",
+        { sha256: hash("incoming") },
+        () => true,
+        isRecorded,
+        async (_, name) => {
+          await writeFile(file("Dir/" + name), "competing");
+          throw new Error("lost reply");
+        },
+      ),
+    ).rejects.toThrow("lost reply");
+    await link(file(kept), file(twin));
+    const change = vi.fn(async () => {
+      await writeFile(file("replacement"), "other");
+      await rename(file("replacement"), file(twin));
+    });
+    await copies.switchVersion(
+      async () => [{ path: twin, sha256: hash("other") }],
+      change,
+      vi.fn(),
+    );
+    expect(change).toHaveBeenCalledOnce();
+    expect(await readFile(file(kept), "utf8")).toBe("competing");
+    expect(await readFile(file(twin), "utf8")).toBe("other");
+  });
+
   it("rechecks a competing destination before a switch reuses its name", async () => {
     const { rootPath, copies, workspace, isRecorded } = await setup();
     const file = (name: string) => join(rootPath, name);
@@ -469,7 +529,17 @@ describe("materialization keeps outside bytes before replacement", () => {
     ).rejects.toThrow("lost reply");
     expect(await copies.list()).toEqual([]);
     const change = vi.fn(() => writeFile(file(kept), "target"));
-    const targets = async () => [{ path: kept, sha256: hash("target") }];
+    // On a folding disk the exact entry can be skipped while another
+    // spelling in the same version is scheduled for replacement.
+    const alias = "A (kept copy).mov";
+    const actual = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
+    const root = await actual.realpath(rootPath);
+    vi.mocked(lstat).mockImplementation((async (path: PathLike, options?: StatOptions) =>
+      actual.lstat(path === join(root, alias) ? file(kept) : path, options)) as typeof lstat);
+    const targets = async () => [
+      { path: kept, sha256: hash("competing") },
+      { path: alias, sha256: hash("target") },
+    ];
     await expect(copies.switchVersion(targets, change, vi.fn())).rejects.toThrow("couldn't verify");
     expect(change).not.toHaveBeenCalled();
     await rename(file(kept), file("elsewhere"));

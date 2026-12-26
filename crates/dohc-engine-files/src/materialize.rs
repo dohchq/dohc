@@ -1786,8 +1786,16 @@ fn swap_in_temp(
     options: &MaterializeOptions<'_>,
 ) -> Result<JobOutcome, MaterializeError> {
     let root = staging.root.as_path();
-    if job.job_id.starts_with("version-switch-mat_") {
-        identify_switch_arrival(root, &job.target_path, tmp, &job.content_sha256)?;
+    let leaf = job.target_path.rsplit('/').next().unwrap_or_default();
+    if path_collision_key(leaf).contains(" (kept copy")
+        // A conflicting second spelling must not overwrite the stamp of
+        // the file a previous job just placed.
+        && match &job.preimage {
+            Preimage::Present(expected) => matches!(reads.check(target, expected)?, TargetHolds::Expected),
+            Preimage::Absent => respelled.is_some() || !entry_exists(target)?,
+        }
+    {
+        identify_kept_arrival(root, &job.target_path, tmp, &job.content_sha256)?;
     }
     let MaterializeOptions {
         policy,
@@ -5740,19 +5748,16 @@ pub enum WholeFileTarget {
     },
 }
 
-/// A version switch may skip a file an editor has just saved with the same
-/// bytes. Only a switch that actually tries to place a temp can mark that
-/// temp as the replacement. Replay can prepare another temp for the job.
-fn identify_switch_arrival(
+/// A skipped write can be an editor's own save, and any engine placement
+/// (including a merge or delayed replay) can replace a kept original. Mark
+/// the incoming file before displacing anything. The desktop checks both
+/// its identity and its bytes before it retires the notice.
+fn identify_kept_arrival(
     root: &Path,
     path: &str,
     tmp: &Path,
     sha256: &str,
 ) -> Result<(), MaterializeError> {
-    let leaf = path.rsplit('/').next().unwrap_or(path);
-    if !path_collision_key(leaf).contains(" (kept copy") {
-        return Ok(());
-    }
     let dir = root.join(".dohc/local/outside-write-copies");
     ensure_target_symlink_free(root, &dir)?;
     let entries = match std::fs::read_dir(&dir) {
@@ -5760,35 +5765,27 @@ fn identify_switch_arrival(
         Err(err) if err.kind() == ErrorKind::NotFound => return Ok(()),
         Err(err) => return Err(MaterializeError::io(&dir, &err)),
     };
-    // The desktop selects the actual target spelling. Two entries whose
-    // names differ only in case can both be present on a sensitive disk.
-    let prefix = format!("switch-{}.", hex_sha256(path.as_bytes()));
     let mut receipts = Vec::new();
     for entry in entries {
         let entry = entry.map_err(|err| MaterializeError::io(&dir, &err))?;
         let name = entry.file_name();
-        let Some(rest) = name
-            .to_str()
-            .and_then(|s| s.strip_prefix(&prefix))
-            .and_then(|s| s.strip_suffix(".json"))
-        else {
+        let Some(name) = name.to_str() else {
             continue;
         };
-        let mut parts = rest.split('.');
-        let id = parts.next().unwrap_or_default();
-        if !valid_receipt_id(id) {
+        let Some(id) = kept_receipt_id(name) else {
+            continue;
+        };
+        let receipt = entry.path();
+        if !notice_names_entry(root, &receipt, path)? {
             continue;
         }
-        if let Some(digest) = parts.next()
-            && (digest.len() != 64
-                || !digest.bytes().all(|b| b.is_ascii_hexdigit())
-                || parts.next().and_then(|s| s.parse::<u64>().ok()).is_none()
-                || parts.next().and_then(|s| s.parse::<u64>().ok()).is_none()
-                || parts.next().is_some())
-        {
-            continue;
+        // Only desktop recovery can tell whether an interrupted move
+        // reached this name. Let it do so before placing a different file.
+        if name.ends_with(".moving") {
+            return Err(MaterializeError::RecoveryUnavailable);
         }
-        receipts.push((entry.path(), format!("{prefix}{id}")));
+        let stem = format!("switch-{}.{id}", hex_sha256(path.as_bytes()));
+        receipts.push((receipt, stem));
     }
     for (receipt, stem) in receipts {
         let file = open_displaced(tmp).map_err(|err| MaterializeError::io(tmp, &err))?;
@@ -5798,6 +5795,70 @@ fn identify_switch_arrival(
         }
     }
     Ok(())
+}
+
+fn kept_receipt_id(name: &str) -> Option<&str> {
+    if let Some(rest) = name.strip_prefix("moved-") {
+        let (id, tail) = rest.split_once('.')?;
+        return (valid_receipt_id(id)
+            && (tail == "json" || tail.starts_with("json.") && tail.ends_with(".moving")))
+        .then_some(id);
+    }
+    let mut parts = name
+        .strip_prefix("switch-")?
+        .strip_suffix(".json")?
+        .split('.');
+    let hash = parts.next()?;
+    let id = parts.next()?;
+    if hash.len() != 64 || !hash.bytes().all(|c| c.is_ascii_hexdigit()) || !valid_receipt_id(id) {
+        return None;
+    }
+    if let Some(digest) = parts.next() {
+        if digest.len() != 64 || !digest.bytes().all(|c| c.is_ascii_hexdigit()) {
+            return None;
+        }
+        parts.next()?.parse::<u64>().ok()?;
+        parts.next()?.parse::<u64>().ok()?;
+        if parts.next().is_some() {
+            return None;
+        }
+    }
+    Some(id)
+}
+
+fn notice_names_entry(root: &Path, receipt: &Path, path: &str) -> Result<bool, MaterializeError> {
+    #[derive(serde::Deserialize)]
+    struct Notice {
+        copy: String,
+    }
+    ensure_target_symlink_free(root, receipt)?;
+    let file = open_displaced(receipt).map_err(|err| MaterializeError::io(receipt, &err))?;
+    if !file
+        .metadata()
+        .map_err(|err| MaterializeError::io(receipt, &err))?
+        .is_file()
+    {
+        return Err(MaterializeError::UnsafeTargetPath);
+    }
+    // A notice has two workspace paths (at most 1 KiB each before JSON
+    // escaping), a UUID, a digest and a timestamp. Bound even a damaged one.
+    let Notice { copy } = serde_json::from_reader(file.take(64 * 1024))
+        .map_err(|_| MaterializeError::UnsafeTargetPath)?;
+    if copy == path {
+        return Ok(true);
+    }
+    if path_collision_key(&copy) != path_collision_key(path) {
+        return Ok(false);
+    }
+    // A folding disk can still distinguish two names in the same bucket.
+    // Compare directory entries, not file numbers shared by hard links.
+    let saved = resolve_target(root, &copy)?;
+    ensure_target_symlink_free(root, &saved)?;
+    Ok(crate::reconcile::may_share_entry_in(
+        root,
+        &saved,
+        &root.join(path),
+    ))
 }
 
 fn valid_receipt_id(id: &str) -> bool {
@@ -6469,6 +6530,41 @@ mod tests {
     }
 
     #[test]
+    fn a_direct_merge_identifies_the_right_entry_even_beside_a_hard_link() {
+        let scratch = Scratch::new("merge-arrival");
+        let root = std::fs::canonicalize(&scratch.root).unwrap();
+        let dir = root.join(".dohc/local/outside-write-copies");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = "Dir/a (kept copy).mov";
+        let other = "Ｄir/a (kept copy).mov";
+        std::fs::create_dir(root.join("Dir")).unwrap();
+        std::fs::create_dir(root.join("Ｄir")).unwrap();
+        std::fs::write(root.join(path), b"old").unwrap();
+        std::fs::hard_link(root.join(path), root.join(other)).unwrap();
+        let id = "00000000-0000-0000-0000-000000000001";
+        let previous = dir.join(format!("moved-{id}.json"));
+        let pending = dir.join(format!("moved-{id}.json.1.2.moving"));
+        let notice = br#"{"copy":"Dir/a (kept copy).mov"}"#;
+        std::fs::write(&pending, notice).unwrap();
+        let tmp = root.join("merge.tmp");
+        std::fs::write(&tmp, b"new").unwrap();
+        let digest = hex_sha256(b"new");
+        identify_kept_arrival(&root, other, &tmp, &digest).unwrap();
+        assert!(matches!(
+            identify_kept_arrival(&root, path, &tmp, &digest),
+            Err(MaterializeError::RecoveryUnavailable)
+        ));
+        std::fs::rename(pending, &previous).unwrap();
+        identify_kept_arrival(&root, other, &tmp, &digest).unwrap();
+        assert!(previous.exists());
+        identify_kept_arrival(&root, path, &tmp, &digest).unwrap();
+        assert!(!previous.exists());
+        let staged = std::fs::read_dir(&dir).unwrap().next().unwrap().unwrap();
+        assert!(staged.file_name().to_string_lossy().starts_with("switch-"));
+        assert_eq!(std::fs::read(staged.path()).unwrap(), notice);
+    }
+
+    #[test]
     fn a_switch_identifies_only_its_own_staged_file_even_on_replay() {
         let scratch = Scratch::new("switch-arrival");
         let root = std::fs::canonicalize(&scratch.root).unwrap();
@@ -6484,20 +6580,22 @@ mod tests {
         let name = receipt(path);
         let other = dir.join(format!("{}.json", receipt(&path.to_lowercase())));
         let mut previous = dir.join(format!("{name}.json"));
-        std::fs::write(&previous, b"notice").unwrap();
-        std::fs::write(&other, b"unrelated").unwrap();
+        let notice = br#"{"copy":"A (kept copy).mov"}"#;
+        let unrelated = br#"{"copy":"B (kept copy).mov"}"#;
+        std::fs::write(&previous, notice).unwrap();
+        std::fs::write(&other, unrelated).unwrap();
         let digest = hex_sha256(b"new");
         for attempt in ["first.tmp", "second.tmp"] {
             let tmp = root.join(attempt);
             std::fs::write(&tmp, b"new").unwrap();
-            identify_switch_arrival(&root, path, &tmp, &digest).unwrap();
+            identify_kept_arrival(&root, path, &tmp, &digest).unwrap();
             let identity = disk_identity(&std::fs::File::open(tmp).unwrap())
                 .unwrap()
                 .replace(':', ".");
             assert!(!previous.exists());
             previous = dir.join(format!("{name}.{digest}.{identity}.json"));
-            assert_eq!(std::fs::read(&previous).unwrap(), b"notice");
-            assert_eq!(std::fs::read(&other).unwrap(), b"unrelated");
+            assert_eq!(std::fs::read(&previous).unwrap(), notice);
+            assert_eq!(std::fs::read(&other).unwrap(), unrelated);
         }
     }
 

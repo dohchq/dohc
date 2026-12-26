@@ -105,9 +105,9 @@ it.skipIf(engine.missing)(
   60_000,
 );
 
-it.skipIf(engine.missing)(
-  "a kept original survives a fork but its notice does not follow another version's file",
-  async () => {
+it.skipIf(engine.missing).each(["switch", "merge"])(
+  "a kept original survives a fork but its notice does not follow another version's file after a %s",
+  async (operation) => {
     const home = await openRealCapture("kept-version");
     const { capture, root } = home;
     const workspace = { ...home, rootPath: root };
@@ -151,7 +151,14 @@ it.skipIf(engine.missing)(
           async () => true,
         ),
       ).rejects.toThrow("Move the kept copy");
-      await capture.switchVersion(draft);
+      if (operation === "switch") {
+        await capture.switchVersion(draft);
+      } else {
+        await capture.mergeVersionIntoMain(draft);
+        const { conflicts } = await capture.listOpenConflictsPage();
+        expect(conflicts.map((conflict) => conflict.path)).toEqual([kept]);
+        await capture.resolveConflict(conflicts[0]!.id, { kind: "apply-incoming" });
+      }
       expect(await readFile(file, "utf8")).toBe("unrelated");
       expect(await notices()).toEqual([]);
       const reopened = outsideWriteCopies(workspace);

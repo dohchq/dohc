@@ -38,6 +38,7 @@ const CopyRecord = z
   })
   .strict();
 type SavedCopy = z.infer<typeof CopyRecord> & { name: string };
+type SwitchTarget = { path: string; sha256: string | null };
 type CopySource = { absolute: string; entry: BigIntStats; sha256: string };
 type KeepOriginal = (
   diskSha256: string,
@@ -353,7 +354,14 @@ export function outsideWriteCopies(workspace: LocalStateWorkspace) {
           throw error;
         });
     const result = await loaded;
-    if (result.errors.length || result.deferred.size || result.rows.some(isSwitch)) loaded = null;
+    // A merge or conflict resolution can place a file directly through
+    // the engine, without going through the desktop's beforeWrite.
+    if (
+      result.errors.length ||
+      result.deferred.size ||
+      result.rows.some((row) => isSwitch(row) || row.name.startsWith("moved-"))
+    )
+      loaded = null;
     return result;
   }
   async function readSource(path: string) {
@@ -378,6 +386,24 @@ export function outsideWriteCopies(workspace: LocalStateWorkspace) {
   }
   function isSwitch(row: SavedCopy) {
     return row.name.startsWith("switch-");
+  }
+  async function switchTargets(copy: string, entry: BigIntStats, candidates: SwitchTarget[]) {
+    const matching = candidates.filter((file) => file.path === copy);
+    // NTFS can resolve a to A while keeping fullwidth Ａ separate.
+    // A collision key narrows the list, but only the disk can pick the entry.
+    for (const candidate of candidates) {
+      if (candidate.path === copy) continue;
+      const other = await copyEntry(candidate.path);
+      if (!other || entry.dev !== other.dev || entry.ino !== other.ino) continue;
+      if (entry.nlink === 1n && entry.ino !== 0n) {
+        matching.push(candidate);
+        continue;
+      }
+      const path = await checked(candidate.path);
+      const saved = await relatedPath(copy, candidate.path, path);
+      if (saved && (await sameLink(saved, path))) matching.push(candidate);
+    }
+    return matching;
   }
   // Another page can take a kept name, even through an alias of its folder.
   // Check the original itself before allowing an ordinary write to replace it.
@@ -549,6 +575,7 @@ export function outsideWriteCopies(workspace: LocalStateWorkspace) {
       const previousIndex = savedRecords.findIndex((row) => row.name === name);
       if (previousIndex === -1) savedRecords.push({ ...record, name });
       else savedRecords[previousIndex] = { ...record, name };
+      if (keepOriginal) loaded = null;
     }
     const original = moved?.path ?? path;
     const extension = posix.extname(original);
@@ -619,7 +646,7 @@ export function outsideWriteCopies(workspace: LocalStateWorkspace) {
   }
   return {
     switchVersion(
-      files: () => Promise<readonly { path: string; sha256: string | null }[]>,
+      files: () => Promise<readonly SwitchTarget[]>,
       change: () => Promise<void>,
       onError: (error: unknown) => void,
     ) {
@@ -631,33 +658,27 @@ export function outsideWriteCopies(workspace: LocalStateWorkspace) {
         if (!targets.length) return change();
         const snapshot = await records();
         if (snapshot.errors.length) throw snapshot.errors[0];
-        const exact = new Map(targets.map((file) => [file.path, file]));
-        const folded = new Map(targets.map((file) => [pathCollisionKey(file.path), file]));
+        const folded = Map.groupBy(targets, (file) => pathCollisionKey(file.path));
         // A failure to stage a relevant notice must stop the switch before
         // the engine is asked to change any files. Recheck even after a
         // partial attempt, and do not hide the first error with a read error.
         loaded = null;
         try {
           for (const row of [...snapshot.rows]) {
-            const target = exact.get(row.copy) ?? folded.get(pathCollisionKey(row.copy));
-            if (!target) continue;
+            const candidates = folded.get(pathCollisionKey(row.copy));
+            if (!candidates) continue;
             if (snapshot.deferred.has(row.id)) throw snapshot.deferred.get(row.id);
             const entry = await copyEntry(row.copy);
             if (!entry) {
               await forget(snapshot.rows, row);
               continue;
             }
-            if (target.path !== row.copy) {
-              const other = await copyEntry(target.path);
-              if (!other || entry.dev !== other.dev || entry.ino !== other.ino) continue;
-              if (
-                entry.nlink > 1n &&
-                !(await sameLink(await checked(row.copy), await checked(target.path)))
-              )
-                continue;
-            }
+            const matching = await switchTargets(row.copy, entry, candidates);
+            const target = matching[0];
+            if (!target) continue;
             if (row.name.endsWith(".moving")) {
-              if (target.sha256 === (await digest(await checked(row.copy)))) continue;
+              const current = await digest(await checked(row.copy));
+              if (matching.every((file) => file.sha256 === current)) continue;
               throw new Error(
                 `Move ${row.copy} before trying again. dohc couldn't verify where this file came from.`,
               );
