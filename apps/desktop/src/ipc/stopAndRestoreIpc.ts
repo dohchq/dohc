@@ -12,6 +12,7 @@ import type {
   KeptAutomationField,
 } from "@dohc/automation-executor/collection-automations";
 import {
+  appendRestoreIntents,
   AutomationStoreNotOpenedError,
   type PendingRestore,
 } from "@dohc/automation-executor/automation-run-store";
@@ -27,6 +28,7 @@ import {
   restoreDirectWrites,
   UndoRunsStopped,
   type DirectWriteFile,
+  type RestoreReceipt,
   type StopAndRestoreDependencies,
   type UndoneRuns,
 } from "../workspaces/stopAndRestore";
@@ -84,6 +86,21 @@ export function watchReleaseOutsideFile<Workspace>(
       return result;
     },
   };
+}
+
+async function settledReceipt(
+  capture: Pick<WorkspaceEngineCapture, "findRestoreReceipt">,
+  momentId: string,
+  requestId: string,
+): Promise<RestoreReceipt | null> {
+  const found = await capture.findRestoreReceipt(momentId, requestId, { requireSettled: true });
+  return (
+    found && {
+      path: found.path,
+      restoredMomentId: found.restoredMomentId,
+      ...(found.restored === "deleted" ? { removed: true } : {}),
+    }
+  );
 }
 
 // A refused file's reason, as the person reads it. A file History no longer
@@ -944,13 +961,14 @@ export function registerStopAndRestoreIpc<
               },
               replayRequestId: previous ? (momentId) => restoreRequestId(id, momentId) : undefined,
               recordedRestores: progress.receipts,
+              pendingRestoreIds: progress.intents,
               findRestoreReceipt: (momentId, requestId) =>
-                capture.findRestoreReceipt(momentId, requestId),
+                settledReceipt(capture, momentId, requestId),
               publicationApplied: (momentId, requestId) =>
                 capture.publicationApplied(momentId, requestId),
               recordRestoreIntents: async (momentIds) => {
                 await automations.recordRestoreIntents(id, momentIds);
-                progress.intents = [...new Set([...(progress.intents ?? []), ...momentIds])];
+                progress.intents = appendRestoreIntents(progress.intents, momentIds);
               },
               recordRestores: async (receipts, originalMomentIds) => {
                 const known = new Set(progress.receipts.map((receipt) => receipt.restoredMomentId));
@@ -1011,24 +1029,17 @@ export function registerStopAndRestoreIpc<
               removeEmptyFolder: async (path) => {
                 await removeEmptyWorkspaceFolder(root, path).catch(() => false);
               },
-              undoRuns: (definitions) =>
-                retentionError !== null
-                  ? Promise.resolve({
-                      undone: 0,
-                      left: 0,
-                      keptFields: [],
-                      missing: 0,
-                      otherKept: 0,
-                      errorMessage: retentionError,
-                    })
-                  : undoRunsHereAndOnServer(
-                      workspaceId,
-                      target,
-                      definitions,
-                      (again) => undoHere(definitions, again),
-                      id,
-                      automations,
-                    ),
+              undoRuns: async (definitions) => {
+                if (retentionError !== null) throw new Error(retentionError);
+                return undoRunsHereAndOnServer(
+                  workspaceId,
+                  target,
+                  definitions,
+                  (again) => undoHere(definitions, again),
+                  id,
+                  automations,
+                );
+              },
             },
             writes.flatMap((write) => write.files),
           );
@@ -1054,11 +1065,7 @@ export function registerStopAndRestoreIpc<
           (entry) => entry.session && restoreId(entry.session.target) === restoreId(input.target!),
         )
       : undefined;
-    const publishedRecoveries: Array<{
-      path: string;
-      restoredMomentId: string;
-      removed?: boolean;
-    }> = [];
+    const publishedRecoveries: RestoreReceipt[] = [];
     const paths = new Map<string, string>();
     const files: UndoStopAndRestoreResult["files"] = [];
     const receipts = durableBatch<UndoStopAndRestoreResult["files"][number]>(async (batch) => {
@@ -1086,7 +1093,7 @@ export function registerStopAndRestoreIpc<
         const notWritten: string[] = [];
         const resolved = durableBatch<{
           originalId: string;
-          receipt: { path: string; restoredMomentId: string; removed?: boolean };
+          receipt: RestoreReceipt;
         }>(async (batch) => {
           const receipts = batch.map((item) => item.receipt),
             originals = batch.map((item) => item.originalId);
@@ -1106,20 +1113,14 @@ export function registerStopAndRestoreIpc<
         });
         for (const originalId of pending.session.intents ?? []) {
           operation.assertCurrent();
-          const found = await capture.findRestoreReceipt(
+          const found = await settledReceipt(
+            capture,
             originalId,
             restoreRequestId(pending.id, originalId),
           );
           if (found) {
             ids.add(found.restoredMomentId);
-            await resolved.add({
-              originalId,
-              receipt: {
-                path: found.path,
-                restoredMomentId: found.restoredMomentId,
-                ...(found.restored === "deleted" ? { removed: true } : {}),
-              },
-            });
+            await resolved.add({ originalId, receipt: found });
           } else notWritten.push(originalId);
         }
         await resolved.flush();

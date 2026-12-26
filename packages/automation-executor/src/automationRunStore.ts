@@ -541,6 +541,19 @@ const PendingRestoreSchema = z.object({
 });
 export type PendingRestore = z.infer<typeof PendingRestoreSchema>;
 export type PendingRestoreUpdate = Pick<PendingRestore, "id"> & Partial<Omit<PendingRestore, "id">>;
+
+/** Undo runs newest first. A previously unwritten intent takes its place in the retry's batch. */
+export function appendRestoreIntents(
+  previous: readonly string[] | undefined,
+  batch: readonly string[],
+) {
+  const pending = new Set(previous);
+  for (const id of batch) {
+    pending.delete(id);
+    pending.add(id);
+  }
+  return [...pending];
+}
 const RestoreProgressSchema = z.discriminatedUnion("kind", [
   z.object({
     version: z.literal(2),
@@ -1386,7 +1399,7 @@ export function createAutomationRunStore(
   type Progress = z.infer<typeof RestoreProgressSchema>;
   function applyRestoreLine(session: NonNullable<PendingRestore["session"]>, entry: Progress) {
     if (entry.kind === "intents")
-      session.intents = [...new Set([...(session.intents ?? []), ...entry.momentIds])];
+      session.intents = appendRestoreIntents(session.intents, entry.momentIds);
     else {
       if (entry.kind === "receipts")
         session.receipts = [

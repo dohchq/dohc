@@ -102,14 +102,78 @@ it("reports a keyed restore as restored only once its publication is confirmed",
     { ...e.dependencies, replayRequestId: () => key },
     files,
   );
-  expect(refused.status === "restored" && refused.restored).toEqual([]);
+  expect(refused).toMatchObject({
+    restored: [],
+    unfinished: { step: "files", message: expect.stringContaining(original.path) },
+  });
   expect(e.dependencies.publicationApplied).toHaveBeenCalledWith("back", key);
   expect(e.restored).toEqual([]);
   e.dependencies.publicationApplied.mockResolvedValue(true);
   expect(
     await restoreDirectWrites({ ...e.dependencies, replayRequestId: () => key }, files),
-  ).toMatchObject({ restored: [{ path: "notes/file.txt", restoredMomentId: "back" }], review: [] });
+  ).toMatchObject({
+    restored: [{ path: "notes/file.txt", restoredMomentId: "back" }],
+    review: [],
+    unfinished: null,
+  });
   expect(e.restored).toEqual([]);
+});
+
+it("saves confirmed receipts but waits for disk before restoring more files or undoing runs", async () => {
+  const pending = moment("pending", "one", "notes/a.txt", "old", "new");
+  const applied = moment("applied", "two", "notes/b.txt", "old", "new");
+  const rules = moment("rules", "three", "trip/automations.yaml", null, automations(STAMP));
+  const originals = [pending, applied, rules];
+  const replayRequestId = (id: string) => restoreRequestId("saved-session", id);
+  const e = engine(originals);
+  for (const m of [pending, applied]) {
+    e.all.push({
+      ...moment(`back-${m.id}`, m.objectId, m.path, "new", "old"),
+      metadata: { origin: "restore", correlationId: replayRequestId(m.id) },
+    });
+  }
+  e.all.push({
+    ...moment("export", pending.objectId, pending.path, "old", "old"),
+    syncRecordOnly: true,
+  });
+  e.dependencies.publicationApplied.mockImplementation(async (id) => id === "back-applied");
+  const recordRestores = vi.fn(async () => undefined);
+  const result = await restoreDirectWrites(
+    { ...e.dependencies, replayRequestId, recordRestores },
+    originals.map((m) => file(m.id, m.objectId, m.path, m.payload.before === null)),
+  );
+  const receipt = { path: applied.path, restoredMomentId: "back-applied" };
+  expect(result).toMatchObject({
+    restored: [receipt],
+    unfinished: { step: "files", message: expect.stringContaining(pending.path) },
+  });
+  expect(recordRestores).toHaveBeenCalledWith([receipt], [applied.id]);
+  expect(e.dependencies.restore).not.toHaveBeenCalled();
+  expect(e.dependencies.undoRuns).not.toHaveBeenCalled();
+});
+
+it("keeps a newer edit for review when an unconfirmed restore is superseded", async () => {
+  const path = "notes/file.txt";
+  const key = restoreRequestId("saved-session", "theirs");
+  const e = engine([
+    moment("theirs", "object", path, "old", "new"),
+    {
+      ...moment("back", "object", path, "new", "old"),
+      metadata: { origin: "restore", correlationId: key },
+    },
+    moment("teammate", "object", path, "old", "later"),
+  ]);
+  e.dependencies.publicationApplied.mockResolvedValue(false);
+  expect(
+    await restoreDirectWrites({ ...e.dependencies, replayRequestId: () => key }, [
+      file("theirs", "object", path),
+    ]),
+  ).toMatchObject({
+    restored: [],
+    review: [{ path, reason: "changed-since" }],
+    unfinished: null,
+  });
+  expect(e.dependencies.restore).not.toHaveBeenCalled();
 });
 
 function moment(
@@ -135,13 +199,9 @@ function moment(
   };
 }
 
-function engine(moments: VersionedTextMoment[], folders: Record<string, string[]> = {}) {
+function engine(moments: VersionedTextMoment[]) {
   const all = [...moments];
   const restored: string[] = [];
-  const refused = new Set<string>();
-  const changedAtRestore = new Set<string>();
-  const failing = new Map<string, Error>();
-  const addedAtRestore = new Map<string, string>();
   const dependencies = {
     moment: vi.fn(async (id: string) => all.find((item) => item.id === id) ?? null),
     momentsAfter: vi.fn(async (objectId: string, id: string) => {
@@ -153,47 +213,23 @@ function engine(moments: VersionedTextMoment[], folders: Record<string, string[]
     }),
     assertCurrent: vi.fn(),
     publicationApplied: vi.fn(async (_momentId: string, _requestId: string) => true),
-    restore: vi.fn<StopAndRestoreDependencies["restore"]>(
-      async (id, expectedHead, aloneInFolder) => {
-        const target = all.find((item) => item.id === id)!;
-        if (failing.has(id)) throw failing.get(id)!;
-        if (refused.has(id))
-          return { kind: "refused", detail: "This action is unavailable for shared live files." };
-        const heads = all.filter((item) => item.objectId === target.objectId);
-        if (changedAtRestore.has(id) || heads.at(-1)!.id !== expectedHead)
-          return { kind: "changed" };
-        const targetFolder = target.path.slice(0, target.path.lastIndexOf("/"));
-        const added = addedAtRestore.get(id);
-        if (added) folders[targetFolder] = [...(folders[targetFolder] ?? []), added];
-        if (
-          aloneInFolder &&
-          (folders[targetFolder] ?? []).some((entry) => !target.path.endsWith(`/${entry}`))
-        ) {
-          return { kind: "folder-in-use" };
-        }
-        const back = moment(
-          `back-${id}`,
-          target.objectId,
-          target.path,
-          heads.at(-1)!.payload.after.text,
-          target.payload.before?.text ?? null,
-        );
-        all.push(back);
-        restored.push(id);
-        const folder = target.path.slice(0, target.path.lastIndexOf("/"));
-        const name = target.path.slice(target.path.lastIndexOf("/") + 1);
-        if (target.payload.before === null)
-          folders[folder] = (folders[folder] ?? []).filter((entry) => entry !== name);
-        return { kind: "restored", receipt: { path: target.path, restoredMomentId: back.id } };
-      },
-    ),
-    folderEntries: vi.fn(async (path: string) => folders[path] ?? []),
-    removeEmptyFolder: vi.fn(async (path: string) => {
-      if (folders[path]?.length) return;
-      const parent = path.slice(0, path.lastIndexOf("/"));
-      const name = path.slice(path.lastIndexOf("/") + 1);
-      if (folders[parent]) folders[parent] = folders[parent].filter((entry) => entry !== name);
+    restore: vi.fn<StopAndRestoreDependencies["restore"]>(async (id, expectedHead) => {
+      const target = all.find((item) => item.id === id)!;
+      const heads = all.filter((item) => item.objectId === target.objectId);
+      if (heads.at(-1)!.id !== expectedHead) return { kind: "changed" };
+      const back = moment(
+        `back-${id}`,
+        target.objectId,
+        target.path,
+        heads.at(-1)!.payload.after.text,
+        target.payload.before?.text ?? null,
+      );
+      all.push(back);
+      restored.push(id);
+      return { kind: "restored", receipt: { path: target.path, restoredMomentId: back.id } };
     }),
+    folderEntries: async () => [],
+    removeEmptyFolder: async () => undefined,
     undoRuns: vi.fn(
       async (
         _definitions: ReadonlyArray<{ collectionPath: string; id: string; definitionHash: string }>,
@@ -207,11 +243,10 @@ function engine(moments: VersionedTextMoment[], folders: Record<string, string[]
         ],
         missing: 0,
         otherKept: 0,
-        errorMessage: null as string | null,
       }),
     ),
   };
-  return { dependencies, restored, refused, changedAtRestore, failing, addedAtRestore, all };
+  return { dependencies, restored, all };
 }
 
 function file(momentId: string, objectId: string, path: string, created = false): DirectWriteFile {
@@ -298,60 +333,41 @@ describe("recipient record restoration", () => {
     expect(e.dependencies.restore).toHaveBeenCalledWith("created", "exported", false);
   });
 
-  describe("a page they created that has live editing on", () => {
-    const LIVE =
-      'dohc can\'t restore "trip/One.md" while it has live editing on\nStop live editing for this page, then restore it again.';
-    // The engine refuses while live editing is on; the Stop's release may settle a last edit by `settledBy`.
-    // A `deferred` release leaves the engine refusing after the Stop.
-    function livePage(
-      stop: () => Promise<"stopped" | "kept" | "waiting">,
-      settledBy?: "ana" | "owner",
-      deferred = false,
-    ) {
-      const created = moment("created", "record", "trip/One.md", null, RECORD);
-      created.authors = [{ kind: "named", userId: "ana", grantId: "grant", grantGeneration: 1 }];
-      const e = engine([created]);
-      let live = true;
-      const restore = e.dependencies.restore.getMockImplementation()!;
-      e.dependencies.restore.mockImplementation(async (...args) =>
-        live ? { kind: "refused", detail: LIVE, refusal: "live-page-owned" } : restore(...args),
-      );
-      const stopLiveEditing = vi.fn(async () => {
-        const answer = await stop();
-        if (answer === "waiting") return answer;
-        live = deferred;
-        if (settledBy) {
-          const settled = moment(
-            `moment-ydoc-${"d".repeat(64)}`,
-            "record",
-            created.path,
-            RECORD,
-            `${RECORD}\n${settledBy} text`,
-          );
-          settled.metadata.origin = "ydoc";
-          settled.authors = [{ kind: "human", humanId: settledBy, relayConfirmed: true }];
-          e.all.push(settled);
-        }
-        return answer;
-      });
-      return { e, stopLiveEditing, files: [file(created.id, "record", created.path, true)] };
-    }
-
-    it("stops live editing for it and removes it, with the edits the Stop wrote", async () => {
-      const { e, stopLiveEditing, files } = livePage(async () => "stopped", "ana");
-      const outcome = await restoreDirectWrites({ ...e.dependencies, stopLiveEditing }, files);
-      expect(outcome).toMatchObject({
-        restored: [{ path: "trip/One.md", removed: true }],
-        review: [],
-        unfinished: null,
-      });
-      expect(stopLiveEditing).toHaveBeenCalledWith("trip/One.md", "record");
-      expect(e.dependencies.restore).toHaveBeenLastCalledWith(
-        "created",
-        `moment-ydoc-${"d".repeat(64)}`,
-        false,
-      );
+  it("stops live editing and removes a page with the edits its creator made during Stop", async () => {
+    const created = moment("created", "record", "trip/One.md", null, RECORD);
+    created.authors = [{ kind: "named", userId: "ana", grantId: "grant", grantGeneration: 1 }];
+    const e = engine([created]);
+    e.dependencies.restore.mockResolvedValueOnce({
+      kind: "refused",
+      detail: "Live editing is on",
+      refusal: "live-page-owned",
     });
+    const stopLiveEditing = vi.fn(async () => {
+      const settled = moment(
+        `moment-ydoc-${"d".repeat(64)}`,
+        "record",
+        created.path,
+        RECORD,
+        `${RECORD}\nana text`,
+      );
+      settled.metadata.origin = "ydoc";
+      settled.authors = [{ kind: "human", humanId: "ana", relayConfirmed: true }];
+      e.all.push(settled);
+      return "stopped" as const;
+    });
+    const files = [file(created.id, "record", created.path, true)];
+    const outcome = await restoreDirectWrites({ ...e.dependencies, stopLiveEditing }, files);
+    expect(outcome).toMatchObject({
+      restored: [{ path: "trip/One.md", removed: true }],
+      review: [],
+      unfinished: null,
+    });
+    expect(stopLiveEditing).toHaveBeenCalledWith("trip/One.md", "record");
+    expect(e.dependencies.restore).toHaveBeenLastCalledWith(
+      "created",
+      `moment-ydoc-${"d".repeat(64)}`,
+      false,
+    );
   });
 
   it("keeps a record changed by another recipient", async () => {
