@@ -123,13 +123,7 @@ pub fn read_applied_sync(
             remaining: policy.max_read_bytes,
         };
         budget.charge(client_vector.len())?;
-        let history = accepted_history::read_inner(
-            conn,
-            &held,
-            through,
-            &mut budget,
-            accepted_history::CHECKPOINT_EVENTS as usize,
-        )?;
+        let history = accepted_history::read_inner(conn, &held, through, &mut budget)?;
         check_cancel(&is_current)?;
         let host_vector = history
             .doc
@@ -147,9 +141,9 @@ pub fn read_applied_sync(
             .ok_or(ApplicationError::ConfiguredByteBudgetExceeded)?;
         check_cancel(&is_current)?;
         let position = AppliedPosition {
-            event_count: history.proof.event_count,
+            event_count: history.event_count,
             journal_cursor: through,
-            evidence_digest: history.proof.evidence_digest,
+            evidence_digest: history.evidence_digest,
         };
         position.validate()?;
         Ok(AppliedSyncCut {

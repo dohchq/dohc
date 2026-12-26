@@ -19,18 +19,9 @@ pub struct NativeAcceptedCheckpoint {
     pub evidence_digest: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct NativeRestoreHistoryProof {
-    pub checkpoint: NativeAcceptedCheckpoint,
-    pub suffix: Vec<AdmittedLiveUpdateMetadata>,
-    pub event_count: i64,
-    pub terminal: Option<LiveUpdateReceipt>,
-    pub evidence_digest: String,
-}
-
 pub(super) struct HistoryRead {
-    pub proof: NativeRestoreHistoryProof,
+    pub event_count: i64,
+    pub evidence_digest: String,
     pub doc: Ydoc,
 }
 
@@ -97,18 +88,6 @@ pub(super) fn require_version_transition(
         return Err(invalid("accepted history version downgrade"));
     }
     Ok(())
-}
-pub(super) fn origin_stamp(
-    conn: &Connection,
-    held: &Registration,
-) -> Result<String, ApplicationError> {
-    origin_stamp_in(
-        conn,
-        held,
-        &mut budget::Budget {
-            remaining: usize::MAX,
-        },
-    )
 }
 
 /// Charges at least the origin row's raw columns before reading them, and the
@@ -266,7 +245,7 @@ fn insert_checkpoint(
             c.terminal.as_ref().map_or(0, |r| r.journal_cursor),
             serde_json::to_string(&c.terminal).map_err(|_| ApplicationError::Corrupt)?,
             serde_json::to_string(&c.binding).map_err(|_| ApplicationError::Corrupt)?,
-            origin_stamp(tx, held)?,
+            origin_stamp_in(tx, held, &mut budget::Budget { remaining: usize::MAX })?,
             c.state_digest,
             c.evidence_digest,
         ],
@@ -278,18 +257,19 @@ fn insert_checkpoint(
 #[derive(Clone, Copy)]
 enum CheckpointRead {
     Proof { verify_cadence: bool },
-    NativeState { verify_cadence: bool },
+    NativeState,
     NativeAppend,
 }
 impl CheckpointRead {
     fn verify_cadence(self) -> bool {
         match self {
-            Self::Proof { verify_cadence } | Self::NativeState { verify_cadence } => verify_cadence,
+            Self::Proof { verify_cadence } => verify_cadence,
+            Self::NativeState => true,
             Self::NativeAppend => false,
         }
     }
     fn native(self) -> bool {
-        matches!(self, Self::NativeState { .. } | Self::NativeAppend)
+        matches!(self, Self::NativeState | Self::NativeAppend)
     }
 }
 
@@ -420,13 +400,8 @@ fn checkpoint_in(
                 |r| r.get(0),
             )
             .map_err(read_sql)?;
-        let (metadata, expected) = if mode.native() {
-            let metadata = native_state::metadata(conn, held, count)?;
-            let expected = conn.query_row(
-                &format!("SELECT evidence_digest FROM live_accepted_updates WHERE {DOCUMENT} AND event_count=?6"),
-                params![p[0],p[1],p[2],p[3],p[4],count], |r| r.get::<_,String>(0),
-            ).map_err(read_sql)?;
-            (metadata, expected)
+        let metadata = if mode.native() {
+            native_state::metadata(conn, held, count)?
         } else {
             budget.charge(usize::try_from(length).map_err(|_| ApplicationError::Corrupt)?)?;
             let sql = format!(
@@ -442,21 +417,18 @@ fn checkpoint_in(
             let metadata: AdmittedLiveUpdateMetadata =
                 serde_json::from_str(&json).map_err(|_| ApplicationError::Corrupt)?;
             metadata.validate_extensions()?;
-            (
-                native_state::NativeMetadata {
-                    canonical_version: metadata.canonical_version,
-                    checkpoint_coverage: metadata.checkpoint_coverage.is_some(),
-                    accepted: metadata.accepted,
-                    evidence_digest: expected.clone(),
-                },
-                expected,
-            )
+            native_state::NativeMetadata {
+                canonical_version: metadata.canonical_version,
+                checkpoint_coverage: metadata.checkpoint_coverage.is_some(),
+                accepted: metadata.accepted,
+                evidence_digest: expected,
+            }
         };
         canonical_version = metadata.canonical_version;
         let checkpoint_coverage = metadata.checkpoint_coverage;
         if Some(&metadata.accepted.receipt) != terminal.as_ref()
             || metadata.accepted.binding != binding
-            || expected != evidence_digest
+            || metadata.evidence_digest != evidence_digest
         {
             return Err(ApplicationError::Corrupt);
         }
@@ -767,7 +739,6 @@ pub(super) fn read_inner(
     held: &Registration,
     through: i64,
     budget: &mut budget::Budget,
-    max_events: usize,
 ) -> Result<HistoryRead, ApplicationError> {
     let c = checkpoint(conn, held, through, budget, true)?;
     let baseline = budget.blob(conn, &c.state_digest)?;
@@ -788,21 +759,18 @@ pub(super) fn read_inner(
             p[4],
             c.event_count,
             through,
-            (max_events.min(CHECKPOINT_EVENTS as usize) + 1) as i64
+            CHECKPOINT_EVENTS + 1
         ])
         .map_err(read_sql)?;
     let mut metadata_query: Option<rusqlite::Statement<'_>> = None;
     let mut count = c.event_count;
-    let mut terminal = c.terminal.clone();
-    let mut evidence = c.evidence_digest.clone();
-    let mut binding = c.binding.clone();
+    let mut terminal = c.terminal;
+    let mut evidence = c.evidence_digest;
+    let mut binding = c.binding;
     let mut canonical_version = c.canonical_version;
     let mut bytes = 0;
     while let Some(row) = rows.next().map_err(read_sql)? {
-        if count - c.event_count >= max_events as i64
-            || count - c.event_count >= CHECKPOINT_EVENTS
-            || bytes >= CHECKPOINT_BYTES
-        {
+        if count - c.event_count >= CHECKPOINT_EVENTS || bytes >= CHECKPOINT_BYTES {
             return Err(invalid("accepted suffix exceeds configured bounds"));
         }
         let ordinal: i64 = row.get(0).map_err(read_sql)?;
@@ -851,22 +819,17 @@ pub(super) fn read_inner(
         doc.apply(&event.update_bytes)?;
         bytes += event.update_bytes.len() as i64;
         count = ordinal;
-        terminal = Some(event.metadata.accepted.receipt.clone());
+        terminal = Some(event.metadata.accepted.receipt);
         evidence = next;
-        binding = event.metadata.accepted.binding.clone();
+        binding = event.metadata.accepted.binding;
     }
     if terminal.as_ref().map_or(0, |r| r.journal_cursor) != through || doc.has_missing_updates() {
         return Err(ApplicationError::Conflict);
     }
     Ok(HistoryRead {
         doc,
-        proof: NativeRestoreHistoryProof {
-            checkpoint: c,
-            suffix: Vec::new(),
-            event_count: count,
-            terminal,
-            evidence_digest: evidence,
-        },
+        event_count: count,
+        evidence_digest: evidence,
     })
 }
 

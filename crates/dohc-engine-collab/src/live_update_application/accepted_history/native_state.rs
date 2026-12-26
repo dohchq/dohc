@@ -413,9 +413,8 @@ fn parse(
     previous: &str,
     ordinal: i64,
 ) -> Result<NativeMetadata, ApplicationError> {
-    let prefix = "$";
     let facts = format!(
-        "SELECT rowid,length(CAST({expression} AS BLOB)),json_array_length({expression},'{prefix}.firstSeen'),length(CAST(json_extract({expression},'{prefix}.accepted') AS BLOB)),json_extract({expression},'{prefix}.canonicalVersion'),json_type({expression},'{prefix}.checkpointCoverage'),coalesce(json_array_length({expression},'{prefix}.firstSeenDeletes'),0)+coalesce((SELECT sum(coalesce(json_array_length(value,'$.structRanges'),0)+coalesce(json_array_length(value,'$.deletionRanges'),0)) FROM json_each({expression},'{prefix}.checkpointCoverage')),0) {source}"
+        "SELECT rowid,length(CAST({expression} AS BLOB)),json_array_length({expression},'$.firstSeen'),length(CAST(json_extract({expression},'$.accepted') AS BLOB)),json_extract({expression},'$.canonicalVersion'),json_type({expression},'$.checkpointCoverage'),coalesce(json_array_length({expression},'$.firstSeenDeletes'),0)+coalesce((SELECT sum(coalesce(json_array_length(value,'$.structRanges'),0)+coalesce(json_array_length(value,'$.deletionRanges'),0)) FROM json_each({expression},'$.checkpointCoverage')),0) {source}"
     );
     let (rowid, length, count, header, canonical_version, coverage, extra_ranges): (
         i64,
@@ -465,7 +464,7 @@ fn parse(
     }
     let accepted: RelayAcceptedLiveUpdate = conn
         .query_row(
-            &format!("SELECT json_extract({expression},'{prefix}.accepted') {source}"),
+            &format!("SELECT json_extract({expression},'$.accepted') {source}"),
             parameters.as_slice(),
             |r| {
                 let bytes = r.get_ref(0)?.as_str()?.as_bytes();
@@ -536,14 +535,24 @@ pub(super) fn metadata(
     } else {
         conn.query_row(&format!("SELECT evidence_digest FROM live_accepted_updates WHERE {DOCUMENT} AND event_count=?6 AND length(CAST(evidence_digest AS BLOB))=64"),params![p[0],p[1],p[2],p[3],p[4],count-1],|r|r.get::<_,String>(0)).map_err(read_sql)?
     };
-    digest(&previous)?;
+    metadata_with_previous(conn, held, count, &previous)
+}
+
+fn metadata_with_previous(
+    conn: &Connection,
+    held: &Registration,
+    count: i64,
+    previous: &str,
+) -> Result<NativeMetadata, ApplicationError> {
+    let p = parameters(held);
+    digest(previous)?;
     let result = parse(
         conn,
         "live_accepted_updates",
         "metadata_json",
         format!("FROM live_accepted_updates WHERE {DOCUMENT} AND event_count=?6"),
         vec![&p[0], &p[1], &p[2], &p[3], &p[4], &count],
-        &previous,
+        previous,
         count,
     )?;
     require_document(held, &result.accepted.binding)?;
@@ -587,9 +596,7 @@ pub(super) fn read(
         &mut budget::Budget {
             remaining: usize::MAX,
         },
-        CheckpointRead::NativeState {
-            verify_cadence: true,
-        },
+        CheckpointRead::NativeState,
     )?;
     let doc = Ydoc::wire();
     {
@@ -626,24 +633,12 @@ pub(super) fn read(
         if ordinal != count + 1 || next_cursor <= cursor {
             return Err(ApplicationError::Corrupt);
         }
-        let metadata = metadata(conn, held, ordinal)?;
+        // Each row is hashed against the verified checkpoint or previous row.
+        let metadata = metadata_with_previous(conn, held, ordinal, &evidence)?;
         if canonical_version == Some(2) && metadata.canonical_version != Some(2) {
             return Err(ApplicationError::Corrupt);
         }
         canonical_version = metadata.canonical_version;
-        // metadata() also hashes against the preceding retained row. Bind it to
-        // this replay's validated checkpoint/suffix chain explicitly.
-        let previous: String = if ordinal == 1 {
-            initial_digest(&held.namespace, &held.binding)?
-        } else {
-            conn.query_row(&format!("SELECT evidence_digest FROM live_accepted_updates WHERE {DOCUMENT} AND event_count=?6 AND length(CAST(evidence_digest AS BLOB))=64"),params![p[0],p[1],p[2],p[3],p[4],ordinal-1],|r|r.get(0)).map_err(read_sql)?
-        };
-        if previous != evidence
-            || metadata.accepted.receipt.journal_cursor != next_cursor
-            || metadata.accepted.receipt.update_digest != update
-        {
-            return Err(ApplicationError::Corrupt);
-        }
         require_same_generation(&binding, &metadata.accepted.binding)?;
         {
             let update = budget.blob(conn, &update)?;
