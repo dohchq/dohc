@@ -976,7 +976,6 @@ impl EngineService {
         let actor_path = root.join(".dohc").join("engine").join("engine.db");
         let supervisor = self.supervisor;
         let now_ms = now_ms()?;
-        let capture_apply_probe = self.capture_apply_probe.clone();
         #[cfg(test)]
         let bind_root_faults: Arc<dyn FaultInjector> = self
             .bind_root_faults
@@ -1048,12 +1047,6 @@ impl EngineService {
                 };
                 (open, bound)
             });
-            if open_guard.identity.is_some()
-                && let Some(probe) = capture_apply_probe
-                && let Ok((open, _)) = &opened
-            {
-                probe.pause_open_install_if_armed(&open.actor);
-            }
             Ok((opened, open_guard, local_state))
         });
         let (actor_open, open_guard, local_state) = tokio::select! {
@@ -1182,13 +1175,9 @@ impl EngineService {
             let budget_store = actor.location();
             let budget_workspace_id = params.workspace_id.clone();
             let owner_outbox = config.owner_outbox.clone();
-            let budget_probe = self.capture_apply_probe.clone();
             let mut reading_budget = tokio::task::spawn_blocking(move || {
                 // This task keeps cleanup and open serialization after caller cancellation,
                 // until the reader drops and OpenGuard installs the Closing marker.
-                if let Some(probe) = budget_probe {
-                    probe.pause_open_budget_if_armed();
-                }
                 let result = (|| {
                     let store = budget_store.open_reader().map_err(|error| {
                         map_runtime(dohc_engine_runtime::RuntimeError::Storage(error))
@@ -1229,15 +1218,8 @@ impl EngineService {
             params.workspace_id.clone(),
         );
         open_guard.observation = Some(Arc::clone(&observation));
-        let observation_root = root.clone();
-        #[cfg(test)]
-        let observation_root = self
-            .capture_apply_probe
-            .as_ref()
-            .and_then(|probe| probe.observation_root.clone())
-            .unwrap_or(observation_root);
         if requested_mode != WorkspaceOpenMode::Passive {
-            observation.start(observation_root).map_err(|_| {
+            observation.start(root.clone()).map_err(|_| {
                 WireError::new(
                     ErrorCode::WorkspaceUnavailable,
                     "file-observation-unavailable",
