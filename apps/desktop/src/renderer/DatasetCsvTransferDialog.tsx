@@ -110,14 +110,17 @@ function ScopedTransfer(props: DatasetCsvTransferDialogProps) {
   const preview = useMemo<{ value: CsvPreview | null; problem: string | null }>(() => {
     if (!csv || !create || !table) return { value: null, problem: null };
     try {
-      return { value: previewDatasetCsv(csv, table.fields, create, mapping), problem: null };
+      return {
+        value: previewDatasetCsv(csv, table.fields, create, mapping, props.dataset),
+        problem: null,
+      };
     } catch (error) {
       return {
         value: null,
         problem: error instanceof Error ? error.message : "Check the field mapping.",
       };
     }
-  }, [csv, create, table, mapping]);
+  }, [csv, create, table, mapping, props.dataset]);
   const rows = plan?.rows ?? preview.value?.rows ?? [];
   const problem = (row: CsvPreviewRow | CsvImportRow) =>
     row.errors.length > 0 ||

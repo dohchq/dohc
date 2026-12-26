@@ -92,12 +92,38 @@ describe("dataset CSV transfers", () => {
       });
       const link = dataset.tables[0]!.fields[0]!;
       const check = (value: number) =>
-        previewDatasetCsv(parseDatasetCsv("Name\n" + value), [link], create, [link.fieldId])
-          .rows[0]!;
-      expect(inputProblem(link, 1.5) === null).toBe(!primary);
+        previewDatasetCsv(
+          parseDatasetCsv("Name\n" + value),
+          [link],
+          create,
+          [link.fieldId],
+          dataset,
+        ).rows[0]!;
+      expect(inputProblem(link, 1.5, dataset) === null).toBe(!primary);
       expect(check(1.5).errors.length).toBe(primary ? 1 : 0);
       expect(check(-5).values[link.fieldId]).toBe(-5);
+      expect(inputProblem(link, "1.5", dataset)).toBeTruthy();
+      const textLink = { ...link, relation: { ...relation.relation, fieldId: id(4) } };
+      expect(inputProblem(textLink, 1.5, dataset)).toBeTruthy();
+      expect(inputProblem(textLink, "1.5", dataset)).toBeNull();
     }
+  });
+  it.each([
+    ["9007199254740993", false],
+    ["[1.5,9007199254740993]", true],
+    ["0.10000000000000001", false],
+    ['""', false],
+  ] as const)("rejects a relation key that cannot be saved exactly (%s)", (raw, many) => {
+    const link = {
+      ...fields[0]!,
+      type: "relation" as const,
+      relation: { datasetId: scope.datasetId, tableId: create.tableId, fieldId: id(2), many },
+    };
+    const { rows } = previewDatasetCsv({ headers: ["Name"], rows: [[raw]] }, [link], create, [
+      link.fieldId,
+    ]);
+    expect(rows[0]!.errors).toHaveLength(1);
+    expect(rows[0]!.values).toEqual({});
   });
   it("preserves numeric and quoted text relation keys through spreadsheet-safe export", async () => {
     const link = {

@@ -289,6 +289,7 @@ export function CollectionRelationInput(
             .map((option) => (
               <SecondaryButton
                 key={JSON.stringify(option.value)}
+                disabled={option.value === ""}
                 onClick={() => {
                   if (props.field.relation?.many && values.length >= 100) {
                     setInvalid("Choose up to 100 related records.");
@@ -300,7 +301,7 @@ export function CollectionRelationInput(
                   );
                 }}
               >
-                {option.label}
+                {option.value === "" ? `${option.label || "Record"} (empty key)` : option.label}
               </SecondaryButton>
             ))}
           {options.length === 0 ? (

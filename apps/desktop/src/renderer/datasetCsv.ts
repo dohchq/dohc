@@ -4,6 +4,7 @@ import {
   parseAppBackendJson,
   type AppBackendJson,
 } from "@dohc/security-contract/app-backend";
+import { losslessDatasetNumber } from "@dohc/security-contract/dataset-conversion";
 import type { DatasetRowOutcome } from "@dohc/cli/dataset";
 import {
   isDatasetDate,
@@ -14,6 +15,7 @@ import type { TransactionalInvoke } from "./TransactionalCollectionPage";
 import {
   parsePage,
   validRelationValue,
+  type TransactionalDatasetDescription,
   type TransactionalCursor,
   type TransactionalField,
 } from "./transactionalCollectionModel";
@@ -203,7 +205,11 @@ export function suggestCsvMapping(
   if (column !== -1) mapping[column] = title.fieldId;
   return mapping;
 }
-function convert(field: TransactionalField, raw: string): AppBackendJson | undefined {
+function convert(
+  field: TransactionalField,
+  raw: string,
+  dataset?: TransactionalDatasetDescription,
+): AppBackendJson | undefined {
   if (raw === "") {
     if (Object.hasOwn(field, "default")) return undefined;
     if (field.required) throw Error(`Enter ${field.name}.`);
@@ -250,12 +256,21 @@ function convert(field: TransactionalField, raw: string): AppBackendJson | undef
     }
     case "relation": {
       let value: unknown;
+      // Compare the original JSON token before rounding can change which
+      // record the key names, including each member of a to-many relation.
       try {
-        value = JSON.parse(raw);
+        value = JSON.parse(raw, (_key, parsed: unknown, context?: { source?: string }) => {
+          if (
+            typeof parsed === "number" &&
+            (!context?.source || losslessDatasetNumber(context.source) === null)
+          )
+            throw Error("Inexact relation key.");
+          return parsed;
+        });
       } catch {
         throw Error(`Use a JSON record key for ${field.name}.`);
       }
-      if (!validRelationValue(field, value))
+      if (!validRelationValue(field, value, dataset))
         throw Error(
           `Use ${field.relation?.many ? "a JSON array of record keys" : "a JSON record key"} for ${field.name}.`,
         );
@@ -281,6 +296,7 @@ export function previewDatasetCsv(
   fields: readonly TransactionalField[],
   operation: DatasetOperation,
   mapping: readonly (string | null)[],
+  dataset?: TransactionalDatasetDescription,
 ): CsvPreview {
   if (operation.kind !== "create" || operation.readOnly)
     throw Error("Choose a permitted create action for this import.");
@@ -329,6 +345,7 @@ export function previewDatasetCsv(
               csv.literalValues && field.type === "relation"
                 ? JSON.stringify(literal)
                 : cells[column]!,
+              dataset,
             );
           if (value !== undefined) values[fieldId] = value;
         } catch (error) {

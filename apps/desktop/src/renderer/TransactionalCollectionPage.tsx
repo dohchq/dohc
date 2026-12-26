@@ -665,6 +665,7 @@ export function TransactionalCollectionPage(props: TransactionalCollectionPagePr
 }
 /** What the table's callbacks read when they run. They keep one identity, so the table's columns are built once. */
 interface Live {
+  dataset: TransactionalDatasetDescription;
   /** The page's records and the open record, by key. */
   rows: ReadonlyMap<string, TransactionalRow>;
   /** The records the table draws, which it only names: they can be what the list last showed. */
@@ -1956,7 +1957,9 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
         ? jsonValue(values[field.fieldId] ?? null)
         : initialValue(field);
       const problem =
-        given === undefined ? `Enter a value ${field.name} can take.` : inputProblem(field, given);
+        given === undefined
+          ? `Enter a value ${field.name} can take.`
+          : inputProblem(field, given, dataset);
       if (given === undefined || problem !== null)
         return { field: field.fieldId, reason: problem ?? "" };
       typed[field.fieldId] = { value: given, under: field };
@@ -1992,7 +1995,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
       return refused({});
     }
     const problems = form.flatMap(({ field, value }) => {
-      const problem = inputProblem(field, value);
+      const problem = inputProblem(field, value, dataset);
       return problem ? [[field.fieldId, problem] as const] : [];
     });
     if (problems.length > 0) {
@@ -2308,7 +2311,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
       if (!operation || !(moved || now.editable.has(fieldId)))
         return hold(value ?? null, RULES_DISALLOW);
       if (value === undefined) return hold(null, `Enter a value ${field.name} can take.`);
-      const problem = inputProblem(field, value);
+      const problem = inputProblem(field, value, now.dataset);
       if (problem !== null) return hold(value, problem);
       return queue.enqueue(
         {
@@ -3048,6 +3051,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
       values: Object.fromEntries(form.map((entry) => [entry.field.fieldId, entry.value])),
     });
   live.current = {
+    dataset,
     rows: liveRows,
     drawnRows,
     openRecord: openPanel,
@@ -3555,7 +3559,8 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
     formOperation &&
     !failure &&
     !form.some(
-      (entry) => entry.changed || (entry !== nameEntry && inputProblem(entry.field, entry.value)),
+      (entry) =>
+        entry.changed || (entry !== nameEntry && inputProblem(entry.field, entry.value, dataset)),
     ) &&
     !Object.keys(invalid).length &&
     !formRefusal;
@@ -4186,7 +4191,11 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
                       createFields.every(
                         (entry) =>
                           entry === titleField ||
-                          !inputProblem(entry, entry === field ? value : initialValue(entry)),
+                          !inputProblem(
+                            entry,
+                            entry === field ? value : initialValue(entry),
+                            dataset,
+                          ),
                       )
                       ? fieldId
                       : undefined,

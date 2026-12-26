@@ -9,9 +9,7 @@ import {
 } from "@dohc/security-contract/dataset";
 import type { CollectionValue } from "@dohc/workspace-contracts";
 
-export type TransactionalField = Omit<DatasetColumnField, "sqlColumn"> & {
-  relationTargetsPrimaryKey?: boolean;
-};
+export type TransactionalField = Omit<DatasetColumnField, "sqlColumn">;
 /** The grid, Library and field review use the same read. A second operation has its own field list. */
 export function tableRead(operations: readonly DatasetOperation[], tableId: string) {
   return operations.find(
@@ -55,14 +53,7 @@ export function transactionalDescription(
       tableId: table.tableId,
       name: table.name,
       primaryKeyFieldId: table.primaryKeyFieldId,
-      fields: datasetColumnFields(table).map((field) => {
-        const target = field.relation;
-        if (!target) return field;
-        const related = description.tables.find((item) => item.tableId === target.tableId);
-        return related?.primaryKeyFieldId === target.fieldId
-          ? { ...field, relationTargetsPrimaryKey: true }
-          : field;
-      }),
+      fields: datasetColumnFields(table),
     })),
     operations: description.operations,
   };
@@ -222,11 +213,17 @@ export const sameValue = (a: AppBackendJson, b: AppBackendJson) =>
 export function validRelationValue(
   field: TransactionalField,
   value: unknown,
+  dataset?: TransactionalDatasetDescription,
 ): value is AppBackendJson {
-  const validKey = field.relationTargetsPrimaryKey
-    ? isRecordKey
-    : (key: unknown) =>
-        typeof key === "string" || (typeof key === "number" && Number.isFinite(key));
+  const relation = field.relation;
+  const table = relation && dataset?.tables.find((table) => table.tableId === relation.tableId);
+  const target = table?.fields.find((candidate) => candidate.fieldId === relation?.fieldId);
+  const primary = !!relation && table?.primaryKeyFieldId === relation.fieldId;
+  const validKey = (key: unknown) => {
+    if (primary && !isRecordKey(key)) return false;
+    if (typeof key === "string") return key !== "" && target?.type !== "number";
+    return target?.type !== "text" && typeof key === "number" && Number.isFinite(key);
+  };
   return field.relation?.many
     ? Array.isArray(value) &&
         value.length <= 100 &&
@@ -234,7 +231,11 @@ export function validRelationValue(
         new Set(value).size === value.length
     : validKey(value);
 }
-export function inputProblem(field: TransactionalField, value: AppBackendJson): string | null {
+export function inputProblem(
+  field: TransactionalField,
+  value: AppBackendJson,
+  dataset?: TransactionalDatasetDescription,
+): string | null {
   if (value === null || value === "") return field.required ? `Enter ${field.name}.` : null;
   if (field.type === "number" && (typeof value !== "number" || !Number.isFinite(value)))
     return "Enter a number.";
@@ -245,7 +246,7 @@ export function inputProblem(field: TransactionalField, value: AppBackendJson): 
     (typeof value !== "string" || !/^[A-Za-z0-9_-]{16,128}$/.test(value))
   )
     return `Choose a file for ${field.name}.`;
-  if (field.type === "relation" && !validRelationValue(field, value))
+  if (field.type === "relation" && !validRelationValue(field, value, dataset))
     return `Choose a related record for ${field.name}.`;
   if (field.type === "url" && (typeof value !== "string" || !isDatasetWebAddress(value)))
     return "Enter a web address.";

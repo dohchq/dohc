@@ -53,7 +53,13 @@ it("distinguishes a failed read from no matches and keeps decimal relation keys"
   const resolve = vi
     .fn<NonNullable<CollectionResources["resolveRelation"]>>()
     .mockRejectedValueOnce(new Error("offline"))
-    .mockResolvedValue({ options: [{ value: 1.25, label: "Quarter" }], hasMore: false });
+    .mockResolvedValue({
+      options: [
+        { value: "", label: "Missing" },
+        { value: 1.25, label: "Quarter" },
+      ],
+      hasMore: false,
+    });
   const onError = vi.fn(),
     onChange = vi.fn();
   render(
@@ -69,6 +75,10 @@ it("distinguishes a failed read from no matches and keeps decimal relation keys"
   await waitFor(() => expect(onError).toHaveBeenCalledOnce());
   expect(screen.queryByText("No records match your search.")).toBeNull();
   await act(async () => onError.mock.calls[0]![2]());
+  expect(
+    (await screen.findByRole<HTMLButtonElement>("button", { name: "Missing (empty key)" }))
+      .disabled,
+  ).toBe(true);
   fireEvent.click(await screen.findByRole("button", { name: "Quarter" }));
   expect(onChange).toHaveBeenCalledWith(1.25);
 });
