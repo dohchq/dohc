@@ -123,24 +123,21 @@ function messagePoll(params: ChatsJsonObject): Pick<ChatDecision, "options" | "o
   const { options: rawOptions = [], optionDetails: rawDetails = [] } = params;
   if (!Array.isArray(rawOptions) || !Array.isArray(rawDetails))
     throw new Error("invalid parameters");
-  if (rawOptions.length > 12) throw new Error("A poll has at most twelve choices.");
-  const options: string[] = [];
-  for (const raw of rawOptions) {
-    const option = pollText(raw);
+  // The wire decoder checks both arrays before the domain validates any choice.
+  const options = rawOptions.map(pollText);
+  const optionDetails = rawDetails.map((raw) => (raw === null ? null : pollText(raw) || null));
+  if (options.length > 12) throw new Error("A poll has at most twelve choices.");
+  for (const [index, option] of options.entries()) {
     if (!option || option.length > 200 || /[\r\n]/u.test(option))
       throw new Error("Each choice is one line of at most 200 characters.");
-    if (options.includes(option)) throw new Error("Each choice appears once.");
-    options.push(option);
+    if (options.indexOf(option) !== index) throw new Error("Each choice appears once.");
   }
-  if (rawDetails.length && rawDetails.length !== options.length)
+  if (optionDetails.length && optionDetails.length !== options.length)
     throw new Error("Give one explanation per choice, or none.");
-  const optionDetails = rawDetails.map((raw) => {
-    if (raw === null) return null;
-    const detail = pollText(raw);
-    if (detail.length > 300 || /[\r\n]/u.test(detail))
+  for (const detail of optionDetails) {
+    if (detail && (detail.length > 300 || /[\r\n]/u.test(detail)))
       throw new Error("Each explanation is one line of at most 300 characters.");
-    return detail || null;
-  });
+  }
   return {
     ...(options.length ? { options } : {}),
     ...(optionDetails.some(Boolean) ? { optionDetails } : {}),
