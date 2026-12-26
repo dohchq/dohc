@@ -54,7 +54,8 @@ import {
   listCanvases,
   nameRoomCanvas,
   removeWidget,
-  roomCanvas,
+  readCanvas,
+  placeWidget,
   updateWidget,
   withRoomLayout,
   type RoomBuild,
@@ -124,7 +125,7 @@ import {
   type CliUploadHeader,
   type CliFileWrite,
   cliRequestSchema,
-  cliTransportResponseSchema,
+  type CliTransportResponse,
   parseCliResult,
   type CliActor,
   type CliLinkTarget,
@@ -160,7 +161,6 @@ import { isDohcMetadataPath, isSafeRelativePath } from "@dohc/workspace-contract
 import {
   isSharedWithMePath,
   validateUserMaterializePath,
-  validateUserReadPath,
   validateUserWritePath,
 } from "@dohc/workspace-core";
 import type {
@@ -181,7 +181,6 @@ import type {
   ChatThread,
   LinkedChatStore,
   VersionedTextMoment,
-  VersionedTextMomentSummary,
 } from "@dohc/workspace-contracts/engine";
 import {
   DaemonRefusalError,
@@ -207,7 +206,8 @@ import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, posix, relative, resolve, sep } from "node:path";
 import { Worker } from "node:worker_threads";
 import { z } from "zod";
-import { pathUnderRoot } from "../workspaces/workspaceRootIdentity";
+import { once } from "node:events";
+import { folderAround, pathUnderRoot } from "../workspaces/workspaceRootIdentity";
 import {
   AGENT_RUN_REFUSED,
   admitSocketCall,
@@ -230,7 +230,7 @@ import {
   pathRuleOf,
   refuseOwnerOnlyIn,
   refusePathColon,
-  resolveCliWorkspace,
+  isInReceivedShare,
   ROOM_BUILD_ACTIONS,
   tokenMatches,
   versionsUnavailable,
@@ -712,7 +712,6 @@ export interface CliWorkspaceContext extends CliRegistryWorkspace {
   accountReadOwner?(threadId: string): Promise<string | undefined>;
   dispatchStore: AwaitableAgentDispatchStore;
   readOnly: boolean;
-  joined?: boolean;
   // A share that builds Personal apps (personalAppsAllowed): joined, or a named share still open.
   personalApps?: boolean;
   // Makes, or finds, the work reference that names `target` in this workspace.
@@ -984,18 +983,7 @@ export interface CliServerOptions {
   onError?(error: unknown): void;
   onDebug?(message: string): void;
   nowMs?: () => number;
-  platform?: NodeJS.Platform;
   regexScanTimeoutMs?: number;
-  chatReadSyncBudgetMs?: number;
-  runMessageLinkRetryMs?: number;
-  runMessageLinkDeadlineMs?: number;
-  /** How many finished results and forgotten request ids each workspace keeps; tests lower them. */
-  requestIdLimits?: { results: number; ids: number };
-  runMessageLinkForegroundBudgetMs?: number;
-  runMessageLinkRecoveryRetryMs?: number;
-  runMessageLinkRecoveryMaxPending?: number;
-  runMessageLinkRecoveryMaxAttempts?: number;
-  runMessageLinkRecoveryMaxAgeMs?: number;
   onRunMessageLinkPending?(link: CliRunMessageLink): void;
   onRunMessageLinkSettled?(link: CliRunMessageLink): void;
   onRunMessageLinkAbandoned?(link: CliRunMessageLink): void;
@@ -1031,13 +1019,7 @@ function cliNoticeOpens(opens: AgentNoticeOpens): CliNoticeOpens {
 // A history row carries only facts the path admission checked. The moment's
 // free-form summary is not sent: a rename's reads "Renamed <before> to <after>",
 // and its before path may be one current policy no longer admits.
-function rawMomentSummary(
-  moment: Pick<
-    VersionedTextMomentSummary,
-    "id" | "recordedAtMs" | "operation" | "path" | "versionId" | "metadata" | "authors"
-  >,
-  includeFiles: boolean,
-) {
+function rawMomentSummary(moment: ChangeList["changes"][number], includeFiles: boolean) {
   return {
     id: moment.id,
     ...(HistoryOperationId.safeParse(moment.metadata.correlationId).success
@@ -1059,19 +1041,18 @@ function mcpFailure(error: unknown, fallback: string) {
   return { ok: false as const, reason };
 }
 
-function ownerSetupRefusal(context: CliWorkspaceContext, options: CliServerOptions): string | null {
+function ownerSetup(context: CliWorkspaceContext, options: CliServerOptions) {
   if (context.readOnly)
     return "Only the owner's own agents can do this. Run it from your own workspace's folder.";
   if (!options.agentSetup) return "Workspace setup is unavailable here.";
   if (agentRunActive("ownerSetup", context, options)) return AGENT_RUN_REFUSED.ownerSetup;
-  return null;
+  return options.agentSetup;
 }
 
-// The owner's setup, or the refusal ownerSetupRefusal gives.
-function ownerSetup(context: CliWorkspaceContext, options: CliServerOptions) {
-  const refused = ownerSetupRefusal(context, options);
-  if (refused) throw new CliCommandError(refused);
-  return options.agentSetup!;
+function requireOwnerSetup(context: CliWorkspaceContext, options: CliServerOptions) {
+  const setup = ownerSetup(context, options);
+  if (typeof setup === "string") throw new CliCommandError(setup);
+  return setup;
 }
 
 function collectionsUnavailable() {
@@ -1146,7 +1127,6 @@ function retainedCopiesUnavailable() {
   };
 }
 
-const SHARED_VIEW_AUTOMATIONS = SHARED_AUTOMATION_HISTORY_REASON;
 const SERVER_RUNS_UNREADABLE =
   "Your server has no runs in this workspace that this computer can read.";
 
@@ -1594,14 +1574,8 @@ function chatsHost(context: CliWorkspaceContext, options: CliServerOptions): Cha
   };
 }
 
-// The CLI client gives up after its 30 s responseWaitMs; cliServer.test.ts
-// keeps this budget below it. An unbounded await of the sync pass (up to
-// SHARED_CHANNEL_SYNC_PASS_ROWS rows, each up to its own relay timeout) can
-// outlast that timeout and kill the read entirely, which is worse than the
-// stale read a bound leaves behind. A hook failure must never block a read for
-// local data that already exists either — the same offline-degrades-silently
-// contract the sync pass itself keeps.
-export const CHAT_READ_SYNC_BUDGET_MS = 10_000;
+// Leave time for the local read within the CLI client's 30 s response budget.
+const CHAT_READ_SYNC_BUDGET_MS = 10_000;
 
 // A pass past the budget keeps running detached (see notifyRead below). A
 // slow relay behind a stream of reads would otherwise start one detached pass
@@ -1643,16 +1617,7 @@ async function notifyRead(
       });
     inFlight.set(key, pending);
   }
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const budget = new Promise<void>((resolveBudget) => {
-    timer = setTimeout(resolveBudget, options.chatReadSyncBudgetMs ?? CHAT_READ_SYNC_BUDGET_MS);
-  });
-  // Past the budget, the read proceeds on whatever the store already has —
-  // `pending` keeps running (tracked above, so a concurrent read joins it
-  // instead of starting a second one) and the next read benefits from what it
-  // finishes.
-  await Promise.race([pending, budget]);
-  clearTimeout(timer);
+  await answerWithin(pending, CHAT_READ_SYNC_BUDGET_MS);
 }
 
 // Every verb that reads chat content before doing anything else. `moments` and
@@ -1661,7 +1626,6 @@ function isChatReadVerb(verb: CliRequest["verb"]): boolean {
   return (
     verb === "groups" ||
     verb === "threads" ||
-    verb === "chatLinks" ||
     verb === "inbox" ||
     verb === "show" ||
     verb === "grep" ||
@@ -1735,17 +1699,20 @@ async function tryRunMessageLink(
 
 interface PendingRunMessageLink {
   context: CliOpenedWorkspace;
-  input: RunMessageLinkInput & { runId: string };
   link: CliRunMessageLink;
   attempt: number;
   createdAtMs: number;
   timer: ReturnType<typeof setTimeout> | null;
 }
 
-interface StoredRunMessageLink extends CliRunMessageLink {
-  attempt: number;
-  createdAtMs: number;
-}
+const storedRunMessageLink = z.object({
+  workspaceId: z.string().min(1),
+  runId: z.string().min(1),
+  messageId: z.string().min(1),
+  attempt: z.number().int().nonnegative(),
+  createdAtMs: z.number().int().nonnegative(),
+});
+type StoredRunMessageLink = z.infer<typeof storedRunMessageLink>;
 
 class RunMessageLinkRecoveryQueue {
   private readonly pending = new Map<string, PendingRunMessageLink>();
@@ -1762,7 +1729,10 @@ class RunMessageLinkRecoveryQueue {
     try {
       const parsed = JSON.parse(readFileSync(this.persistencePath(), "utf8")) as unknown;
       if (!Array.isArray(parsed)) throw new Error("expected an array");
-      stored = parsed.filter(isStoredRunMessageLink);
+      stored = parsed.flatMap((row) => {
+        const link = storedRunMessageLink.safeParse(row);
+        return link.success ? [link.data] : [];
+      });
     } catch (error) {
       if (
         typeof error === "object" &&
@@ -1787,15 +1757,14 @@ class RunMessageLinkRecoveryQueue {
       link: StoredRunMessageLink;
     }> = [];
     const contexts = new Map<string, CliOpenedWorkspace>();
-    for (const link of stored.slice(0, this.maxPending())) {
+    for (const link of stored.slice(0, RUN_MESSAGE_LINK_RECOVERY_MAX_PENDING)) {
       const workspace = workspaces.get(link.workspaceId);
       if (!workspace) {
-        this.options.onError?.(
-          new Error(
-            `Could not restore CLI provenance link for unavailable workspace ${link.workspaceId}.`,
-          ),
-        );
-        this.deferred.set(this.key(link), link);
+        // The registry may be temporarily unavailable. Keep the same recovery
+        // window as a failed write instead of retrying a removed home forever.
+        if (Date.now() - link.createdAtMs >= RUN_MESSAGE_LINK_RECOVERY_MAX_AGE_MS)
+          this.notifyAbandoned(link);
+        else this.deferred.set(this.key(link), link);
         continue;
       }
       try {
@@ -1841,7 +1810,7 @@ class RunMessageLinkRecoveryQueue {
     if (
       !this.pending.has(key) &&
       !this.deferred.has(key) &&
-      this.pending.size + this.deferred.size >= this.maxPending()
+      this.pending.size + this.deferred.size >= RUN_MESSAGE_LINK_RECOVERY_MAX_PENDING
     ) {
       return false;
     }
@@ -1865,7 +1834,6 @@ class RunMessageLinkRecoveryQueue {
     this.deferred.delete(key);
     const pending = {
       context,
-      input,
       link,
       attempt,
       createdAtMs,
@@ -1894,9 +1862,7 @@ class RunMessageLinkRecoveryQueue {
 
   private schedule(key: string, pending: PendingRunMessageLink): void {
     if (this.closed || this.pending.get(key) !== pending) return;
-    const baseDelay =
-      this.options.runMessageLinkRecoveryRetryMs ??
-      Math.max(250, this.options.runMessageLinkRetryMs ?? RUN_MESSAGE_LINK_RETRY_MS);
+    const baseDelay = 250;
     const delay = Math.min(baseDelay * 2 ** Math.min(pending.attempt, 20), 5_000);
     pending.timer = setTimeout(() => {
       pending.timer = null;
@@ -1912,8 +1878,8 @@ class RunMessageLinkRecoveryQueue {
     try {
       await tryRunMessageLink(
         pending.context,
-        pending.input,
-        () => this.options.runMessageLinkDeadlineMs ?? RUN_MESSAGE_LINK_DEADLINE_MS,
+        { actor: "agent", ...pending.link },
+        () => RUN_MESSAGE_LINK_DEADLINE_MS,
       );
       if (this.closed || this.pending.get(key) !== pending) return;
       this.pending.delete(key);
@@ -1928,11 +1894,8 @@ class RunMessageLinkRecoveryQueue {
         return;
       }
       if (
-        pending.attempt >=
-          (this.options.runMessageLinkRecoveryMaxAttempts ??
-            RUN_MESSAGE_LINK_RECOVERY_MAX_ATTEMPTS) ||
-        Date.now() - pending.createdAtMs >=
-          (this.options.runMessageLinkRecoveryMaxAgeMs ?? RUN_MESSAGE_LINK_RECOVERY_MAX_AGE_MS)
+        pending.attempt >= RUN_MESSAGE_LINK_RECOVERY_MAX_ATTEMPTS ||
+        Date.now() - pending.createdAtMs >= RUN_MESSAGE_LINK_RECOVERY_MAX_AGE_MS
       ) {
         this.pending.delete(key);
         this.persist();
@@ -1941,13 +1904,6 @@ class RunMessageLinkRecoveryQueue {
       }
       this.schedule(key, pending);
     }
-  }
-
-  private maxPending(): number {
-    return Math.max(
-      1,
-      this.options.runMessageLinkRecoveryMaxPending ?? RUN_MESSAGE_LINK_RECOVERY_MAX_PENDING,
-    );
   }
 
   private persistencePath(): string {
@@ -2009,25 +1965,6 @@ class RunMessageLinkRecoveryQueue {
   }
 }
 
-function isStoredRunMessageLink(value: unknown): value is StoredRunMessageLink {
-  if (typeof value !== "object" || value === null) return false;
-  const link = value as Partial<StoredRunMessageLink>;
-  return (
-    typeof link.workspaceId === "string" &&
-    link.workspaceId.length > 0 &&
-    typeof link.runId === "string" &&
-    link.runId.length > 0 &&
-    typeof link.messageId === "string" &&
-    link.messageId.length > 0 &&
-    typeof link.attempt === "number" &&
-    Number.isSafeInteger(link.attempt) &&
-    link.attempt >= 0 &&
-    typeof link.createdAtMs === "number" &&
-    Number.isSafeInteger(link.createdAtMs) &&
-    link.createdAtMs >= 0
-  );
-}
-
 const runMessageLinkRecoveryQueues = new WeakMap<CliServerOptions, RunMessageLinkRecoveryQueue>();
 
 function runMessageLinkRecoveryQueue(options: CliServerOptions): RunMessageLinkRecoveryQueue {
@@ -2045,27 +1982,19 @@ export function disposeCliServerRuntime(options: CliServerOptions): void {
   runMessageLinkRecoveryQueues.delete(options);
 }
 
-export async function restoreCliServerRuntime(options: CliServerOptions): Promise<void> {
-  await runMessageLinkRecoveryQueue(options).restore();
-}
-
 async function linkRunMessage(
   context: CliWorkspaceContext,
   input: RunMessageLinkInput,
   options: CliServerOptions,
 ): Promise<string | null> {
   if (input.actor !== "agent" || !input.runId) return null;
-  const retryMs = options.runMessageLinkRetryMs ?? RUN_MESSAGE_LINK_RETRY_MS;
-  const perRequestDeadlineMs = options.runMessageLinkDeadlineMs ?? RUN_MESSAGE_LINK_DEADLINE_MS;
-  const foregroundDeadline =
-    Date.now() +
-    (options.runMessageLinkForegroundBudgetMs ?? RUN_MESSAGE_LINK_FOREGROUND_BUDGET_MS);
+  const foregroundDeadline = Date.now() + RUN_MESSAGE_LINK_FOREGROUND_BUDGET_MS;
   const requestDeadlineMs = (): number => {
     const remaining = foregroundDeadline - Date.now();
     if (remaining <= 0) {
       throw new Error("CLI provenance foreground budget exhausted.");
     }
-    return Math.max(1, Math.min(perRequestDeadlineMs, remaining));
+    return Math.max(1, Math.min(RUN_MESSAGE_LINK_DEADLINE_MS, remaining));
   };
   let lastError: unknown;
   let attempts = 0;
@@ -2080,7 +2009,7 @@ async function linkRunMessage(
       const remaining = foregroundDeadline - Date.now();
       if (attempt < RUN_MESSAGE_LINK_ATTEMPTS && remaining > 0) {
         await new Promise<void>((resolveDelay) => {
-          setTimeout(resolveDelay, Math.min(retryMs * attempt, remaining));
+          setTimeout(resolveDelay, Math.min(RUN_MESSAGE_LINK_RETRY_MS * attempt, remaining));
         });
         if (Date.now() >= foregroundDeadline) break;
         continue;
@@ -2310,17 +2239,14 @@ async function onceForRequestId(
   result.catch(() => undefined);
   const entry: RememberedRequest = { input: inputKey, result, finished: false };
   memory.requests.set(requestId, entry);
-  const limits = options.requestIdLimits ?? REQUEST_ID_LIMITS;
   try {
     const outcome = await started;
     if (outcome.done) {
       // Finished results leave in the order they finished.
       entry.finished = true;
-      if (memory.requests.get(requestId) === entry) {
-        memory.requests.delete(requestId);
-        memory.requests.set(requestId, entry);
-      }
-      forgetOldestResults(memory, limits);
+      memory.requests.delete(requestId);
+      memory.requests.set(requestId, entry);
+      forgetOldestResults(memory, REQUEST_ID_LIMITS);
     } else {
       memory.requests.delete(requestId);
     }
@@ -2648,7 +2574,7 @@ const DECLARED_WRITERS: {
       };
     if (agentRunActive("applyRun", context, options))
       return { ok: false as const, reason: AGENT_RUN_REFUSED.applyRun };
-    if (context.readOnly) return { ok: false as const, reason: SHARED_VIEW_AUTOMATIONS };
+    if (context.readOnly) return { ok: false as const, reason: SHARED_AUTOMATION_HISTORY_REASON };
     const automations = context.automations;
     if (!automations)
       return { ok: false as const, reason: "automations are not available in this workspace" };
@@ -2759,11 +2685,11 @@ const DECLARED_WRITERS: {
     }
   },
   automationUseServer: async (request, context, options) => {
-    const refused = ownerSetupRefusal(context, options);
-    if (refused) return { ok: false as const, reason: refused };
-    const { generation } = request.args;
     try {
-      const before = await options.agentSetup!.readHost(context.workspaceId);
+      const setup = ownerSetup(context, options);
+      if (typeof setup === "string") return { ok: false as const, reason: setup };
+      const { generation } = request.args;
+      const before = await setup.readHost(context.workspaceId);
       if (before.kind !== "relay")
         return {
           ok: false as const,
@@ -2782,7 +2708,7 @@ const DECLARED_WRITERS: {
       const after =
         before.hostInstallId === AUTOMATION_SERVER_INSTALL_ID
           ? before
-          : await options.agentSetup!.useServer(context.workspaceId, generation);
+          : await setup.useServer(context.workspaceId, generation);
       if (after.kind === "note") return { ok: false as const, reason: after.message };
       if (after.kind !== "relay" || after.hostInstallId !== AUTOMATION_SERVER_INSTALL_ID)
         return {
@@ -2811,37 +2737,34 @@ const DECLARED_WRITERS: {
     }
   },
   webhookCreate: async (request, context, options) => {
-    const refused = ownerSetupRefusal(context, options);
-    if (refused) return { ok: false as const, reason: refused };
     try {
-      const { webhook, endpointUrl } = await options.agentSetup!.createWebhook(
-        context.workspaceId,
-        {
-          name: request.args.name,
-          collectionPath: request.args.collection,
-          ...(request.args.form ? { form: request.args.form } : {}),
-          ...(request.args.signing ? { signing: request.args.signing } : {}),
-          ...(request.args.eventTypes ? { eventTypes: request.args.eventTypes } : {}),
-          ...(request.args.action ? { action: request.args.action } : {}),
-        },
-      );
+      const setup = ownerSetup(context, options);
+      if (typeof setup === "string") return { ok: false as const, reason: setup };
+      const { webhook, endpointUrl } = await setup.createWebhook(context.workspaceId, {
+        name: request.args.name,
+        collectionPath: request.args.collection,
+        ...(request.args.form ? { form: request.args.form } : {}),
+        ...(request.args.signing ? { signing: request.args.signing } : {}),
+        ...(request.args.eventTypes ? { eventTypes: request.args.eventTypes } : {}),
+        ...(request.args.action ? { action: request.args.action } : {}),
+      });
       return { ok: true as const, webhook, endpointUrl };
     } catch (error) {
       return pathFreeFailure(error, "dohc could not create this incoming webhook.");
     }
   },
   webhookUpdate: async (request, context, options) => {
-    const refused = ownerSetupRefusal(context, options);
-    if (refused) return { ok: false as const, reason: refused };
-    const { webhookId, name, paused, signing, eventTypes } = request.args;
-    const changes = { name, paused, signing, eventTypes };
-    if (Object.values(changes).every((value) => value === undefined))
-      return {
-        ok: false as const,
-        reason: "Provide a new name, paused state, signing secret, or event types.",
-      };
     try {
-      const state = await options.agentSetup!.updateWebhook(context.workspaceId, {
+      const setup = ownerSetup(context, options);
+      if (typeof setup === "string") return { ok: false as const, reason: setup };
+      const { webhookId, name, paused, signing, eventTypes } = request.args;
+      const changes = { name, paused, signing, eventTypes };
+      if (Object.values(changes).every((value) => value === undefined))
+        return {
+          ok: false as const,
+          reason: "Provide a new name, paused state, signing secret, or event types.",
+        };
+      const state = await setup.updateWebhook(context.workspaceId, {
         webhookId,
         ...Object.fromEntries(Object.entries(changes).filter(([, value]) => value !== undefined)),
       });
@@ -2857,10 +2780,10 @@ const DECLARED_WRITERS: {
     }
   },
   webhookRotate: async (request, context, options) => {
-    const refused = ownerSetupRefusal(context, options);
-    if (refused) return { ok: false as const, reason: refused };
     try {
-      const { webhook, endpointUrl } = await options.agentSetup!.rotateWebhook(
+      const setup = ownerSetup(context, options);
+      if (typeof setup === "string") return { ok: false as const, reason: setup };
+      const { webhook, endpointUrl } = await setup.rotateWebhook(
         context.workspaceId,
         request.args.webhookId,
       );
@@ -2870,11 +2793,11 @@ const DECLARED_WRITERS: {
     }
   },
   webhookDelete: async (request, context, options) => {
-    const refused = ownerSetupRefusal(context, options);
-    if (refused) return { ok: false as const, reason: refused };
-    const { webhookId } = request.args;
     try {
-      if (!(await options.agentSetup!.deleteWebhook(context.workspaceId, webhookId)))
+      const setup = ownerSetup(context, options);
+      if (typeof setup === "string") return { ok: false as const, reason: setup };
+      const { webhookId } = request.args;
+      if (!(await setup.deleteWebhook(context.workspaceId, webhookId)))
         return {
           ok: false as const,
           reason: `No incoming webhook ${webhookId} in this workspace.`,
@@ -2944,6 +2867,13 @@ const DECLARED_WRITERS: {
   },
 };
 
+function requireMatchingWorkspace(workspaceId: string, context: CliWorkspaceContext) {
+  if (workspaceId !== context.workspaceId)
+    throw new CliCommandError(
+      "workspaceId does not match this workspace. Read workspaceId from .dohc/manifest.json or dohc_list_workspaces.",
+    );
+}
+
 async function dispatchWorkspace(
   request: CliRequest,
   context: CliWorkspaceContext,
@@ -2970,7 +2900,7 @@ async function dispatchWorkspace(
   const chats = chatsHost(context, options);
   switch (request.verb) {
     case "canvasPlace":
-      return roomCanvas(context, options, {
+      return placeWidget(context, options, {
         reference: request.args.reference,
         ...(request.args.canvas !== undefined ? { canvas: request.args.canvas } : {}),
         ...(request.args.view !== undefined ? { view: request.args.view } : {}),
@@ -3063,10 +2993,7 @@ async function dispatchWorkspace(
         !context.appPublication
       )
         throw new CliCommandError("App publication requires the owning workspace.");
-      if (request.args.request.workspaceId !== context.workspaceId)
-        throw new CliCommandError(
-          "workspaceId does not match this workspace. Read workspaceId from .dohc/manifest.json or dohc_list_workspaces.",
-        );
+      requireMatchingWorkspace(request.args.request.workspaceId, context);
       const appRequest = request.args.request;
       // What publishes an app is owner-only (socketAdmission.ts), except the
       // Room build that places it on the canvas for its owner's review.
@@ -3121,10 +3048,7 @@ async function dispatchWorkspace(
         (context.readOnly && !byId)
       )
         throw new CliCommandError("Collections require the owning workspace.");
-      if (request.args.request.workspaceId !== context.workspaceId)
-        throw new CliCommandError(
-          "workspaceId does not match this workspace. Read workspaceId from .dohc/manifest.json or dohc_list_workspaces.",
-        );
+      requireMatchingWorkspace(request.args.request.workspaceId, context);
       if (
         request.args.request.action === "approve" ||
         request.args.request.action === "approveMigration"
@@ -3169,10 +3093,7 @@ async function dispatchWorkspace(
     case "ownerAppResponses": {
       if (context.readOnly || !context.ownerAppResponses)
         throw new CliCommandError("App responses require the owning workspace.");
-      if (request.args.request.workspaceId !== context.workspaceId)
-        throw new CliCommandError(
-          "workspaceId does not match this workspace. Read workspaceId from .dohc/manifest.json or dohc_list_workspaces.",
-        );
+      requireMatchingWorkspace(request.args.request.workspaceId, context);
       return context.ownerAppResponses(
         request.args.request,
         context.writer.actor === "agent" ? editOrigin(context.writer) : null,
@@ -3285,16 +3206,10 @@ async function dispatchWorkspace(
     case "collectionQuery": {
       const collections = context.collections;
       if (!collections) return collectionsUnavailable();
-      const validated = validateUserReadPath(request.args.collectionPath, {
-        platform: process.platform,
-      });
-      if (!validated.ok) {
-        return cliPathRejected(validated.reason, request.args.collectionPath);
-      }
       try {
         const args = request.args;
         const result = await collections.query({
-          collectionPath: validated.normalized,
+          collectionPath: request.args.collectionPath,
           ...(args.filter !== undefined
             ? {
                 filter: {
@@ -3314,7 +3229,7 @@ async function dispatchWorkspace(
         });
         const versionError = collectionVersionError(
           result.collection.reasons,
-          `${validated.normalized}/collection.yaml`,
+          `${request.args.collectionPath}/collection.yaml`,
         );
         if (versionError) return { ok: false as const, reason: versionError };
         return {
@@ -3339,15 +3254,9 @@ async function dispatchWorkspace(
     case "collectionRecord": {
       const collections = context.collections;
       if (!collections) return collectionsUnavailable();
-      const validated = validateUserReadPath(request.args.collectionPath, {
-        platform: process.platform,
-      });
-      if (!validated.ok) {
-        return cliPathRejected(validated.reason, request.args.collectionPath);
-      }
       try {
         const result = await collections.getRecord({
-          collectionPath: validated.normalized,
+          collectionPath: request.args.collectionPath,
           recordId: request.args.recordId,
           historyLimit: request.args.historyLimit,
           ...(request.args.beforeHistoryId !== undefined
@@ -3356,7 +3265,7 @@ async function dispatchWorkspace(
         });
         const versionError = collectionVersionError(
           result.collection.reasons,
-          `${validated.normalized}/collection.yaml`,
+          `${request.args.collectionPath}/collection.yaml`,
         );
         if (versionError) return { ok: false as const, reason: versionError };
         return {
@@ -3388,12 +3297,12 @@ async function dispatchWorkspace(
         // before returning the collection diagnostic.
         try {
           const result = await collections.query({
-            collectionPath: validated.normalized,
+            collectionPath: request.args.collectionPath,
             limit: 1,
           });
           const versionError = collectionVersionError(
             result.collection.reasons,
-            `${validated.normalized}/collection.yaml`,
+            `${request.args.collectionPath}/collection.yaml`,
           );
           if (versionError) return { ok: false as const, reason: versionError };
         } catch {
@@ -3408,15 +3317,9 @@ async function dispatchWorkspace(
       if (!collections) return collectionsUnavailable();
       if (request.args.actor !== "agent")
         return { ok: false as const, reason: EDIT_AS_AGENT_REFUSAL };
-      // A write-mode check: the seam opens the record's live session, so
-      // the path must clear the same floor every other CLI write clears.
-      const validated = validateUserWritePath(request.args.recordPath);
-      if (!validated.ok) {
-        return cliPathRejected(validated.reason, request.args.recordPath);
-      }
       try {
         const outcome = await collections.writes.setFields({
-          recordPath: validated.normalized,
+          recordPath: request.args.recordPath,
           fields: request.args.fields,
           author: changeAuthor(context.writer, options.localUserDisplayName()),
         });
@@ -3431,16 +3334,10 @@ async function dispatchWorkspace(
       if (!collections) return collectionsUnavailable();
       if (request.args.actor !== "agent")
         return { ok: false as const, reason: CREATE_AS_AGENT_REFUSAL };
-      const collectionValidated = validateUserReadPath(request.args.collectionPath, {
-        platform: process.platform,
-      });
-      if (!collectionValidated.ok) {
-        return cliPathRejected(collectionValidated.reason, request.args.collectionPath);
-      }
       // The record materializes as a new file, so the joined spelling must
       // pass the stricter materialization rules before the seam sees it.
       const recordValidated = validateUserMaterializePath(
-        `${collectionValidated.normalized}/${request.args.name}.md`,
+        `${request.args.collectionPath}/${request.args.name}.md`,
         { platform: process.platform },
       );
       if (!recordValidated.ok) {
@@ -3451,7 +3348,7 @@ async function dispatchWorkspace(
       }
       try {
         const outcome = await collections.writes.createRecord({
-          collectionPath: collectionValidated.normalized,
+          collectionPath: request.args.collectionPath,
           name: request.args.name,
           recordId: request.args.recordId,
           fields: request.args.fields,
@@ -3475,15 +3372,11 @@ async function dispatchWorkspace(
       const automations = context.automations;
       if (!automations?.list || !automations.switch)
         return { ok: false, reason: "Automation controls are unavailable in this workspace." };
-      const validated = validateUserReadPath(request.args.collectionPath, {
-        platform: process.platform,
-      });
-      if (!validated.ok) return cliPathRejected(validated.reason, request.args.collectionPath);
       try {
         if (request.verb === "automationList")
-          return { ok: true, definitions: await automations.list(validated.normalized) };
+          return { ok: true, definitions: await automations.list(request.args.collectionPath) };
         const { automation, enabled, expectedContentHash, reformat, submitId } = request.args;
-        const result = await automations.switch(validated.normalized, {
+        const result = await automations.switch(request.args.collectionPath, {
           automation,
           enabled,
           expectedContentHash,
@@ -3500,26 +3393,22 @@ async function dispatchWorkspace(
     case "automationRuns":
     case "automationRun":
     case "automationRetry": {
-      if (context.readOnly) return { ok: false as const, reason: SHARED_VIEW_AUTOMATIONS };
+      if (context.readOnly) return { ok: false as const, reason: SHARED_AUTOMATION_HISTORY_REASON };
       const automations = context.automations;
       if (!automations)
         return { ok: false as const, reason: "automations are not available in this workspace" };
-      const validated = validateUserReadPath(request.args.collectionPath, {
-        platform: process.platform,
-      });
-      if (!validated.ok) return cliPathRejected(validated.reason, request.args.collectionPath);
-      if (isSharedWithMePath(validated.normalized)) {
+      if (isSharedWithMePath(request.args.collectionPath)) {
         return { ok: false as const, reason: SHARED_AUTOMATION_HISTORY_REASON };
       }
       try {
         const automationId = await automations.automationIdAt(
-          validated.normalized,
+          request.args.collectionPath,
           request.args.automation,
         );
         if (automationId === null)
           return {
             ok: false as const,
-            reason: `"${validated.normalized}" is not a Collection in this workspace.`,
+            reason: `"${request.args.collectionPath}" is not a Collection in this workspace.`,
           };
         if (request.verb === "automationRuns") {
           const page = request.args.server
@@ -3586,7 +3475,7 @@ async function dispatchWorkspace(
       } catch (error) {
         return mcpFailure(
           error,
-          `failed to reach the runs of ${request.args.automation} in ${validated.normalized}`,
+          `failed to reach the runs of ${request.args.automation} in ${request.args.collectionPath}`,
         );
       }
     }
@@ -3754,14 +3643,10 @@ async function dispatchWorkspace(
     case "automationButtons": {
       if (!context.buttons)
         return { ok: false as const, reason: "buttons are not available in this workspace" };
-      const validated = validateUserReadPath(request.args.collectionPath, {
-        platform: process.platform,
-      });
-      if (!validated.ok) return cliPathRejected(validated.reason, request.args.collectionPath);
       try {
         const buttons = await context.buttons.inspect(
           {
-            collectionPath: validated.normalized,
+            collectionPath: request.args.collectionPath,
             ...(request.args.table === undefined ? {} : { table: request.args.table }),
           },
           pressActor(context.writer),
@@ -3775,18 +3660,14 @@ async function dispatchWorkspace(
       const buttons = context.buttons;
       if (!buttons)
         return { ok: false as const, reason: "buttons are not available in this workspace" };
-      const validated = validateUserReadPath(request.args.collectionPath, {
-        platform: process.platform,
-      });
-      if (!validated.ok) return cliPathRejected(validated.reason, request.args.collectionPath);
-      if (isSharedWithMePath(validated.normalized)) {
+      if (isSharedWithMePath(request.args.collectionPath)) {
         return {
           ok: false as const,
-          reason: `"${validated.normalized}" is not a Collection in this workspace.`,
+          reason: `"${request.args.collectionPath}" is not a Collection in this workspace.`,
         };
       }
       const { field, record, table, confirm, requestId } = request.args;
-      const collectionPath = validated.normalized;
+      const collectionPath = request.args.collectionPath;
       const pressWith = async (pressKey: string) => {
         try {
           return automationPressResult(
@@ -4149,15 +4030,14 @@ async function dispatchWorkspace(
           reason: "Only a local agent in the owner's workspace can drop or restore a held change.",
         };
       }
-      const path = validateUserWritePath(request.args.path);
-      if (!path.ok) return cliPathRejected(path.reason, request.args.path);
+      const { path } = request.args;
       const { agent } = context.writer;
       try {
         const input =
           request.args.action === "review"
-            ? { path: path.normalized, action: "review" as const }
+            ? { path, action: "review" as const }
             : {
-                path: path.normalized,
+                path,
                 action: request.args.action,
                 token: request.args.token,
                 author: {
@@ -4264,11 +4144,8 @@ async function dispatchWorkspace(
       if (!documents) return documentsUnavailable();
       const { actor, markdown } = request.args;
       if (actor !== "agent") return { ok: false as const, reason: CREATE_AS_AGENT_REFUSAL };
-      // A new file, so the stricter materialization rules apply.
-      const path = request.args.path;
-      const validated = validateUserMaterializePath(path, { platform: process.platform });
-      if (!validated.ok) return cliPathRejected(validated.reason, request.args.path);
-      if (liveDocumentKindForPath(validated.normalized) !== "richdoc") {
+      const { path } = request.args;
+      if (liveDocumentKindForPath(path) !== "richdoc") {
         return {
           ok: false as const,
           reason: `a document path ends in .md or .markdown: ${request.args.path}`,
@@ -4278,7 +4155,7 @@ async function dispatchWorkspace(
         return {
           ok: true as const,
           ...(await documents.create({
-            path: validated.normalized,
+            path,
             markdown,
             origin: editOrigin(context.writer, request.args.agent),
           })),
@@ -4288,8 +4165,6 @@ async function dispatchWorkspace(
       }
     }
 
-    // A comment on a file takes the path a person's does: a chat linked to
-    // the file, then its first message, through the one chat write module.
     case "fileChatStart": {
       if (request.args.actor !== "agent") {
         return {
@@ -4297,10 +4172,8 @@ async function dispatchWorkspace(
           reason: 'a comment through the CLI socket is recorded as an agent\'s; send actor "agent"',
         };
       }
-      const validated = validateUserReadPath(request.args.path, { platform: process.platform });
-      if (!validated.ok) return cliPathRejected(validated.reason, request.args.path);
       const input = {
-        path: validated.normalized,
+        path: request.args.path,
         title: request.args.title,
         body: request.args.body,
         ...(request.args.runId ? { runId: request.args.runId } : {}),
@@ -4455,46 +4328,43 @@ async function dispatchWorkspace(
           )
           .map(({ engine }) => engine.id),
       );
+      const unreadChats = unread
+        .map(({ id }) => loadedById.get(id))
+        .filter((thread): thread is LoadedThread =>
+          Boolean(thread?.thread.channelId && agentChannelIds.has(thread.thread.channelId)),
+        );
+      const needed = new Set(unreadChats);
+      for (const { threadId } of mentionRows) {
+        const thread = loadedById.get(threadId);
+        if (thread && !(thread.thread.channelId && agentChannelIds.has(thread.thread.channelId)))
+          needed.add(thread);
+      }
+      const messagesByThread = await loadMessagesByThread(chats, [...needed]);
       const inboxThreads = await Promise.all(
-        unread
-          .map((thread) => loadedById.get(thread.id))
-          .filter((thread): thread is LoadedThread =>
-            Boolean(thread?.thread.channelId && agentChannelIds.has(thread.thread.channelId)),
-          )
-          .map(async (thread) => {
-            const messages = await context.store.listMessages({
-              workspaceId: context.workspaceId,
-              threadId: thread.thread.id,
-            });
-            const counts = await threadCounts(chats, thread, messages);
-            return {
-              id: cliThreadId(thread.thread.id),
-              title: thread.thread.title,
-              ...counts,
-              unread: true,
-              updatedAtMs: thread.thread.updatedAtMs,
-              group: thread.group,
-            };
-          }),
+        unreadChats.map(async (thread) => {
+          const messages = messagesByThread.get(thread.thread.id) ?? [];
+          const counts = await threadCounts(chats, thread, messages);
+          return {
+            id: cliThreadId(thread.thread.id),
+            title: thread.thread.title,
+            ...counts,
+            unread: true,
+            updatedAtMs: thread.thread.updatedAtMs,
+            group: thread.group,
+          };
+        }),
       );
       inboxThreads.sort((left, right) => right.updatedAtMs - left.updatedAtMs);
 
-      const messageCache = new Map<string, ChatMessage[]>();
       const mentions: CliResultByVerb["inbox"]["mentions"] = [];
       for (const mention of mentionRows) {
         const thread = loadedById.get(mention.threadId);
         if (!thread) continue;
         // Requests in an agent chat are already in the threads above.
         if (thread.thread.channelId && agentChannelIds.has(thread.thread.channelId)) continue;
-        let messages = messageCache.get(thread.thread.id);
-        if (!messages) {
-          messages = await context.store.listMessages({
-            workspaceId: context.workspaceId,
-            threadId: thread.thread.id,
-          });
-          messageCache.set(thread.thread.id, messages);
-        }
-        const message = messages.find((candidate) => candidate.id === mention.messageId);
+        const message = messagesByThread
+          .get(thread.thread.id)
+          ?.find((candidate) => candidate.id === mention.messageId);
         if (!message) continue;
         mentions.push({
           threadId: cliThreadId(thread.thread.id),
@@ -4848,10 +4718,12 @@ async function dispatchWorkspace(
           const message = messages[index]!;
           const bodyCandidate = !fts || fts.messageIds.has(message.id);
           const titleCandidate = index === 0 && (!fts || fts.threadIds.has(thread.thread.id));
-          const bodyInScope =
-            (threshold === null || message.createdAtMs >= threshold) &&
-            messageMatchesFrom(message, request.args.from);
-          const bodyMatches = bodyInScope && bodyCandidate && matchesText(message.body);
+          if (
+            (threshold !== null && message.createdAtMs < threshold) ||
+            !messageMatchesFrom(message, request.args.from)
+          )
+            continue;
+          const bodyMatches = bodyCandidate && matchesText(message.body);
           const titleMatches = titleCandidate && matchesText(thread.thread.title);
           if (!bodyMatches && !titleMatches) continue;
           const start = Math.max(0, index - request.args.context);
@@ -4933,9 +4805,9 @@ const SOCKET_READERS: {
 } = {
   canvasList: (_request, context, options) => listCanvases(context, options),
   automationHost: (_request, context, options) =>
-    ownerSetup(context, options).readHost(context.workspaceId),
+    requireOwnerSetup(context, options).readHost(context.workspaceId),
   webhookList: (_request, context, options) =>
-    ownerSetup(context, options).listWebhooks(context.workspaceId),
+    requireOwnerSetup(context, options).listWebhooks(context.workspaceId),
   secretList: async (_request, context, options) => {
     if (context.readOnly) {
       throw new CliCommandError(
@@ -4948,10 +4820,7 @@ const SOCKET_READERS: {
     }
     return options.agentSetup.listSecrets(context.workspaceId);
   },
-  canvasRead: (request, context, options) =>
-    roomCanvas(context, options, {
-      ...(request.args.canvas !== undefined ? { canvas: request.args.canvas } : {}),
-    }),
+  canvasRead: (request, context, options) => readCanvas(context, options, request.args.canvas),
 };
 
 // Reads one declared verb in the request's workspace.
@@ -5337,7 +5206,11 @@ async function watchMessages(
     ready: ({ messages }) => messages.length > 0,
     subscribe: (listener) => subscribeChatWrites(context.workspaceId, listener),
     refresh: () => {
-      void notifyRead(options, context, threadId ? { threadId } : undefined);
+      void notifyRead(
+        options,
+        context,
+        threadId ? { threadId } : channelId ? { channelId } : undefined,
+      );
     },
     // Walk the reader's requests from the start, skipping the seen ones,
     // until the batch is full or the walk reaches the end. A late arrival
@@ -5437,21 +5310,18 @@ async function dispatchWorkspaceStatus(
   if (!options.readWorkspaceStatus) {
     return { ok: false as const, reason: "Workspace status is unavailable." };
   }
-  const workspace = await resolveCliWorkspace(request.args.cwd, options.listWorkspaces());
+  const workspace = await folderAround(request.args.cwd, options.listWorkspaces());
   if (!workspace) throw new CliCommandError("dohc: not inside a dohc workspace");
-  const root = await realpath(workspace.rootPath);
-  const folder = await pathUnderRoot(root, await realpath(request.args.cwd));
-  const mountedShare =
-    folder !== null && isSharedWithMePath(relative(root, folder).split(sep).join("/"));
+  const mountedShare = await isInReceivedShare(request.args.cwd, workspace);
   return await options.readWorkspaceStatus(workspace, { mountedShare });
 }
 
 function failureLine(error: string): string {
-  const response = cliTransportResponseSchema.parse({
+  const response: CliTransportResponse = {
     protocolVersion: CLI_PROTOCOL_VERSION,
     ok: false,
     error,
-  });
+  };
   return `${JSON.stringify(response)}\n`;
 }
 
@@ -5540,11 +5410,11 @@ async function handleCliRequest(
       completion,
     );
     const result = parseCliResult(parsed.data.verb, unvalidated);
-    const response = cliTransportResponseSchema.parse({
+    const response: CliTransportResponse = {
       protocolVersion: CLI_PROTOCOL_VERSION,
       ok: true,
       result,
-    });
+    };
     const invocation = completion.replayed ? null : cliUsageInvocation(parsed.data, result);
     if (invocation) {
       try {
@@ -5758,22 +5628,6 @@ function attachSocketHandler(
   });
 }
 
-async function listen(server: Server, socketPath: string): Promise<void> {
-  await new Promise<void>((resolveListen, reject) => {
-    const onError = (error: Error) => {
-      server.off("listening", onListening);
-      reject(error);
-    };
-    const onListening = () => {
-      server.off("error", onError);
-      resolveListen();
-    };
-    server.once("error", onError);
-    server.once("listening", onListening);
-    server.listen(socketPath);
-  });
-}
-
 async function closeServer(server: Server): Promise<void> {
   await new Promise<void>((resolveClose) => {
     server.close(() => resolveClose());
@@ -5781,16 +5635,11 @@ async function closeServer(server: Server): Promise<void> {
 }
 
 export async function startCliServer(options: CliServerOptions): Promise<CliServerHandle> {
-  const platform = options.platform ?? process.platform;
-  const isWindows = platform === "win32";
-
-  // Windows ignores this mode; directory access depends on the inherited stateDir ACL.
+  const isWindows = process.platform === "win32";
+  // Windows relies on the inherited state directory ACL for both files.
   await mkdir(options.stateDir, { recursive: true, mode: 0o700 });
-  // Windows chmod does not set a DACL; directory access still depends on its inherited ACL.
   await chmod(options.stateDir, 0o700);
-  // The provenance restore runs before the platform-aware endpoint is chosen.
-  // Both are needed, restore first.
-  await restoreCliServerRuntime(options);
+  await runMessageLinkRecoveryQueue(options).restore();
   const endpointPath = join(options.stateDir, CLI_ENDPOINT_FILE);
   const socketPath = isWindows
     ? `\\\\.\\pipe\\dohc-cli-${randomBytes(16).toString("hex")}`
@@ -5799,13 +5648,11 @@ export async function startCliServer(options: CliServerOptions): Promise<CliServ
   const endpointArtifactPath = isWindows ? endpointPath : socketPath;
   await Promise.all([rm(endpointArtifactPath, { force: true }), rm(tokenPath, { force: true })]);
   const token = randomBytes(32).toString("hex");
-  // Windows ignores this mode; token secrecy depends on the inherited stateDir ACL.
   await writeFile(tokenPath, `${token}\n`, {
     encoding: "utf8",
     mode: 0o600,
     flag: "wx",
   });
-  // Windows chmod does not set a DACL; token secrecy still depends on the inherited ACL.
   await chmod(tokenPath, 0o600);
 
   const sockets = new Set<Socket>();
@@ -5816,16 +5663,14 @@ export async function startCliServer(options: CliServerOptions): Promise<CliServ
   );
   server.maxConnections = MAX_SOCKET_CONNECTIONS;
   try {
-    await listen(server, socketPath);
+    server.listen(socketPath);
+    await once(server, "listening");
     if (isWindows) {
-      // Windows ignores this mode; pipe-name secrecy depends on the inherited stateDir ACL.
       await writeFile(endpointPath, `${socketPath}\n`, {
         encoding: "utf8",
         mode: 0o600,
         flag: "wx",
       });
-      // Windows chmod does not set a DACL; pipe-name secrecy still depends on that ACL.
-      await chmod(endpointPath, 0o600);
     } else {
       await chmod(socketPath, 0o600);
     }

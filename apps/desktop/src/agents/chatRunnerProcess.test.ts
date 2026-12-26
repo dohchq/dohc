@@ -610,9 +610,7 @@ describe("Windows run owner", () => {
     const options: RunnerSpawnOptions = {
       cwd: "C:\\work",
       env: { PATH: "C:\\bin", OPENAI_API_KEY: "secret" },
-      detached: false,
       stdio: ["pipe", 5, 5],
-      windowsHide: true,
       windowsVerbatimArguments: true,
       input: prompt,
     };
@@ -667,9 +665,7 @@ describe("Windows run owner", () => {
         {
           cwd: "C:\\work",
           env: {},
-          detached: false,
           stdio: ["pipe", 5, 5],
-          windowsHide: true,
           input: "x".repeat(16 * 1024 * 1024),
         },
         spawnProcess,

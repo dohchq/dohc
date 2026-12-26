@@ -1,6 +1,7 @@
+import { replaceStagedDirectory } from "./replace-staged-directory.mjs";
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { copyFile, mkdir, mkdtemp, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
@@ -114,28 +115,7 @@ export async function stageAgentProbe(options = {}) {
       JSON.stringify({ nodeSha256, platform, arch, sources, files: identities }, null, 2),
     );
     await requireAgentProbe(staging, compilerRoot, platform, arch);
-    const exists = await stat(destination).then(
-      () => true,
-      (error) => {
-        if (error.code === "ENOENT") return false;
-        throw error;
-      },
-    );
-    const previous = `${staging}.previous`;
-    if (exists) await rename(destination, previous);
-    try {
-      await rename(staging, destination);
-    } catch (error) {
-      if (exists) await rename(previous, destination);
-      throw error;
-    }
-    // A running owner can keep the replaced tree open; leave it for the build owner.
-    const retained = exists
-      ? await rm(previous, { recursive: true, force: true }).then(
-          () => null,
-          () => previous,
-        )
-      : null;
+    const retained = await replaceStagedDirectory(staging, destination);
     return { supported: true, destination, changed: true, retained };
   } finally {
     await rm(staging, { recursive: true, force: true });

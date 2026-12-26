@@ -52,9 +52,6 @@ function memoryLedger(start: ForwardRow[] = []) {
     remove: async (row) => {
       rows = rows.filter((other) => !(same(other, row) && other.messageId === row.messageId));
     },
-    removeWhere: async (match) => {
-      rows = rows.filter((row) => !match(row));
-    },
   };
   return { ledger, saved, rows: () => rows };
 }
@@ -118,7 +115,6 @@ function setup(over: Partial<ThreadStatesDependencies> = {}, start: ForwardRow[]
     onChange: (workspaceId) => void changes.push(workspaceId),
     onError: (error) => void errors.push(error),
     nowMs: () => now,
-    pollMs: 4_000,
     ...over,
   });
   return {

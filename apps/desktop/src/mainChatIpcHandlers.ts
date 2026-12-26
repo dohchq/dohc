@@ -1,14 +1,8 @@
-// Small production seam around Electron IPC registration. main.ts supplies
-// the real parsers, workspace lookup, policy checks, and operations; tests can
-// register and invoke these same callbacks without booting Electron's entire
-// app lifecycle.
 import {
   ChatChannelShareGrantRow,
   ChatChannelShareReceivedRow,
   MAX_CHAT_CHANNEL_SHARE_ROWS,
 } from "./ipc/bridgeContract";
-
-export type MainChatIpcHandler<Event, Result> = (event: Event, payload: unknown) => Promise<Result>;
 
 export async function chatViewerAuthorId(input: {
   localFallbackAuthorId: string;

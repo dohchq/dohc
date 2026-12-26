@@ -53,12 +53,7 @@ export interface ChatRunnerRosterDeps {
   computerLabel(): string;
   /** A retry's backoff. Resolves after `ms`, or when `signal` aborts. */
   sleep(ms: number, signal: AbortSignal): Promise<void>;
-  /** The wait between due checks, apart from `sleep` so a test can hold one and not the other. Same contract. */
-  refreshSleep(ms: number, signal: AbortSignal): Promise<void>;
-  /** Wall-clock time, which keeps counting while the computer sleeps. */
-  nowMs(): number;
   backoffMs(failures: number): number;
-  timeout(ms: number): AbortSignal;
   /** One row in that workspace's Notices: the server can't take this computer's agents as they are. */
   refused(workspaceId: string, refusal: ChatRunnerRefusal): void;
   /** Takes that row back. */
@@ -109,7 +104,7 @@ export function createChatRunnerRoster(deps: ChatRunnerRosterDeps): ChatRunnerRo
     JSON.stringify([entry.account, entry.installId, entry.workspaceId]);
   // A confirmation from a clock that has since moved back is due, so a corrected clock can't outlast the relay's lease.
   const fresh = (confirmed: { atMs: number }) => {
-    const ageMs = deps.nowMs() - confirmed.atMs;
+    const ageMs = Date.now() - confirmed.atMs;
     return ageMs >= 0 && ageMs < CHAT_RUNNER_REFRESH_MS;
   };
   const withdrawal = (session: ChatWakeSession, computerLabel: string): ChatRunnerDeclaration => ({
@@ -167,7 +162,7 @@ export function createChatRunnerRoster(deps: ChatRunnerRosterDeps): ChatRunnerRo
       else if (!(error instanceof ChatWakeBusyError) && !signal.aborted) deps.log(error);
       return false;
     }
-    sent.set(key, { account: entry.account, installId: entry.installId, body, atMs: deps.nowMs() });
+    sent.set(key, { account: entry.account, installId: entry.installId, body, atMs: Date.now() });
     if (!declaring) await removed(entry);
     return true;
   }
@@ -194,7 +189,7 @@ export function createChatRunnerRoster(deps: ChatRunnerRosterDeps): ChatRunnerRo
     checking = true;
     void (async () => {
       while (!abort.signal.aborted) {
-        await deps.refreshSleep(CHAT_RUNNER_CHECK_MS, abort.signal);
+        await deps.sleep(CHAT_RUNNER_CHECK_MS, abort.signal);
         void roster.check();
       }
     })().catch(deps.log);
@@ -202,15 +197,8 @@ export function createChatRunnerRoster(deps: ChatRunnerRosterDeps): ChatRunnerRo
 
   // A step that failed. An unreadable ledger is the person's to restore, so it shows a row; the rest is logged.
   function failed(error: unknown): void {
-    if (error instanceof ChatRunnerLedgerUnreadableError) report(() => deps.ledgerUnreadable());
+    if (error instanceof ChatRunnerLedgerUnreadableError) deps.ledgerUnreadable();
     else deps.log(error);
-  }
-  function report(work: () => void): void {
-    try {
-      work();
-    } catch (error) {
-      deps.log(error);
-    }
   }
 
   async function publish(session: ChatWakeSession): Promise<void> {
@@ -248,7 +236,7 @@ export function createChatRunnerRoster(deps: ChatRunnerRosterDeps): ChatRunnerRo
         .filter((entry) => entry.account === account && entry.installId === installId)
         .map((entry) => entry.workspaceId),
     );
-    report(() => deps.clearLedgerUnreadable());
+    deps.clearLedgerUnreadable();
     let settled = true;
     // A workspace with a refusal row is checked too, so its row goes when it stops syncing here.
     for (const workspaceId of new Set([...wanted, ...ledgered, ...rows.keys()])) {
@@ -315,8 +303,11 @@ export function createChatRunnerRoster(deps: ChatRunnerRosterDeps): ChatRunnerRo
         // Its rows belong to the account that left: the refusals, and an unreadable ledger's, which the next
         // account's first pass shows again if the file still can't be read.
         for (const workspaceId of [...rows.keys()]) show(workspaceId, null);
-        report(() => deps.clearLedgerUnreadable());
-        const signal = AbortSignal.any([abort.signal, deps.timeout(CHAT_RUNNER_WITHDRAW_MS)]);
+        deps.clearLedgerUnreadable();
+        const signal = AbortSignal.any([
+          abort.signal,
+          AbortSignal.timeout(CHAT_RUNNER_WITHDRAW_MS),
+        ]);
         const { scope: account, installId } = session.account;
         const client = deps.client(session);
         const computerLabel = deps.computerLabel();

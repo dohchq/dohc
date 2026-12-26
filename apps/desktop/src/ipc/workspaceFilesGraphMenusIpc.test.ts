@@ -9,6 +9,8 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
+import { WRITE_ASSET_MAX_BYTES } from "./bridgeConstants";
+import { MAX_PICKED_IMAGES } from "./bridgeContract";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { registerWorkspaceHeadingsIpcHandlers, createWorkspaceFilesIpc } from "./workspaceFilesIpc";
 import { workspaceFileOperations } from "./workspaceFileOperations";
@@ -291,6 +293,28 @@ async function harness(history?: OperationHistory) {
 }
 
 describe("registered workspace file handlers", () => {
+  it("reports count and size limits while keeping the readable image picks", async () => {
+    const h = await harness();
+    const root = await createTestScratch("image-picks-");
+    const small = join(root, "small.png");
+    const large = join(root, "large.png");
+    await writeFile(small, "ok");
+    await writeFile(large, "");
+    await truncate(large, WRITE_ASSET_MAX_BYTES + 1);
+    h.openDialog.mockResolvedValueOnce({
+      canceled: false,
+      filePaths: [large, ...Array<string>(MAX_PICKED_IMAGES).fill(small)],
+    });
+    const result = await h.invoke(workspaceFileOperations.pickImageFiles.channel);
+    expect(result).toMatchObject({
+      files: Array.from({ length: MAX_PICKED_IMAGES - 1 }, () => ({ name: "small.png" })),
+      warning: expect.stringContaining("You chose " + (MAX_PICKED_IMAGES + 1) + " images"),
+    });
+    expect(result).toMatchObject({
+      warning: expect.stringContaining("large.png is " + (WRITE_ASSET_MAX_BYTES + 1) + " bytes"),
+    });
+  });
+
   it("asks about files too large to sync before a canvas import copies anything", async () => {
     const h = await harness();
     const stage = await createTestScratch("large-drop-");

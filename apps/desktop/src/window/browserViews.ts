@@ -78,10 +78,9 @@ export function chromeUserAgent(nativeUserAgent: string, chromeVersion: string):
   );
 }
 
-const parse = (raw: string) => URL.parse(raw);
 /** A page loads at the top of a browser view only over http or https, with no name and password in the address. */
 export function browserViewNavigable(raw: string): boolean {
-  const parsed = parse(raw);
+  const parsed = URL.parse(raw);
   return (
     (parsed?.protocol === "http:" || parsed?.protocol === "https:") &&
     !parsed.username &&
@@ -89,14 +88,14 @@ export function browserViewNavigable(raw: string): boolean {
   );
 }
 const onLoopback = (raw: string | undefined) => {
-  const parsed = raw ? parse(raw) : null;
+  const parsed = raw ? URL.parse(raw) : null;
   return (
     !!parsed &&
     ["http:", "https:", "ws:", "wss:"].includes(parsed.protocol) &&
     isLoopbackHostname(parsed.hostname)
   );
 };
-const trustworthy = (raw: string) => parse(raw)?.protocol === "https:" || onLoopback(raw);
+const trustworthy = (raw: string) => URL.parse(raw)?.protocol === "https:" || onLoopback(raw);
 // The origin of the frame that asked, else its referrer or page. An opaque origin is "null".
 function requester(details: Electron.OnBeforeRequestListenerDetails): string | undefined {
   let origin: string | undefined;
@@ -326,7 +325,7 @@ export function registerBrowserViews(
   };
   // http and https load in the page. A mail link leaves dohc after a press, through the renderer's openExternalUrl.
   const external = (entry: Entry, raw: string) => {
-    if (takePress(entry) && parse(raw)?.protocol === "mailto:")
+    if (takePress(entry) && URL.parse(raw)?.protocol === "mailto:")
       emit(entry, { kind: "external-link", viewId: entry.viewId, url: raw });
   };
 

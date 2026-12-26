@@ -255,7 +255,6 @@ describe("a dohc Codex run", () => {
       platform: "win32",
       files: { requirements: [], config: [SYSTEM, USER], managedPreferences: [] },
       readOnly: true,
-      replyOnly: true,
       realPath: (path) => path,
       readConfig: (path) =>
         ({

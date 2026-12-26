@@ -765,12 +765,15 @@ const MarkdownEditorInner = forwardRef<MarkdownEditorHandle, MarkdownEditorInner
       // `/image` opens a MAIN-process dialog at the workspace root and comes
       // back with the chosen files' bytes — one round trip into the same
       // write+insert path paste and drop use.
-      pickImages: async () =>
-        (
-          await bridge().pickImageFiles({
-            workspaceId: imageContextRef.current.workspaceId,
-          })
-        ).files,
+      pickImages: async () => {
+        const context = imageContextRef.current;
+        const { files, warning } = await bridge().pickImageFiles({
+          workspaceId: context.workspaceId,
+        });
+        if (imageContextRef.current !== context) return [];
+        if (warning) reportErrorRef.current?.({ message: warning, retry: null });
+        return files;
+      },
       readAttachments: async () => {
         const result = await bridge().getWorkspaceSettings({
           workspaceId: imageContextRef.current.workspaceId,

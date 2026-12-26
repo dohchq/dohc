@@ -13,13 +13,6 @@ using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 
-// Each call returns 0 or a Win32 error code.
-interface IProbeJob {
-    int Assign(IntPtr process);
-    int Terminate();
-    int QueryActive(out uint active);
-}
-
 static class AgentProbeOwner {
     // agentProbeProcess.ts uses the same bound.
     const int MaxAdmissionBytes = 16 * 1024 * 1024;
@@ -41,8 +34,7 @@ static class AgentProbeOwner {
             // Completes when the caller stops the probe or exits.
             Task callerClosed = input.ReadAsync(new byte[1], 0, 1);
             using (KernelJob job = KernelJob.Create()) {
-                return Own(args[0], args[1], admission, callerClosed, job, Console.OpenStandardOutput(), stderr,
-                    Thread.Sleep, message => Report(stderr, message));
+                return Own(args[0], args[1], admission, callerClosed, job, Console.OpenStandardOutput(), stderr);
             }
         } catch (Exception error) {
             Report(stderr, error.Message);
@@ -54,8 +46,8 @@ static class AgentProbeOwner {
     // the job, also only after its output has drained and the job is empty.
     // The relay exits with its command, and the job then ends whatever the
     // command left running, even a process that still holds the output.
-    internal static int Own(string node, string relayPath, byte[] admission, Task callerClosed, IProbeJob job,
-            Stream stdout, Stream stderr, Action<int> sleep, Action<string> report) {
+    static int Own(string node, string relayPath, byte[] admission, Task callerClosed, KernelJob job,
+            Stream stdout, Stream stderr) {
         if (callerClosed.IsCompleted) throw new OperationCanceledException("The agent probe stopped before it started.");
         ProcessStartInfo start = new ProcessStartInfo(node);
         start.Arguments = Quote(relayPath);
@@ -91,7 +83,7 @@ static class AgentProbeOwner {
                 Task exited = Task.Run(() => relay.WaitForExit());
                 Task.WaitAny(exited, callerClosed);
             } finally {
-                Drain(job, sleep, report);
+                Drain(job, stderr);
                 relay.WaitForExit();
                 // Every writer has exited. A copy fails if the caller's pipe closed first.
                 if (output != null) {
@@ -106,20 +98,20 @@ static class AgentProbeOwner {
     // can join the job after a call, so this terminates again until a query
     // succeeds and reports no active process. A call that keeps failing keeps
     // this owner, and so the caller's probe, waiting: drainage is never assumed.
-    internal static void Drain(IProbeJob job, Action<int> sleep, Action<string> report) {
+    static void Drain(KernelJob job, Stream stderr) {
         int terminateError = 0, queryError = 0;
         for (int delay = 5; ; delay = Math.Min(delay * 2, 100)) {
             int error = job.Terminate();
             if (error != 0 && error != terminateError)
-                report("Agent probe termination failed with error " + error + "; still waiting.");
+                Report(stderr, "Agent probe termination failed with error " + error + "; still waiting.");
             terminateError = error;
             uint active;
             error = job.QueryActive(out active);
             if (error == 0 && active == 0) return;
             if (error != 0 && error != queryError)
-                report("Agent probe query failed with error " + error + "; still waiting.");
+                Report(stderr, "Agent probe query failed with error " + error + "; still waiting.");
             queryError = error;
-            sleep(delay);
+            Thread.Sleep(delay);
         }
     }
 
@@ -145,7 +137,7 @@ static class AgentProbeOwner {
     }
 }
 
-sealed class KernelJob : IProbeJob, IDisposable {
+sealed class KernelJob : IDisposable {
     readonly IntPtr handle;
     KernelJob(IntPtr handle) { this.handle = handle; }
 

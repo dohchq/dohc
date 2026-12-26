@@ -235,7 +235,6 @@ async function setup() {
       ),
       backoffMs: (failures) => 1_000 * failures,
       nowMs: () => 0,
-      holdMs: 25_000,
       onError: vi.fn(),
       onStuck: vi.fn(),
       ...over,
@@ -417,6 +416,12 @@ describe("the credential lifetime", () => {
 });
 
 describe("reading wakes", () => {
+  it("reports a saved wake file that cannot be opened as unreadable", async () => {
+    const directory = await createTestScratch("wakes-");
+    await expect(createChatWakeIntents(directory).list()).rejects.toBeInstanceOf(
+      ChatWakeIntentsUnreadableError,
+    );
+  });
   it("claims nothing and keeps the file when the saved intents can't be read", async () => {
     const w = await setup();
     await writeFile(w.file, "{broken");

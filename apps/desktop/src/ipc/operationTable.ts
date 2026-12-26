@@ -218,19 +218,6 @@ type LooseHandler<Event, WorkspaceOperation> = (
   context: { readonly event: Event; readonly operation?: WorkspaceOperation },
 ) => unknown;
 
-// Main parses the result, so the preload forwards it unparsed and the table
-// supplies its type.
-export function operationBridge<Table extends OperationTable>(
-  table: Table,
-  invoke: (channel: string, payload: unknown) => Promise<unknown>,
-): OperationBridge<Table> {
-  const bridge: Record<string, (payload: unknown) => Promise<unknown>> = {};
-  for (const [name, { channel }] of Object.entries(table)) {
-    bridge[name] = (payload) => invoke(channel, payload);
-  }
-  return bridge as OperationBridge<Table>;
-}
-
 export function registerOperations<Table extends OperationTable, Event, WorkspaceOperation>(
   boundary: OperationBoundary<Event, WorkspaceOperation>,
   table: Table,

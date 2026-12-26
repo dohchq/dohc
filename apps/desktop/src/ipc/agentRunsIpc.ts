@@ -1,6 +1,6 @@
 import { stat } from "node:fs/promises";
 import { normalizeRootPath } from "@dohc/workspace-core";
-import { createWorkspaceHandler } from "./rendererWorkspaceHandler";
+import { createWorkspaceHandler, rendererOperationBoundary } from "./rendererWorkspaceHandler";
 import { shareViewIsPresent } from "../workspaces/shareViewMarker";
 import type { ShareAccess } from "@dohc/security-contract/share-selector";
 import {
@@ -65,14 +65,6 @@ export function createAgentRunsIpc<
   agentIntegration: Pick<AgentIntegration, "endAgentRun" | "getAgentRunStatus">;
   mcpShareAccessOf(shareView: unknown): ShareAccess | null;
   mcpConfigFor(rootPath: string, shareAccess: ShareAccess | null): Promise<McpConfigResult>;
-  senderWorkspaceAuthority: {
-    withActiveWorkspace<Result>(
-      sender: Sender,
-      workspaceId: string,
-      subject: string,
-      work: () => Promise<Result>,
-    ): Promise<Result>;
-  };
   chatDispatchService: Pick<
     ChatDispatchService,
     | "stopAgentRun"
@@ -98,7 +90,6 @@ export function createAgentRunsIpc<
     agentIntegration,
     mcpShareAccessOf,
     mcpConfigFor,
-    senderWorkspaceAuthority,
     chatDispatchService,
     assertWritableWorkspace,
     openWorkspaceActivity,
@@ -117,7 +108,7 @@ export function createAgentRunsIpc<
       (error: NodeJS.ErrnoException) => error.code === "ENOENT",
     );
 
-  function registerChatRunRecords(): void {
+  function registerAgentRuns(): void {
     registerHandler(
       CHANNELS.chatRunRecordsForThread,
       workspaceHandler(async (event, payload, operation) => {
@@ -161,9 +152,6 @@ export function createAgentRunsIpc<
         return ChatRunRecordsForThreadResult.parse({ runs });
       }),
     );
-  }
-
-  function registerAgentRuns(): void {
     registerHandler(CHANNELS.detectAgentTools, async (event, payload) => {
       assertTrustedSender(event);
       const input = AgentRunPayload.parse(payload);
@@ -225,10 +213,9 @@ export function createAgentRunsIpc<
 
     registerHandler(
       CHANNELS.getAgentRunStatus,
-      workspaceHandler(async (event, payload) => {
-        const input = AgentRunPayload.parse(payload);
+      workspaceHandler(async (_event, _payload, operation) => {
         return AgentRunStatusResult.parse(
-          await agentIntegration.getAgentRunStatus(input.workspaceId),
+          await agentIntegration.getAgentRunStatus(operation.workspace.workspaceId),
         );
       }),
     );
@@ -237,8 +224,7 @@ export function createAgentRunsIpc<
     // command/args so the renderer never invents a launch path.
     registerHandler(
       CHANNELS.getMcpConfig,
-      workspaceHandler(async (event, payload, operation) => {
-        AgentRunPayload.parse(payload);
+      workspaceHandler(async (_event, _payload, operation) => {
         const workspace = operation.workspace;
         // A shared view hands out the MCP profile for its level, so the user's AI
         // tool is offered only the write tools the grant allows.
@@ -252,10 +238,10 @@ export function createAgentRunsIpc<
     registerHandler(CHANNELS.stopAgentRun, async (event, payload) => {
       assertTrustedSender(event);
       const input = StopAgentRunPayload.parse(payload);
-      await senderWorkspaceAuthority.withActiveWorkspace(
+      await withRendererWorkspaceOperation(
         event.sender,
         input.workspaceId,
-        "Agent run stop",
+        "The Agent run stop does not target the active workspace. Open the workspace and try again.",
         async () => {
           await chatDispatchService.stopAgentRun(input.workspaceId, input.runId);
         },
@@ -297,12 +283,11 @@ export function createAgentRunsIpc<
     );
 
     registerOperations<typeof stoppedRunOperations, Event, Operation>(
-      {
-        handle: registerHandler,
+      rendererOperationBoundary({
+        registerHandler,
         assertTrustedSender,
-        withActiveWorkspace: (event, workspaceId, inactiveMessage, work) =>
-          withRendererWorkspaceOperation(event.sender, workspaceId, inactiveMessage, work),
-      },
+        withRendererWorkspaceOperation,
+      }),
       stoppedRunOperations,
       {
         retryStoppedRun: async (input) => {
@@ -338,5 +323,5 @@ export function createAgentRunsIpc<
     });
   }
 
-  return { registerChatRunRecords, registerAgentRuns };
+  return { registerAgentRuns };
 }

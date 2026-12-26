@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { Arch } from "electron-builder";
 import { statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -62,24 +63,8 @@ export default async function requireWorkspaceEngineBeforePack(context) {
   // electron-builder's architecture enum: x64=1, arm64=3. Reject mismatched
   // cross-packaging instead of shipping a compiler or probe owner that cannot start.
   const platform = context?.electronPlatformName ?? process.platform;
-  const arch =
-    context?.arch === undefined
-      ? process.arch
-      : context.arch === 1
-        ? "x64"
-        : context.arch === 3
-          ? "arm64"
-          : "unsupported";
+  const arch = context?.arch === undefined ? process.arch : (Arch[context.arch] ?? "unsupported");
   await requireAppCompiler(undefined, platform, arch);
   await requireEngineReader(undefined, platform, arch);
   await requireAgentProbe(undefined, undefined, platform, arch);
-}
-
-if (process.argv[1] && resolve(process.argv[1]) === scriptPath) {
-  try {
-    requireWorkspaceEngine(process.argv[2]);
-  } catch (error) {
-    console.error(error instanceof Error ? error.message : String(error));
-    process.exitCode = 1;
-  }
 }

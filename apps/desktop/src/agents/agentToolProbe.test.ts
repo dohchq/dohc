@@ -18,6 +18,7 @@ function fixture(overrides: Partial<AgentProbeDependencies> = {}): AgentProbeDep
       throw new Error("identity unavailable");
     },
     signal: new AbortController().signal,
+    version: vi.fn(async () => "1.2.3"),
     run: vi.fn(async () => ({ exitCode: 0, stdout: "1.2.3", stderr: "" })),
     codexMayRunWithoutLogin: () => false,
     ...overrides,
@@ -40,19 +41,16 @@ describe("read-only agent detection", () => {
       probe: "detected",
       auth: "unknown",
     });
-    expect(deps.run).toHaveBeenNthCalledWith(
-      1,
+    expect(deps.version).toHaveBeenCalledExactlyOnceWith(
+      "claude",
       "C:\\Tools\\claude.CMD",
-      ["--version"],
       deps.signal,
     );
-    expect(deps.run).toHaveBeenNthCalledWith(
-      2,
+    expect(deps.run).toHaveBeenCalledExactlyOnceWith(
       "C:\\Tools\\claude.CMD",
       ["auth", "status"],
       deps.signal,
     );
-    expect(deps.run).toHaveBeenCalledTimes(2);
   });
 
   it("does not probe symlinks or junctions targeting the workspace", async () => {
@@ -73,6 +71,7 @@ describe("read-only agent detection", () => {
       executable: null,
       probe: "not-found",
     });
+    expect(deps.version).not.toHaveBeenCalled();
     expect(deps.run).not.toHaveBeenCalled();
   });
 

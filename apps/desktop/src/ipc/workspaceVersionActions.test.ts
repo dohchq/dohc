@@ -56,7 +56,7 @@ function setup(options: { fails?: Error; current?: () => void } = {}) {
         told = announce.done(result);
         return result;
       } catch (error) {
-        told = announce.failed;
+        told = {};
         throw error;
       } finally {
         steps.push(`told ${JSON.stringify(told)}`);

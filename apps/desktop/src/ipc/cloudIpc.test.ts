@@ -723,6 +723,12 @@ describe("registered cloud handlers", () => {
     expect(h.enroll).toHaveBeenLastCalledWith(
       expect.objectContaining({ resume: false, passphrase: "a new one" }),
     );
+    h.workspace.pausedRemote = h.workspace.remote!;
+    delete h.workspace.remote;
+    await h.invoke(CHANNELS.cloudEnableSync, { workspaceId: "existing", passphrase: "a new one" });
+    expect(h.enroll).toHaveBeenLastCalledWith(
+      expect.objectContaining({ resume: false, passphrase: "a new one" }),
+    );
   });
 
   describe("while the server fails for a moment", () => {
@@ -1223,7 +1229,7 @@ describe("registered cloud handlers", () => {
       h.cache.clear();
     });
     await expect(h.invoke(CHANNELS.cloudJoinWorkspace, h.joinPayload)).rejects.toThrow(
-      /Files stay in/,
+      /session changed\. Choose the home again\. Files stay in/,
     );
     expect(h.steps).not.toContain("complete");
     expect(h.registry.has("joined")).toBe(false);

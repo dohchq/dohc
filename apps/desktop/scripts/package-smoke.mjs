@@ -8,13 +8,12 @@ import { dirname, join, isAbsolute, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { agentRuntimeTarget, BUNDLED_NODE_MISSING_MESSAGE } from "./mcp-launchers.mjs";
 
+const launchers = ["dohc", "dohc.cmd", "dohc.mjs", "dohc-mcp", "dohc-mcp.cmd", "dohc-mcp.mjs"];
 export function agentResourceFailures(
   resources,
   { platform = process.platform, arch = process.arch } = {},
 ) {
-  const files = ["dohc", "dohc.cmd", "dohc.mjs", "dohc-mcp", "dohc-mcp.cmd", "dohc-mcp.mjs"].map(
-    (name) => `cli-bin/${name}`,
-  );
+  const files = launchers.map((name) => `cli-bin/${name}`);
   if (agentRuntimeTarget(platform, arch) === "bundled") {
     files.push(`app-compiler/${platform === "win32" ? "node.exe" : "node"}`);
   }
@@ -265,6 +264,7 @@ export function staticPackageSmoke() {
   for (const worker of [
     "workspace-database-worker",
     "document-projection-worker",
+    "document-preview",
     "workspace-files-worker",
     "collection-history-worker",
   ]) {
@@ -307,8 +307,6 @@ export function staticPackageSmoke() {
   );
 
   // --- electron-builder config ----------------------------------------------
-  // js-yaml ships in the workspace through electron-builder's own tree;
-  // resolved at runtime instead of adding a direct dependency for one parse.
   let config = null;
   try {
     const require = createRequire(import.meta.url);
@@ -383,17 +381,7 @@ export function staticPackageSmoke() {
       (entry) => entry?.from === "resources/cli-bin" && entry?.to === "cli-bin",
     );
     check(Boolean(cliBinResource), "dohc chat CLI ships as an unpacked extraResource");
-    // resolveDohcMcpCommand points packaged chat session configs at these two
-    // files by absolute path -- a filter that omits them ships sessions with
-    // no dohc MCP tools.
-    for (const launcher of [
-      "dohc",
-      "dohc.cmd",
-      "dohc.mjs",
-      "dohc-mcp",
-      "dohc-mcp.cmd",
-      "dohc-mcp.mjs",
-    ]) {
+    for (const launcher of launchers) {
       check(
         cliBinResource?.filter?.includes(launcher) === true,
         `cli-bin extraResource ships ${launcher}`,

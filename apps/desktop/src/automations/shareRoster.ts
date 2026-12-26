@@ -814,9 +814,6 @@ export function createShareRosters(dependencies: {
           if (turn.state === state) turn.take(false);
           return turn.state !== state;
         });
-      state.changeGeneration += 1;
-      state.invalidated = true;
-      state.again = false;
       state.retired = true;
       state.unsaved = null;
       for (const settle of state.pullsEnded.splice(0)) settle();
@@ -983,15 +980,13 @@ export function roomWiring(
  * "ana@example.com (Edit)". A grant the roster no longer lists as active,
  * such as a revoked one, still names the person without a level: by another
  * active grant of theirs, or by a former or ended grant the roster keeps.
- * Anyone else, or anyone when the saved roster could not be read (null), is
- * "Someone you shared with". Read the saved roster once per History read
- * with `readStoredRoster`.
+ * Return null when the roster cannot identify the author.
  */
-export function rosterAuthorLabel(
+function rosterAuthorLabel(
   listing: RosterListing | null,
   author: { userId: string; grantId: string },
-): string {
-  if (listing === null || listing.grants === null) return "Someone you shared with";
+): string | null {
+  if (listing === null || listing.grants === null) return null;
   const grant = listing.grants.find((candidate) => candidate.grantId === author.grantId);
   if (
     grant?.recipientEmail &&
@@ -1003,15 +998,14 @@ export function rosterAuthorLabel(
 }
 
 /** A Button presser's name, including people whose grants have ended. */
-export function rosterPersonLabel(listing: RosterListing | null, userId: string): string {
-  if (listing === null || listing.grants === null) return "Someone you shared with";
+function rosterPersonLabel(listing: RosterListing | null, userId: string): string | null {
+  if (listing === null || listing.grants === null) return null;
   const grant = [
     ...listing.grants,
     ...listing.formerGrants.map((former) => former.grant),
     ...listing.endedGrants,
   ].find((candidate) => candidate.recipientUserId === userId && candidate.recipientEmail !== null);
-  if (!grant?.recipientEmail) return "Someone you shared with";
-  return grant.recipientEmail;
+  return grant?.recipientEmail || null;
 }
 
 /** History's window-lifetime cache. Reads never wait for account lookups. */
@@ -1094,7 +1088,6 @@ export function createHistoryLabels(dependencies: {
           target.pending.clear();
           return;
         }
-        for (const [id] of batch) target.asked.add(id);
         for (const account of accounts) {
           target.grants.set(account.grantId, account);
           if (!target.people.has(account.recipientUserId))
@@ -1131,7 +1124,7 @@ export function createHistoryLabels(dependencies: {
             : rosterAuthorLabel(snapshot.roster, {
                 userId: person.userId,
                 grantId: person.grantId,
-              })) === "Someone you shared with",
+              })) === null,
       );
       if (missing.length === 0) return;
       if (!cache) {
@@ -1146,24 +1139,12 @@ export function createHistoryLabels(dependencies: {
         };
         caches.set(workspaceId, cache);
       }
-      if (now() < cache.retryAt) return;
-      for (const person of missing) {
-        const id = key(person);
-        if (
-          !cache.asked.has(id) &&
-          (person.grantId === undefined
-            ? !cache.people.has(person.userId)
-            : !cache.grants.has(person.grantId))
-        )
-          cache.pending.set(id, person);
-      }
+      for (const person of missing) cache.pending.set(key(person), person);
       schedule(workspaceId, cache);
     },
     author(workspaceId: string, author: { userId: string; grantId: string }): string {
       const known = rosterAuthorLabel(dependencies.snapshot(workspaceId).roster, author);
-      return known !== "Someone you shared with"
-        ? known
-        : cachedLabel(workspaceId, author.userId, author.grantId);
+      return known ?? cachedLabel(workspaceId, author.userId, author.grantId);
     },
     person(workspaceId: string, userId: string): string {
       const snapshot = dependencies.snapshot(workspaceId);
@@ -1173,7 +1154,7 @@ export function createHistoryLabels(dependencies: {
         if (label) return label;
       }
       const known = rosterPersonLabel(snapshot.roster, userId);
-      return known !== "Someone you shared with" ? known : cachedLabel(workspaceId, userId);
+      return known ?? cachedLabel(workspaceId, userId);
     },
   };
 }

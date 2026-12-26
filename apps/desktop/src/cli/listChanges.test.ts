@@ -41,7 +41,6 @@ async function home() {
   const history = sharedViewHistory(store, workspaceId);
   const read = (input: Partial<Parameters<typeof listChanges>[1]> = {}) =>
     listChanges(history, {
-      workspaceId,
       limit: 500,
       admitted: (path) => !path.startsWith("hidden/"),
       ...input,

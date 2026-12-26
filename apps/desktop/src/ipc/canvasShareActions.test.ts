@@ -74,11 +74,8 @@ function harness(
   }));
   const pushRecorded = vi.fn(async (_workspaceId: string) => {});
   const webhooksAShareWouldPause = vi.fn(
-    async (
-      _workspaceId: string,
-      _paths: readonly string[],
-      _options: { pushed: true; collections?: readonly string[] },
-    ) => paused,
+    async (_workspaceId: string, _paths: readonly string[], _collections?: readonly string[]) =>
+      paused,
   );
   const sharesChanged = vi.fn();
   const actions = createCanvasShareActions<{ workspaceId: string; shareView?: unknown }>({
@@ -126,7 +123,7 @@ it("checks webhooks and sends what sync recorded, then shares the canvas through
     pausedWebhooks: [{ name: "Orders", collectionPath: "canvas-1/orders" }],
   });
   // Once shared, the relay has paused them, so the check comes first.
-  expect(webhooksAShareWouldPause).toHaveBeenCalledWith("ws 1", ["canvas-1"], { pushed: true });
+  expect(webhooksAShareWouldPause).toHaveBeenCalledWith("ws 1", ["canvas-1"], undefined);
   expect(pushRecorded).toHaveBeenCalledOnce();
   const post = relayShareJsonWithCredentials.mock.invocationCallOrder[0]!;
   expect(webhooksAShareWouldPause.mock.invocationCallOrder[0]).toBeLessThan(post);

@@ -7,7 +7,7 @@ import { join } from "node:path";
 // SELF-CONTAINED HTML document (documentExport.ts — inline styles, no
 // external assets); this module's only job is turning that string into PDF
 // bytes. It never touches workspace files or IPC identity — the caller
-// (main.ts's exportDocumentFile handler) already validated the payload and
+// (the exportDocumentFile handler in workspaceFilesIpc.ts) already validated the payload and
 // picked the save path.
 //
 // marginType "none": the exported HTML supplies its own page padding

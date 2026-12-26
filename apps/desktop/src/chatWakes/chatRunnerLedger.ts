@@ -1,8 +1,7 @@
-import { mkdir, readFile } from "node:fs/promises";
-import { dirname } from "node:path";
+import { rowFile } from "../rowFile";
 import { CHAT_RUNNER_INSTALL_ID_MAX_CHARS } from "@dohc/workspace-contracts/chat-wakes";
 import { z } from "zod";
-import { atomicWriteFile, type DurableFileOperations } from "../atomicReplaceFile";
+import type { DurableFileOperations } from "../atomicReplaceFile";
 
 // Each workspace this computer has told the server about its agents, by
 // account and install, saved in the desktop's state folder before the
@@ -41,35 +40,12 @@ export function createChatRunnerLedger(
   file: string,
   operations?: DurableFileOperations,
 ): ChatRunnerLedger {
-  let queue: Promise<unknown> = Promise.resolve();
-  const serial = <T>(work: () => Promise<T>): Promise<T> => {
-    const result = queue.then(work);
-    queue = result.catch(() => undefined);
-    return result;
-  };
-  const read = async (): Promise<ChatRunnerLedgerEntry[]> => {
-    let text: string;
-    try {
-      text = await readFile(file, "utf8");
-    } catch (error) {
-      if (error instanceof Error && "code" in error && error.code === "ENOENT") return [];
-      // An existing file it can't open, such as EACCES or EISDIR, needs the same repair as a damaged one.
-      throw new ChatRunnerLedgerUnreadableError(error);
-    }
-    let value: unknown;
-    try {
-      value = JSON.parse(text);
-    } catch {
-      throw new ChatRunnerLedgerUnreadableError();
-    }
-    const rows = z.array(ChatRunnerLedgerEntry).safeParse(value);
-    if (!rows.success) throw new ChatRunnerLedgerUnreadableError();
-    return rows.data;
-  };
-  const write = async (rows: ChatRunnerLedgerEntry[]) => {
-    await mkdir(dirname(file), { recursive: true });
-    await atomicWriteFile(file, JSON.stringify(rows) + "\n", operations);
-  };
+  const { serial, read, write } = rowFile(
+    file,
+    z.array(ChatRunnerLedgerEntry),
+    ChatRunnerLedgerUnreadableError,
+    operations,
+  );
   return {
     list: () => serial(read),
     add: (entry) =>

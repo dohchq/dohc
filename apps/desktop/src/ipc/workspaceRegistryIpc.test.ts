@@ -25,7 +25,6 @@ async function registryHarness() {
   const handlers = new Map<string, (event: Event, payload: unknown) => unknown>();
   const summaries: WorkspaceSummary[] = [];
   const steps: string[] = [];
-  const emptyFolders = new Set<string>();
   const createFolder = vi.fn(
     async ({
       homeDir,
@@ -48,11 +47,7 @@ async function registryHarness() {
         installId: "install-here",
         label: "This Mac",
       });
-      const fresh = emptyFolders.has(input.rootPath) ? { folder: "7:42" } : null;
-      return {
-        workspace: { workspaceId: "workspace", ...input, mode: defaultWorkspaceMode(input.kind) },
-        fresh,
-      };
+      return { workspaceId: "workspace", ...input, mode: defaultWorkspaceMode(input.kind) };
     },
   );
   const register = vi.fn((summary: WorkspaceSummary) => {
@@ -130,7 +125,6 @@ async function registryHarness() {
     steps,
     summaries,
     invoke,
-    emptyFolders,
   };
 }
 

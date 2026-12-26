@@ -149,7 +149,7 @@ function snapshotOfText(path: string, text: string): UserSettingsSnapshot {
   }
   let parsed: unknown;
   try {
-    parsed = JSON.parse(text);
+    parsed = JSON.parse(text.replace(/^\uFEFF/u, ""));
   } catch {
     return unusable(path, text, "it is not valid JSON");
   }
@@ -244,24 +244,11 @@ async function textOnDisk(path: string): Promise<string | null> {
   }
 }
 
-/**
- * Writes `content` over the file. With `expected`, the file must still hold
- * that text just before the rename; otherwise nothing is written and the
- * answer is null, so the caller can merge onto what the file holds now.
- */
-async function commitUserSettings(
-  root: string,
-  content: Record<string, unknown>,
-): Promise<StoredUserSettingsResult>;
+// Return null if the file changed so the caller can merge with the new text.
 async function commitUserSettings(
   root: string,
   content: Record<string, unknown>,
   expected: { text: string | null },
-): Promise<StoredUserSettingsResult | null>;
-async function commitUserSettings(
-  root: string,
-  content: Record<string, unknown>,
-  expected?: { text: string | null },
 ): Promise<StoredUserSettingsResult | null> {
   await mkdir(root, { recursive: true });
   const path = settingsPath(root);
@@ -276,7 +263,7 @@ async function commitUserSettings(
   try {
     await atomicReplaceFile(path, (tmp) => writeFile(tmp, text), {
       rename: async (source, destination) => {
-        if (expected && (await textOnDisk(path)) !== expected.text) throw conflict;
+        if ((await textOnDisk(path)) !== expected.text) throw conflict;
         await rename(source, destination);
       },
     });
@@ -444,14 +431,6 @@ export async function orderUserSettingsAgents(
     if (saved) return saved;
   }
   throw new Error(`dohc did not save settings because ${path} kept changing. Try again.`);
-}
-
-/** Replaces the whole file. */
-export async function replaceUserSettingsFile(
-  dir: string,
-  settings: StoredUserSettings,
-): Promise<StoredUserSettingsResult> {
-  return commitUserSettings(resolve(dir), StoredUserSettings.parse(settings));
 }
 
 /**

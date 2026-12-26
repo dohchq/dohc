@@ -6,7 +6,7 @@ import {
 } from "@dohc/workspace-core";
 import type {
   CreatedWorkspace,
-  createWorkspaceFolderWithFreshness,
+  createWorkspaceFolder as makeWorkspaceFolder,
 } from "../workspaces/createWorkspaceFolder";
 import type { ForgottenShareViews } from "../workspaces/forgottenShareViews";
 import type { Computer } from "../workspaces/syncHistory";
@@ -89,7 +89,7 @@ export function registerWorkspaceRegistryIpcHandlers<Event>(dependencies: {
   stateDir(): string;
   workspaceSummaries(): WorkspaceSummary[];
   prioritizePreferredWorkspace(workspaces: WorkspaceSummary[], event: Event): WorkspaceSummary[];
-  createWorkspaceFolder: typeof createWorkspaceFolderWithFreshness;
+  createWorkspaceFolder: typeof makeWorkspaceFolder;
   // This installation, which runs a new workspace's schedules.
   thisComputer(): Computer;
   // Retires every open binding for the workspace, then removes its registry
@@ -185,13 +185,9 @@ export function registerWorkspaceRegistryIpcHandlers<Event>(dependencies: {
       throw new Error("Invalid share id.");
     }
     const base = defaultWorkspaceRoot(effectiveHome());
-    const segment = input.name === undefined ? null : folderSegment(input.name);
     const root =
-      (segment !== null
-        ? await freeFolder(base, segment)
-        : input.unused
-          ? await freeFolder(`${base}/shared`, input.shareId)
-          : null) ?? `${base}/shared/${input.shareId}`;
+      (input.unused ? await freeFolder(`${base}/shared`, input.shareId) : null) ??
+      `${base}/shared/${input.shareId}`;
     approveRoot(root);
     return DefaultShareRootResult.parse(root);
   });
@@ -206,7 +202,7 @@ export function registerWorkspaceRegistryIpcHandlers<Event>(dependencies: {
     desktopMarks.mark("workspace-create-start");
     // Create refuses a folder that already holds files, or a workspace:
     // Open an existing folder adopts one. Creation says whether it made this one.
-    const { workspace: created } = await createWorkspaceFolder({
+    const created = await createWorkspaceFolder({
       rootPath,
       homeDir: effectiveHome(),
       stateDir: stateDir(),
@@ -233,7 +229,7 @@ export function registerWorkspaceRegistryIpcHandlers<Event>(dependencies: {
     }
     // Adopts an existing dohc workspace (manifest identity preserved) or
     // turns the folder into a fresh personal workspace in place.
-    const { workspace: attached } = await createWorkspaceFolder({
+    const attached = await createWorkspaceFolder({
       rootPath,
       homeDir: effectiveHome(),
       stateDir: stateDir(),

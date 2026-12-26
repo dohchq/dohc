@@ -161,7 +161,7 @@ describe("crash report store", () => {
     const refused = store(refusing.url);
     refused.record(EVERY_KIND[0]!);
     await expect(refused.send(dialog(true).confirm)).rejects.toThrow(
-      "dohc could not send the crash report, HTTP 500. Try again later.",
+      "The report server returned HTTP 500. Try again later.",
     );
     expect(refused.read().report).not.toBeNull();
 

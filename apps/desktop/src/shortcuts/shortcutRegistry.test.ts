@@ -1,10 +1,6 @@
 // @vitest-environment jsdom
 import { describe, expect, it } from "vitest";
-import {
-  hasPrimaryModifier,
-  matchShellShortcut,
-  matchShellShortcutChord,
-} from "./shortcutRegistry";
+import { hasPrimaryModifier, matchShellShortcut } from "./shortcutRegistry";
 
 describe("shell shortcut matching", () => {
   const press = (key: string, init: KeyboardEventInit = {}) =>
@@ -34,9 +30,7 @@ describe("shell shortcut matching", () => {
       ["z", "history-restore-undo"],
     ] as const) {
       expect(matchShellShortcut(press(key, primary), platform), key).toBe(id);
-      expect(matchShellShortcutChord(press(key, primary), platform), key).toBe(id);
       expect(matchShellShortcut(press(key, other), platform), key).toBeNull();
-      expect(matchShellShortcutChord(press(key, other), platform), key).toBeNull();
       expect(
         matchShellShortcut(press(key, { metaKey: true, ctrlKey: true }), platform),
         key,

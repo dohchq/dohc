@@ -83,18 +83,7 @@ class Refusal extends Error {
 
 function toAgent(agent: RelayAgent): PersonalAgent | null {
   if (agent.status === "removed") return null;
-  return {
-    agentId: agent.agentId,
-    name: agent.name,
-    hue: agent.hue,
-    reportedProduct: agent.reportedProduct,
-    reportedVersion: agent.reportedVersion,
-    status: agent.status,
-    createdAtMs: agent.createdAtMs,
-    signedInAtMs: agent.signedInAtMs,
-    lastActionAtMs: agent.lastActionAtMs,
-    reach: agent.reach.map((entry) => ({ workspaceId: entry.workspaceId, level: entry.level })),
-  };
+  return { ...agent, status: agent.status };
 }
 
 function hostOf(origin: string): string {
@@ -215,11 +204,7 @@ export function createPersonalAgentRoster(deps: {
           agents: answer.agents
             .map(toAgent)
             .filter((agent): agent is PersonalAgent => agent !== null),
-          workspaces: answer.workspaces.map((workspace) => ({
-            workspaceId: workspace.workspaceId,
-            name: workspace.name,
-            role: workspace.role,
-          })),
+          workspaces: answer.workspaces,
         },
         failure: null,
       });

@@ -20,7 +20,10 @@ test("packaging preserves the relocated child and Wasm closure and rejects resou
   const root = await mkdtemp(join(await realpath(tmpdir()), "dohc-app-runtime-package-"));
   t.after(() => rm(root, { recursive: true, force: true }));
   const source = join(root, "source");
-  await stageAppBackendRuntime({ destination: join(source, "resources/app-backend-runtime") });
+  const destination = join(source, "resources/app-backend-runtime");
+  await stageAppBackendRuntime({ destination });
+  await rm(join(destination, "child.mjs"));
+  assert.equal((await stageAppBackendRuntime({ destination })).changed, true);
   const config = load(await readFile(new URL("../electron-builder.yml", import.meta.url), "utf8"));
   const extraResources = config.extraResources.filter((entry) =>
     entry.from.startsWith("resources/app-backend-runtime"),

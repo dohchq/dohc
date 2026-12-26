@@ -5,15 +5,6 @@
 // small crash-loop guard so a renderer that dies immediately on every load
 // doesn't spin reload-crash-reload forever.
 
-// The one exit reason that is not a crash: an intentional teardown
-// (clean-exit) must not trigger a reload. "killed" is deliberately not
-// excluded — Electron reports it for a renderer terminated externally (an OS
-// task-killer, forcefullyCrashRenderer on some platforms), which leaves the
-// window exactly as blank as a crash and must reload too. App-quit teardown
-// races stay harmless: the isDestroyed() guard skips destroyed contents and
-// the crash-loop cap bounds the worst case.
-const CLEAN_REASONS = new Set(["clean-exit"]);
-
 export const CRASH_LOOP_WINDOW_MS = 30_000;
 export const CRASH_LOOP_MAX_RELOADS = 3;
 
@@ -27,10 +18,6 @@ export function crashLoopPolicy(
   const pruned = recentCrashesMs.filter((at) => nowMs - at < CRASH_LOOP_WINDOW_MS);
   pruned.push(nowMs);
   return { reload: pruned.length <= CRASH_LOOP_MAX_RELOADS, recentCrashesMs: pruned };
-}
-
-export function isCleanRendererExit(reason: string): boolean {
-  return CLEAN_REASONS.has(reason);
 }
 
 // The minimal surface this needs from Electron — injectable for tests.
@@ -53,7 +40,8 @@ export function installRendererCrashRecovery(
 ): void {
   let recentCrashesMs: number[] = [];
   webContents.on("render-process-gone", (_event, details) => {
-    if (isCleanRendererExit(details.reason)) return;
+    // An intentional teardown is clean. A killed renderer leaves a blank window.
+    if (details.reason === "clean-exit") return;
     const decision = crashLoopPolicy(recentCrashesMs, now());
     recentCrashesMs = decision.recentCrashesMs;
     console.error(

@@ -44,7 +44,7 @@ describe("share handoff delivery", () => {
     expect(slot.snapshot().generation).toBe(first.generation);
     receiveShareHandoffArguments([invitation.replace("share-1", "share-2")], slot);
     expect(slot.settle(first.intent!)).toBe(false);
-    expect(slot.pending()).toEqual({ shareId: "share-2", serverUrl: RELAY_A });
+    expect(slot.snapshot().intent).toEqual({ shareId: "share-2", serverUrl: RELAY_A });
   });
 
   it("does not write accepted or rejected protocol arguments to console recorders", () => {

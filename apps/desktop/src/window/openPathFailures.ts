@@ -30,12 +30,11 @@ export function createOpenPathFailures<Renderer extends OpenPathFailureRenderer>
   moveAgain(): Promise<void>;
   // Main's log keeps the error itself.
   record(path: string, error: unknown): void;
-  limit?: number;
 }) {
   // A window keeps up to `limit` failures apart until it takes them; past
   // that they combine into one. Main keeps `limit` taken ones for Try again,
   // oldest dropped first. It never drops one a window has not taken.
-  const limit = dependencies.limit ?? WORKSPACE_PATH_OPEN_FAILURES_MAX;
+  const limit = WORKSPACE_PATH_OPEN_FAILURES_MAX;
   const held = new Map<
     string,
     { failure: WorkspacePathOpenFailure; rendererId: number; taken: boolean }

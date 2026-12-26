@@ -10,10 +10,9 @@ import {
   type StaticCommandId,
 } from "../renderer/commands/commandRows";
 import type { ZoomStep } from "../settings/userSettings";
-import type { workspaceCreateOffers } from "../workspaces/shareWriteGate";
 
-export type CreateOffers = ReturnType<typeof workspaceCreateOffers>;
-export const EVERY_CREATE_OFFER: CreateOffers = { write: true, folder: true, collection: true };
+export type CreateOffers = { write: boolean };
+export const EVERY_CREATE_OFFER: CreateOffers = { write: true };
 
 // A canvas's number is a key alone, never a menu item.
 type MenuItemCommand = Exclude<MenuCommand, CanvasNumberCommand>;

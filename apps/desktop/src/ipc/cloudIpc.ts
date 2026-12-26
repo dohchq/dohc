@@ -110,7 +110,7 @@ export function registerCloudIpcHandlers<
   activity: {
     stopEngines(): Promise<void>;
     enableCloud(workspace: RegistryEntry, options?: { joinBootstrap?: boolean }): Promise<unknown>;
-    isCloudActive?(workspaceId: string): boolean;
+    isCloudActive(workspaceId: string): boolean;
     protectedFilesUnlocked(
       workspace: RegistryEntry,
       options?: { confirmed?: boolean },
@@ -177,8 +177,8 @@ export function registerCloudIpcHandlers<
   defaultJoinRoot(): string;
   joinFolderIdentity(workspace: CreatedWorkspace): Promise<string | null>;
   closeInterruptedJoin(workspace: CreatedWorkspace): Promise<void>;
-  confirmAccountSwitch?(credentials: CloudCredentials, event: Event): Promise<boolean>;
-  confirmNewWorkspaceFolder?(rootPath: string, event: Event): Promise<boolean>;
+  confirmAccountSwitch(credentials: CloudCredentials, event: Event): Promise<boolean>;
+  confirmNewWorkspaceFolder(rootPath: string, event: Event): Promise<boolean>;
   readdir(rootPath: string): Promise<string[]>;
   mkdir(rootPath: string, options: { recursive: boolean }): Promise<unknown>;
   probeRelayWorkspace: typeof probeRelayWorkspace;
@@ -258,9 +258,7 @@ export function registerCloudIpcHandlers<
     const input = CloudLoginPollPayload.parse(payload ?? {});
     const result = await cloudLogin().poll({
       ...(input.attempt !== undefined ? { attempt: input.attempt } : {}),
-      ...(confirmAccountSwitch
-        ? { confirmCredentials: (incoming) => confirmAccountSwitch(incoming, event) }
-        : {}),
+      confirmCredentials: (incoming) => confirmAccountSwitch(incoming, event),
     });
     if (result.status === "complete") {
       // The incoming session's identity, computed before anything is
@@ -289,9 +287,7 @@ export function registerCloudIpcHandlers<
         },
         // Attach engines to already-open cloud-enabled workspaces that were
         // opened local-only because no session existed yet.
-        reconcileCloud: () => {
-          reconcileCloud();
-        },
+        reconcileCloud,
         ...cloudSessionChange(() => incomingKey),
       }).catch((error: unknown) => {
         console.error(`[desktop] sign-in saved, change to it failed: ${failureCode(error)}`);
@@ -390,11 +386,6 @@ export function registerCloudIpcHandlers<
   // Enabling sync claims the workspace id. The first claimant owns it. The
   // owner can retry, and another account gets the relay's fixed 404. The
   // handler then records the verified binding and starts the merge engine.
-  //
-  // The relay's POST /sync/workspaces is the sole claim authority: workspace-api
-  // is now auth-only and 404s every non-auth route, so there is no separate
-  // preclaim to make — the relay owns ownership end to end (create / idempotent
-  // same-owner / foreign-refused).
   registerHandler(CHANNELS.cloudEnableSync, async (event, payload) => {
     assertTrustedSender(event);
     const input = CloudEnableSyncPayload.parse(payload);
@@ -477,7 +468,7 @@ export function registerCloudIpcHandlers<
             input.passphrase !== undefined &&
             workspace.remote !== undefined &&
             workspaceRemoteMatchesCredentials(workspace.remote, credentials) &&
-            activity.isCloudActive?.(workspace.workspaceId) === true;
+            activity.isCloudActive(workspace.workspaceId);
           alreadySyncs = keyOnlyUpdate;
           if (!keyOnlyUpdate) {
             step = "forms";
@@ -534,9 +525,8 @@ export function registerCloudIpcHandlers<
             // A home already saved here keeps the server's key copy, unless the
             // person typed a passphrase to replace it.
             resume:
-              !keyOnlyUpdate &&
-              (workspace.pausedRemote !== undefined ||
-                (workspace.remote !== undefined && input.passphrase === undefined)),
+              input.passphrase === undefined &&
+              (workspace.pausedRemote !== undefined || workspace.remote !== undefined),
             ...(input.passphrase === undefined ? {} : { passphrase: input.passphrase }),
             transport: {
               ...daemonRelay,
@@ -642,6 +632,7 @@ export function registerCloudIpcHandlers<
     parsed: NonNullable<ReturnType<typeof parseSyncCode>>,
   ) {
     const credentials = requireCredentials(await loadAndCacheCurrentCredentials());
+    const sessionChanged = new Error("Your server session changed. Choose the home again.");
     function assertJoinSession() {
       const current = currentCredentials();
       if (
@@ -650,7 +641,7 @@ export function registerCloudIpcHandlers<
         chatShareSessionKey(current) !== input.sessionKey ||
         chatShareSessionKey(credentials) !== input.sessionKey
       ) {
-        throw new Error("Your server session changed. Choose the home again.");
+        throw sessionChanged;
       }
     }
     assertJoinSession();
@@ -829,7 +820,7 @@ export function registerCloudIpcHandlers<
     }
 
     const confirm = async (path: string) => {
-      if (confirmNewWorkspaceFolder && !(await confirmNewWorkspaceFolder(path, event))) {
+      if (!(await confirmNewWorkspaceFolder(path, event))) {
         throw cloudSyncFolderCancelledError();
       }
       await requireSeparateFolder(path);
@@ -907,6 +898,13 @@ export function registerCloudIpcHandlers<
       rollbackLabel: "join",
       cleanupFailureMessage: `dohc could not close the failed download. Files stay in ${rootPath}. Restart dohc. If this folder appears in the workspace list, choose Remove from list on its row in Manage workspaces before joining again. Its folder stays. Then choose another empty folder.`,
       failure: (error) => {
+        if (error === sessionChanged)
+          return new Error(
+            sessionChanged.message +
+              " Files stay in " +
+              rootPath +
+              ". Choose a new folder when you try again.",
+          );
         if (error instanceof SecretFileStoreError && error.code === "key-install-unsupported") {
           return new Error(
             `This drive cannot store the workspace's secret key safely. Files stay in ${rootPath}. Choose an empty folder on an NTFS, APFS, or ext4 drive to try again.`,

@@ -127,11 +127,9 @@ export function needsLoginShellPath(platform: NodeJS.Platform, fromTerminal: boo
  * has even with its streams redirected and in the background. A desktop's
  * launcher starts apps without one.
  */
-export function hasControllingTerminal(
-  open: (path: string) => void = (path) => closeSync(openSync(path, "r")),
-): boolean {
+export function hasControllingTerminal(): boolean {
   try {
-    open("/dev/tty");
+    closeSync(openSync("/dev/tty", "r"));
     return true;
   } catch {
     return false;
@@ -144,11 +142,7 @@ export function registeredLoginShell(
   shells: string,
 ): string | null {
   if (!shell || !posix.isAbsolute(shell)) return null;
-  const listed = shells
-    .split("\n")
-    .map((line) => line.trim())
-    .filter((line) => line && !line.startsWith("#"));
-  return listed.includes(shell) ? shell : null;
+  return shells.split("\n").some((line) => line.trim() === shell) ? shell : null;
 }
 
 /** What the login shell starts with: the account's facts and nothing that steers it. */

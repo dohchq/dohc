@@ -521,7 +521,6 @@ describe("CLI socket server", () => {
         errors.push(error);
       },
       nowMs: () => SERVER_NOW_MS,
-      platform: process.platform,
     };
     try {
       server = await startCliServer(serverOptions);
@@ -2652,6 +2651,9 @@ describe("CLI socket server", () => {
     await expect(invokeAny("canvasRead", external)).rejects.toThrow(/Multiple canvases/);
     // When another canvas folder is unreadable/corrupt, implicit targeting refuses rather than picking the remaining canvas.
     await writeFile(secondTarget, "not-json");
+    await expect(invokeAny("canvasList", external)).rejects.toThrow(
+      /Could not inspect all canvases/,
+    );
     await expect(invokeAny("canvasRead", external)).rejects.toThrow(
       /Could not inspect all canvases/,
     );
@@ -4632,6 +4634,10 @@ describe("CLI socket server", () => {
           }),
         );
       await mkdir(join(workspaceRoot, `canvas-${twin}`));
+      await expect(invokeAny("shareCanvas", args({}))).rejects.toThrow(
+        /Could not inspect all canvases/,
+      );
+      expect(create).not.toHaveBeenCalled();
       await write("room-wire-2");
       await expect(invokeAny("shareCanvas", args({}))).rejects.toThrow(
         "Several canvases match shop. Pass a folder from dohc canvas list.",
@@ -4887,6 +4893,36 @@ describe("CLI socket server", () => {
         threadId: opened.thread.id,
       }),
     ).toHaveLength(1);
+  });
+
+  it("applies author and time filters to the opening message of a title hit", async () => {
+    await invoke("groups", { cwd: workspaceRoot, actor: "human" });
+    const channels = await context.store.listChannels({ workspaceId: WORKSPACE_ID });
+    await context.store.startChannelThread({
+      workspaceId: WORKSPACE_ID,
+      channelId: channels.find((channel) => channel.slug === "general")!.id,
+      title: "Orchards",
+      body: "A question",
+      authorActorKey: null,
+      author: { kind: "human", displayName: "Sam" },
+    });
+    const search = (filter: { from?: string; since?: string }) =>
+      invoke("grep", {
+        cwd: workspaceRoot,
+        actor: "human",
+        pattern: "Orchards",
+        ignoreCase: false,
+        filesWithMatches: false,
+        context: 0,
+        limit: 20,
+        regex: false,
+        ...filter,
+      });
+    await expect(search({ from: "human" })).resolves.toMatchObject({
+      matches: [{ text: "Orchards" }],
+    });
+    await expect(search({ from: "agent" })).resolves.toEqual({ matches: [] });
+    await expect(search({ since: "2099-01-01" })).resolves.toEqual({ matches: [] });
   });
 
   it("times out pathological regex scans without blocking later requests", async () => {

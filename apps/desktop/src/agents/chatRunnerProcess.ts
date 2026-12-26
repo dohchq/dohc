@@ -12,7 +12,7 @@ import {
 } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { delimiter, dirname, isAbsolute, join, resolve, win32 } from "node:path";
-import { execFile, spawn, type ChildProcess, type SpawnOptions } from "node:child_process";
+import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { killChildTreeWin32, resolveSpawnCommand } from "../process/windowsSpawn";
 import { MAX_ADMISSION_BYTES, ownerEnvironment, type WindowsProbeOwner } from "./agentProbeProcess";
 import {
@@ -56,9 +56,7 @@ export interface RunnerProcess {
 export interface RunnerSpawnOptions {
   cwd: string;
   env: NodeJS.ProcessEnv;
-  detached: boolean;
   stdio: ["pipe", number, number] | ["pipe", "pipe", "ignore"];
-  windowsHide: true;
   windowsVerbatimArguments?: boolean;
   // The prompt. It rides stdin rather than argv because it carries the
   // rendered thread, unbounded in length and content, and a cmd.exe command
@@ -79,20 +77,13 @@ function defaultSpawnRunner(
   options: RunnerSpawnOptions,
   reportError: (error: unknown) => void,
 ): RunnerProcess {
-  const spawnOptions: SpawnOptions = {
-    cwd: options.cwd,
-    env: options.env,
-    detached: options.detached,
-    stdio: options.stdio,
-    windowsHide: options.windowsHide,
-    ...(options.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
-  };
+  const { input, ...spawnOptions } = options;
   const child = spawnRunnerGroup(command, args, spawnOptions, reportError);
   // A runner that exits before reading its prompt breaks this pipe. That is
   // the runner's outcome, reported through its exit code and log, not a
   // dispatch-time crash.
   child.stdin?.on("error", () => undefined);
-  child.stdin?.end(options.input);
+  child.stdin?.end(input);
   return runnerProcess(child);
 }
 
@@ -323,33 +314,31 @@ export type CodexCheck = (
 
 // On Windows an npm-installed Codex runs behind cmd.exe, so a check that
 // takes too long ends the whole process tree, as stopping a run does.
-export function codexCheckWithTimeout(timeoutMs: number): CodexCheck {
-  return (command, args, options) =>
-    new Promise((resolveCheck, rejectCheck) => {
-      const child = execFile(
-        command,
-        args,
-        {
-          cwd: options.cwd,
-          env: options.env,
-          maxBuffer: 4 * 1024 * 1024,
-          windowsHide: true,
-          ...(options.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
-        },
-        (error, stdout) => {
-          clearTimeout(timer);
-          if (error) rejectCheck(error);
-          else resolveCheck(stdout);
-        },
-      );
-      const timer = setTimeout(() => {
-        rejectCheck(new Error("Codex took too long to list its MCP servers."));
-        if (process.platform === "win32") void killChildTreeWin32(child).catch(() => undefined);
-        else child.kill();
-      }, timeoutMs);
-      child.stdin?.end();
-    });
-}
+const runCodexCheck: CodexCheck = (command, args, options) =>
+  new Promise((resolveCheck, rejectCheck) => {
+    const child = execFile(
+      command,
+      args,
+      {
+        cwd: options.cwd,
+        env: options.env,
+        maxBuffer: 4 * 1024 * 1024,
+        windowsHide: true,
+        ...(options.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
+      },
+      (error, stdout) => {
+        clearTimeout(timer);
+        if (error) rejectCheck(error);
+        else resolveCheck(stdout);
+      },
+    );
+    const timer = setTimeout(() => {
+      rejectCheck(new Error("Codex took too long to list its MCP servers."));
+      if (process.platform === "win32") void killChildTreeWin32(child).catch(() => undefined);
+      else child.kill();
+    }, AGENT_CHECK_TIMEOUT_MS);
+    child.stdin?.end();
+  });
 
 export function createChatRunnerProcess(
   options: ChatRunnerProcessOptions,
@@ -548,17 +537,6 @@ export function createChatRunnerProcess(
       ? [profile.executable, ...launch.args]
       : tokenizeRunnerCommand(input.command);
     const executable = commandParts[0]!;
-    // The prompt is DATA and rides stdin, never argv. It carries the rendered
-    // thread, so it is unbounded in both length and content, and a command
-    // line can carry neither safely:
-    //   - Length. A .cmd/.bat runner (the npm -g layout on Windows) must run
-    //     behind cmd.exe, which hard-fails past ~8191 characters with "The
-    //     command line is too long." Any thread of real size exceeds that, so
-    //     no amount of quoting would have made argv work.
-    //   - Content. quoteForCmd refuses a double quote outright, and the
-    //     dispatch prompt always contains one (`--as-agent "<report>"`), so
-    //     every dispatch through a shimmed runner threw before it spawned.
-    // stdin has neither limit and needs no escaping at all.
     const args = commandParts.slice(1);
     let env = launch.env;
     const resolved = resolveSpawnCommand(executable, args, {
@@ -592,11 +570,7 @@ export function createChatRunnerProcess(
     const child = spawnRunner(resolved.command, resolved.args, {
       cwd: input.rootPath,
       env,
-      // Detached cmd.exe shims can leave their child waiting for stdin on Windows.
-      // Windows cleanup uses taskkill; only POSIX needs a separate process group.
-      detached: platform !== "win32",
       stdio: logFd === null ? ["pipe", "pipe", "ignore"] : ["pipe", logFd, logFd],
-      windowsHide: true,
       ...(resolved.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
       input: input.prompt,
     });
@@ -613,15 +587,11 @@ export function createChatRunnerProcess(
   ): Promise<string> {
     const check = resolveSpawnCommand(executable, args, { env, platform, cwd: rootPath });
     try {
-      return await (options.runCodexCheck ?? codexCheckWithTimeout(AGENT_CHECK_TIMEOUT_MS))(
-        check.command,
-        check.args,
-        {
-          cwd: rootPath,
-          env,
-          ...(check.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
-        },
-      );
+      return await (options.runCodexCheck ?? runCodexCheck)(check.command, check.args, {
+        cwd: rootPath,
+        env,
+        ...(check.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
+      });
     } catch {
       throw new Error(failure);
     }
@@ -664,7 +634,7 @@ export function createChatRunnerProcess(
     if (existing || processHandle.hasExited()) return existing;
     signalOwnedProcess(processHandle, "SIGTERM");
     return setTimeout(() => {
-      if (!processHandle.hasExited()) signalOwnedProcess(processHandle, "SIGKILL");
+      signalOwnedProcess(processHandle, "SIGKILL");
     }, RUNNER_KILL_GRACE_MS);
   }
 
@@ -672,17 +642,12 @@ export function createChatRunnerProcess(
     if (processHandle.hasExited()) return Promise.resolve();
     signalOwnedProcess(processHandle, "SIGTERM");
     return new Promise<void>((resolveTermination) => {
-      let settled = false;
       const finish = () => {
-        if (settled) return;
-        settled = true;
         clearTimeout(escalation);
         resolveTermination();
       };
       const escalation = setTimeout(() => {
-        if (!processHandle.hasExited()) {
-          signalOwnedProcess(processHandle, "SIGKILL");
-        }
+        signalOwnedProcess(processHandle, "SIGKILL");
         finish();
       }, APP_QUIT_KILL_GRACE_MS);
       processHandle.onExit(() => finish());

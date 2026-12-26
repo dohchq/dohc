@@ -8,11 +8,9 @@ import type {
 import { CHANNELS, type EditHistoryCommand } from "../ipc/channels";
 import { createWorkspaceWindowRegistry } from "../quitGuard";
 import { buildMenuTemplate, EVERY_CREATE_OFFER, type CreateOffers } from "./applicationMenu";
-import { resolvePersistedZoomApplication } from "./windowZoom";
 import { focusShareHandoffWindow, focusShareHandoffWindowWhenReady } from "../shareHandoffIngress";
 import type { createMainWindow as createMainWindowImplementation } from "./createMainWindow";
 import type { ZoomStep } from "../settings/userSettings";
-import type { readCachedUserSettingsFile as readSettings } from "../settings/userSettingsStore";
 import type { RendererWorkspaceSessionOwner } from "./rendererWorkspaceSessionOwner";
 import { whenRendererReady } from "./openPathFailureTarget";
 
@@ -39,8 +37,6 @@ interface DesktopWindowsDependencies {
   // What a workspace offers to create and import, from the rule its write
   // handlers ask (`workspaceCreateOffers`).
   createOffersFor(workspaceId: string): CreateOffers;
-  stateDir(): string;
-  readCachedUserSettingsFile: typeof readSettings;
   // One zoom step through the settings file owner, which saves it and puts it
   // into effect.
   stepWindowZoom(step: ZoomStep): Promise<unknown>;
@@ -76,17 +72,8 @@ function lastOpenedWorkspaceId(workspaces: WorkspaceSummary[]): string | undefin
 }
 
 export function createDesktopWindows(dependencies: DesktopWindowsDependencies) {
-  const {
-    app,
-    Menu,
-    dialog,
-    process,
-    workspaceSummaries,
-    currentUpdateState,
-    stateDir,
-    readCachedUserSettingsFile,
-    createMainWindow,
-  } = dependencies;
+  const { app, Menu, dialog, process, workspaceSummaries, currentUpdateState, createMainWindow } =
+    dependencies;
 
   let applicationMenuCanInstallUpdate: boolean | null = null;
   type MenuOffers = CreateOffers & { workspaceOpen: boolean };
@@ -135,11 +122,8 @@ export function createDesktopWindows(dependencies: DesktopWindowsDependencies) {
     // A closing window's webContents is destroyed before the window is.
     (window) => window.webContents.isDestroyed() || window.webContents.isCrashed(),
   );
-  // The last zoom level any path applied (mutation, settings save, or the
-  // persisted read). The bootstrap seeds it from the cached settings read
-  // before the first window exists, so every window — including the first of
-  // a launch — starts at the right scale before any show(). Null only until
-  // that seed lands, which precedes every window creation.
+  // Startup seeds the first level before showing a window. Settings changes
+  // and zoom commands update every window through applyZoomLevelToWindows.
   let knownZoomLevel: number | null = null;
 
   // Every window that renders dohc chrome follows the app zoom and hears
@@ -179,35 +163,16 @@ export function createDesktopWindows(dependencies: DesktopWindowsDependencies) {
   function followAppZoom(window: BrowserWindow): BrowserWindow {
     zoomedWindows.add(window);
     window.on("closed", () => zoomedWindows.delete(window));
-    // The persisted zoom level is a window property main owns, set
-    // synchronously at creation — before any show() on either creation path —
-    // so no visible frame paints at 100% and then jumps. The async read below
-    // is the reconcile backstop (a settings save can land mid-launch);
-    // best-effort — a fresh install has only the default.
-    if (knownZoomLevel !== null) {
-      window.webContents.setZoomLevel(knownZoomLevel);
-    }
-    const persistedZoom = readCachedUserSettingsFile(stateDir())
-      .then(({ settings }) => settings.appearance.zoomLevel)
-      .catch(() => null);
-    const applyPersistedZoom = () => {
-      void persistedZoom.then((zoomLevel) => {
-        const application = resolvePersistedZoomApplication(zoomLevel, knownZoomLevel);
-        if (application === null) return;
-        if ("applyEverywhere" in application) {
-          // Every window opened before the read resolved takes the level.
-          applyZoomLevelToWindows(application.applyEverywhere);
-        } else if (!window.isDestroyed()) {
-          window.webContents.setZoomLevel(application.applyToWindow);
-        }
-      });
+    // Chromium can reset zoom during navigation. Reapply the current level,
+    // including any change made while the window was loading.
+    const apply = () => {
+      if (knownZoomLevel !== null && !window.isDestroyed())
+        window.webContents.setZoomLevel(knownZoomLevel);
     };
-    window.once("ready-to-show", applyPersistedZoom);
-    window.webContents.once("did-finish-load", applyPersistedZoom);
+    apply();
+    window.once("ready-to-show", apply);
+    window.webContents.once("did-finish-load", apply);
     return window;
-  }
-  function liveWorkspaceWindow(): BrowserWindow | undefined {
-    return workspaceWindows.live();
   }
 
   // Where a menu command or an opened file lands: the focused window when it
@@ -216,7 +181,7 @@ export function createDesktopWindows(dependencies: DesktopWindowsDependencies) {
   function targetWindow(window: BrowserWindow | undefined): BrowserWindow | undefined {
     if (window && showsNotices(window)) return window;
     return (
-      liveWorkspaceWindow() ??
+      workspaceWindows.live() ??
       (managerWindow && !managerWindow.isDestroyed() ? managerWindow : undefined)
     );
   }
@@ -230,7 +195,7 @@ export function createDesktopWindows(dependencies: DesktopWindowsDependencies) {
     onTarget?: (window: BrowserWindow) => void,
   ): Promise<BrowserWindow> {
     const target =
-      window && workspaceWindows.allLive().includes(window) ? window : liveWorkspaceWindow();
+      window && workspaceWindows.allLive().includes(window) ? window : workspaceWindows.live();
     if (target) {
       setPreferredWorkspaceId(workspace.workspaceId, target.webContents);
       onTarget?.(target);
@@ -352,7 +317,7 @@ export function createDesktopWindows(dependencies: DesktopWindowsDependencies) {
       target.webContents,
     )?.workspaceId;
     return workspaceId
-      ? { ...dependencies.createOffersFor(workspaceId), workspaceOpen: true }
+      ? { write: dependencies.createOffersFor(workspaceId).write, workspaceOpen: true }
       : { ...EVERY_CREATE_OFFER, workspaceOpen: false };
   }
 
@@ -362,13 +327,7 @@ export function createDesktopWindows(dependencies: DesktopWindowsDependencies) {
     if (!app.isReady()) return;
     const offers = targetCreateOffers();
     const applied = applicationMenuCreateOffers;
-    if (
-      applied &&
-      applied.write === offers.write &&
-      applied.folder === offers.folder &&
-      applied.collection === offers.collection &&
-      applied.workspaceOpen === offers.workspaceOpen
-    )
+    if (applied && applied.write === offers.write && applied.workspaceOpen === offers.workspaceOpen)
       return;
     refreshApplicationMenu();
   }
@@ -510,7 +469,7 @@ export function createDesktopWindows(dependencies: DesktopWindowsDependencies) {
   }
 
   // One manager window at a time. It is not a workspace window: it never
-  // joins workspaceWindows, so quit and zoom logic ignore it.
+  // joins workspaceWindows, but follows the same app zoom.
   let managerWindow: BrowserWindow | null = null;
   function showOrCreateManagerWindow(): BrowserWindow {
     if (managerWindow && !managerWindow.isDestroyed()) {
@@ -584,7 +543,8 @@ export function createDesktopWindows(dependencies: DesktopWindowsDependencies) {
         _validatedUrl: string,
         isMainFrame: boolean,
       ) => {
-        if (!isMainFrame) return;
+        // ERR_ABORTED is superseded by another navigation.
+        if (!isMainFrame || errorCode === -3) return;
         settle(() =>
           reject(new Error(`The window failed to load (${errorCode} ${errorDescription}).`)),
         );
@@ -674,7 +634,7 @@ export function createDesktopWindows(dependencies: DesktopWindowsDependencies) {
   // never the manager or the hidden export window. Creates one when none
   // is live.
   async function showOrCreateMainWindow(): Promise<BrowserWindow> {
-    const existing = liveWorkspaceWindow();
+    const existing = workspaceWindows.live();
     if (existing) {
       focusShareHandoffWindow(existing);
       return existing;
@@ -688,7 +648,7 @@ export function createDesktopWindows(dependencies: DesktopWindowsDependencies) {
     workspaceWindows,
     prioritizePreferredWorkspace,
     trackWorkspaceWindow,
-    liveWorkspaceWindow,
+    createWorkspaceWindow,
     targetWindow,
     sendWorkspaceActivated,
     reportActivationFailure,

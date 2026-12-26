@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createWindowIpc } from "./windowIpc";
 import { CHANNELS } from "./channels";
-import { decideNavigation } from "../security/electronSecurity";
+import { allowsNavigation } from "../security/electronSecurity";
 import { createExitRounds, createQuitGuard } from "../quitGuard";
 import { RendererWorkspaceSessionOwner } from "../window/rendererWorkspaceSessionOwner";
 import { createMarkRecorder } from "../performance/desktopMarks";
@@ -80,8 +80,7 @@ async function harness(isPackaged = false) {
   const desktopMarks = createMarkRecorder(() => clock++);
   const logLaunchMarksOnce = vi.fn();
   const isTrustedFrame = (url: string) =>
-    decideNavigation(url, { httpOrigins: ["http://localhost:5173"], fileUrlPrefix: null })
-      .action === "allow";
+    allowsNavigation(url, { httpOrigins: ["http://localhost:5173"], fileUrlPrefix: null });
   const handlers = new Map<string, (event: Event, payload: unknown) => unknown>();
   const events = new Map<string, (event: Event) => void>();
   const order: string[] = [];

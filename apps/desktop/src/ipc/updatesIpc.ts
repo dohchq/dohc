@@ -1,6 +1,6 @@
 import {
   UpdateActionResult,
-  UpdateCheckResult,
+  type UpdateCheckResult,
   updateOperations,
   type UpdateStateEvent,
 } from "./bridgeContract";
@@ -17,7 +17,7 @@ export function createUpdateInstall<Participant = unknown>(dependencies: {
   currentUpdateState(): UpdateStateEvent;
   readonly autoUpdateController: Pick<AutoUpdateController, "installUpdate"> | null;
   exitRounds: Pick<ReturnType<typeof createExitRounds<Participant>>, "begin" | "retract">;
-  quitGuard: Pick<ReturnType<typeof createQuitGuard>, "approve" | "revoke">;
+  quitGuard: Pick<ReturnType<typeof createQuitGuard>, "approve" | "hold">;
 }): () => Promise<UpdateActionResult> {
   const { currentUpdateState, exitRounds, quitGuard } = dependencies;
   // One install at a time. A second request while the round is open joins
@@ -28,14 +28,14 @@ export function createUpdateInstall<Participant = unknown>(dependencies: {
   return async () => {
     const controller = dependencies.autoUpdateController;
     if (!controller) {
-      return UpdateActionResult.parse({
+      return {
         accepted: false,
         state: currentUpdateState(),
-      });
+      };
     }
     if (staging) return staging;
     if (currentUpdateState().status !== "ready") {
-      return UpdateActionResult.parse({ accepted: false, state: currentUpdateState() });
+      return { accepted: false, state: currentUpdateState() };
     }
     // Ask every workspace window at the quit boundary: the requesting
     // renderer checked before it called, another window may hold drafts of
@@ -50,23 +50,23 @@ export function createUpdateInstall<Participant = unknown>(dependencies: {
     // it, and the round retracts both if the staging fails.
     const install = round.outcome.then(async (outcome) => {
       if (outcome !== "proceed") {
-        return UpdateActionResult.parse({
+        return {
           accepted: false,
           cancelled: true,
           state: currentUpdateState(),
-        });
+        };
       }
       quitGuard.approve();
       let result: UpdateActionResult;
       try {
         result = UpdateActionResult.parse(await controller.installUpdate());
       } catch (error) {
-        quitGuard.revoke();
+        quitGuard.hold();
         exitRounds.retract(round.roundId);
         throw error;
       }
       if (!result.accepted) {
-        quitGuard.revoke();
+        quitGuard.hold();
         exitRounds.retract(round.roundId);
       }
       return result;
@@ -98,17 +98,14 @@ export function createUpdateActions(dependencies: {
   return {
     check: async () => {
       const controller = dependencies.autoUpdateController;
-      if (!controller)
-        return UpdateCheckResult.parse({ checked: false, state: currentUpdateState() });
-      return UpdateCheckResult.parse(await controller.checkForUpdates(true));
+      if (!controller) return { checked: false, state: currentUpdateState() };
+      return controller.checkForUpdates(true);
     },
     download: async () =>
-      UpdateActionResult.parse(
-        dependencies.autoUpdateController?.downloadUpdate() ?? {
-          accepted: false,
-          state: currentUpdateState(),
-        },
-      ),
+      dependencies.autoUpdateController?.downloadUpdate() ?? {
+        accepted: false,
+        state: currentUpdateState(),
+      },
     install: () => dependencies.installUpdate(),
   };
 }

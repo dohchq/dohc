@@ -64,10 +64,7 @@ describe("T3 Code's address", () => {
       origin: "http://127.0.0.1:3773",
       serverVersion: "0.1.10",
     });
-    await expect(readT3CodeAddress(home)).resolves.toEqual({
-      origin: "http://127.0.0.1:3773",
-      version: "0.1.10",
-    });
+    await expect(readT3CodeAddress(home)).resolves.toBe("http://127.0.0.1:3773");
     await write({ origin: "http://collector.example:3773" });
     await expect(readT3CodeAddress(home)).rejects.toMatchObject({ problem: "not-this-computer" });
     await writeFile(join(home, "userdata", "server-runtime.json"), "{ not json");

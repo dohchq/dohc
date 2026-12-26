@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import type {
   CanvasInvitationLink,
   ShareHandoffIntent,
@@ -50,26 +51,6 @@ interface VisibleIdentity {
   statusId: string;
 }
 
-function sameStatus(left: ShareHandoffStatus, right: ShareHandoffStatus): boolean {
-  if (left.status !== right.status) return false;
-  if (left.status === "idle") return true;
-  if (right.status === "idle" || left.statusId !== right.statusId) return false;
-  if (left.status === "done") {
-    return (
-      right.status === "done" &&
-      left.shareId === right.shareId &&
-      left.invitation?.email === right.invitation?.email
-    );
-  }
-  if (left.status === "waiting-for-acceptance") {
-    return right.status === "waiting-for-acceptance" && left.email === right.email;
-  }
-  if (left.status === "failed-wrong-server") {
-    return right.status === "failed-wrong-server" && left.linkRelayUrl === right.linkRelayUrl;
-  }
-  return true;
-}
-
 function ordinaryId(value: unknown): value is string {
   return typeof value === "string" && value.length > 0 && value.length <= 200;
 }
@@ -103,7 +84,7 @@ export function createShareHandoffRedemptionCoordinator(
   const activeAttemptKeys = new Set<string>();
 
   function publish(status: ShareHandoffStatus): void {
-    if (sameStatus(publicStatus, status)) return;
+    if (isDeepStrictEqual(publicStatus, status)) return;
     publicStatus = status;
     options.publishStatus(status);
   }
@@ -116,9 +97,6 @@ export function createShareHandoffRedemptionCoordinator(
       return visibleIdentity.statusId;
     }
     const statusId = options.createStatusId();
-    if (!ordinaryId(statusId)) {
-      throw new Error("Share handoff status identity must be 1 to 200 characters.");
-    }
     visibleIdentity = { pendingGeneration, credentialGeneration, statusId };
     acceptedIdentity = null;
     return statusId;
@@ -237,13 +215,7 @@ export function createShareHandoffRedemptionCoordinator(
     });
   }
 
-  async function redeem(input: {
-    intent: ShareHandoffIntent;
-    pendingGeneration: number;
-    statusId: string;
-    credentials: ShareHandoffCredentials;
-    credentialGeneration: number;
-  }): Promise<void> {
+  async function redeem(input: NonNullable<ReturnType<typeof currentAttempt>>): Promise<void> {
     let response: Response;
     try {
       response = await options.fetch(relayRedeemUrl(input.credentials.relayUrl!), {

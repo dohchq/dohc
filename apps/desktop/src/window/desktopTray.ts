@@ -1,32 +1,11 @@
 import { join } from "node:path";
-import type { MenuItemConstructorOptions } from "electron";
+import { app, Menu, nativeImage, nativeTheme, Notification, Tray } from "electron";
 import { runnableAgents, type DesktopUserSettingsResult } from "../settings/userSettings";
 import type { ChatDispatchService } from "../agents/chatDispatchService";
 import { resolveDesktopIconDirectory, resolveSystemThemeIconPath } from "../systemThemeIcon";
 
-interface DesktopTrayImage {
-  setTemplateImage(template: boolean): void;
-}
-
-interface DesktopTrayInstance<Image, Menu> {
-  setContextMenu(menu: Menu): void;
-  setToolTip(text: string): void;
-  on(event: "double-click", listener: () => void): unknown;
-  setImage(image: Image): void;
-  destroy(): void;
-}
-
-export function createDesktopTray<Image extends DesktopTrayImage, Menu>(dependencies: {
-  app: {
-    readonly isPackaged: boolean;
-    quit(): void;
-  };
-  process: Pick<NodeJS.Process, "platform"> & { resourcesPath?: string };
+export function createDesktopTray(dependencies: {
   moduleDirectory: string;
-  Menu: { buildFromTemplate(template: MenuItemConstructorOptions[]): Menu };
-  nativeImage: { createFromPath(path: string): Image };
-  nativeTheme: { readonly shouldUseDarkColors: boolean };
-  Tray: new (image: Image) => DesktopTrayInstance<Image, Menu>;
   readCachedUserSettingsFile(directory: string): Promise<DesktopUserSettingsResult>;
   stateDir(): string;
   chatDispatchService: Pick<ChatDispatchService, "isPaused" | "setPaused">;
@@ -34,36 +13,18 @@ export function createDesktopTray<Image extends DesktopTrayImage, Menu>(dependen
   /** How many schedules this computer runs. Any keep dohc in the tray. */
   runningSchedules(): number;
   readonly appLifecycle: { isQuitting(): boolean };
-  Notification: new (options: { title: string; body: string }) => {
-    on(event: "click", listener: () => void): unknown;
-    show(): void;
-  };
   /** Whether the Linux desktop shows tray icons. */
   linuxTrayShown(): Promise<boolean>;
   hasWindow(): boolean;
 }) {
-  const {
-    app,
-    process,
-    Menu,
-    nativeImage,
-    nativeTheme,
-    Tray,
-    readCachedUserSettingsFile,
-    stateDir,
-    chatDispatchService,
-    showOrCreateMainWindow,
-  } = dependencies;
+  const { readCachedUserSettingsFile, stateDir, chatDispatchService, showOrCreateMainWindow } =
+    dependencies;
 
-  let dispatchTray: DesktopTrayInstance<Image, Menu> | null = null;
+  let dispatchTray: Tray | null = null;
   let dispatchEnabled = false;
 
-  function configuredRunnerEnabled(settings: DesktopUserSettingsResult["settings"]): boolean {
-    return runnableAgents(settings).length > 0;
-  }
-
   function desktopIconDirectory(): string {
-    const resourcesPath = (process as NodeJS.Process & { resourcesPath?: string }).resourcesPath;
+    const resourcesPath = process.resourcesPath;
     return resolveDesktopIconDirectory({
       isPackaged: app.isPackaged,
       resourcesPath,
@@ -144,7 +105,7 @@ export function createDesktopTray<Image extends DesktopTrayImage, Menu>(dependen
   // dispatch is on or this computer runs a schedule.
   async function refreshDispatchTray(): Promise<boolean> {
     const { settings } = await readCachedUserSettingsFile(stateDir());
-    dispatchEnabled = configuredRunnerEnabled(settings);
+    dispatchEnabled = runnableAgents(settings).length > 0;
     const enabled = dispatchEnabled || dependencies.runningSchedules() > 0;
     if (enabled && !dependencies.appLifecycle.isQuitting()) {
       ensureDispatchTray();
@@ -158,7 +119,7 @@ export function createDesktopTray<Image extends DesktopTrayImage, Menu>(dependen
   // Without a tray, as on stock GNOME, nothing shows that dohc keeps running
   // after its last window closes. Say so once a run, and how to quit. The
   // notice is kept: Electron drops its click listener once it is collected.
-  let backgroundNotice: InstanceType<typeof dependencies.Notification> | null = null;
+  let backgroundNotice: Notification | null = null;
   async function noticeRunningInBackground(): Promise<void> {
     if (process.platform !== "linux" || backgroundNotice) return;
     const trayShown = await dependencies.linuxTrayShown();
@@ -172,7 +133,7 @@ export function createDesktopTray<Image extends DesktopTrayImage, Menu>(dependen
     )
       return;
     const schedules = dependencies.runningSchedules();
-    const notice = new dependencies.Notification({
+    const notice = new Notification({
       title: "dohc is still running",
       body: [
         ...(dispatchEnabled

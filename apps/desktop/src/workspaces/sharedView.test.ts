@@ -945,7 +945,23 @@ describe("a shared view refresh that stops partway", () => {
   // The store has the owner's writes, and only the marker says so.
   async function stopBeforeRecording(share: StoppedShare): Promise<void> {
     failRenameToPathOnce = { path: share.record(PENDING), error: new Error("stopped") };
-    expect(await share.refresh()).toMatchObject({ ok: false });
+    const events: string[] = [];
+    const outcome = await share.refresh({
+      pull: (request) =>
+        share.pull({
+          ...request,
+          recordChangedPaths: async (paths) => {
+            events.push("changed");
+            await request.recordChangedPaths?.(paths);
+          },
+          recordCollisions: async (paths) => {
+            events.push("collisions");
+            await request.recordCollisions?.(paths);
+          },
+        }),
+    });
+    expect(outcome).toMatchObject({ ok: false });
+    expect(events).toEqual(["changed"]);
     expect(await share.stored(TWO)).toBe("two-C");
   }
 
