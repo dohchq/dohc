@@ -69,6 +69,23 @@ fn recovered_twice(origin: &str, by: &str) -> (ScratchDir, EngineStore) {
     (scratch, store)
 }
 
+#[test]
+fn later_recovery_still_names_the_original_file() {
+    // Keep these local. Publishing unproved names would independently
+    // replace the summary with the attribution notice.
+    let (_scratch, _path, mut store) = open_store();
+    seed_replication_version(&mut store, "main", "main");
+    seed_text_head(&mut store, "late", PATH, "# Late\n");
+    recover(&mut store, FIRST, "", "state-1", "owner");
+    recover(&mut store, SECOND, FIRST, "state-2", "owner");
+    let summaries = store.read_with(|conn| {
+        conn.prepare("SELECT metadata_summary FROM moments WHERE moment_id GLOB 'ydoc-*recovery-*' ORDER BY moment_order")?
+            .query_map([], |row| row.get(0))?.collect::<rusqlite::Result<Vec<String>>>()
+    }).unwrap();
+    let expected = format!("Recovered from {PATH} after this file was created on two machines.");
+    assert_eq!(summaries, [expected.clone(), expected]);
+}
+
 fn moments(store: &EngineStore) -> Vec<String> {
     store
         .read_with(|conn| {
