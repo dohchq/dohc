@@ -120,6 +120,12 @@ export function useCanvas(
   // Set as each reply arrives. A render can skip a view that another replaced at once.
   const accountKnown = useRef(true);
   const wake = useRef<(() => void) | null>(null);
+  // Either the log or a page's linked-file list may see a restore first.
+  // Keep the layout mounted for live editors and unsaved list rows.
+  const invalidatePreviews = useCallback(() => {
+    opened.current.clear();
+    setView((old) => (old.status === "ready" ? { ...old, resetting: true } : old));
+  }, []);
   const waiting = useRef<Array<(answer: BrowserCanvases | null) => void>>([]),
     reading = useRef(false);
   useEffect(() => {
@@ -216,12 +222,7 @@ export function useCanvas(
           stale = true;
           arrived(null);
           if (error instanceof EpochFloorChangedError) {
-            // Invalidate previews immediately, even if the next layout read fails.
-            // Keep the layout mounted for live editors and unsaved list rows.
-            if (error.reason === "epoch") {
-              opened.current.clear();
-              setView((old) => (old.status === "ready" ? { ...old, resetting: true } : old));
-            }
+            if (error.reason === "epoch") invalidatePreviews();
             if (delay === RETRY_INITIAL_MS) {
               delay *= 2;
               continue;
@@ -271,12 +272,16 @@ export function useCanvas(
       document.removeEventListener("visibilitychange", woken);
       window.removeEventListener("online", woken);
     };
-  }, [workspaceId, canvasId, accountId, attempt]);
+  }, [workspaceId, canvasId, accountId, attempt, invalidatePreviews]);
   return {
     view,
     /** False from a refusal until this account is known to be signed in again. */
     accountKnown: accountKnown.current,
     recheck: useCallback(() => wake.current?.(), []),
+    restored: useCallback(() => {
+      invalidatePreviews();
+      wake.current?.();
+    }, [invalidatePreviews]),
     /** The next answer, or null when the read fails. Widgets that ask together share one read. */
     latest: useCallback(
       () =>

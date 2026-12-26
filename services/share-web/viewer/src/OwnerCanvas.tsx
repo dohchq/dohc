@@ -116,7 +116,7 @@ export default function OwnerCanvas({
   // Only a canvas this browser remembered gives way to another. One the person chose says why it can't open.
   const remembered = useRef(!asked);
   const { lists, ask, dropQuestion } = useKeptLists()!;
-  const { view, accountKnown, recheck, latest, retry } = useCanvas(
+  const { view, accountKnown, recheck, restored, latest, retry } = useCanvas(
     workspaceId,
     canvasId,
     account.id,
@@ -303,7 +303,7 @@ export default function OwnerCanvas({
   const previewScope = previewAnswer
     ? JSON.stringify([session, previewAnswer.epochLogFloor])
     : null;
-  const files = useHomeFiles(session, needFiles, previewAnswer);
+  const files = useHomeFiles(session, needFiles, previewAnswer, restored);
   const cache = useBlobPreviewCache(previewScope);
   const ended = useCallback(
     (reason: Ended) => (reason === "signed-out" ? onSessionEnded() : recheck()),
@@ -794,7 +794,12 @@ function useWidth(narrow: boolean): number {
 const NO_FILES: HomeFiles = [];
 
 /** The home's file list, read once a page on the canvas names another file. */
-function useHomeFiles(session: string, needed: boolean, answer: BrowserCanvases | null): HomeFiles {
+function useHomeFiles(
+  session: string,
+  needed: boolean,
+  answer: BrowserCanvases | null,
+  onRestore: () => void,
+): HomeFiles {
   // A restore can reuse paths and object IDs. The old image URLs, links,
   // and even a refusal to list the files belong to the previous epoch.
   const [listing, setListing] = useState<{
@@ -820,7 +825,8 @@ function useHomeFiles(session: string, needed: boolean, answer: BrowserCanvases 
       ) {
         try {
           const loaded = await loadCurrentState(session, signal);
-          if (signal.aborted || loaded.epochLogFloor !== epochLogFloor) return;
+          if (signal.aborted || loaded.epochLogFloor < epochLogFloor) return;
+          if (loaded.epochLogFloor > epochLogFloor) return onRestore();
           return setListing({
             epochLogFloor,
             files: filesFromAccumulator(loaded.fileAccumulator),
@@ -835,6 +841,6 @@ function useHomeFiles(session: string, needed: boolean, answer: BrowserCanvases 
       }
     })().catch(() => {});
     return () => controller.abort();
-  }, [session, needed, answer]);
+  }, [session, needed, answer, onRestore]);
   return current?.files ?? NO_FILES;
 }
