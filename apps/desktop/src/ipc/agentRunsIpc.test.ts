@@ -1,7 +1,7 @@
-import { emptyRendererRetirement } from "../testing/emptyRendererRetirement";
 import { join } from "node:path";
 import { realpathSync } from "node:fs";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { emptyRendererRetirement } from "../testing/emptyRendererRetirement";
 import { createAgentRunsIpc } from "./agentRunsIpc";
 import { CHANNELS } from "./channels";
 import { stoppedRunOperations } from "./writeOperations";

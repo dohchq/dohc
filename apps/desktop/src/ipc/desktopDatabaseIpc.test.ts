@@ -1,8 +1,8 @@
-import { emptyRendererRetirement } from "../testing/emptyRendererRetirement";
 import { existsSync, realpathSync } from "node:fs";
 import { readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { emptyRendererRetirement } from "../testing/emptyRendererRetirement";
 import { registerDesktopDatabaseIpcHandlers } from "./desktopDatabaseIpc";
 import { CHANNELS } from "./channels";
 import { createWorkspaceAuthorityOwner } from "../workspaces/workspaceAuthorityOwner";

@@ -1,7 +1,7 @@
-import { emptyRendererRetirement } from "../testing/emptyRendererRetirement";
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { emptyRendererRetirement } from "../testing/emptyRendererRetirement";
 import { createSettingsIpc } from "./settingsIpc";
 import { settingsOperations } from "./settingsOperations";
 import { registeredOperations } from "../testing/registeredOperations";

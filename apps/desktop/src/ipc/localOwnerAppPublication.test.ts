@@ -27,6 +27,19 @@ vi.mock("../workspaces/localStagedApps", async (importOriginal) => {
   return { ...actual, createLocalStagedApps: vi.fn(actual.createLocalStagedApps) };
 });
 const hash = "a".repeat(64);
+const localSource = { datasets: [], sourceRevision: hash, sourcePaths: ["app/main.ts"] };
+const stage = {
+  stageId: "00000000-0000-4000-8000-000000000009",
+  appRoot: "app",
+  reviewDigest: hash,
+  createdAtMs: 1,
+  sourceRevision: hash,
+  sourcePaths: ["app/main.ts"],
+  likelySecrets: [],
+  collections: [],
+  capabilities: [],
+  externalNetwork: true as const,
+};
 const capability = {
   kind: "dataset" as const,
   name: "Orders",
@@ -262,20 +275,7 @@ describe("local app publication review", () => {
     const staged = await prepare();
     if (staged?.kind !== "prepared") throw Error("Expected direct preparation");
     vi.mocked(createLocalStagedApps).mockReturnValueOnce({
-      list: async () => [
-        {
-          stageId: "00000000-0000-4000-8000-000000000009",
-          appRoot: "app",
-          reviewDigest: hash,
-          createdAtMs: 1,
-          sourceRevision: hash,
-          sourcePaths: ["app/index.html"],
-          likelySecrets: [],
-          collections: [],
-          capabilities: [],
-          externalNetwork: true,
-        },
-      ],
+      list: async () => [{ ...stage, sourcePaths: ["app/index.html"] }],
     } as never);
     await expect(approve(staged.approvalId)).rejects.toThrow("App access");
     for (const change of ["version", "digest"]) {
@@ -571,11 +571,7 @@ describe("local app publication review", () => {
 
   it("answers an app's review state from its approval and its source after flushing waiting edits, without preparing it", async () => {
     const h = harness();
-    vi.mocked(readLocalAppSource).mockResolvedValue({
-      datasets: [],
-      sourceRevision: hash,
-      sourcePaths: ["app/main.ts"],
-    });
+    vi.mocked(readLocalAppSource).mockResolvedValue(localSource);
     const [approval] = h.list();
     expect(
       await h.handler(
@@ -655,23 +651,8 @@ describe("local app publication review", () => {
   });
   it("answers with the staged review that waits on Main", async () => {
     const h = harness();
-    vi.mocked(readLocalAppSource).mockResolvedValue({
-      datasets: [],
-      sourceRevision: hash,
-      sourcePaths: ["app/main.ts"],
-    });
-    const stage = {
-      stageId: "00000000-0000-4000-8000-000000000009",
-      appRoot: "app",
-      reviewDigest: hash,
-      createdAtMs: 1,
-      sourceRevision: hash,
-      sourcePaths: ["app/main.ts"],
-      likelySecrets: [],
-      collections: [],
-      capabilities: [],
-      externalNetwork: true as const,
-    };
+    vi.mocked(readLocalAppSource).mockResolvedValue(localSource);
+
     vi.mocked(createLocalStagedApps).mockReturnValueOnce({ list: async () => [stage] } as never);
     const operation = { ...h.operation, workspace: { workspaceId: "w", rootPath: "unused" } };
     expect(
@@ -684,18 +665,7 @@ describe("local app publication review", () => {
   });
   it("answers a first review of an app whose Collection is new with the staged review that creates it", async () => {
     const h = harness();
-    const stage = {
-      stageId: "00000000-0000-4000-8000-000000000009",
-      appRoot: "app",
-      reviewDigest: hash,
-      createdAtMs: 1,
-      sourceRevision: hash,
-      sourcePaths: ["app/main.ts"],
-      likelySecrets: [],
-      collections: [],
-      capabilities: [],
-      externalNetwork: true as const,
-    };
+
     vi.mocked(prepareLocalAppPublication).mockImplementation(async (_input, deps) => {
       await deps.resolveDatasetRevision!({ datasetId: capability.datasetId } as never);
       throw new Error("Expected the Collection lookup to fail.");
@@ -731,11 +701,7 @@ describe("local app publication review", () => {
   });
   it("reads no staged review for a Personal app", async () => {
     const h = harness();
-    vi.mocked(readLocalAppSource).mockResolvedValue({
-      datasets: [],
-      sourceRevision: hash,
-      sourcePaths: ["app/main.ts"],
-    });
+    vi.mocked(readLocalAppSource).mockResolvedValue(localSource);
     const datasetForWorkspace = vi.fn(h.datasetForWorkspace);
     const handler = createLocalOwnerAppPublicationHandler({
       datasetForWorkspace,
@@ -756,11 +722,7 @@ describe("local app publication review", () => {
   });
   it("reads no staged review on a version other than Main", async () => {
     const h = harness("feature");
-    vi.mocked(readLocalAppSource).mockResolvedValue({
-      datasets: [],
-      sourceRevision: hash,
-      sourcePaths: ["app/main.ts"],
-    });
+    vi.mocked(readLocalAppSource).mockResolvedValue(localSource);
     const operation = { ...h.operation, workspace: { workspaceId: "w", rootPath: "unused" } };
     await h.handler(
       { action: "checkLocal", workspaceId: "w", appRoot: "app" },

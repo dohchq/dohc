@@ -154,7 +154,6 @@ function fixture(
         truncated: false,
       }),
     ),
-    listFollows: vi.fn<DesktopLinkedChatStore["listFollows"]>(async () => []),
     listMessages: vi.fn<DesktopLinkedChatStore["listMessages"]>(async () => [message]),
     listThreadsForFile: vi.fn<DesktopLinkedChatStore["listThreadsForFile"]>(async () => [thread]),
     listChannels: vi.fn<DesktopLinkedChatStore["listChannels"]>(async () => []),
