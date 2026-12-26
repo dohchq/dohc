@@ -170,7 +170,7 @@ pub fn get_materialization_blob(
         .map_err(StorageError::corrupt)?;
     if let Some((byte_length, text)) = row {
         if usize::try_from(byte_length).ok() != Some(text.len())
-            || text.len() > crate::limits::MAX_BLOB_BYTES
+            || text.len() > MAX_BLOB_BYTES
             || hex_sha256(text.as_bytes()) != sha256
         {
             return Err(StorageError::BlobIntegrity {
@@ -179,7 +179,7 @@ pub fn get_materialization_blob(
         }
         return Ok(Some(text.into_bytes()));
     }
-    crate::get_binary_blob(conn, sha256)
+    get_binary_blob(conn, sha256)
 }
 
 /// Whether a blob with this key exists (no integrity check; a cheap presence

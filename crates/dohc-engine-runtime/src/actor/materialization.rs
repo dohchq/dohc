@@ -513,19 +513,12 @@ fn switch_projection_matches_active(
             continue;
         }
         let matches = if secret {
-            let ciphertext_base64: Option<String> = store.read_with(|connection| {
-                connection
-                    .query_row(
-                        "SELECT ciphertext_base64 FROM secret_files \
-                         WHERE workspace_id = ?1 AND version_id = ?2 AND path = ?3",
-                        params![workspace_id, version_id, job.target_path],
-                        |row| row.get(0),
-                    )
-                    .optional()
-                    .map_err(StorageError::corrupt_public)
-            })?;
-            let tip_sha = ciphertext_base64
-                .map(|encoded| hex_sha256(&dohc_engine_crypto::base64::forgiving_decode(&encoded)));
+            let tip_sha = super::versions::secret_ciphertext_sha(
+                store,
+                workspace_id,
+                version_id,
+                &job.target_path,
+            )?;
             match job.operation {
                 MaterializationOperation::Write => tip_sha.as_deref() == Some(&job.content_sha256),
                 MaterializationOperation::Delete => tip_sha.is_none(),

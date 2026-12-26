@@ -511,12 +511,6 @@ fn is_inside(path: &[String], ancestor: &[String]) -> bool {
     path.len() > ancestor.len() && path.starts_with(ancestor)
 }
 
-/// Whether a delete at the path keyed `path` must run before one of the
-/// page's writes, keyed `writes`: it lies inside that write's folder.
-fn relay_delete_precedes_write(path: &[String], writes: &[Vec<String>]) -> bool {
-    writes.iter().any(|write| is_inside(path, write))
-}
-
 /// Whether a real folder, not a link to one, stands at `path`.
 pub(super) fn is_folder(root_dir: &std::path::Path, path: &str) -> bool {
     std::fs::symlink_metadata(root_dir.join(path)).is_ok_and(|metadata| metadata.is_dir())
@@ -1184,184 +1178,196 @@ fn plan_plaintext_switch(
     )?;
     let mut previous_inner = PreviousPaths::new(workspace_id, previous_version_id);
     let mut projections = Vec::new();
-    if !policy.is_degraded() {
-        for snapshot in &target {
-            if token.is_cancelled() {
-                return Err(RuntimeError::Cancelled);
+    for snapshot in &target {
+        if token.is_cancelled() {
+            return Err(RuntimeError::Cancelled);
+        }
+        // This computer made a captured file, so its short name is taken
+        // only while it reaches another file.
+        let unfit = !name_fits(root_dir, &snapshot.path)
+            && (!snapshot.captured
+                || name_is_impossible(&snapshot.path)
+                || root_dir.join(&snapshot.path).symlink_metadata().is_ok());
+        if unfit {
+            aside.push((snapshot.path.clone(), SetAsideReason::Name));
+            continue;
+        }
+        if !is_access_marker(&snapshot.path)
+            && !resolve_effective_policy(
+                &snapshot.path,
+                policy.files_policy.as_deref(),
+                policy.visibility_policy.as_deref(),
+            )
+            .tracked
+        {
+            // The folder lacks what another computer put here, and capture
+            // must not read that as a deletion.
+            if !snapshot.captured {
+                aside.push((snapshot.path.clone(), SetAsideReason::Rules));
             }
-            // This computer made a captured file, so its short name is taken
-            // only while it reaches another file.
-            let unfit = !name_fits(root_dir, &snapshot.path)
-                && (!snapshot.captured
-                    || name_is_impossible(&snapshot.path)
-                    || root_dir.join(&snapshot.path).symlink_metadata().is_ok());
-            if unfit {
-                aside.push((snapshot.path.clone(), SetAsideReason::Name));
+            continue;
+        }
+        if let Some(reason) = leaves.keeps_out(root_dir, &snapshot.path) {
+            aside.push((snapshot.path.clone(), reason));
+            continue;
+        }
+        let Some(SwitchTarget {
+            state, preimage, ..
+        }) = switch_target(holds, &snapshot.path, target_version_id, || {
+            probe_target(probe, &snapshot.path, kind(&snapshot.path))
+        })
+        else {
+            continue;
+        };
+        let preimage = match preimage {
+            Some(preimage) => preimage,
+            None if replaces_folder(
+                store,
+                root_dir,
+                &snapshot.path,
+                previous_paths.iter().map(|(path, _)| path.as_str()),
+                &mut previous_inner,
+            )? =>
+            {
+                Preimage::Absent
+            }
+            None => {
+                if !already_has(
+                    probe,
+                    &snapshot.path,
+                    &snapshot.content_sha256,
+                    &previous_content,
+                ) && !stayed.stays(
+                    probe,
+                    (workspace_id, &snapshot.path),
+                    kind(&snapshot.path),
+                    &snapshot.content_sha256,
+                ) {
+                    skipped.push(SkippedFile {
+                        path: snapshot.path.clone(),
+                        operation: MaterializationOperation::Write,
+                        kind: kind(&snapshot.path),
+                        unreadable: state == ProjectionTargetState::Unreadable,
+                    });
+                }
                 continue;
             }
-            if !is_access_marker(&snapshot.path)
+        };
+        let desired_sha256 = &snapshot.content_sha256;
+        if projection_matches(&state, desired_sha256)
+            && !spelling_differs(probe, &spelling_aliases, &snapshot.path)
+        {
+            continue;
+        }
+        projections.push(planned_projection(
+            workspace_id,
+            target_version_id,
+            snapshot.path.clone(),
+            MaterializationOperation::Write,
+            desired_sha256.clone(),
+            preimage,
+            snapshot.updated_at_ms,
+            now_ms,
+            false,
+        ));
+    }
+    let empty_sha = hex_sha256(&[]);
+    for (path, target_generation) in previous_paths {
+        if token.is_cancelled() {
+            return Err(RuntimeError::Cancelled);
+        }
+        if leaves.own(root_dir, &path)
+            || !name_fits(root_dir, &path)
+            || holds
+                .get(&path)
+                .is_some_and(|(path, _)| target_holds.contains(path))
+            || projection_target_contains(root_dir, &path, &target_paths, &mut target_case_paths)
+            || !is_access_marker(&path)
                 && !resolve_effective_policy(
-                    &snapshot.path,
+                    &path,
                     policy.files_policy.as_deref(),
                     policy.visibility_policy.as_deref(),
                 )
                 .tracked
-            {
-                // The folder lacks what another computer put here, and capture
-                // must not read that as a deletion.
-                if !snapshot.captured {
-                    aside.push((snapshot.path.clone(), SetAsideReason::Rules));
-                }
-                continue;
-            }
-            if let Some(reason) = leaves.keeps_out(root_dir, &snapshot.path) {
-                aside.push((snapshot.path.clone(), reason));
-                continue;
-            }
-            let held = holds.get(&snapshot.path);
-            if held.is_some_and(|(_, hold)| hold.source_version_id == target_version_id) {
-                continue;
-            }
-            let state = if held.is_some() {
-                ProjectionTargetState::UntrackedContent
-            } else {
-                probe_target(probe, &snapshot.path, kind(&snapshot.path))
-            };
-            let preimage = match held
-                .map(|(_, hold)| hold.preimage.clone())
-                .or_else(|| projection_preimage(&state))
-            {
-                Some(preimage) => preimage,
-                None if replaces_folder(
-                    store,
-                    root_dir,
-                    &snapshot.path,
-                    previous_paths.iter().map(|(path, _)| path.as_str()),
-                    &mut previous_inner,
-                )? =>
-                {
-                    Preimage::Absent
-                }
-                None => {
-                    if !already_has(
-                        probe,
-                        &snapshot.path,
-                        &snapshot.content_sha256,
-                        &previous_content,
-                    ) && !stayed.stays(
-                        probe,
-                        (workspace_id, &snapshot.path),
-                        kind(&snapshot.path),
-                        &snapshot.content_sha256,
-                    ) {
-                        skipped.push(SkippedFile {
-                            path: snapshot.path.clone(),
-                            operation: MaterializationOperation::Write,
-                            kind: kind(&snapshot.path),
-                            unreadable: state == ProjectionTargetState::Unreadable,
-                        });
-                    }
-                    continue;
-                }
-            };
-            let desired_sha256 = &snapshot.content_sha256;
-            if projection_matches(&state, desired_sha256)
-                && !spelling_differs(probe, &spelling_aliases, &snapshot.path)
-            {
-                continue;
-            }
-            projections.push(planned_projection(
-                workspace_id,
-                target_version_id,
-                snapshot.path.clone(),
-                MaterializationOperation::Write,
-                desired_sha256.clone(),
-                preimage,
-                snapshot.updated_at_ms,
-                now_ms,
-                false,
-            ));
+        {
+            continue;
         }
-    }
-    if !policy.is_degraded() {
-        let empty_sha = hex_sha256(&[]);
-        for (path, target_generation) in previous_paths {
-            if token.is_cancelled() {
-                return Err(RuntimeError::Cancelled);
+        let Some(SwitchTarget {
+            state,
+            preimage,
+            held,
+        }) = switch_target(holds, &path, target_version_id, || {
+            probe_target(probe, &path, kind(&path))
+        })
+        else {
+            continue;
+        };
+        let Some(preimage) = preimage else {
+            if state == ProjectionTargetState::Unreadable {
+                skipped.push(SkippedFile {
+                    kind: kind(&path),
+                    path,
+                    operation: MaterializationOperation::Delete,
+                    unreadable: true,
+                });
+            } else if !held && let Some(older) = previous_content.get(&path) {
+                stayed.leave(probe, (workspace_id, &path), kind(&path), older);
             }
-            if leaves.own(root_dir, &path)
-                || !name_fits(root_dir, &path)
-                || holds
-                    .get(&path)
-                    .is_some_and(|(path, _)| target_holds.contains(path))
-                || projection_target_contains(
-                    root_dir,
-                    &path,
-                    &target_paths,
-                    &mut target_case_paths,
-                )
-                || !is_access_marker(&path)
-                    && !resolve_effective_policy(
-                        &path,
-                        policy.files_policy.as_deref(),
-                        policy.visibility_policy.as_deref(),
-                    )
-                    .tracked
-            {
-                continue;
-            }
-            let held = holds.get(&path);
-            if held.is_some_and(|(_, hold)| hold.source_version_id == target_version_id) {
-                continue;
-            }
-            let state = if held.is_some() {
-                ProjectionTargetState::UntrackedContent
-            } else {
-                probe_target(probe, &path, kind(&path))
-            };
-            let Some(preimage) = held
-                .map(|(_, hold)| hold.preimage.clone())
-                .or_else(|| projection_preimage(&state))
-            else {
-                if state == ProjectionTargetState::Unreadable {
-                    skipped.push(SkippedFile {
-                        kind: kind(&path),
-                        path,
-                        operation: MaterializationOperation::Delete,
-                        unreadable: true,
-                    });
-                } else if held.is_none()
-                    && let Some(older) = previous_content.get(&path)
-                {
-                    stayed.leave(probe, (workspace_id, &path), kind(&path), older);
-                }
-                continue;
-            };
-            if held.is_none() && matches!(preimage, Preimage::Absent) {
-                continue;
-            }
-            projections.push(planned_projection(
-                workspace_id,
-                target_version_id,
-                path,
-                MaterializationOperation::Delete,
-                empty_sha.clone(),
-                preimage,
-                target_generation,
-                now_ms,
-                false,
-            ));
+            continue;
+        };
+        if !held && matches!(preimage, Preimage::Absent) {
+            continue;
         }
+        projections.push(planned_projection(
+            workspace_id,
+            target_version_id,
+            path,
+            MaterializationOperation::Delete,
+            empty_sha.clone(),
+            preimage,
+            target_generation,
+            now_ms,
+            false,
+        ));
     }
     Ok(projections)
 }
 
-fn secret_ciphertext_sha(
+struct SwitchTarget {
+    state: ProjectionTargetState,
+    preimage: Option<Preimage>,
+    held: bool,
+}
+
+/// A hold supplies the preimage without touching disk. Returning to its
+/// own version leaves the held file alone.
+fn switch_target(
+    holds: &PlacementHolds,
+    path: &str,
+    version: &str,
+    probe: impl FnOnce() -> ProjectionTargetState,
+) -> Option<SwitchTarget> {
+    if let Some((_, hold)) = holds.get(path) {
+        return (hold.source_version_id != version).then(|| SwitchTarget {
+            state: ProjectionTargetState::UntrackedContent,
+            preimage: Some(hold.preimage.clone()),
+            held: true,
+        });
+    }
+    let state = probe();
+    Some(SwitchTarget {
+        preimage: projection_preimage(&state),
+        state,
+        held: false,
+    })
+}
+
+pub(super) fn secret_ciphertext_sha(
     store: &EngineStore,
     workspace_id: &str,
     version_id: &str,
     path: &str,
-) -> Result<String, RuntimeError> {
+) -> Result<Option<String>, RuntimeError> {
     let ciphertext_base64: Option<String> = store.read_with(|connection| {
         connection
             .query_row(
@@ -1373,23 +1379,41 @@ fn secret_ciphertext_sha(
             .optional()
             .map_err(StorageError::corrupt_public)
     })?;
-    let ciphertext_base64 = ciphertext_base64.ok_or(DomainError::StateCorrupt {
-        reason: "secret tip has no ciphertext identity",
-    })?;
-    let ciphertext = dohc_engine_crypto::base64::forgiving_decode(&ciphertext_base64);
-    Ok(hex_sha256(&ciphertext))
+    Ok(ciphertext_base64.map(|ciphertext_base64| {
+        let ciphertext = dohc_engine_crypto::base64::forgiving_decode(&ciphertext_base64);
+        hex_sha256(&ciphertext)
+    }))
 }
 
-pub(super) fn load_projection_secret_key(
+fn required_secret_sha(
     store: &EngineStore,
-) -> Result<SecretDataKey, RuntimeError> {
-    load_key_file(super::store_folder(store.database_path()))
+    workspace_id: &str,
+    version_id: &str,
+    path: &str,
+) -> Result<String, RuntimeError> {
+    secret_ciphertext_sha(store, workspace_id, version_id, path)?.ok_or_else(|| {
+        DomainError::StateCorrupt {
+            reason: "secret tip has no ciphertext identity",
+        }
+        .into()
+    })
+}
+
+pub(super) fn projection_secret_key<'a>(
+    store: &EngineStore,
+    cached: &'a mut Option<SecretDataKey>,
+) -> Result<&'a SecretDataKey, RuntimeError> {
+    if let Some(key) = cached {
+        return Ok(key);
+    }
+    let key = load_key_file(super::store_folder(store.database_path()))
         .map_err(DomainError::from)?
         .ok_or_else(|| {
             RuntimeError::from(DomainError::StateCorrupt {
                 reason: "workspace secret key is unavailable",
             })
-        })
+        })?;
+    Ok(cached.insert(key))
 }
 
 #[allow(
@@ -1444,19 +1468,15 @@ fn plan_secret_switch(
             aside.push((stat.path.clone(), reason));
             continue;
         }
-        let held = holds.get(&stat.path);
-        if held.is_some_and(|(_, hold)| hold.source_version_id == target_version_id) {
-            continue;
-        }
-        let state = if held.is_some() {
-            ProjectionTargetState::UntrackedContent
-        } else {
+        let Some(SwitchTarget {
+            state, preimage, ..
+        }) = switch_target(holds, &stat.path, target_version_id, || {
             probe_target(probe, &stat.path, ProjectionTargetKind::Secret)
+        })
+        else {
+            continue;
         };
-        let preimage = match held
-            .map(|(_, hold)| hold.preimage.clone())
-            .or_else(|| projection_preimage(&state))
-        {
+        let preimage = match preimage {
             Some(preimage) => preimage,
             None if replaces_folder(
                 store,
@@ -1469,10 +1489,7 @@ fn plan_secret_switch(
                 Preimage::Absent
             }
             None => {
-                if secret_key.is_none() {
-                    *secret_key = Some(load_projection_secret_key(store)?);
-                }
-                let key = secret_key.as_ref().expect("secret key loaded");
+                let key = projection_secret_key(store, secret_key)?;
                 let mut text = |version_id: &str| {
                     SecretFileStore::new(store, key).materialize_secret_file(
                         workspace_id,
@@ -1491,15 +1508,12 @@ fn plan_secret_switch(
                 continue;
             }
         };
-        if secret_key.is_none() {
-            *secret_key = Some(load_projection_secret_key(store)?);
-        }
-        let plaintext =
-            SecretFileStore::new(store, secret_key.as_ref().expect("secret key loaded"))
-                .materialize_secret_file(workspace_id, target_version_id, &stat.path)?
-                .ok_or(DomainError::StateCorrupt {
-                    reason: "secret tip could not be materialized",
-                })?;
+        let key = projection_secret_key(store, secret_key)?;
+        let plaintext = SecretFileStore::new(store, key)
+            .materialize_secret_file(workspace_id, target_version_id, &stat.path)?
+            .ok_or(DomainError::StateCorrupt {
+                reason: "secret tip could not be materialized",
+            })?;
         let desired_plaintext_sha = hex_sha256(plaintext.as_bytes());
         let already_equal = matches!(
             &state,
@@ -1510,7 +1524,7 @@ fn plan_secret_switch(
             continue;
         }
         let ciphertext_sha =
-            secret_ciphertext_sha(store, workspace_id, target_version_id, &stat.path)?;
+            required_secret_sha(store, workspace_id, target_version_id, &stat.path)?;
         projections.push(planned_projection(
             workspace_id,
             target_version_id,
@@ -1542,19 +1556,17 @@ fn plan_secret_switch(
         {
             continue;
         }
-        let held = holds.get(&stat.path);
-        if held.is_some_and(|(_, hold)| hold.source_version_id == target_version_id) {
-            continue;
-        }
-        let state = if held.is_some() {
-            ProjectionTargetState::UntrackedContent
-        } else {
+        let Some(SwitchTarget {
+            state,
+            preimage,
+            held,
+        }) = switch_target(holds, &stat.path, target_version_id, || {
             probe_target(probe, &stat.path, ProjectionTargetKind::Secret)
-        };
-        let Some(preimage) = held
-            .map(|(_, hold)| hold.preimage.clone())
-            .or_else(|| projection_preimage(&state))
+        })
         else {
+            continue;
+        };
+        let Some(preimage) = preimage else {
             if state == ProjectionTargetState::Unreadable {
                 skipped.push(SkippedFile {
                     path: stat.path,
@@ -1565,7 +1577,7 @@ fn plan_secret_switch(
             }
             continue;
         };
-        if held.is_none() && matches!(preimage, Preimage::Absent) {
+        if !held && matches!(preimage, Preimage::Absent) {
             continue;
         }
         projections.push(planned_projection(
@@ -1895,7 +1907,6 @@ pub(super) fn ensure_mutation_version_on_store(
 
 impl ActorHandle {
     /// Materialize only paths owned by one native ordinary pull page.
-    #[allow(clippy::too_many_arguments)]
     pub async fn materialize_relay_page(
         &self,
         workspace_id: String,
@@ -2320,7 +2331,7 @@ fn materialize_page_on_store(
         .collect();
     let mut alias_order = HashMap::new();
     for (key, change, has_head) in &page {
-        let first = !has_head && relay_delete_precedes_write(key, &writes);
+        let first = !has_head && writes.iter().any(|write| is_inside(key, write));
         let depth = key.len();
         let order = alias_order
             .entry(key.clone())
@@ -2740,10 +2751,7 @@ fn relay_head(
     let path = change.path.as_str();
     Ok(match change.content_kind {
         "secret" => {
-            if secret_key.is_none() {
-                *secret_key = Some(load_projection_secret_key(store)?);
-            }
-            let key = secret_key.as_ref().expect("secret key loaded");
+            let key = projection_secret_key(store, secret_key)?;
             let Some(plaintext) = SecretFileStore::new(store, key).materialize_secret_file(
                 workspace_id,
                 active,
@@ -2755,7 +2763,7 @@ fn relay_head(
             let file_sha = hex_sha256(plaintext.as_bytes());
             drop(plaintext);
             Some(RelayHead {
-                sha: secret_ciphertext_sha(store, workspace_id, active, path)?,
+                sha: required_secret_sha(store, workspace_id, active, path)?,
                 file_sha,
             })
         }
@@ -2985,15 +2993,7 @@ pub(super) mod tests {
                 .iter()
                 .map(|(path, preimage)| ((*path).to_owned(), preimage.clone()))
                 .collect();
-            let changes = approved
-                .keys()
-                .map(|path| MomentMaterializationChange {
-                    version_id: "main".to_owned(),
-                    path: path.clone(),
-                    operation: "write",
-                    content_kind: "text",
-                })
-                .collect();
+            let changes = approved.keys().map(|path| change(path, "write")).collect();
             materialize_page_on_store(
                 &mut store,
                 "ws",
@@ -3080,12 +3080,7 @@ pub(super) mod tests {
             &mut store,
             "ws",
             &scratch,
-            vec![MomentMaterializationChange {
-                version_id: "main".to_owned(),
-                path: "copy.md".to_owned(),
-                operation: "write",
-                content_kind: "text",
-            }],
+            vec![change("copy.md", "write")],
             &(),
             20,
             &CancellationToken::new(),
@@ -3103,6 +3098,15 @@ pub(super) mod tests {
             })
             .unwrap();
         assert!(pending.is_empty(), "{pending:?}");
+    }
+
+    fn change(path: &str, operation: &'static str) -> MomentMaterializationChange {
+        MomentMaterializationChange {
+            version_id: "main".into(),
+            path: path.into(),
+            operation,
+            content_kind: "text",
+        }
     }
 
     fn write_head(
@@ -3159,36 +3163,12 @@ pub(super) mod tests {
     fn a_page_skips_a_change_at_an_ignored_path() {
         let (scratch, _, mut store) = dohc_engine_testkit::open_store();
         ensure_mutation_version_on_store(&mut store, "ws", "main", 1, &NoFaults).unwrap();
-        VersionedTextStore::new(&mut store)
-            .write_text(
-                &WriteText {
-                    workspace_id: "ws".to_owned(),
-                    version_id: "main".to_owned(),
-                    object_id: "notes".to_owned(),
-                    path: "notes.md".to_owned(),
-                    text: "body\n".to_owned(),
-                    moment_id: "moment-notes".to_owned(),
-                    metadata_origin: "test".to_owned(),
-                    metadata_summary: None,
-                    metadata_correlation_id: None,
-                    author_json: None,
-                    now_ms: 2,
-                    request_id: None,
-                },
-                &NoFaults,
-            )
-            .unwrap();
-        let change = |path: &str| MomentMaterializationChange {
-            version_id: "main".to_owned(),
-            path: path.to_owned(),
-            operation: "write",
-            content_kind: "text",
-        };
+        write_head(&mut store, "notes", "notes.md", "body\n", 2);
         materialize_relay_page_on_store(
             &mut store,
             "ws",
             &scratch,
-            vec![change(".DS_Store"), change("notes.md")],
+            vec![change(".DS_Store", "write"), change("notes.md", "write")],
             &(),
             20,
             &CancellationToken::new(),
@@ -3418,9 +3398,16 @@ pub(super) mod tests {
         ensure_mutation_version_on_store(&mut store, "ws", "main", 1, &NoFaults).unwrap();
         write_head(&mut store, "only", "main.md", "only copy", 2);
         std::fs::write(scratch.join("main.md"), b"only copy").unwrap();
-        store.write_with(&NoFaults, |tx| tx.execute(
-            "INSERT INTO versions (workspace_id, version_id, kind, name, created_at_ms) VALUES ('ws', 'v2', 'named', 'V2', 5)", []
-        ).map_err(StorageError::persist_public)).unwrap();
+        store
+            .write_with(&NoFaults, |tx| {
+                tx.execute(
+                    "INSERT INTO versions (workspace_id, version_id, kind, name, created_at_ms) \
+                 VALUES ('ws', 'v2', 'named', 'V2', 5)",
+                    [],
+                )
+                .map_err(StorageError::persist_public)
+            })
+            .unwrap();
         let sha = binary_head(&mut store, "v2");
         assert!(store.holds_whole_content(&sha, false).unwrap());
         store
@@ -3543,20 +3530,7 @@ pub(super) mod tests {
             &mut store,
             "ws",
             &scratch,
-            vec![
-                MomentMaterializationChange {
-                    version_id: "main".into(),
-                    path: "old.md".into(),
-                    operation: "delete",
-                    content_kind: "text",
-                },
-                MomentMaterializationChange {
-                    version_id: "main".into(),
-                    path: "new.md".into(),
-                    operation: "write",
-                    content_kind: "text",
-                },
-            ],
+            vec![change("old.md", "delete"), change("new.md", "write")],
             &(),
             20,
             &CancellationToken::new(),
@@ -3586,18 +3560,8 @@ pub(super) mod tests {
             "ws",
             &scratch,
             vec![
-                MomentMaterializationChange {
-                    version_id: "main".into(),
-                    path: "case-old.md".into(),
-                    operation: "delete",
-                    content_kind: "text",
-                },
-                MomentMaterializationChange {
-                    version_id: "main".into(),
-                    path: "Case-Old.md".into(),
-                    operation: "write",
-                    content_kind: "text",
-                },
+                change("case-old.md", "delete"),
+                change("Case-Old.md", "write"),
             ],
             &(),
             25,

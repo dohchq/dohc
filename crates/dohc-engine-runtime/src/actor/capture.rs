@@ -10,7 +10,7 @@ use super::versioned::{
     with_local_file_mutation_cache_reset,
 };
 use super::versions::{
-    FileHead, ensure_mutation_version_on_store, file_head, has_head, load_projection_secret_key,
+    FileHead, ensure_mutation_version_on_store, file_head, has_head, projection_secret_key,
 };
 use crate::error::RuntimeError;
 use crate::search::index::update_file_search_index_for_capture;
@@ -1536,10 +1536,7 @@ fn missed_edits_on_store(
             continue;
         }
         let recorded = if secret {
-            let key = match &secret_key {
-                Some(key) => key,
-                None => secret_key.insert(load_projection_secret_key(store)?),
-            };
+            let key = projection_secret_key(store, &mut secret_key)?;
             SecretFileStore::new(store, key).secret_sha256_recorded(
                 workspace_id,
                 None,
