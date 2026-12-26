@@ -94,6 +94,102 @@ fn merge_input(path: &str, moment: &str, conflict: &str, object: &str) -> MergeT
 }
 
 #[test]
+fn merge_conflict_preserves_each_summary_and_correlation_on_replay() {
+    let (_scratch, mut store) = open();
+    let mut vt = VersionedTextStore::new(&mut store);
+    let path = "draft.md";
+    for (version, label) in [("main", "base"), ("main", "local"), ("feat", "incoming")] {
+        let mut change = write(version, path, label, label, "draft");
+        change.metadata_summary = Some(label.into());
+        change.metadata_correlation_id = Some(format!("edit-{label}"));
+        vt.write_text(&change, &NO_FAULTS).unwrap();
+        if label == "base" {
+            fork(&mut vt);
+        }
+    }
+    let mut input = merge_input(path, "merge", "conflict", "new-object");
+    input.request_id = Some("request".into());
+    input.metadata_summary = Some("Merge draft".into());
+    input.metadata_correlation_id = Some("merge-id".into());
+
+    for retry in [false, true] {
+        let MergeTextFileResult::Conflict {
+            conflict, deduped, ..
+        } = vt
+            .merge_text_file_from_version_with(&input, &NO_FAULTS, |_, _| Ok(()))
+            .unwrap()
+        else {
+            panic!("divergent edits must open a conflict")
+        };
+        assert_eq!(deduped, retry);
+        assert_eq!(conflict.metadata.summary, input.metadata_summary);
+        assert_eq!(
+            conflict.metadata.correlation_id,
+            input.metadata_correlation_id
+        );
+        for (side, label) in [
+            (&conflict.base, "base"),
+            (&conflict.current, "local"),
+            (&conflict.incoming, "incoming"),
+        ] {
+            assert_eq!(side.metadata_summary.as_deref(), Some(label));
+            assert_eq!(side.metadata_correlation_id, Some(format!("edit-{label}")));
+            let snapshot = side.snapshot.as_ref().unwrap();
+            assert_eq!(snapshot.metadata_summary, side.metadata_summary);
+            assert_eq!(
+                snapshot.metadata_correlation_id,
+                side.metadata_correlation_id
+            );
+        }
+    }
+    let mut changed_summary = input.clone();
+    changed_summary.metadata_summary = Some("Different merge".into());
+    let mut changed_correlation = input.clone();
+    changed_correlation.metadata_correlation_id = None;
+    for changed in [changed_summary, changed_correlation] {
+        assert!(matches!(
+            vt.merge_text_file_from_version_with(&changed, &NO_FAULTS, |_, _| Ok(())),
+            Err(DomainError::IdempotencyKeyReuseMismatch)
+        ));
+    }
+}
+
+#[test]
+fn unchanged_merge_replays_a_ledger_written_before_metadata_was_recorded() {
+    let (_scratch, mut store) = open();
+    fork(&mut VersionedTextStore::new(&mut store));
+    let mut input = merge_input("absent.md", "merge", "conflict", "object");
+    input.request_id = Some("legacy".into());
+    input.metadata_summary = Some("Merge draft".into());
+    // Pin the original request framing and reason spelling independently of today's writer.
+    let legacy = r#"{
+        "payload_hash":"ddbff729f69323cb70ac6a112901f189c430cc06b788afa36c859d4064309907",
+        "outcome":{"kind":"unchanged","reason":"already-same"}
+    }"#;
+    store
+        .read_with(|conn| {
+            conn.execute(
+                "INSERT INTO engine_requests (request_id, payload_hash, result_seq, committed_at, kind)
+                 VALUES ('legacy', ?1, 0, 500, 'merge')",
+                [legacy],
+            )
+        })
+        .unwrap();
+    assert!(matches!(
+        VersionedTextStore::new(&mut store)
+            .merge_text_file_from_version_with(&input, &NO_FAULTS, |_, _| panic!(
+                "replay repeated the merge"
+            ))
+            .unwrap(),
+        MergeTextFileResult::Unchanged {
+            reason: MergeUnchangedReason::AlreadySame,
+            deduped: true,
+            ..
+        }
+    ));
+}
+
+#[test]
 fn merge_decision_tree_writes_deletes_merges_and_opens_conflict() {
     let (_scratch, mut store) = open();
     let mut vt = VersionedTextStore::new(&mut store);

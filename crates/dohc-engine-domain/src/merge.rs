@@ -12,10 +12,10 @@ use crate::records::{
 };
 use crate::store::{
     VersionedTextStore, committed_with_context, delete_result_from_moment, delete_text_in_tx,
-    get_file_object, get_moment, hash_author_fields, hash_fields, lookup_request, record_request,
-    refuse_tracking_recorded_file, require_unarchived_version, validate_delete_input,
-    validate_path, validate_write_input, write_result_from_moment, write_revived_text_in_tx,
-    write_text_in_tx,
+    get_file_object, get_moment, hash_author_fields, hash_fields, hash_optional_text_fields,
+    lookup_request, record_request, refuse_tracking_recorded_file, require_unarchived_version,
+    validate_delete_input, validate_path, validate_write_input, write_result_from_moment,
+    write_revived_text_in_tx, write_text_in_tx,
 };
 use crate::synced_deletion::refuse_synced_deletion_revival;
 use dohc_engine_storage::text;
@@ -94,7 +94,8 @@ pub struct MergeTextFileFromVersion {
     pub now_ms: i64,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum MergeUnchangedReason {
     AlreadySame,
     SourceUnchanged,
@@ -142,6 +143,9 @@ pub enum MergeTextFileResult {
 #[derive(Debug, Serialize, Deserialize)]
 struct MergeLedgerRecord {
     payload_hash: String,
+    // Older entries never recorded these fields. Keep their payload hash
+    // stable so exact retries work across upgrades in either direction.
+    metadata_hash: Option<String>,
     outcome: MergeLedgerOutcome,
     #[serde(default)]
     comparison: Option<VersionedTextComparison>,
@@ -154,14 +158,14 @@ enum MergeLedgerOutcome {
     BinaryWrite { moment_id: String },
     Delete { moment_id: String },
     Conflict { conflict_id: String },
-    Unchanged { reason: MergeLedgerUnchangedReason },
+    Unchanged { reason: MergeUnchangedReason },
 }
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-enum MergeLedgerUnchangedReason {
-    AlreadySame,
-    SourceUnchanged,
+fn merge_metadata_hash(input: &MergeTextFileFromVersion) -> String {
+    let (summary_kind, summary) = hash_optional_text_fields(input.metadata_summary.as_deref());
+    let (correlation_kind, correlation) =
+        hash_optional_text_fields(input.metadata_correlation_id.as_deref());
+    hash_fields(&[summary_kind, summary, correlation_kind, correlation])
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -327,7 +331,12 @@ impl VersionedTextStore<'_> {
                 let Ok(recorded) = decode_merge_ledger(&recorded.payload_hash) else {
                     return Err(DomainError::IdempotencyKeyReuseMismatch);
                 };
-                if recorded.payload_hash != payload_hash {
+                if recorded.payload_hash != payload_hash
+                    || recorded
+                        .metadata_hash
+                        .as_ref()
+                        .is_some_and(|hash| *hash != merge_metadata_hash(input))
+                {
                     return Err(DomainError::IdempotencyKeyReuseMismatch);
                 }
                 return reconstruct_merge(tx, input, &recorded);
@@ -995,6 +1004,9 @@ where
         )
         .map_err(DomainError::sql_persist)?;
     }
+    if input.request_id.is_none() {
+        return Ok(result);
+    }
     let comparison = match &result {
         MergeTextFileResult::Write { comparison, .. }
         | MergeTextFileResult::BinaryWrite { comparison, .. }
@@ -1004,6 +1016,7 @@ where
     };
     let ledger = MergeLedgerRecord {
         payload_hash: payload_hash.to_owned(),
+        metadata_hash: Some(merge_metadata_hash(input)),
         outcome: merge_ledger_outcome(&result),
         comparison: Some(comparison),
     };
@@ -1081,12 +1094,7 @@ fn reconstruct_merge(
     }
     match &recorded.outcome {
         MergeLedgerOutcome::Unchanged { reason } => Ok(MergeTextFileResult::Unchanged {
-            reason: match reason {
-                MergeLedgerUnchangedReason::AlreadySame => MergeUnchangedReason::AlreadySame,
-                MergeLedgerUnchangedReason::SourceUnchanged => {
-                    MergeUnchangedReason::SourceUnchanged
-                }
-            },
+            reason: *reason,
             comparison,
             deduped: true,
         }),
@@ -1173,14 +1181,9 @@ fn merge_ledger_outcome(result: &MergeTextFileResult) -> MergeLedgerOutcome {
         MergeTextFileResult::Conflict { conflict, .. } => MergeLedgerOutcome::Conflict {
             conflict_id: conflict.conflict_id.clone(),
         },
-        MergeTextFileResult::Unchanged { reason, .. } => MergeLedgerOutcome::Unchanged {
-            reason: match reason {
-                MergeUnchangedReason::AlreadySame => MergeLedgerUnchangedReason::AlreadySame,
-                MergeUnchangedReason::SourceUnchanged => {
-                    MergeLedgerUnchangedReason::SourceUnchanged
-                }
-            },
-        },
+        MergeTextFileResult::Unchanged { reason, .. } => {
+            MergeLedgerOutcome::Unchanged { reason: *reason }
+        }
     }
 }
 
@@ -1818,7 +1821,11 @@ fn conflict_from_comparison(
         status: ConflictStatus::Open,
         chosen_from: ConflictChoice::Current,
         resolution: None,
-        metadata: ConflictMetadata::origin(input.metadata_origin.clone()),
+        metadata: ConflictMetadata {
+            origin: input.metadata_origin.clone(),
+            summary: input.metadata_summary.clone(),
+            correlation_id: input.metadata_correlation_id.clone(),
+        },
         base: conflict_side(&comparison.path, &comparison.base),
         current: conflict_side(&comparison.path, &comparison.current),
         incoming: conflict_side(&comparison.path, &comparison.incoming),
@@ -1829,18 +1836,25 @@ fn conflict_from_comparison(
 /// identity (object + latest moment), so the exact-head gate on resolve is as
 /// strict for bytes as it is for text.
 fn conflict_side(path: &str, side: &Option<ComparisonSide>) -> ConflictFileState {
-    match side {
-        Some(side) if side.binary => ConflictFileState::binary_head(
-            path.to_owned(),
-            side.snapshot.blob_sha256.clone(),
+    let Some(side) = side else {
+        return ConflictFileState::text(path, None);
+    };
+    let snapshot = &side.snapshot;
+    let mut state = if side.binary {
+        ConflictFileState::binary_head(
+            path,
+            snapshot.blob_sha256.clone(),
             side.byte_length,
-            side.snapshot.object_id.clone(),
-            side.snapshot.latest_moment_id.clone(),
-            side.snapshot.updated_at_ms,
-        ),
-        Some(side) => ConflictFileState::text(path.to_owned(), Some(side.snapshot.clone())),
-        None => ConflictFileState::text(path.to_owned(), None),
-    }
+            snapshot.object_id.clone(),
+            snapshot.latest_moment_id.clone(),
+            snapshot.updated_at_ms,
+        )
+    } else {
+        ConflictFileState::text(path, Some(snapshot.clone()))
+    };
+    state.metadata_summary = snapshot.metadata_summary.clone();
+    state.metadata_correlation_id = snapshot.metadata_correlation_id.clone();
+    state
 }
 
 pub(crate) struct Hunk<'a, 'text> {

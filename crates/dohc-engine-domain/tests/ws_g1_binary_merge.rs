@@ -58,8 +58,8 @@ fn write_binary(
                     binary_sha256: stored,
                     moment_id: moment_id.to_owned(),
                     metadata_origin: "api".to_owned(),
-                    metadata_summary: None,
-                    metadata_correlation_id: None,
+                    metadata_summary: Some(format!("Edit {moment_id}")),
+                    metadata_correlation_id: Some(moment_id.to_owned()),
                     author_json: None,
                     materialize: None,
                     now_ms: 120,
@@ -177,6 +177,20 @@ fn differing_bytes_open_a_conflict_resolvable_by_side() {
         other => panic!("expected a binary conflict, got {other:?}"),
     };
     assert_eq!(conflict.current.content_kind, ConflictContentKind::Binary);
+    let listed = VersionedTextStore::new(&mut store)
+        .list_text_conflicts_page(WS, Some("open"), None)
+        .unwrap();
+    assert_eq!(listed.len(), 1);
+    for row in [&conflict, &listed[0]] {
+        for (side, id) in [
+            (&row.base, "m-1"),
+            (&row.current, "m-2"),
+            (&row.incoming, "f-1"),
+        ] {
+            assert_eq!(side.metadata_summary, Some(format!("Edit {id}")));
+            assert_eq!(side.metadata_correlation_id.as_deref(), Some(id));
+        }
+    }
     assert_eq!(
         conflict.current.binary_sha256.as_deref(),
         Some(main_sha.as_str())
