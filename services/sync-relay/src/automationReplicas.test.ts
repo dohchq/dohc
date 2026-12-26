@@ -16,6 +16,8 @@ import { startAutomationReplicas } from "./automationReplicas";
 import { createServiceHostReplication } from "./serviceHostReplication";
 import { deriveServiceHostBearer } from "./serviceHostCredential";
 import type { SyncRelayStorage } from "./storage";
+import { fenceAccount, initializeAccountDeletion } from "./storage/accountDeletion";
+import type { StorageContext } from "./storage/context";
 import {
   AUTOMATION_WORKSPACE_LEAVE_AFTER_MS,
   type CopyReason,
@@ -28,7 +30,7 @@ vi.mock("@dohc/workspace-engine-client/daemon", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@dohc/workspace-engine-client/daemon")>()),
   createEngineClient: spawn,
 }));
-const stuck = vi.hoisted(() => ({ path: null as string | null, renamed: false, partly: false }));
+const stuck = vi.hoisted(() => ({ path: null as string | null }));
 vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs/promises")>();
   const { join: joinPath } = await import("node:path");
@@ -38,9 +40,9 @@ vi.mock("node:fs/promises", async (importOriginal) => {
       const target = String(args[0]);
       if (
         stuck.path !== null &&
-        (target === stuck.path || (stuck.renamed && target.startsWith(`${stuck.path}.discarded-`)))
+        (target === stuck.path || target.startsWith(`${stuck.path}.discarded-`))
       ) {
-        if (stuck.partly) await actual.rm(joinPath(target, "settled"), { force: true });
+        await actual.rm(joinPath(target, "settled"), { force: true });
         throw Object.assign(new Error("the folder is busy"), { code: "EBUSY" });
       }
       return await actual.rm(...args);
@@ -50,7 +52,6 @@ vi.mock("node:fs/promises", async (importOriginal) => {
 
 const cleanup: Array<() => Promise<void>> = [];
 afterEach(async () => {
-  vi.unstubAllEnvs();
   let failure: { error: unknown } | undefined;
   for (const close of cleanup.splice(0).reverse()) {
     try {
@@ -216,32 +217,29 @@ describe("the automation replica's credential", () => {
       prefix: "dohc-automation-v1.",
       authorize: (input) => authorizeAutomationReplication(storage, { key, namespace, ...input }),
     });
-    const get = (path: string, token = bearer) =>
+    const get = (path: string) =>
       handler(
-        new Request(`https://relay.test${path}`, { headers: { authorization: `Bearer ${token}` } }),
+        new Request(`https://relay.test${path}`, {
+          headers: { authorization: `Bearer ${bearer}` },
+        }),
       );
     expect((await get(`/sync/${WORKSPACE}/bootstrap`)).status).toBe(200);
     expect((await get("/sync/workspaces")).status).toBe(404);
     // A push checks the credential again inside its write.
-    const push = await handler(
-      new Request(`https://relay.test/sync/${WORKSPACE}/log`, {
-        method: "POST",
-        headers: { authorization: `Bearer ${bearer}`, "content-type": "application/json" },
-        body: JSON.stringify({
-          replicationEpoch: "epoch-1",
-          streamIdentity: "stream-1",
-          originId: "server-replica",
-          ops: [
-            {
-              originSeq: 0,
-              opKind: "moment.append",
-              recordedAtMs: 10,
-              payload: { operation: "write" },
-            },
-          ],
+    const pushOp = (originSeq: number, recordedAtMs: number, payload: object) =>
+      handler(
+        new Request(`https://relay.test/sync/${WORKSPACE}/log`, {
+          method: "POST",
+          headers: { authorization: `Bearer ${bearer}`, "content-type": "application/json" },
+          body: JSON.stringify({
+            replicationEpoch: "epoch-1",
+            streamIdentity: "stream-1",
+            originId: "server-replica",
+            ops: [{ originSeq, opKind: "moment.append", recordedAtMs, payload }],
+          }),
         }),
-      }),
-    );
+      );
+    const push = await pushOp(0, 10, { operation: "write" });
     expect(push.status, await push.clone().text()).toBe(200);
     expect(await push.json()).toMatchObject({ inserted: 1 });
     let originSeq = 1;
@@ -250,25 +248,10 @@ describe("the automation replica's credential", () => {
       { kind: "link", publicPrincipalId: "public-link", label: "Link editor" },
       { kind: "unattributed", humanId: "recipient" },
     ]) {
-      const refused = await handler(
-        new Request(`https://relay.test/sync/${WORKSPACE}/log`, {
-          method: "POST",
-          headers: { authorization: `Bearer ${bearer}`, "content-type": "application/json" },
-          body: JSON.stringify({
-            replicationEpoch: "epoch-1",
-            streamIdentity: "stream-1",
-            originId: "server-replica",
-            ops: [
-              {
-                originSeq,
-                opKind: "moment.append",
-                recordedAtMs: 10,
-                payload: { momentId: `moment-ydoc-${"a".repeat(64)}`, authors: [author] },
-              },
-            ],
-          }),
-        }),
-      );
+      const refused = await pushOp(originSeq, 10, {
+        momentId: `moment-ydoc-${"a".repeat(64)}`,
+        authors: [author],
+      });
       expect(refused.status).toBe(200);
       expect(await refused.json()).toMatchObject({
         accepted: 1,
@@ -287,25 +270,7 @@ describe("the automation replica's credential", () => {
       expect(JSON.parse(stored.payloadJson).authors).toBeUndefined();
       originSeq++;
     }
-    const later = await handler(
-      new Request(`https://relay.test/sync/${WORKSPACE}/log`, {
-        method: "POST",
-        headers: { authorization: `Bearer ${bearer}`, "content-type": "application/json" },
-        body: JSON.stringify({
-          replicationEpoch: "epoch-1",
-          streamIdentity: "stream-1",
-          originId: "server-replica",
-          ops: [
-            {
-              originSeq,
-              opKind: "moment.append",
-              recordedAtMs: 11,
-              payload: { operation: "write" },
-            },
-          ],
-        }),
-      }),
-    );
+    const later = await pushOp(originSeq, 11, { operation: "write" });
     expect(later.status).toBe(200);
     expect(await later.json()).toMatchObject({
       accepted: 1,
@@ -333,9 +298,8 @@ describe("the automation replicas", () => {
   function fakeEngine() {
     const sent: Sent[] = [];
     let failPush: boolean | Error = false;
-    let failingWorkspace: string | undefined;
     // What the engine answers for the phone's writes' receipts, by stage key. A key it doesn't hold is absent.
-    let receipts: Map<string, unknown> | Error | (() => Promise<Map<string, unknown>>) = new Map();
+    let receipts: Map<string, unknown> = new Map();
     // Handles opened without a relay, as a read of a closed copy's folder opens them, and how many of their closes fail next.
     const folderHandles: string[] = [];
     let failFolderCloses = 0;
@@ -349,161 +313,131 @@ describe("the automation replicas", () => {
     let pullPages = 0;
     let pullCursor = 0;
     let pullGate: { reached(): void; open: Promise<void> } | null = null;
-    const engines: Array<{
-      exit(): void;
-      close: ReturnType<typeof vi.fn>;
-      waitForExit: ReturnType<typeof vi.fn>;
-    }> = [];
-    spawn.mockImplementation(
-      async (spawned: {
-        env?: Record<string, string>;
-        onExit?: () => void;
-        authToken?: string;
-      }) => {
-        expect(
-          spawned.env?.DOHC_ENGINE_LIVE_HOST_CONFIG,
-          "a plain engine, not the live host's",
-        ).toBeUndefined();
-        const configPath = spawned.env?.DOHC_ENGINE_OWNER_HOST_CONFIG;
-        expect(configPath).toBeTypeOf("string");
-        expect(JSON.parse(readFileSync(configPath!, "utf8"))).toHaveProperty(
-          "ingress.aggregateBytes",
-        );
-        let handles = 0;
-        const engine = {
-          sendRequest: vi.fn(async (request: Sent) => {
-            sent.push(request);
-            if (
-              request.method === "sync.push" &&
-              failPush &&
-              (!failingWorkspace || request.workspace === failingWorkspace)
-            ) {
-              throw failPush instanceof Error ? failPush : new Error("replica cannot push");
+    spawn.mockImplementation(async (spawned: { env?: Record<string, string> }) => {
+      expect(
+        spawned.env?.DOHC_ENGINE_LIVE_HOST_CONFIG,
+        "a plain engine, not the live host's",
+      ).toBeUndefined();
+      const configPath = spawned.env?.DOHC_ENGINE_OWNER_HOST_CONFIG;
+      expect(configPath).toBeTypeOf("string");
+      expect(JSON.parse(readFileSync(configPath!, "utf8"))).toHaveProperty(
+        "ingress.aggregateBytes",
+      );
+      let handles = 0;
+      return {
+        sendRequest: vi.fn(async (request: Sent) => {
+          sent.push(request);
+          if (request.method === "sync.push" && failPush) {
+            throw failPush instanceof Error ? failPush : new Error("replica cannot push");
+          }
+          switch (request.method) {
+            case "workspace.open": {
+              const handle = `handle-${++handles}`;
+              if (request.params.relay === undefined) folderHandles.push(handle);
+              return { result: { workspace: handle } };
             }
-            switch (request.method) {
-              case "workspace.open": {
-                const handle = `handle-${++handles}`;
-                if (request.params.relay === undefined) folderHandles.push(handle);
-                return { result: { workspace: handle } };
+            case "workspace.close":
+              if (failFolderCloses > 0 && folderHandles.includes(request.workspace ?? "")) {
+                failFolderCloses -= 1;
+                throw new Error("the engine didn't answer the close");
               }
-              case "workspace.close":
-                if (failFolderCloses > 0 && folderHandles.includes(request.workspace ?? "")) {
-                  failFolderCloses -= 1;
-                  throw new Error("the engine didn't answer the close");
-                }
-                return { result: {} };
-              case "sync.adoptJoinIdentity":
-                return { result: { adopted: true } };
-              case "versions.ensureMain":
-                return { result: { id: "main" } };
-              case "sync.ordinary.publicationState": {
-                if (receipts instanceof Error) throw receipts;
-                const held = typeof receipts === "function" ? await receipts() : receipts;
-                return {
-                  result: {
-                    stages: (request.params.stageKeys as string[]).map(
-                      (stageKey) => held.get(stageKey) ?? { stageKey, state: "absent" },
-                    ),
-                  },
-                };
-              }
-              case "sync.push":
-                return {
-                  result: {
-                    status: "complete",
-                    pushed: 0,
-                    hasMore: false,
-                    sharingDeclined: [],
-                    ownerAdmissionPending: [],
-                  },
-                };
-              case "sync.materializePendingCursor":
-                return { result: { materialized: true } };
-              case "sync.commitCursor":
-                return { result: { committed: true, sharingDeclined: [] } };
-              case "sync.fetchPull":
-                if (pullGate !== null) {
-                  pullGate.reached();
-                  await pullGate.open;
-                }
-                return { result: { pageToken: "fetched" } };
-              // The file adapter's requester checks that the answer names its request.
-              case "files.resolve":
-                return {
-                  id: (request as Sent & { id: number }).id,
-                  result: {
-                    versionId: "main",
-                    results: (request.params.targets as Array<{ objectId?: string }>).map(
-                      (target) => {
-                        const path =
-                          target.objectId === undefined
-                            ? undefined
-                            : filePaths.get(target.objectId);
-                        return path === undefined
-                          ? { status: "absent" }
-                          : { status: "found", objectId: target.objectId, path };
-                      },
-                    ),
-                  },
-                };
-              case "sync.applyPull":
-                for (const [objectId, path] of pulledPaths ?? []) filePaths.set(objectId, path);
-                pulledPaths = null;
-                if (pullPages > 0) pullPages -= 1;
-                return {
-                  result: {
-                    status: "complete",
-                    nextCursor: ++pullCursor,
-                    pendingCursor: { kind: "relay", token: "t" },
-                    hasMore: pullPages > 0,
-                    holdsWork,
-                    fetched: 0,
-                    applied: appliedByPull,
-                    refused: 0,
-                    skipped: 0,
-                    conflictsOpened: 0,
-                    refusals: [],
-                    sharingDeclined: [],
-                    changedPaths: [
-                      {
-                        versionId: "main",
-                        path: "Tasks/automations.yaml",
-                        operation: "write",
-                        contentKind: "text",
-                      },
-                    ],
-                  },
-                };
-              default:
-                if (request.method.startsWith("chats."))
-                  return await chats.sendRequest(request as unknown as Request);
-                throw new Error(`unexpected ${request.method}`);
+              return { result: {} };
+            case "sync.adoptJoinIdentity":
+              return { result: { adopted: true } };
+            case "versions.ensureMain":
+              return { result: { id: "main" } };
+            case "sync.ordinary.publicationState": {
+              return {
+                result: {
+                  stages: (request.params.stageKeys as string[]).map(
+                    (stageKey) => receipts.get(stageKey) ?? { stageKey, state: "absent" },
+                  ),
+                },
+              };
             }
-          }),
-          close: vi.fn(),
-          waitForExit: vi.fn(async () => undefined),
-          // As the real client keeps it, so a test can tell whether it reaches a log.
-          connectOptions: { authToken: spawned.authToken },
-        };
-        engines.push({
-          exit: () => spawned.onExit?.(),
-          close: engine.close,
-          waitForExit: engine.waitForExit,
-        });
-        return engine;
-      },
-    );
+            case "sync.push":
+              return {
+                result: {
+                  status: "complete",
+                  pushed: 0,
+                  hasMore: false,
+                  sharingDeclined: [],
+                  ownerAdmissionPending: [],
+                },
+              };
+            case "sync.materializePendingCursor":
+              return { result: { materialized: true } };
+            case "sync.commitCursor":
+              return { result: { committed: true, sharingDeclined: [] } };
+            case "sync.fetchPull":
+              if (pullGate !== null) {
+                pullGate.reached();
+                await pullGate.open;
+              }
+              return { result: { pageToken: "fetched" } };
+            // The file adapter's requester checks that the answer names its request.
+            case "files.resolve":
+              return {
+                id: (request as Sent & { id: number }).id,
+                result: {
+                  versionId: "main",
+                  results: (request.params.targets as Array<{ objectId?: string }>).map(
+                    (target) => {
+                      const path =
+                        target.objectId === undefined ? undefined : filePaths.get(target.objectId);
+                      return path === undefined
+                        ? { status: "absent" }
+                        : { status: "found", objectId: target.objectId, path };
+                    },
+                  ),
+                },
+              };
+            case "sync.applyPull":
+              for (const [objectId, path] of pulledPaths ?? []) filePaths.set(objectId, path);
+              pulledPaths = null;
+              if (pullPages > 0) pullPages -= 1;
+              return {
+                result: {
+                  status: "complete",
+                  nextCursor: ++pullCursor,
+                  pendingCursor: { kind: "relay", token: "t" },
+                  hasMore: pullPages > 0,
+                  holdsWork,
+                  fetched: 0,
+                  applied: appliedByPull,
+                  refused: 0,
+                  skipped: 0,
+                  conflictsOpened: 0,
+                  refusals: [],
+                  sharingDeclined: [],
+                  changedPaths: [
+                    {
+                      versionId: "main",
+                      path: "Tasks/automations.yaml",
+                      operation: "write",
+                      contentKind: "text",
+                    },
+                  ],
+                },
+              };
+            default:
+              if (request.method.startsWith("chats."))
+                return await chats.sendRequest(request as unknown as Request);
+              throw new Error(`unexpected ${request.method}`);
+          }
+        }),
+        close: vi.fn(),
+        waitForExit: vi.fn(async () => undefined),
+      };
+    });
     return {
       sent,
-      engines,
-      failPush: (value: boolean | Error, workspace?: string) => {
+      failPush: (value: boolean | Error) => {
         failPush = value;
-        failingWorkspace = workspace;
       },
-      receipts: (value: Map<string, unknown> | Error | (() => Promise<Map<string, unknown>>)) => {
+      receipts: (value: Map<string, unknown>) => {
         receipts = value;
       },
-      folderHandles,
       applyByPull: (count: number) => {
         appliedByPull = count;
       },
@@ -633,7 +567,6 @@ describe("the automation replicas", () => {
       clock?: { ms: number };
       root?: string;
       onError?: (error: unknown, workspaceId?: string) => void;
-      holdOnly?: (workspaceId: string) => boolean;
       onFilled?: (workspaceId: string) => void;
     } = {},
   ) {
@@ -656,7 +589,6 @@ describe("the automation replicas", () => {
       key,
       namespace,
       wanted,
-      ...(options.holdOnly ? { holdOnly: options.holdOnly } : {}),
       ...(options.onFilled ? { onFilled: options.onFilled } : {}),
       nowMs: () => clock.ms,
       onReconciled: () => {
@@ -681,7 +613,7 @@ describe("the automation replicas", () => {
       await vi.advanceTimersByTimeAsync(waitMs);
       await ended;
     };
-    return { running, root, pass, passes: () => ended };
+    return { running, root, pass, passes: () => ended, nextPass: passes.next };
   }
 
   // A copy that retired with an unsent write: settlement read its folder and refused the write, and the
@@ -745,12 +677,8 @@ describe("the automation replicas", () => {
       ).length;
     const opens = relayOpens();
     stuck.path = home;
-    stuck.renamed = true;
-    stuck.partly = true;
     cleanup.push(async () => {
       stuck.path = null;
-      stuck.renamed = false;
-      stuck.partly = false;
     });
     wantAgain();
     await pass(WORKSPACE);
@@ -803,6 +731,41 @@ describe("the automation replicas", () => {
     await pass(WORKSPACE);
     expect(running.replica(WORKSPACE)?.pulledHead).toBeGreaterThan(0);
     expect(running.filling(WORKSPACE), "filled").toBe(false);
+  });
+
+  it("ignores an expired leave deadline while account deletion owns the copy", async () => {
+    const { storage } = await relay();
+    fakeEngine();
+    const context = storage as StorageContext;
+    initializeAccountDeletion(context, "deletion-key");
+    storage.joinAutomationWorkspace({ workspaceId: WORKSPACE, nowMs: 0, reasons: ["automation"] });
+    storage.unwantAutomationWorkspace({ workspaceId: WORKSPACE, nowMs: 1 });
+    fenceAccount(context, "deletion-key", "owner", "owner@dohc.test");
+    // A second workspace still needs its leave timer ten milliseconds later.
+    const workspaceId = "other-workspace";
+    storage.workspaces.claim({ workspaceId, ownerUserId: "other", createdAtMs: 1 });
+    storage.claimWorkspaceIdentity({
+      workspaceId,
+      replicationEpoch: "epoch",
+      streamIdentity: "stream",
+    });
+    storage.joinAutomationWorkspace({ workspaceId, nowMs: 1, reasons: ["automation"] });
+    storage.unwantAutomationWorkspace({ workspaceId, nowMs: 11 });
+    const clock = { ms: 1 + AUTOMATION_WORKSPACE_LEAVE_AFTER_MS };
+    const { passes, nextPass } = await stepped(storage, () => automation([]), { clock });
+    const copy = (id: string) =>
+      storage.listAutomationWorkspaces().find((row) => row.workspaceId === id);
+    expect(copy(WORKSPACE)).toMatchObject({ unwantedSinceMs: 1, leftAtMs: null });
+    const initial = passes();
+    await vi.advanceTimersByTimeAsync(5);
+    expect(passes()).toBe(initial);
+    const left = nextPass();
+    clock.ms += 10;
+    // The deadline queues a zero-delay timer, which fires on the next fake tick.
+    await vi.advanceTimersByTimeAsync(6);
+    await left;
+    expect(copy(workspaceId)?.leftAtMs).toBe(clock.ms);
+    expect(copy(WORKSPACE)?.leftAtMs).toBeNull();
   });
 
   it("does not call an empty home that caught up filling", async () => {

@@ -1,3 +1,4 @@
+import { pathExists } from "./pathExists";
 import { randomUUID } from "node:crypto";
 import { constants } from "node:fs";
 import {
@@ -9,7 +10,6 @@ import {
   readFile,
   realpath,
   rename,
-  stat,
   writeFile,
 } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
@@ -73,15 +73,7 @@ async function inspectSnapshot(path: string, deployment: Deployment): Promise<vo
   await canonical(path);
   if (!(await lstat(path)).isFile()) throw new Error("The relay snapshot must be a regular file.");
   for (const suffix of ["-wal", "-shm", "-journal"]) {
-    if (
-      await stat(path + suffix).then(
-        () => true,
-        (error) => {
-          if (error.code === "ENOENT") return false;
-          throw error;
-        },
-      )
-    ) {
+    if (await pathExists(path + suffix)) {
       throw new Error("A completed relay snapshot must not have SQLite side files.");
     }
   }

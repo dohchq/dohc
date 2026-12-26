@@ -16,6 +16,7 @@ import { request as httpsRequest } from "node:https";
 import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { DatabaseSync } from "node:sqlite";
+import { pathExists } from "./pathExists";
 import { datasetBlobPath } from "@dohc/app-backend-runtime/dataset-blobs";
 
 /** One manifest for cold backups and sealed off-site snapshots. Every field comes from the completed copy. */
@@ -42,15 +43,6 @@ const manifestLimit = 64 * 1024;
 /** The release image records its source commit; a source checkout reports unknown. */
 export const relayRelease = () => process.env.DOHC_REVISION?.trim() || "unknown";
 
-async function exists(path: string): Promise<boolean> {
-  return stat(path).then(
-    () => true,
-    (error) => {
-      if (error.code === "ENOENT") return false;
-      throw error;
-    },
-  );
-}
 export async function digest(path: string): Promise<string> {
   const hash = createHash("sha256");
   for await (const chunk of createReadStream(path)) hash.update(chunk);
@@ -180,7 +172,7 @@ export function parseRelaySnapshotManifest(value: unknown): RelaySnapshotManifes
 /** Integrity of a standalone copy. The caller decides which identity it must carry. */
 export async function checkRelaySnapshotDatabase(path: string): Promise<void> {
   for (const suffix of ["-wal", "-shm", "-journal"]) {
-    if (await exists(path + suffix))
+    if (await pathExists(path + suffix))
       throw new Error("A completed relay snapshot must not have SQLite side files.");
   }
   const db = new DatabaseSync(path, { readOnly: true });
@@ -232,7 +224,7 @@ export async function describeRelaySnapshot(
 
 /** A read-only mount cannot create SQLite's WAL index; a stopped relay uses the cold backup instead. */
 async function requireRunningRelay(relayPath: string) {
-  if (!(await exists(relayPath + "-wal"))) {
+  if (!(await pathExists(relayPath + "-wal"))) {
     throw new Error("The relay must be running. While it is stopped, use backup instead.");
   }
 }
@@ -487,7 +479,7 @@ export async function openRelaySnapshot(
       throw new Error("The relay snapshot database does not match its manifest.");
     }
     for (const blob of databaseBlobs(databasePath))
-      if (!(await exists(datasetBlobPath(blobsPath, blob.workspaceId, blob.sha256))))
+      if (!(await pathExists(datasetBlobPath(blobsPath, blob.workspaceId, blob.sha256))))
         throw new Error("The relay snapshot is missing Collection files its database names.");
     if (count) await rename(blobsPath, join(outputDirectory, "dataset-blobs"));
     await rename(databasePath, join(outputDirectory, "relay.sqlite"));
@@ -664,7 +656,7 @@ export async function saveRelaySnapshot(
   await mkdir(directory, { recursive: true, mode: 0o700 });
   const destination = join(directory, snapshot.name),
     partial = `${destination}.partial`;
-  if (await exists(destination))
+  if (await pathExists(destination))
     throw new Error(
       "A snapshot with this name already exists. Existing snapshots are never replaced.",
     );
