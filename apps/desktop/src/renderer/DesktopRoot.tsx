@@ -583,21 +583,13 @@ export function DesktopRoot() {
 
   useEffect(() => {
     return bridge().onWorkspaceActivated((next, file, message) => {
-      setWorkspaces((known) =>
-        known.some((entry) => entry.workspaceId === next.workspaceId) ? known : [...known, next],
-      );
       const target: NoticeTarget | undefined =
         file !== undefined
           ? { to: "file", path: file }
           : message !== undefined
             ? workLinkTarget(message)
             : undefined;
-      setActivation(
-        target === undefined
-          ? null
-          : { id: ++activationSeq.current, workspaceId: next.workspaceId, target },
-      );
-      setWorkspace(next);
+      openWorkspace(next, target);
     });
   }, []);
 
@@ -737,7 +729,6 @@ export function DesktopRoot() {
             status={shareHandoffStatus}
             onBack={dismissShareHandoff}
             onOpened={dismissShareHandoff}
-            ownWorkspace={workspaces.some((candidate) => candidate.shareView === undefined)}
             onWorkspaceReady={openWorkspace}
           />
         </Overlay>

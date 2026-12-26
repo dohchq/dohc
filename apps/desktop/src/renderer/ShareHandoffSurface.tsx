@@ -24,14 +24,11 @@ const NETWORK_COPY = "dohc could not reach the server. Check your connection.";
 const BUSY_COPY = "The server is busy. Wait a few seconds.";
 const MISSING_COPY =
   "dohc could not find this share in your account. The person who shared it may have ended it.";
-// A Group invitation or message request is opened on the web or phone.
-const CHATS_COPY = CHATS_INVITATION_NOTE;
 const CANVAS_ACCESS_COPY: Record<ShareAccess, string> = {
   view: "You can view it.",
   comment: "You can comment on it.",
   edit: "You can edit it.",
 };
-const NO_OWN_WORKSPACE_COPY = CHATS_COPY;
 // Why Chats has not shown the invitation. With chats off there is nothing to
 // read again, so `copy` stands alone, without Try again.
 export type HandoffChatsOutcome =
@@ -50,14 +47,13 @@ type ReceivedShareState =
   | { kind: "idle" }
   | { kind: "loading"; shareId: string }
   | { kind: "missing"; shareId: string; removed: string | null }
-  | { kind: "failed"; shareId: string }
+  | { kind: "failed"; shareId: string; message: string }
   // `inputs` counts input before the lookup, so a click elsewhere during it
   // keeps Join from taking focus.
   | { kind: "chats"; shareId: string; inputs: number }
   | {
       kind: "ready";
       shareId: string;
-      shareCode: string;
       share: RelayShareReceivedRow;
     };
 
@@ -93,7 +89,6 @@ function OpeningCard(props: { onBack: () => void }) {
 // so nothing downloads or changes on screen until the person presses Open
 // canvas. When they already have a copy, that shows it.
 function CanvasInvitationCard(props: {
-  shareCode: string;
   share: RelayShareReceivedRow & { access: ShareAccess };
   onWorkspaceReady: (workspace: Workspace) => void;
   onBack: () => void;
@@ -124,7 +119,7 @@ function CanvasInvitationCard(props: {
       });
       if (!requests.isCurrent(request)) return;
       const { workspace } = await bridge().openSharedView({
-        shareCode: props.shareCode,
+        shareCode: share.shareCode,
         rootPath,
         reopen: true,
       });
@@ -177,8 +172,6 @@ export function ShareHandoffSurface(
     onWorkspaceReady: (workspace: Workspace) => void;
     onBack: () => void;
     onOpened: () => void;
-    // Whether the person has a workspace of their own, not only shared views.
-    ownWorkspace?: boolean;
     // Shows Chats at a Group invitation or message request, where it waits
     // with Join or Accept. Without it, the card says where to find it.
     openInChats?: (invitation: { shareId: string; inputs: number }) => void;
@@ -229,9 +222,7 @@ export function ShareHandoffSurface(
     const request = lookupRequest.next();
     if (shareId === null) {
       setReceivedShare({ kind: "idle" });
-      return () => {
-        lookupRequest.next();
-      };
+      return;
     }
 
     const inputs = inputCount();
@@ -248,14 +239,17 @@ export function ShareHandoffSurface(
               : {
                   kind: "ready",
                   shareId,
-                  shareCode: result.share.shareCode,
                   share: result.share,
                 },
         );
       })
-      .catch(() => {
+      .catch((error) => {
         if (!lookupRequest.isCurrent(request)) return;
-        setReceivedShare({ kind: "failed", shareId });
+        setReceivedShare({
+          kind: "failed",
+          shareId,
+          message: ipcErrorMessage(error, "dohc could not look up this share."),
+        });
       });
 
     return () => {
@@ -373,12 +367,11 @@ export function ShareHandoffSurface(
   }
 
   if (receivedShare.kind === "ready" && receivedShare.shareId === shareId) {
-    const { share, shareCode } = receivedShare;
+    const { share } = receivedShare;
     if (invitation && share.roomShareId !== undefined && !share.damaged) {
       return (
         <CanvasInvitationCard
           key={`${shareId} ${invitation.email ?? ""}`}
-          shareCode={shareCode}
           share={share}
           onWorkspaceReady={props.onWorkspaceReady}
           onBack={props.onBack}
@@ -389,11 +382,11 @@ export function ShareHandoffSurface(
     return (
       <OpenSharedView
         key={receivedShare.shareId}
-        level={shareLevel(receivedShare.share)}
+        level={shareLevel(share)}
         resolvedShare={{
           shareId: receivedShare.shareId,
-          shareCode: receivedShare.shareCode,
-          share: receivedShare.share,
+          shareCode: share.shareCode,
+          share,
         }}
         onWorkspaceReady={props.onWorkspaceReady}
         onBack={props.onBack}
@@ -441,7 +434,7 @@ export function ShareHandoffSurface(
           data-testid="handoff-opens-in-chats"
           className="m-0 text-xs leading-relaxed text-muted"
         >
-          {props.ownWorkspace ? CHATS_COPY : NO_OWN_WORKSPACE_COPY}
+          {CHATS_INVITATION_NOTE}
         </p>
       </HandoffCard>
     );
@@ -477,7 +470,7 @@ export function ShareHandoffSurface(
     return (
       <HandoffCard title={invitation ? "Open a canvas" : "Open a share"} onBack={props.onBack}>
         <p role="alert" className="m-0 text-xs leading-relaxed text-danger">
-          {NETWORK_COPY}
+          {receivedShare.message}
         </p>
         <SecondaryButton type="button" onClick={() => setLookupAttempt((attempt) => attempt + 1)}>
           Try again
