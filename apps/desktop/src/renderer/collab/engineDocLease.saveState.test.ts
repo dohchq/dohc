@@ -5,7 +5,11 @@ import * as Y from "yjs";
 import { insertElementRevision } from "@dohc/excalidraw-scene";
 import { resetOrphanedDrafts, useOrphanedDrafts } from "../orphanedDrafts";
 import { loadStoredDrafts } from "../orphanedDraftStorage";
-import { disposeEngineDocLeasesForTests } from "./engineDocLease";
+import {
+  disposeEngineDocLeasesForTests,
+  saveWaitingEngineDocs,
+  withClosedCleanEngineDocSessions,
+} from "./engineDocLease";
 import { retainObservedEngineDocLease } from "./engineDocLeaseTestHarness";
 import { harnessBridge } from "./engineDocSaveStateTestHarness";
 import {
@@ -190,6 +194,45 @@ it("keeps the retired editor frozen while storage refuses its edits, and Try aga
   act(() => editDocument());
   await flushLocalBatch();
   expect(harness.applied).toHaveLength(2);
+});
+
+it("saves a waiting sketch before a restore, and calls it slow only once its wait is over", async () => {
+  harness = harnessBridge("scene");
+  const retryEngineYDocSave = vi.fn(async () => {
+    harness.emit("saved", harness.applied.at(-1)!.seq);
+    return "settled";
+  });
+  vi.stubGlobal("dohcDesktop", { ...harness.api, retryEngineYDocSave });
+  retainDocument("board.excalidraw", "scene");
+  await waitFor(() => expect(retained.snapshot.outcome?.kind).toBe("bound"));
+  const restore = vi.fn(async () => {
+    expect(harness.closed).toHaveLength(1);
+  });
+
+  act(() => editDocument());
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(12_000);
+  });
+  expect(retained.snapshot).toMatchObject({ saveState: { kind: "saving" }, saveSlow: false });
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(2_000);
+  });
+  expect(retained.snapshot.saveSlow).toBe(true);
+
+  act(() => editDocument());
+  await saveWaitingEngineDocs("ws-1", ["other.excalidraw"]);
+  expect(retryEngineYDocSave).not.toHaveBeenCalled();
+  await act(() => withClosedCleanEngineDocSessions("ws-1", ["board.excalidraw"], restore));
+  expect(retryEngineYDocSave).toHaveBeenCalledExactlyOnceWith({
+    workspaceId: "ws-1",
+    path: "board.excalidraw",
+  });
+  expect(harness.applied).toHaveLength(2);
+  expect(restore).toHaveBeenCalledOnce();
+
+  // Nothing waits, so the next one asks for no save.
+  await saveWaitingEngineDocs("ws-1");
+  expect(retryEngineYDocSave).toHaveBeenCalledOnce();
 });
 
 it("does not report Saved while an earlier delivery is still unanswered", async () => {

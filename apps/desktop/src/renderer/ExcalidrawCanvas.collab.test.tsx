@@ -85,6 +85,10 @@ vi.mock("@excalidraw/excalidraw", () => {
 import ExcalidrawCanvas from "./ExcalidrawCanvas";
 import { EMPTY_EXCALIDRAW_DOCUMENT, parseExcalidrawDocument } from "./excalidrawDocument";
 import { hasPendingYDocDeliveries, settleYDocDeliveries } from "./pendingYDocDeliveries";
+import { CanvasVisible } from "./ui/CanvasTopLayer";
+
+const saveWaiting = vi.hoisted(() => vi.fn(async () => {}));
+vi.mock("./collab/engineDocLease", () => ({ saveWaitingEngineDocs: saveWaiting }));
 
 const animationFrames = new Map<number, FrameRequestCallback>();
 let nextAnimationFrame = 1;
@@ -317,11 +321,16 @@ const SKETCH = parseExcalidrawDocument(EMPTY_EXCALIDRAW_DOCUMENT);
 const FILE = { workspaceId: "ws", path: "sketch.excalidraw" };
 
 /** A canvas on its own document, with the clock and every write to the document in hand. */
-async function drawingCanvas() {
+async function drawingCanvas(visible?: boolean) {
   const doc = new Y.Doc();
   declareSceneRoots(doc);
+  const canvas = <ExcalidrawCanvas document={SKETCH} readOnly={false} sceneDoc={doc} file={FILE} />;
   const view = render(
-    <ExcalidrawCanvas document={SKETCH} readOnly={false} sceneDoc={doc} file={FILE} />,
+    visible === undefined ? (
+      canvas
+    ) : (
+      <CanvasVisible.Provider value={visible}>{canvas}</CanvasVisible.Provider>
+    ),
   );
   await waitFor(() => expect(excalidraw.updateScene).toHaveBeenCalled());
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
@@ -346,6 +355,21 @@ async function drawingCanvas() {
   };
 }
 
+it("saves the full stroke when switching away from a mounted sketch widget", async () => {
+  const { doc, draw, drawn, view } = await drawingCanvas(true);
+  draw(1);
+  draw(2);
+  expect(drawn()).toBe(1);
+  saveWaiting.mockClear();
+  view.rerender(
+    <CanvasVisible.Provider value={false}>
+      <ExcalidrawCanvas document={SKETCH} readOnly={false} sceneDoc={doc} file={FILE} />
+    </CanvasVisible.Provider>,
+  );
+  expect(drawn()).toBe(2);
+  expect(saveWaiting).toHaveBeenCalledExactlyOnceWith(FILE.workspaceId, [FILE.path]);
+});
+
 it("writes a stroke at once, then twice a second, and in full when it ends", async () => {
   const { draw, drawn, writes } = await drawingCanvas();
   for (let frame = 1; frame <= 300; frame += 1) {
@@ -358,7 +382,7 @@ it("writes a stroke at once, then twice a second, and in full when it ends", asy
   draw(301, "up");
   expect(drawn()).toBe(301);
   expect(writes.length).toBeLessThanOrEqual(12);
-  // The engine saves the whole file 800 ms after the last update it gets.
+  // Longer gaps would let the engine save the whole file while the stroke is still going.
   const gaps = writes.slice(1).map((at, index) => at - writes[index]!);
   expect(Math.max(...gaps)).toBeLessThan(600);
 });
@@ -419,12 +443,27 @@ it("goes on with the same stroke when someone else's edit arrives just after a w
   expect(drawn()).toBe(3);
 });
 
-it("writes the rest of a stroke when the sketch closes", async () => {
-  const { draw, drawn, view } = await drawingCanvas();
+it("saves the full stroke when settling a canvas while another view keeps the sketch open", async () => {
+  const { doc, draw, drawn, view } = await drawingCanvas();
   draw(1);
   draw(2);
+  const other = render(
+    <CanvasVisible.Provider value={false}>
+      <ExcalidrawCanvas document={SKETCH} readOnly={false} sceneDoc={doc} file={FILE} />
+    </CanvasVisible.Provider>,
+  );
+  expect(drawn()).toBe(1);
+  saveWaiting.mockClear();
+  let savedVersion: unknown;
+  saveWaiting.mockImplementationOnce(async () => {
+    savedVersion = drawn();
+  });
   view.unmount();
   expect(drawn()).toBe(2);
+  expect(saveWaiting).toHaveBeenCalledExactlyOnceWith(FILE.workspaceId, [FILE.path]);
+  expect(savedVersion).toBe(2);
+  other.unmount();
+  expect(saveWaiting).toHaveBeenCalledOnce();
 });
 
 it("writes the rest of a stroke to its own sketch when another replaces it", async () => {

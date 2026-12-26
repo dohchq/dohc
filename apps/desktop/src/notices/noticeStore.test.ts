@@ -419,7 +419,7 @@ describe("notices while the signed-in account changes", () => {
   });
 });
 
-it("says a note still needs saving beside held and other refusals", async () => {
+it.each(["plan.md", "plan.excalidraw"])("reports pending saves for %s", async (file) => {
   const local = { obligationOrder: 7, checkpointSha256: REASON_SHA256, headSha256: null };
   const refusal = (noticeId: string, reason: string, path: string) => ({
     noticeId,
@@ -436,7 +436,7 @@ it("says a note still needs saving beside held and other refusals", async () => 
     },
   });
   let notices = [
-    refusal("pending", "markdown-save-pending", "notes/plan.md"),
+    refusal("pending", "markdown-save-pending", `notes/${file}`),
     refusal("held", "markdown-write-held", "notes/held.md"),
     refusal("other", "Review this file", "notes/other.md"),
   ];
@@ -450,9 +450,9 @@ it("says a note still needs saving beside held and other refusals", async () => 
   const byId = new Map((await store.list()).notices.map((row) => [row.noticeId, row]));
   expect(byId.get("pending")).toMatchObject({
     kind: "sync-refusal",
-    title: "Edits not saved to plan.md",
-    body: "The file still needs saving. dohc kept your edits. Open the note to save them.",
-    target: { path: "notes/plan.md" },
+    title: `Edits not saved to ${file}`,
+    body: "The file still needs saving. dohc kept your edits. Open it to save them.",
+    target: { path: `notes/${file}` },
   });
   expect(byId.get("pending")!.detail!.split("\n")[0]).toBe("markdown-save-pending");
   expect(byId.get("held")).toMatchObject({

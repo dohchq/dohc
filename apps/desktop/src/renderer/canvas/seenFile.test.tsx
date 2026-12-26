@@ -57,19 +57,27 @@ afterEach(() => {
 const pass = (ms = 0) => act(() => vi.advanceTimersByTimeAsync(ms));
 const lit = () => seen.beat("a") > 0;
 
-function File({ revision, doc }: { revision: number; doc: Y.Doc | null }) {
+function File({
+  revision,
+  doc,
+  savingSketch,
+}: {
+  revision: number;
+  doc: Y.Doc | null;
+  savingSketch: boolean;
+}) {
   useSeenFile("w", "a.md", revision);
-  useSeenDoc(doc, "w", "a.md");
+  useSeenDoc(doc, "w", "a.md", savingSketch);
   return <button>Type</button>;
 }
 /** The file changes on disk to `next`, or may have. */
 let revision = 0;
-async function open(doc: Y.Doc | null = null) {
+async function open(doc: Y.Doc | null = null, savingSketch = false) {
   const page = () => (
     <>
       <article data-cv-id="a">
         <SeenWidgetProvider seen={seen} id="a">
-          <File revision={revision} doc={doc} />
+          <File revision={revision} doc={doc} savingSketch={savingSketch} />
         </SeenWidgetProvider>
       </article>
       <article data-cv-id="b">
@@ -275,6 +283,56 @@ it("keeps what it knew when a picture's file can't be read, and leaves out pictu
   await web.done("error");
   expect(lit()).toBe(false);
 });
+
+it.each([false, true])(
+  "reopens before the final sketch token read, with another visit: %s",
+  async (visit) => {
+    const doc = new Y.Doc();
+    const { view } = await open(doc, true);
+    act(() => view.getByText("Type").focus());
+    await type(doc, "mine");
+    await pass(3_000);
+    view.unmount();
+    if (visit) {
+      const middle = await open(doc, true);
+      await pass(3_000);
+      middle.view.unmount();
+    }
+    await pass(visit ? 4_000 : 7_000);
+    token = "2";
+    await pass(1_000);
+    await open(doc);
+    await pass(2_000);
+    expect(lit()).toBe(false);
+    await type(doc, "theirs", ENGINE_SOURCED_ORIGIN);
+    expect(lit()).toBe(true);
+  },
+);
+
+it.each(["version", "close", "second view"])(
+  "recognizes a sketch's own delayed save on %s",
+  async (how) => {
+    const doc = new Y.Doc();
+    const { view } = await open(doc, true);
+    act(() => view.getByText("Type").focus());
+    await type(doc, "mine");
+    await pass(3_000);
+    unsaved = "2";
+    if (how === "version") {
+      await leaveSeenNotes("w");
+      expect(token).toBe("2");
+    }
+    view.unmount();
+    if (how === "second view") await pass(7_000);
+    token = "2";
+    if (how !== "second view") doc.destroy();
+    await pass(12_000);
+    const back = await open();
+    expect(lit()).toBe(false);
+    await back.changed("3");
+    expect(lit()).toBe(true);
+  },
+);
 
 it("stays still for typing saved just after the note closed, and lights for the next change", async () => {
   const doc = new Y.Doc();

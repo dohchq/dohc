@@ -1,12 +1,14 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { useEffect, useImperativeHandle } from "react";
+import { useEffect, useImperativeHandle, useLayoutEffect } from "react";
 import * as Y from "yjs";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { ElementSnapshot } from "@dohc/excalidraw-scene";
 import { planDrawingEdit } from "@dohc/excalidraw-scene/agent";
 import { hasPendingEditorDrafts, settlePendingEditorDrafts } from "../pendingEditorDrafts";
 import { CanvasInk } from "./CanvasInkLayer";
+import { CanvasVisible } from "../ui/CanvasTopLayer";
+import { inkPath } from "../../canvasFolder";
 import { liveInk } from "./canvasInk";
 import { ArrowEnds } from "./drawingScene";
 import { arrowMark, mark } from "./drawingScene.fixture";
@@ -40,6 +42,13 @@ const editor = vi.hoisted(() => ({
 vi.mock("./DrawingEditor", () => ({
   default: function FakeEditor(props: DrawingEditorProps) {
     editor.props = props;
+    // DrawingEditor delivers the remaining stroke in its layout cleanup.
+    useLayoutEffect(
+      () => () => {
+        editor.flush();
+      },
+      [],
+    );
     useImperativeHandle(props.ref, () => ({
       flush: editor.flush,
       selected: () => editor.selected,
@@ -56,6 +65,8 @@ vi.mock("../workbench/chatAttachments", () => ({
   addChatFiles: async () => ({ paths: drawing.paths }),
 }));
 const files = vi.hoisted(() => ({ create: vi.fn(async (_: { initialText: string }) => {}) }));
+const saveWaiting = vi.hoisted(() => vi.fn(async () => {}));
+vi.mock("../collab/engineDocLease", () => ({ saveWaitingEngineDocs: saveWaiting }));
 vi.mock("../bridge", () => ({ bridge: () => ({ createWorkspaceFile: files.create }) }));
 vi.mock("./CanvasRoom", () => ({ appendDrawingDraft: () => true }));
 
@@ -140,6 +151,7 @@ afterEach(() => {
 });
 
 function Stage(props: {
+  folder?: string;
   placements: readonly Placement[];
   active?: boolean;
   canAsk?: boolean;
@@ -151,7 +163,7 @@ function Stage(props: {
     <div className="cv-stage" tabIndex={-1}>
       <div className="cv-plane" />
       <CanvasInk
-        ctx={ctx}
+        ctx={props.folder ? { ...ctx, folder: props.folder } : ctx}
         active={props.active ?? false}
         exists={props.exists ?? true}
         canAsk={props.canAsk ?? false}
@@ -177,6 +189,34 @@ const drawn = (id: string) =>
     .flatMap(([elements]) => elements as ElementSnapshot[])
     .findLast((e) => e.id === id)!;
 
+it("saves the departing canvas after flushing Draw even when both canvases stay mounted", async () => {
+  const canvases = (first: boolean) => (
+    <>
+      <Stage placements={[]} active={first} />
+      <Stage folder="canvas-other" placements={[]} active={!first} />
+    </>
+  );
+  const { mounted } = editor;
+  const view = render(canvases(true));
+  await waitFor(() => expect(editor.mounted).toBeGreaterThan(mounted));
+  saveWaiting.mockClear();
+  view.rerender(canvases(false));
+  await waitFor(() =>
+    expect(saveWaiting).toHaveBeenCalledExactlyOnceWith("workspace", [inkPath(folder)]),
+  );
+  expect(editor.flush).toHaveBeenCalledBefore(saveWaiting);
+});
+
+it("saves after the editor delivers its last stroke when settling directly from Draw", async () => {
+  const view = render(<Stage placements={[]} active />);
+  await waitFor(() => expect(document.querySelector(".cv-draw")).not.toBeNull());
+  saveWaiting.mockClear();
+  editor.flush.mockClear();
+  view.unmount();
+  expect(saveWaiting).toHaveBeenCalledExactlyOnceWith("workspace", [inkPath(folder)]);
+  expect(editor.flush).toHaveBeenCalledBefore(saveWaiting);
+});
+
 it("makes the drawing's file from the first mark", async () => {
   engine.doc = new Y.Doc();
   render(<Stage placements={[]} exists={false} active />);
@@ -198,28 +238,46 @@ it("makes the drawing's file from the first mark", async () => {
   expect(saved.elements.map((e: ElementSnapshot) => e.id)).toEqual([first.id]);
 });
 
-it("shows an agent's suggestion apart from the drawing until someone keeps it", async () => {
-  render(<Stage placements={[stock, orders]} />);
-  await waitFor(() => expect(shown()).toHaveLength(2));
-  const plan = planDrawingEdit(
-    engine.doc as Y.Doc,
-    { add: [{ type: "text", x: 80, y: 60, text: "By ferry?" }] },
-    Date.now(),
-    { folder, suggestion: "reply" },
-  );
-  if (!("update" in plan) || !plan.update) throw Error("No suggestion");
-  const { update } = plan;
-  act(() => Y.applyUpdate(engine.doc as Y.Doc, update));
-  await waitFor(() => expect(shown("suggestions")).toHaveLength(1));
-  const [id] = shown("suggestions");
-  expect(shown().join(" ")).not.toContain(id);
-  expect(drawn(id!)).toMatchObject({ strokeStyle: "dashed", opacity: 75 });
+it.each(["switch", "settle"])(
+  "shows a suggestion separately until kept and saves it on %s",
+  async (departure) => {
+    const canvas = (visible: boolean) => (
+      <CanvasVisible.Provider value={visible}>
+        <Stage placements={[stock, orders]} />
+      </CanvasVisible.Provider>
+    );
+    const view = render(canvas(true));
+    await waitFor(() => expect(shown()).toHaveLength(2));
+    const plan = planDrawingEdit(
+      engine.doc as Y.Doc,
+      { add: [{ type: "text", x: 80, y: 60, text: "By ferry?" }] },
+      Date.now(),
+      { folder, suggestion: "reply" },
+    );
+    if (!("update" in plan) || !plan.update) throw Error("No suggestion");
+    const { update } = plan;
+    act(() => Y.applyUpdate(engine.doc as Y.Doc, update));
+    await waitFor(() => expect(shown("suggestions")).toHaveLength(1));
+    const [id] = shown("suggestions");
+    expect(shown().join(" ")).not.toContain(id);
+    expect(drawn(id!)).toMatchObject({ strokeStyle: "dashed", opacity: 75 });
 
-  fireEvent.click(screen.getByRole("button", { name: "Keep" }));
-  await waitFor(() => expect(shown("suggestions")).toEqual([]));
-  await waitFor(() => expect(shown().join(" ")).toContain(id));
-  expect(ctx.notice).toHaveBeenCalledWith("Kept the suggested marks.", expect.any(Function));
-});
+    fireEvent.click(screen.getByRole("button", { name: "Keep" }));
+    await waitFor(() => expect(shown("suggestions")).toEqual([]));
+    await waitFor(() => expect(shown().join(" ")).toContain(id));
+    expect(ctx.notice).toHaveBeenCalledWith("Kept the suggested marks.", expect.any(Function));
+    saveWaiting.mockClear();
+    // The document stays open as it would in another widget.
+    if (departure === "switch") view.rerender(canvas(false));
+    view.unmount();
+    expect(
+      ink()
+        .current()
+        .some((element) => element.id === id),
+    ).toBe(true);
+    expect(saveWaiting).toHaveBeenCalledExactlyOnceWith("workspace", [inkPath(folder)]);
+  },
+);
 
 // Two marks far apart with a widget in the gap between them. A box around all
 // the marks would cover the gap widget; each mark on its own touches nothing.
@@ -315,6 +373,20 @@ it("holds an exit while the first drawing can't be saved, and lets it go once it
   await act(async () => {});
   expect(await settling).toBe(true);
   expect(hasPendingEditorDrafts()).toBe(false);
+});
+
+it("saves marks made during creation when Draw has already closed", async () => {
+  const made = Promise.withResolvers<void>();
+  files.create.mockReturnValueOnce(made.promise);
+  const view = render(<Stage placements={[]} exists={false} active />);
+  await waitFor(() => expect(document.querySelector(".cv-draw")).not.toBeNull());
+  await act(async () => void (editor.props as DrawingEditorProps).onFirst([box], true));
+  await act(async () => void (editor.props as DrawingEditorProps).onFirst([box, arrow], true));
+  view.rerender(<Stage placements={[]} exists={false} />);
+  saveWaiting.mockClear();
+  await act(async () => made.resolve());
+  expect((editor.props as DrawingEditorProps).session).not.toBeNull();
+  expect(saveWaiting).toHaveBeenCalledExactlyOnceWith("workspace", [inkPath(folder)]);
 });
 
 it("holds an exit until the first drawing's file is made and open", async () => {

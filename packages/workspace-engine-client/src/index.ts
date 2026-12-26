@@ -58,6 +58,7 @@ export {
   YdocReleasedWithSettleFailureError,
   openEngineYdocProviderSession,
   type EngineYdocProviderSession,
+  type SettleTiming,
   type EngineYdocProviderSessionOptions,
 } from "./ydoc/ydocProviderSession";
 export {

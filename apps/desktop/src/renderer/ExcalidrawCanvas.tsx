@@ -10,7 +10,15 @@ import {
 } from "@excalidraw/excalidraw";
 import "@excalidraw/excalidraw/index.css";
 import "./excalidrawTheme.css";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import type {
   ExcalidrawImperativeAPI,
   ExcalidrawInitialDataState,
@@ -30,6 +38,8 @@ import {
 } from "./collab/excalidrawPresence";
 import { registerYDocDelivery, type EditedFile } from "./pendingYDocDeliveries";
 import { useColorScheme } from "./useColorScheme";
+import { CanvasVisible } from "./ui/CanvasTopLayer";
+import { saveWaitingEngineDocs } from "./collab/engineDocLease";
 
 export type ExcalidrawCanvasProps = {
   document: ExcalidrawDocument;
@@ -53,8 +63,8 @@ const CANVAS_UI = { disabled: { minimap: true } };
 // Excalidraw otherwise starts a small canvas on the lasso.
 const SELECTION_TOOL = { type: "selection", initialized: true } as const;
 
-// Each write of a stroke in progress holds every point so far. The engine saves the whole file 800 ms after the last update
-// (DEFAULT_SETTLE_DEBOUNCE_MS), so this and the 32 ms batch (SCENE_UPDATE_FLUSH_DELAY_MS) must stay well under that.
+// Each write of a stroke in progress holds every point so far. The engine saves the whole file SKETCH_SAVE_DELAY_MS (10 s)
+// after the last update, so this and the 32 ms batch (SCENE_UPDATE_FLUSH_DELAY_MS) must stay well under that.
 const HELD_WRITE_MS = 500;
 
 type LocalElementRevision = {
@@ -293,6 +303,17 @@ export default function ExcalidrawCanvas(props: ExcalidrawCanvasProps) {
     // If editing has just stopped, this was drawn before. The document sends nothing more, but the copy set aside gets it.
     if (pending) pending.images.apply(pending);
   }, []);
+  // Switching hides the editor. Settling removes it directly. Either way another
+  // view can keep the document open, so save before leaving the visible editor.
+  const visible = useContext(CanvasVisible);
+  useLayoutEffect(() => {
+    const file = props.file;
+    if (!visible || !sceneBinding || !file) return;
+    return () => {
+      writePendingScene();
+      void saveWaitingEngineDocs(file.workspaceId, [file.path]);
+    };
+  }, [visible, sceneBinding, props.file, writePendingScene]);
   const holdWrites = useCallback(() => {
     heldWriteTimer.current = setTimeout(() => {
       heldWriteTimer.current = undefined;

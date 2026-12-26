@@ -1029,3 +1029,129 @@ async fn markdown_recovery_protects_deleted_and_externally_changed_files() {
         );
     }
 }
+
+fn sketch_with(element: &str) -> String {
+    json!({
+        "type": "excalidraw", "version": 2, "source": "https://excalidraw.com",
+        "elements": [{ "id": element, "type": "rectangle", "version": 1, "versionNonce": 1,
+            "isDeleted": false, "x": 0, "y": 0, "width": 10, "height": 10, "index": "a0" }],
+        "appState": {}, "files": {}
+    })
+    .to_string()
+}
+
+// The app stops before it saves what was drawn: the engine holds the stroke,
+// the file does not.
+async fn interrupted_sketch(base: &str, draw: bool) -> ScratchDir {
+    let scratch = ScratchDir::new().unwrap();
+    let file = scratch.path().join("board.excalidraw");
+    std::fs::write(&file, base).unwrap();
+    // New File can open the empty sketch before its first capture.
+    let home = Restart::open(&scratch, !base.is_empty()).await;
+    let ctx = RequestContext::unbounded();
+    let handle = Some(home.handle.clone());
+    let (session, egress) = home
+        .service
+        .ydoc_open(
+            &ctx,
+            handle.clone(),
+            json!({"versionId":"main","path":"board.excalidraw","contentKind":"scene",
+                "seedFromArtifact":true}),
+            1,
+        )
+        .await
+        .unwrap();
+    drop(egress);
+    if base.is_empty() {
+        assert_eq!(session["head"], "absent");
+    }
+    if draw {
+        let stroke = dohc_engine_collab::import_portable_scene(&sketch_with("stroke")).unwrap();
+        home.service
+            .ydoc_record_update(
+                &ctx,
+                handle.clone(),
+                None,
+                json!({
+                    "sessionId":session["sessionId"],
+                    "expectedLineageClaimId":session["lineageClaimId"],
+                    "updateBase64":STANDARD.encode(stroke.initial_update)
+                }),
+            )
+            .await
+            .unwrap();
+    }
+    home.service
+        .ydoc_evict(&ctx, handle, json!({"sessionId":session["sessionId"]}))
+        .await
+        .unwrap();
+    home.close().await;
+    assert_eq!(std::fs::read_to_string(file).unwrap(), base);
+    scratch
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn markdown_recovery_keeps_the_first_stroke_before_a_sketch_is_captured() {
+    let scratch = interrupted_sketch("", true).await;
+    let home = Restart::open(&scratch, true).await;
+    assert_eq!(home.wait_for_recovery().await, None);
+    home.close().await;
+    let saved = std::fs::read_to_string(scratch.path().join("board.excalidraw")).unwrap();
+    assert!(saved.contains("stroke"), "{saved:?}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn markdown_recovery_saves_an_interrupted_sketch_once_on_workspace_open() {
+    for draw in [true, false] {
+        let scratch = interrupted_sketch(&sketch_with("kept"), draw).await;
+        let path = scratch.path().join("board.excalidraw");
+        let modified = || std::fs::metadata(&path).unwrap().modified().unwrap();
+        let mut prior = (!draw).then(modified);
+        for _ in 0..2 {
+            let reopened = Restart::open(&scratch, true).await;
+            assert_eq!(reopened.wait_for_recovery().await, None);
+            reopened.close().await;
+            let saved = std::fs::read_to_string(&path).unwrap();
+            assert!(saved.contains("kept"), "{saved}");
+            assert_eq!(saved.contains("stroke"), draw, "{saved}");
+            if let Some(time) = prior {
+                assert_eq!(modified(), time);
+            }
+            prior = Some(modified());
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn markdown_recovery_keeps_captured_sketch_replacements_and_truncations() {
+    for (base, outside) in [
+        (String::new(), sketch_with("elsewhere")),
+        (sketch_with("kept"), String::new()),
+    ] {
+        let scratch = interrupted_sketch(&base, true).await;
+        let path = scratch.path().join("board.excalidraw");
+        std::fs::write(&path, &outside).unwrap();
+        let home = Restart::open(&scratch, true).await;
+        assert_eq!(home.wait_for_recovery().await, None);
+        home.close().await;
+        assert_eq!(std::fs::read_to_string(path).unwrap(), outside);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn markdown_recovery_keeps_a_sketch_changed_or_deleted_elsewhere() {
+    for outside in [Some(sketch_with("elsewhere")), None] {
+        let scratch = interrupted_sketch(&sketch_with("kept"), true).await;
+        let path = scratch.path().join("board.excalidraw");
+        match &outside {
+            Some(text) => std::fs::write(&path, text).unwrap(),
+            None => std::fs::remove_file(&path).unwrap(),
+        }
+        // Without capture, nothing has taken the outside change yet.
+        let home = Restart::open(&scratch, false).await;
+        let notice = home.wait_for_recovery().await.unwrap();
+        assert_eq!(notice["document"]["path"], "board.excalidraw");
+        home.close().await;
+        assert_eq!(std::fs::read_to_string(&path).ok(), outside);
+    }
+}

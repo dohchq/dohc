@@ -40,7 +40,7 @@ const UNWRITTEN_NOTES: &str = "
                  AND m.moment_order>=d.settle_seq AND m.after_blob_sha256=d.seed_source_sha256
            ) THEN d.seed_source_sha256 END)
     FROM ydoc_docs d
-    WHERE d.workspace_id=?1 AND d.path IS NOT NULL AND d.content_kind IN ('plaintext','richdoc')
+    WHERE d.workspace_id=?1 AND d.path IS NOT NULL AND d.content_kind IN ('plaintext','richdoc','scene')
       AND d.version_id=COALESCE(
           (SELECT version_id FROM active_versions WHERE workspace_id=?1),
           (SELECT main_version_id FROM versioned_workspaces WHERE workspace_id=?1))

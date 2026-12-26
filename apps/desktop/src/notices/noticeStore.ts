@@ -1000,7 +1000,7 @@ export function createNoticeStore(deps: {
                   : markdownHeld
                     ? "Saving it might also change parts dohc cannot show."
                     : savePending
-                      ? "The file still needs saving. dohc kept your edits. Open the note to save them."
+                      ? "The file still needs saving. dohc kept your edits. Open it to save them."
                       : attributionRefused
                         ? "dohc could not confirm who made one or more saves to this file, so it did not sync their author names. Other History entries keep theirs."
                         : bindingChanged

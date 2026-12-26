@@ -2,6 +2,7 @@ import type { SharedDocumentOpenState } from "../../ipc/sharedDocumentOpenState"
 import {
   SAVED_HERE,
   SAVING,
+  SKETCH_SAVE_DELAY_MS,
   UNKNOWN_SAVE_STATE,
   saveProblem,
   saveStateEqual,
@@ -379,6 +380,7 @@ type EngineDocSession = {
 
 export type EngineDocLease = Omit<EngineDocSession, "start"> & {
   workspaceId: string;
+  path: string;
   documentKey: string;
   startAfter: (barrier: Promise<void> | undefined) => void;
   retain: () => void;
@@ -665,6 +667,7 @@ function createEngineDocSession(input: EngineDocInput, requestKey: string): Engi
     if (slowTimer !== null) clearTimeout(slowTimer);
     slowTimer = null;
   };
+  const slowAfterMs = SAVE_SLOW_MS + (documentKind === "scene" ? SKETCH_SAVE_DELAY_MS : 0);
   const armSlowTimer = (): void => {
     if (snapshot.saveSlow) return;
     stopSlowTimer();
@@ -672,7 +675,7 @@ function createEngineDocSession(input: EngineDocInput, requestKey: string): Engi
       slowTimer = null;
       if (!disposed && snapshot.saveState.kind === "saving")
         publish((current) => ({ ...current, saveSlow: true }));
-    }, SAVE_SLOW_MS);
+    }, slowAfterMs);
   };
 
   const reportSaveState = (
@@ -1729,6 +1732,7 @@ function createEngineDocLease(
 
   lease = {
     workspaceId: input.workspaceId,
+    path: input.path,
     documentKey: stableDocumentKey,
     withClosedSession(work, options) {
       const generation = ++transitionGeneration;
@@ -1933,6 +1937,24 @@ export async function withClosedEngineDocSession(
   await close(0);
 }
 
+/** Saves the open documents that wait to save now, so a restore finds them clean. */
+export async function saveWaitingEngineDocs(
+  workspaceId: string,
+  paths?: readonly string[],
+): Promise<void> {
+  const targets = paths && new Set(paths);
+  // A document that can't save stays unsaved, and the restore skips it.
+  await Promise.allSettled(
+    [...engineDocLeases.values()].map(async (lease) => {
+      if (lease.workspaceId !== workspaceId || (targets && !targets.has(lease.path))) return;
+      const { outcome, saveState } = lease.getSnapshot();
+      if (saveState.kind !== "saving") return;
+      if (outcome?.kind === "bound") await outcome.flushPendingLocalUpdates();
+      await bridge().retryEngineYDocSave({ workspaceId, path: lease.path });
+    }),
+  );
+}
+
 /**
  * Temporarily close clean open editor sessions for `paths` in this window around a batch restore,
  * leaving any dirty or errored session open so main skips it instead of discarding edits.
@@ -1944,6 +1966,7 @@ export async function withClosedCleanEngineDocSessions(
   shouldReopen: (path: string) => boolean = () => true,
 ): Promise<void> {
   const uniquePaths = [...new Set(paths)];
+  await saveWaitingEngineDocs(workspaceId, uniquePaths);
   const closeAt = (index: number): Promise<void> => {
     if (index === uniquePaths.length) return work();
     const path = uniquePaths[index]!;

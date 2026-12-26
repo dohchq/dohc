@@ -27,6 +27,7 @@ import {
   type EngineYdocProviderSessionOptions,
   type PutSceneAssetResult,
   type SceneAssetFile,
+  type SettleTiming,
   type YdocContentKind,
   type YdocDeliveredHead,
   type YdocEditOutcome,
@@ -129,7 +130,7 @@ export type WorkspaceEngineYDocProviderSession = Omit<
       idempotencyKey?: string;
       // How long after this update the document is saved to its file, in
       // place of the usual pause.
-      settleDelayMs?: number;
+      settleTiming?: SettleTiming;
     },
   ): void;
   // A local update decided when its turn on this session's chain comes:
