@@ -79,9 +79,7 @@ export function guardRelayResponses(
               if (stopped) return;
               check();
               if (next.done) {
-                stopped = true;
-                releaseSignals();
-                signal.removeEventListener("abort", abort);
+                stop();
                 output.close();
               } else output.enqueue(next.value);
             } catch (error) {
@@ -91,9 +89,7 @@ export function guardRelayResponses(
               }
             }
           },
-          cancel() {
-            stop();
-          },
+          cancel: stop,
         },
         { highWaterMark: 0 },
       );

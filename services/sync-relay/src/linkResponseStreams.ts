@@ -79,10 +79,7 @@ export function guardedStreamResponse(
           controller.error(error);
         }
       },
-      cancel() {
-        if (!active) return;
-        release();
-      },
+      cancel: release,
     },
     // Pull only when the transport asks for another chunk. This keeps one
     // bounded view, rather than the full response, queued ahead of backpressure.
