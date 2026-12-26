@@ -247,7 +247,7 @@ test("desktop releases start only by dispatch, use pinned GitHub images, and pre
   const dispatchPlatforms = releaseWorkflow.on.workflow_dispatch.inputs.platforms.options;
   // GitHub's images lack the pinned Rust, and qa:prepare reads rustc without installing it.
   for (const [job, firstRustStep] of [
-    [jobs.preflight, "Prepare desktop and native test engine"],
+    [jobs["desktop-tests"], "Prepare desktop and native test engine"],
     [jobs.build, "Build workspace engine"],
   ]) {
     const toolchain = job.steps.findIndex((step) => step.name === "Rust toolchain");
@@ -278,32 +278,32 @@ test("desktop releases start only by dispatch, use pinned GitHub images, and pre
   }
   assert.deepEqual(
     dispatchPlatforms.map((platforms) =>
-      releaseExpression(jobs.preflight["runs-on"], {}, {}, { platforms }),
+      releaseExpression(jobs["desktop-tests"]["runs-on"], {}, {}, { platforms }),
     ),
     dispatchPlatforms.map(hostedImage),
-    "preflight runs on Linux only for a Linux dispatch",
+    "the desktop tests run on Linux only for a Linux dispatch",
   );
-  for (const job of [jobs["unused-version"], jobs.publish])
+  for (const job of [jobs.preflight, jobs["unused-version"], jobs.publish])
     assert.equal(job["runs-on"], "ubuntu-24.04");
 
   // Desktop tests need the built runtime exports and the PR gate's full
   // preparation, which stages the Markdown reader beside the native engine.
   // The PR gate's runner runs the package's unit and script tests with its retries.
-  const preflightOrder = (step) => jobs.preflight.steps.indexOf(step);
+  const testOrder = (step) => jobs["desktop-tests"].steps.indexOf(step);
   const desktopTests = releaseStep(
-    jobs.preflight,
+    jobs["desktop-tests"],
     "node scripts/verification/js-tests.mjs --prepared --package @dohc/desktop",
   );
   for (const prepare of ["pnpm --filter @dohc/app-backend-runtime build", "pnpm qa:prepare"]) {
     assert.ok(
-      preflightOrder(releaseStep(jobs.preflight, prepare)) < preflightOrder(desktopTests),
+      testOrder(releaseStep(jobs["desktop-tests"], prepare)) < testOrder(desktopTests),
       `desktop tests run after ${prepare}`,
     );
   }
   assert.equal(
-    releaseStep(jobs.preflight, "pnpm qa:prepare").run,
+    releaseStep(jobs["desktop-tests"], "pnpm qa:prepare").run,
     "pnpm qa:prepare",
-    "preflight prepares the desktop, not only the engine",
+    "the tests prepare the desktop, not only the engine",
   );
   assert.equal(desktopTests.env.DOHC_REQUIRE_ENGINE_E2E, "1");
 
