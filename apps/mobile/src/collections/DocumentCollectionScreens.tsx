@@ -1005,8 +1005,10 @@ function CreateNameSheet(props: {
   const signIn = useSignIn();
   const problemText = useProblemText();
   const mounted = useMounted();
+  const currentRequest = useRef<string | null>(null);
   return (
     <NameSheet
+      currentRequest={currentRequest}
       open={props.open}
       title={props.title}
       placeholder={props.placeholder}
@@ -1023,7 +1025,7 @@ function CreateNameSheet(props: {
           if (live()) {
             if (!res.ok) return { ok: false, error: props.refusalText(res) };
             props.invalidate(data, res.path);
-            props.onCreated(res.path);
+            if (currentRequest.current === requestId) props.onCreated(res.path);
           }
         } catch (cause) {
           if (live()) {

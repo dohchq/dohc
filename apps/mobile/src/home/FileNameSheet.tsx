@@ -565,7 +565,7 @@ export function SheetFrame(props: SheetFrameProps) {
 }
 
 export function NameSheet(props: {
-  readonly currentRequest?: { current: string | null };
+  readonly currentRequest: { current: string | null };
   readonly open: boolean;
   readonly title: string;
   readonly savingLabel: string;
@@ -598,11 +598,12 @@ export function NameSheet(props: {
   const [name, setName] = useState(initialName);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const ownRequest = useRef<string | null>(null);
-  const requestId = props.currentRequest ?? ownRequest;
+  const requestId = props.currentRequest;
+  // A queued text change can invalidate the draft's retry ID while its save is still running.
+  const inFlight = useRef<string | null>(null);
   const mounted = useMounted();
   useEffect(() => {
-    if (!open) return;
+    inFlight.current = null;
     setName(initialName);
     setSaving(false);
     setError(null);
@@ -610,7 +611,7 @@ export function NameSheet(props: {
   }, [open, initialName, currentPath, requestId]);
 
   const submit = async () => {
-    if (saving) return;
+    if (inFlight.current !== null) return;
     const built = validate(name);
     if (!built.ok) {
       setError(built.error);
@@ -619,12 +620,15 @@ export function NameSheet(props: {
     }
     if (built.value === currentPath) return onClose();
     requestId.current ??= newFileRequestId();
+    const submitted = requestId.current;
+    inFlight.current = submitted;
     setSaving(true);
     setError(null);
-    const submitted = requestId.current;
     const answer = await onSubmit(built.value, submitted);
-    if (!mounted.current || submitted !== requestId.current) return;
+    if (!mounted.current || submitted !== inFlight.current) return;
+    inFlight.current = null;
     setSaving(false);
+    if (submitted !== requestId.current) return;
     if (answer.ok) requestId.current = null;
     else {
       setError(answer.error);
