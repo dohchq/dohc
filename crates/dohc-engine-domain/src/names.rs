@@ -10,10 +10,6 @@ pub(crate) fn is_name_letter_or_number(ch: char) -> bool {
             | '\u{1F150}'..='\u{1F169}' | '\u{1F170}'..='\u{1F189}')
 }
 
-pub(crate) fn is_name_mark(ch: char) -> bool {
-    is_combining_mark(ch)
-}
-
 fn is_default_ignorable(ch: char) -> bool {
     // Unicode Default_Ignorable_Code_Point, matching JavaScript's \p{DI}.
     matches!(ch,
@@ -99,7 +95,7 @@ pub fn name_slug(value: &str, max_bytes: usize) -> String {
                 slug.push('-');
             }
         } else if is_name_letter_or_number(ch)
-            || (is_name_mark(ch) && !slug.is_empty() && !slug.ends_with('-'))
+            || (is_combining_mark(ch) && !slug.is_empty() && !slug.ends_with('-'))
         {
             slug.push(ch);
         }

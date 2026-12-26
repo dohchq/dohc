@@ -1,8 +1,9 @@
 use dohc_engine_domain::work_references::{
-    MadeWorkReference, WorkReferenceRegistration, WorkReferenceResolution, WorkTarget,
-    WorkTargetInput, WorkTargetState, make_work_reference, resolve_work_reference,
+    MadeWorkReference, TransactionalRecordId, WorkReferenceMapping, WorkReferenceRegistration,
+    WorkReferenceResolution, WorkTarget, WorkTargetInput, WorkTargetState, learn_work_references,
+    make_work_reference, resolve_work_reference,
 };
-use dohc_engine_domain::{NoFaults, VersionedTextStore, WriteText};
+use dohc_engine_domain::{DomainError, NoFaults, VersionedTextStore, WriteText};
 use dohc_engine_storage::EngineStore;
 use dohc_engine_testkit::{ScratchDir, engine_db_path};
 
@@ -108,6 +109,50 @@ fn a_reference_survives_reopen_and_asking_again_returns_it() {
     assert!(!again.created);
     assert_eq!(count(&store, "work_references"), 1);
     assert_eq!(count(&store, "work_reference_outbox"), 1);
+}
+
+#[test]
+fn learned_records_keep_their_id_type_and_validation() {
+    let (_scratch, _db, mut store) = fresh();
+    for (name, record_id, valid) in [
+        ("A", TransactionalRecordId::Number(7), true),
+        ("B", TransactionalRecordId::Text("7".into()), true),
+        ("C", TransactionalRecordId::Number(1 << 53), false),
+        ("D", TransactionalRecordId::Text(String::new()), false),
+    ] {
+        let mapping = WorkReferenceMapping {
+            reference: name.repeat(43),
+            target: WorkTarget::TransactionalRecord {
+                dataset_id: "a978b451-6435-4ae0-995f-34bae39f98e3".into(),
+                table_id: "72a541da-153d-4207-8b86-a8bf6442ea93".into(),
+                record_id,
+            },
+            created_at_ms: 42,
+        };
+        learn_work_references(&mut store, WS, std::slice::from_ref(&mapping)).expect("learn");
+        let result = resolve_work_reference(&store, WS, &mapping.reference);
+        if valid {
+            assert_eq!(
+                result.expect("resolve"),
+                WorkReferenceResolution::Found {
+                    reference: mapping.reference,
+                    target: mapping.target,
+                    state: WorkTargetState::Unchecked,
+                    path: None,
+                    title: None,
+                    created_at_ms: 42,
+                    registration: WorkReferenceRegistration::Registered,
+                }
+            );
+        } else {
+            assert!(matches!(
+                result,
+                Err(DomainError::InvalidInput {
+                    reason: "recordId is not a transactional record id"
+                })
+            ));
+        }
+    }
 }
 
 #[test]

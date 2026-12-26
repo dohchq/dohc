@@ -22,6 +22,7 @@ use crate::journal::{
 };
 use crate::model::{MAX_PUSH_BATCH_BYTES, push_op_bytes};
 use crate::references::{MomentRefs, VersionCreateRefs, YdocRefs, conflict_open_sides};
+pub(crate) use dohc_engine_domain::received_object_token;
 pub use dohc_engine_domain::work_references::WorkReferenceMapping;
 use dohc_engine_domain::work_references::{
     acknowledge_work_references, defer_work_reference_registrations, learn_work_reference_page,
@@ -11440,15 +11441,6 @@ fn record_move_source(
     )
     .map_err(|err| DomainError::Storage(StorageError::persist_public(err)))?;
     Ok(())
-}
-
-pub(crate) fn received_object_token(id: &str) -> bool {
-    id.strip_prefix("share-object:v1:").is_some_and(|hex| {
-        hex.len() == 64
-            && hex
-                .bytes()
-                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-    })
 }
 
 // The received head owns this path, including when it displaces an unsubmitted draft.

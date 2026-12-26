@@ -73,7 +73,7 @@ use late::{FIRST_LATE_ORDER, LATE_UNREAD_COUNT, LEAVES_THIS_COPY, LateCover, lat
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
-use unicode_normalization::UnicodeNormalization as _;
+use unicode_normalization::{UnicodeNormalization as _, char::is_combining_mark};
 
 /// The auto-created default channel's display name.
 pub const GENERAL_CHANNEL_NAME: &str = "general";
@@ -1795,9 +1795,9 @@ pub fn is_replicated_channel_slug(value: &str) -> bool {
             part.chars()
                 .next()
                 .is_some_and(crate::names::is_name_letter_or_number)
-                && part.chars().all(|ch| {
-                    crate::names::is_name_letter_or_number(ch) || crate::names::is_name_mark(ch)
-                })
+                && part
+                    .chars()
+                    .all(|ch| crate::names::is_name_letter_or_number(ch) || is_combining_mark(ch))
         })
 }
 
@@ -2666,7 +2666,7 @@ fn is_mention_alnum(ch: char) -> bool {
 }
 
 fn is_mention_body(ch: char) -> bool {
-    is_mention_alnum(ch) || crate::names::is_name_mark(ch) || matches!(ch, '.' | '_' | '-')
+    is_mention_alnum(ch) || is_combining_mark(ch) || matches!(ch, '.' | '_' | '-')
 }
 
 fn normalize_mention_candidate(candidate: &str) -> Option<String> {

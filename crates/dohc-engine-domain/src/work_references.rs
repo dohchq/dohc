@@ -14,11 +14,12 @@ use crate::DomainError;
 use crate::chats::chat_thread_display_title;
 use crate::collections::is_record_id;
 use crate::store::{
-    committed, get_active_version_in, validate_addressable_plaintext_path, version_exists,
+    alias_object_id, bounded_identifier, committed, get_active_version_in,
+    validate_addressable_plaintext_path, version_exists,
 };
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use dohc_engine_storage::{EngineStore, FaultInjector, MAX_IDENTIFIER_BYTES};
+use dohc_engine_storage::{EngineStore, FaultInjector};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde::{Deserialize, Serialize};
 
@@ -294,11 +295,11 @@ pub fn learn_work_references(
     Ok(())
 }
 
-fn learned_row(
+fn learned_target(
     conn: &Connection,
     workspace_id: &str,
     reference: &str,
-) -> Result<Option<ReferenceRow>, DomainError> {
+) -> Result<Option<(WorkTarget, i64, bool)>, DomainError> {
     let row: Option<(String, i64)> = conn.query_row(
         "SELECT target_json,created_at_ms FROM learned_work_references WHERE workspace_id=?1 AND reference=?2",
         params![workspace_id, reference], |row| Ok((row.get(0)?, row.get(1)?)),
@@ -310,68 +311,11 @@ fn learned_row(
         serde_json::from_str(&json).map_err(|_| DomainError::StateCorrupt {
             reason: "invalid learned work reference",
         })?;
-    let binding = match target {
-        WorkTarget::Message {
-            message_id,
-            thread_id,
-            channel_id,
-        } => Binding {
-            thread_id: Some(thread_id),
-            channel_id,
-            ..Binding::of("message", message_id)
-        },
-        WorkTarget::Chat { channel_id } => Binding::of("chat", channel_id),
-        WorkTarget::Thread {
-            thread_id,
-            channel_id,
-        } => Binding {
-            channel_id,
-            ..Binding::of("thread", thread_id)
-        },
-        WorkTarget::File {
-            version_id,
-            object_id,
-        } => Binding::versioned("file", version_id, object_id),
-        WorkTarget::App {
-            version_id,
-            object_id,
-        } => Binding::versioned("app", version_id, object_id),
-        WorkTarget::DocumentCollection {
-            version_id,
-            object_id,
-        } => Binding::versioned("documentCollection", version_id, object_id),
-        WorkTarget::DocumentRecord {
-            version_id,
-            record_id,
-        } => Binding::versioned("documentRecord", version_id, record_id),
-        WorkTarget::TransactionalCollection {
-            dataset_id,
-            table_id,
-        } => Binding {
-            dataset_id: Some(dataset_id),
-            ..Binding::of("transactionalCollection", table_id)
-        },
-        WorkTarget::TransactionalRecord {
-            dataset_id,
-            table_id,
-            record_id,
-        } => Binding {
-            dataset_id: Some(dataset_id),
-            table_id: Some(table_id),
-            ..Binding::of("transactionalRecord", transactional_record_key(&record_id)?)
-        },
-    };
-    Ok(Some((
-        binding.kind.to_owned(),
-        binding.target_id,
-        binding.version_id,
-        binding.dataset_id,
-        binding.table_id,
-        binding.thread_id,
-        binding.channel_id,
-        created,
-        false,
-    )))
+    if let WorkTarget::TransactionalRecord { record_id, .. } = &target {
+        validate_transactional_record_id(record_id)?;
+    }
+    // Learned references are already registered.
+    Ok(Some((target, created, false)))
 }
 
 pub fn work_reference_page_after(
@@ -688,7 +632,7 @@ fn bind(
                 .optional()
                 .map_err(DomainError::sql_corrupt)?
                 .ok_or(DomainError::WorkTargetNotFound)?;
-            let object_id = alias_object(conn, workspace_id, &version_id, &schema_path)?
+            let object_id = alias_object_id(conn, workspace_id, &version_id, &schema_path)?
                 .ok_or(DomainError::WorkTargetNotFound)?;
             Ok(Binding::versioned(
                 "documentCollection",
@@ -723,166 +667,152 @@ fn bind(
     }
 }
 
-type ReferenceRow = (
-    String,
-    String,
-    Option<String>,
-    Option<String>,
-    Option<String>,
-    Option<String>,
-    Option<String>,
-    i64,
-    bool,
-);
+fn read_target(
+    conn: &Connection,
+    workspace_id: &str,
+    reference: &str,
+) -> Result<Option<(WorkTarget, i64, bool)>, DomainError> {
+    let mut statement = conn
+        .prepare_cached(
+            "SELECT target_kind, target_id, version_id, dataset_id, table_id, thread_id, \
+             channel_id, created_at_ms, \
+             EXISTS (SELECT 1 FROM work_reference_outbox o WHERE o.reference = r.reference) AS pending \
+             FROM work_references r WHERE r.reference = ?1 AND r.workspace_id = ?2",
+        )
+        .map_err(DomainError::sql_corrupt)?;
+    let mut rows = statement
+        .query(params![reference, workspace_id])
+        .map_err(DomainError::sql_corrupt)?;
+    let Some(row) = rows.next().map_err(DomainError::sql_corrupt)? else {
+        return learned_target(conn, workspace_id, reference);
+    };
+    let corrupt = || DomainError::StateCorrupt {
+        reason: "work reference row does not match its kind",
+    };
+    let column = |name: &str| {
+        row.get::<_, Option<String>>(name)
+            .map_err(DomainError::sql_corrupt)
+    };
+    let required = |name: &str| column(name)?.ok_or_else(corrupt);
+    let kind = required("target_kind")?;
+    let target_id = required("target_id")?;
+    let target = match kind.as_str() {
+        "message" => WorkTarget::Message {
+            message_id: target_id,
+            thread_id: required("thread_id")?,
+            channel_id: column("channel_id")?,
+        },
+        "chat" => WorkTarget::Chat {
+            channel_id: target_id,
+        },
+        "thread" => WorkTarget::Thread {
+            thread_id: target_id,
+            channel_id: column("channel_id")?,
+        },
+        "file" => WorkTarget::File {
+            version_id: required("version_id")?,
+            object_id: target_id,
+        },
+        "app" => WorkTarget::App {
+            version_id: required("version_id")?,
+            object_id: target_id,
+        },
+        "documentRecord" => WorkTarget::DocumentRecord {
+            version_id: required("version_id")?,
+            record_id: target_id,
+        },
+        "documentCollection" => WorkTarget::DocumentCollection {
+            version_id: required("version_id")?,
+            object_id: target_id,
+        },
+        "transactionalCollection" => WorkTarget::TransactionalCollection {
+            dataset_id: required("dataset_id")?,
+            table_id: target_id,
+        },
+        "transactionalRecord" => WorkTarget::TransactionalRecord {
+            dataset_id: required("dataset_id")?,
+            table_id: required("table_id")?,
+            record_id: serde_json::from_str(&target_id).map_err(|_| corrupt())?,
+        },
+        _ => return Err(corrupt()),
+    };
+    let created_at_ms = row.get("created_at_ms").map_err(DomainError::sql_corrupt)?;
+    let pending = row.get("pending").map_err(DomainError::sql_corrupt)?;
+    Ok(Some((target, created_at_ms, pending)))
+}
 
 fn resolve_in(
     conn: &Connection,
     workspace_id: &str,
     reference: &str,
 ) -> Result<WorkReferenceResolution, DomainError> {
-    let row: Option<ReferenceRow> = conn
-        .prepare_cached(
-            "SELECT target_kind, target_id, version_id, dataset_id, table_id, thread_id, \
-             channel_id, created_at_ms, \
-             EXISTS (SELECT 1 FROM work_reference_outbox o WHERE o.reference = r.reference) \
-             FROM work_references r WHERE r.reference = ?1 AND r.workspace_id = ?2",
-        )
-        .map_err(DomainError::sql_corrupt)?
-        .query_row(params![reference, workspace_id], |row| {
-            Ok((
-                row.get(0)?,
-                row.get(1)?,
-                row.get(2)?,
-                row.get(3)?,
-                row.get(4)?,
-                row.get(5)?,
-                row.get(6)?,
-                row.get(7)?,
-                row.get(8)?,
-            ))
-        })
-        .optional()
-        .map_err(DomainError::sql_corrupt)?;
-    let row = match row {
-        Some(row) => Some(row),
-        None => learned_row(conn, workspace_id, reference)?,
-    };
-    let Some((
-        kind,
-        target_id,
-        version_id,
-        dataset_id,
-        table_id,
-        thread_id,
-        channel_id,
-        created_at_ms,
-        pending,
-    )) = row
-    else {
+    let Some((target, created_at_ms, pending)) = read_target(conn, workspace_id, reference)? else {
         return Ok(WorkReferenceResolution::Unknown);
     };
-    let corrupt = || DomainError::StateCorrupt {
-        reason: "work reference row does not match its kind",
-    };
-    // The server registered the reference once its outbox row is gone.
     let registration = if pending {
         WorkReferenceRegistration::Pending
     } else {
         WorkReferenceRegistration::Registered
     };
-    // The target, and where it is now: `None` when it is gone.
     let mut title = None;
-    let (target, current) = match kind.as_str() {
-        "message" => {
+    let mut path = None;
+    let state = match &target {
+        WorkTarget::Message {
+            message_id,
+            thread_id,
+            ..
+        } => {
             let present = conn
                 .prepare_cached(
                     "SELECT 1 FROM chat_messages WHERE workspace_id = ?1 AND message_id = ?2",
                 )
                 .map_err(DomainError::sql_corrupt)?
-                .query_row(params![workspace_id, target_id], |_| Ok(()))
+                .query_row(params![workspace_id, message_id], |_| Ok(()))
                 .optional()
                 .map_err(DomainError::sql_corrupt)?;
-            let thread_id = thread_id.ok_or_else(corrupt)?;
             if present.is_some() {
-                title = thread_title(conn, workspace_id, &thread_id)?;
+                title = thread_title(conn, workspace_id, thread_id)?;
             }
-            let target = WorkTarget::Message {
-                message_id: target_id,
-                thread_id,
-                channel_id,
-            };
-            (target, present.map(|()| (None, WorkTargetState::Live)))
+            presence(present.is_some())
         }
-        "chat" => {
-            title = chat_name(conn, workspace_id, &target_id)?;
-            let current = title.as_ref().map(|_| (None, WorkTargetState::Live));
-            (
-                WorkTarget::Chat {
-                    channel_id: target_id,
-                },
-                current,
-            )
+        WorkTarget::Chat { channel_id } => {
+            title = chat_name(conn, workspace_id, channel_id)?;
+            presence(title.is_some())
         }
-        "thread" => {
-            title = thread_title(conn, workspace_id, &target_id)?;
-            let current = title.as_ref().map(|_| (None, WorkTargetState::Live));
-            let target = WorkTarget::Thread {
-                thread_id: target_id,
-                channel_id,
-            };
-            (target, current)
+        WorkTarget::Thread { thread_id, .. } => {
+            title = thread_title(conn, workspace_id, thread_id)?;
+            presence(title.is_some())
         }
-        "file" | "app" | "documentRecord" | "documentCollection" => {
-            let version_id = version_id.ok_or_else(corrupt)?;
-            let path = if version_exists(conn, workspace_id, &version_id)? {
-                match kind.as_str() {
-                    "documentRecord" => record_path(conn, workspace_id, &version_id, &target_id)?,
-                    "documentCollection" => {
-                        collection_path(conn, workspace_id, &version_id, &target_id)?
-                    }
-                    _ => file_path(conn, workspace_id, &version_id, &target_id)?,
-                }
-            } else {
-                None
-            };
-            let target = match kind.as_str() {
-                "file" => WorkTarget::File {
-                    version_id,
-                    object_id: target_id,
-                },
-                "app" => WorkTarget::App {
-                    version_id,
-                    object_id: target_id,
-                },
-                "documentRecord" => WorkTarget::DocumentRecord {
-                    version_id,
-                    record_id: target_id,
-                },
-                _ => WorkTarget::DocumentCollection {
-                    version_id,
-                    object_id: target_id,
-                },
-            };
-            (target, path.map(|path| (Some(path), WorkTargetState::Live)))
+        WorkTarget::File {
+            version_id,
+            object_id,
         }
-        "transactionalCollection" => (
-            WorkTarget::TransactionalCollection {
-                dataset_id: dataset_id.ok_or_else(corrupt)?,
-                table_id: target_id,
-            },
-            Some((None, WorkTargetState::Unchecked)),
-        ),
-        "transactionalRecord" => (
-            WorkTarget::TransactionalRecord {
-                dataset_id: dataset_id.ok_or_else(corrupt)?,
-                table_id: table_id.ok_or_else(corrupt)?,
-                record_id: serde_json::from_str(&target_id).map_err(|_| corrupt())?,
-            },
-            Some((None, WorkTargetState::Unchecked)),
-        ),
-        _ => return Err(corrupt()),
+        | WorkTarget::App {
+            version_id,
+            object_id,
+        }
+        | WorkTarget::DocumentRecord {
+            version_id,
+            record_id: object_id,
+        }
+        | WorkTarget::DocumentCollection {
+            version_id,
+            object_id,
+        } => {
+            if version_exists(conn, workspace_id, version_id)? {
+                let lookup = match &target {
+                    WorkTarget::DocumentRecord { .. } => record_path,
+                    WorkTarget::DocumentCollection { .. } => collection_path,
+                    _ => file_path,
+                };
+                path = lookup(conn, workspace_id, version_id, object_id)?;
+            }
+            presence(path.is_some())
+        }
+        WorkTarget::TransactionalCollection { .. } | WorkTarget::TransactionalRecord { .. } => {
+            WorkTargetState::Unchecked
+        }
     };
-    let (path, state) = current.unwrap_or((None, WorkTargetState::Deleted));
     Ok(WorkReferenceResolution::Found {
         reference: reference.to_owned(),
         target,
@@ -892,6 +822,14 @@ fn resolve_in(
         created_at_ms,
         registration,
     })
+}
+
+fn presence(present: bool) -> WorkTargetState {
+    if present {
+        WorkTargetState::Live
+    } else {
+        WorkTargetState::Deleted
+    }
 }
 
 /// A chat's name, or `None` when this workspace has no such chat.
@@ -974,23 +912,7 @@ fn path_object(
     path: &str,
 ) -> Result<Option<String>, DomainError> {
     let path = validate_addressable_plaintext_path(path)?;
-    alias_object(conn, workspace_id, version_id, &path)
-}
-
-fn alias_object(
-    conn: &Connection,
-    workspace_id: &str,
-    version_id: &str,
-    path: &str,
-) -> Result<Option<String>, DomainError> {
-    conn.prepare_cached(
-        "SELECT object_id FROM path_aliases \
-         WHERE workspace_id = ?1 AND version_id = ?2 AND path = ?3",
-    )
-    .map_err(DomainError::sql_corrupt)?
-    .query_row(params![workspace_id, version_id, path], |row| row.get(0))
-    .optional()
-    .map_err(DomainError::sql_corrupt)
+    alias_object_id(conn, workspace_id, version_id, &path)
 }
 
 fn record_path(
@@ -1042,14 +964,7 @@ fn identifier(value: &str) -> Result<(), DomainError> {
             reason: "an identifier is empty",
         });
     }
-    if value.len() > MAX_IDENTIFIER_BYTES {
-        return Err(DomainError::IdentifierTooLong {
-            field: "work_target",
-            limit_bytes: MAX_IDENTIFIER_BYTES,
-            observed_bytes: value.len(),
-        });
-    }
-    Ok(())
+    bounded_identifier(value, "work_target")
 }
 
 /// A lowercase canonical UUID, as the dataset contracts write them.
@@ -1067,19 +982,26 @@ fn uuid(value: &str, reason: &'static str) -> Result<(), DomainError> {
     }
 }
 
-/// A transactional record id as stored: its JSON text, so a number and a
-/// string stay different.
-fn transactional_record_key(record_id: &TransactionalRecordId) -> Result<String, DomainError> {
+fn validate_transactional_record_id(record_id: &TransactionalRecordId) -> Result<(), DomainError> {
     const MAX_SAFE_INTEGER: u64 = (1 << 53) - 1;
     let valid = match record_id {
         TransactionalRecordId::Number(number) => number.unsigned_abs() <= MAX_SAFE_INTEGER,
         TransactionalRecordId::Text(text) => !text.is_empty(),
     };
-    let invalid = || DomainError::InvalidInput {
-        reason: "recordId is not a transactional record id",
-    };
     if !valid {
-        return Err(invalid());
+        return Err(invalid_record_id());
     }
-    serde_json::to_string(record_id).map_err(|_| invalid())
+    Ok(())
+}
+
+fn invalid_record_id() -> DomainError {
+    DomainError::InvalidInput {
+        reason: "recordId is not a transactional record id",
+    }
+}
+
+/// Store the JSON type so a number and a string stay different.
+fn transactional_record_key(record_id: &TransactionalRecordId) -> Result<String, DomainError> {
+    validate_transactional_record_id(record_id)?;
+    serde_json::to_string(record_id).map_err(|_| invalid_record_id())
 }
