@@ -21,7 +21,7 @@ use dohc_engine_domain::chats::{
 use dohc_engine_files::search_text::extract_search_text;
 use dohc_engine_storage::text;
 use dohc_engine_storage::{FaultAction, FaultInjector, FaultPoint};
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -56,7 +56,8 @@ const SEARCH_INDEX_STEP: Duration = Duration::from_millis(25);
 /// Keys a sweep reads before it deletes from the table it walks.
 const SWEEP_KEYS: usize = 64;
 
-fn delete_file_index_row(
+/// Unconditionally delete a file's FTS row.
+pub fn delete_file_search_index(
     conn: &Connection,
     workspace_id: &str,
     version_id: &str,
@@ -108,7 +109,6 @@ pub(crate) fn begin_file_search_index_batch(
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn insert_file_search_index_with_policy(
     conn: &Connection,
     policy: &SearchPolicySnapshot,
@@ -131,17 +131,10 @@ pub(crate) fn insert_file_search_index_with_policy(
     Ok(())
 }
 
-/// Upsert a single text file's FTS row, respecting the fail-closed FILE policy
-/// freeze. Ports `upsertFileSearchIndex`. Reads the policy
-/// off `root_dir`; a broken policy freezes the file index — the FTS rows and the
-/// existing FTS rows are left untouched, so nothing is dropped while degraded.
-/// Any existing healthy `engine_search_index_state` row is marked degraded in
-/// the same transaction, so the later degraded→healthy transition rebuilds the
-/// file index and picks up everything written during the degraded window.
-/// Query-time `path_is_search_indexed` fails file search closed meanwhile.
-///
-/// Under a healthy policy the row is delete-then-conditionally-re-inserted (a
-/// binary/policy-excluded path ends delete-only).
+/// Replace the file’s search row, dropping it if the path is excluded.
+/// A broken policy freezes existing rows and marks the index degraded in the
+/// same transaction. File search stays closed until a healthy policy triggers
+/// a rebuild that includes writes made during the freeze.
 pub fn upsert_file_search_index(
     conn: &Connection,
     root_dir: &Path,
@@ -169,8 +162,9 @@ pub fn upsert_file_search_index(
 /// A non-deduped moment minted by the current schema records whether it had a
 /// concrete live preimage. A version fork can still have an indexed fallback
 /// from `fork_base_snapshots`, so that indexed preimage is checked by its
-/// primary key before skipping the otherwise full-table FTS5 metadata-key
-/// DELETE. Public upsert callers stay conservative and always remove an
+/// primary key before skipping deletion. Even an indexed FTS5 deletion can
+/// flush pending rows.
+/// Public upsert callers stay conservative and always remove an
 /// existing row first.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn update_file_search_index_for_capture(
@@ -228,30 +222,17 @@ fn maintain_file_search_index_with_policy(
         return Ok(());
     }
     if remove_existing {
-        delete_file_index_row(conn, workspace_id, version_id, object_id)?;
+        delete_file_search_index(conn, workspace_id, version_id, object_id)?;
     }
-    if !path_is_search_indexed(policy, path) {
-        return Ok(());
-    }
-    let search_text = extract_search_text(path, text);
-    insert_file_index_row(
+    insert_file_search_index_with_policy(
         conn,
+        policy,
         workspace_id,
         version_id,
         object_id,
         path,
-        &search_text,
+        text,
     )
-}
-
-/// Unconditionally delete a file's FTS row (`deleteFileSearchIndex`).
-pub fn delete_file_search_index(
-    conn: &Connection,
-    workspace_id: &str,
-    version_id: &str,
-    object_id: &str,
-) -> Result<(), SearchError> {
-    delete_file_index_row(conn, workspace_id, version_id, object_id)
 }
 
 /// A build between two steps: the policy it started under and where it is.
@@ -519,7 +500,12 @@ impl Builder<'_> {
         match stored {
             Stored::Wanted => return Ok(()),
             Stored::Other => {
-                delete_file_index_row(self.conn, self.workspace_id, self.version_id, &object_id)?;
+                delete_file_search_index(
+                    self.conn,
+                    self.workspace_id,
+                    self.version_id,
+                    &object_id,
+                )?;
             }
             Stored::Nothing => {}
         }
@@ -565,7 +551,7 @@ impl Builder<'_> {
         let last = keys.len() < SWEEP_KEYS;
         for (object, live) in keys {
             if !live {
-                delete_file_index_row(self.conn, self.workspace_id, self.version_id, &object)?;
+                delete_file_search_index(self.conn, self.workspace_id, self.version_id, &object)?;
             }
             *object_id = object;
             if self.spent() {
@@ -845,11 +831,7 @@ pub(crate) fn is_search_index_certified(
                 ))
             },
         )
-        .map(Some)
-        .or_else(|err| match err {
-            rusqlite::Error::QueryReturnedNoRows => Ok(None),
-            other => Err(SearchError::from(other)),
-        })?;
+        .optional()?;
     Ok(stored_state == Some((current_degraded, true)))
 }
 
@@ -892,12 +874,7 @@ pub fn ensure_search_index_for_version(
     .map(|_| ())
 }
 
-/// The display title for an untitled-or-titled thread, derived exactly as the
-/// rebuild derives it. Exposed so the orchestration layer reproduces the same
-/// title without re-implementing the snippet rule.
-pub fn display_title_for(stored_title: &str, first_body: Option<&str>) -> String {
-    chat_thread_display_title(stored_title, first_body)
-}
+pub use dohc_engine_domain::chats::chat_thread_display_title as display_title_for;
 
 #[cfg(test)]
 mod tests {
