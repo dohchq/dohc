@@ -53,3 +53,16 @@ it("checks partial indexes and treats sqlite1 as an ordinary schema name", () =>
     db.close();
   }
 });
+
+it("keeps Unicode column names intact in partial indexes", () => {
+  const db = new DatabaseSync(":memory:");
+  try {
+    const schema =
+      "CREATE TABLE items(id TEXT PRIMARY KEY NOT NULL, rowid来源 TEXT, 外部OID TEXT) STRICT;" +
+      "CREATE INDEX pending ON items(id) WHERE rowid来源 IS NOT NULL AND 外部OID IS NOT NULL;";
+    db.exec(schema);
+    expect(() => verifyDatasetSchema(db, schema, ["items"], DEFAULT_LIMITS, true)).not.toThrow();
+  } finally {
+    db.close();
+  }
+});

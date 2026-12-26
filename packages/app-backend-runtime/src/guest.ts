@@ -90,8 +90,9 @@ export function sqlTokens(
   const tokens: Array<{ value: string; quoted: boolean; literal: boolean }> = [];
   // Like SQLite, a -- comment ends only at a line feed. A Tcl-style $name(...) parameter is not modelled;
   // schema text cannot hold one, since CREATE TABLE refuses parameters.
+  // SQLite accepts non-ASCII characters in identifiers, but skips a BOM at a token boundary.
   const pattern =
-    /--[^\n]*|\/\*[\s\S]*?(?:\*\/|$)|'(?:[^']|'')*'|"(?:[^"]|"")*"|`(?:[^`]|``)*`|\[[^\]]*\]|[A-Za-z_][A-Za-z0-9_$]*|[^\s]/g;
+    /--[^\n]*|\/\*[\s\S]*?(?:\*\/|$)|'(?:[^']|'')*'|"(?:[^"]|"")*"|`(?:[^`]|``)*`|\[[^\]]*\]|(?!\uFEFF)[A-Za-z_\u0080-\uFFFF][A-Za-z0-9_$\u0080-\uFFFF]*|[^\s]/g;
   for (const match of sql.matchAll(pattern)) {
     const raw = match[0];
     if (raw.startsWith("--") || raw.startsWith("/*")) continue;
