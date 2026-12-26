@@ -1,8 +1,9 @@
 import { shownAgentName } from "@dohc/workspace-contracts/actor-presentation";
+import type { z } from "zod";
 import type {
-  UndoAgentRunIpcInput,
   PlanUndoAgentRunInput,
   PlanUndoAgentRunResult,
+  UndoAgentRunIpcInput,
   UndoAgentRunResult,
   UndoAgentRunSocketInput,
 } from "@dohc/workspace-contracts/agent-run-undo";
@@ -23,7 +24,9 @@ type UndoOperation = {
   assertCurrent(): void;
 };
 
-export type UndoAgentRunInput = UndoAgentRunIpcInput | UndoAgentRunSocketInput;
+export type UndoAgentRunInput = z.infer<
+  typeof UndoAgentRunIpcInput | typeof UndoAgentRunSocketInput
+>;
 
 export interface AgentRunUndoActionDependencies<Sender> {
   requireEngineCapture(
