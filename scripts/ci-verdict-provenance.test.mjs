@@ -76,19 +76,16 @@ test("canonical CI verdict requires every mandatory gate step to report PASS", (
 // Read the actual expressions so a removed switch or dependency breaks the test.
 function workflowExpression(
   expression,
-  { github, vars = {}, inputs = {}, needs = {}, steps = {}, cancelled = false },
+  { github, vars = {}, inputs = {}, steps = {}, cancelled = false },
 ) {
   const source = expression
     .replace(/^\$\{\{\s*|\s*\}\}$/g, "")
-    .replace(/\b(needs|steps)\.([a-z0-9-]+)\b/g, '$1["$2"]');
+    .replace(/\bsteps\.([a-z0-9-]+)\b/g, 'steps["$1"]');
   return Function(
     "github",
     "vars",
     "inputs",
-    "needs",
     "steps",
-    "fromJSON",
-    "format",
     "always",
     "cancelled",
     `return (${source});`,
@@ -96,10 +93,7 @@ function workflowExpression(
     github,
     vars,
     inputs,
-    needs,
     steps,
-    JSON.parse,
-    (template, ...values) => template.replace(/\{(\d+)\}/g, (_, index) => values[index]),
     () => true,
     () => cancelled,
   );

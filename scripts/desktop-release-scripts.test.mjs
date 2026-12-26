@@ -74,21 +74,10 @@ test("at most one nightly publishes per nightly day, which starts at 18:00 UTC, 
       error.message ===
       "v0.1.1-nightly.20261018.37.1 published at 2026-10-18 20:30 UTC, and one nightly publishes per nightly day, which starts at 18:00 UTC. The next nightly can publish from 2026-10-19 18:00 UTC. Before then, use dry_run=true, or extra_nightly=true when the release owner asks for another nightly today.",
   );
-  assert.throws(
-    () =>
-      check([
-        publishedRelease(
-          "v0.2.1-nightly.20261019.38.2",
-          ["nightly.yml"],
-          "2026-10-19T08:59:00+00:00",
-        ),
-      ]),
-    /can publish from 2026-10-19 18:00 UTC/,
-  );
   const manual = publishedRelease(
-    "v0.1.1-nightly.20261019.38.1",
+    "v0.2.1-nightly.20261019.38.2",
     ["nightly.yml"],
-    "2026-10-19T00:30:00Z",
+    "2026-10-19T08:59:00+00:00",
   );
   assert.throws(() => check([manual]), /can publish from 2026-10-19 18:00 UTC/);
   assert.doesNotThrow(() => check([manual], new Date("2026-10-19T20:00:00Z")));
@@ -169,22 +158,11 @@ test("mock update server serves files and blocks traversal/directory-link escape
   }
 });
 
-// The release workflow runs these commands from the repository root on every
-// runner, Windows included. Run them the same way so a script that exits
-// without doing its work fails here.
-
-// Node resolves links in the entry path before it sets import.meta.url, so a
-// guard that compares that URL with argv[1] fails in a checkout reached
-// through a junction or symlink, such as a runner's work directory or /var on
-// macOS.
-
 const releaseWorkflowSource = await readFile(
   new URL("../.github/workflows/desktop-release.yml", import.meta.url),
   "utf8",
 );
 const releaseWorkflow = load(releaseWorkflowSource);
-
-// A Windows checkout can have CRLF line endings, and an edit can drop the final newline.
 
 function releaseStep(job, command) {
   const step = job.steps.find(
@@ -458,28 +436,21 @@ const SOURCE_MAP_ENV = {
   DESKTOP_VERSION: "0.1.1-nightly.20260621.2.1",
   DOHC_DESKTOP_DIST: "win-x64",
 };
-const CHUNK_ID = "0192f5b8-7c3a-5e1d-9a2b-3c4d5e6f7a8b";
-
-async function builtDist({ injected }) {
+async function builtDist() {
   const root = await mkdtemp(join(tmpdir(), "dohc-source-maps-"));
-  const trailer = injected ? `\n//# chunkId=${CHUNK_ID}` : "";
-  for (const file of [
-    "main/app.js",
-    "main/chunks/posthogErrors-Ab12.js",
-    "renderer/assets/index-Cd34.js",
-  ]) {
+  for (const file of ["main/chunks/app.js", "renderer/assets/index.js"]) {
     await mkdir(join(root, file, ".."), { recursive: true });
-    await writeFile(join(root, file), `console.log(1);\n${trailer}`);
+    await writeFile(join(root, file), "console.log(1);\n");
     await writeFile(join(root, `${file}.map`), "{}");
   }
-  // A file without a source map is not code the reports name.
+  // A copied worker without a map does not count as a mapped renderer script.
   await writeFile(join(root, "renderer/assets/worker-copy.js"), "console.log(2);\n");
   return [join(root, "main"), join(root, "renderer")];
 }
 
 const CLI_RELEASE = "https://github.com/PostHog/posthog/releases/download/posthog-cli/v0.18.10";
 
-/** A tiny CLI archive, its pin, and a download that serves it. */
+/** A tiny CLI archive and its pin. */
 async function cliArchive() {
   const root = await mkdtemp(join(tmpdir(), "dohc-posthog-cli-fixture-"));
   await mkdir(join(root, "posthog-cli-fixture"));
@@ -487,7 +458,6 @@ async function cliArchive() {
   const name = "posthog-cli-fixture.tar.gz";
   await promisify(execFile)(TAR, ["-czf", join(root, name), "-C", root, "posthog-cli-fixture"]);
   const bytes = await readFile(join(root, name));
-  const downloads = [];
   return {
     archive: {
       name,
@@ -495,34 +465,29 @@ async function cliArchive() {
       binary: "posthog-cli-fixture/posthog-cli",
     },
     bytes,
-    downloads,
-    download: async (url) => {
-      downloads.push(url);
-      return new Response(bytes);
-    },
   };
 }
 
 test("the source map upload refuses an archive that does not match its pin before it unpacks or runs it", async () => {
-  const cli = await cliArchive();
-  const directories = await builtDist({ injected: true });
+  const { archive, bytes } = await cliArchive();
+  const directories = await builtDist();
   const spawn = () => assert.fail("the CLI must not run");
-  const tampered = Buffer.concat([cli.bytes, Buffer.from("x")]);
+  const tampered = Buffer.concat([bytes, Buffer.from("x")]);
   const tamperedHash = createHash("sha256").update(tampered).digest("hex");
   await assert.rejects(
     uploadSourceMaps(SOURCE_MAP_ENV, {
-      archive: cli.archive,
+      archive,
       download: async () => new Response(tampered),
       spawn,
       directories,
     }),
     (error) =>
       error.message ===
-      `posthog-cli-fixture.tar.gz has SHA-256 ${tamperedHash}, not the pinned ${cli.archive.sha256}.`,
+      `posthog-cli-fixture.tar.gz has SHA-256 ${tamperedHash}, not the pinned ${archive.sha256}.`,
   );
   await assert.rejects(
     uploadSourceMaps(SOURCE_MAP_ENV, {
-      archive: cli.archive,
+      archive,
       download: async () => new Response("Not Found", { status: 404 }),
       spawn,
       directories,
@@ -538,9 +503,9 @@ test("the source map upload refuses an archive that does not match its pin befor
     /POSTHOG_CLI_PROJECT_ID is empty/,
   );
   // A build that did not see the key wrote no source maps for the renderer.
-  await rm(join(directories[1], "assets/index-Cd34.js.map"));
+  await rm(join(directories[1], "assets/index.js.map"));
   await assert.rejects(
-    uploadSourceMaps(SOURCE_MAP_ENV, { archive: cli.archive, download, spawn, directories }),
+    uploadSourceMaps(SOURCE_MAP_ENV, { archive, download, spawn, directories }),
     (error) => error.message.startsWith(`${directories[1]} has no source maps.`),
   );
 });
@@ -594,7 +559,6 @@ async function artifactFixture(platform = "win", arch = "x64") {
   await writeFile(manifestPath, updateManifest(manifest));
   return {
     options: { directory, platform, arch, version, channel: "latest" },
-    name,
     manifest,
     manifestPath,
   };
@@ -642,7 +606,6 @@ test("release verification hashes distributable files for each configured platfo
 
 const RELEASE_COMMIT = "0123456789abcdef0123456789abcdef01234567";
 const MAIN_COMMIT = "9".repeat(40);
-const HEAD_COMMIT = "e".repeat(40);
 const IDENTITY = "Developer ID Application: Example Maker (TEAM123456)";
 const KEYCHAIN = "/Users/maker/Library/Keychains/dohc-release.keychain-db";
 const NIGHTLY_TAG = "v0.1.1-nightly.20261019.42.1";
@@ -671,7 +634,6 @@ const publishJobs = (overrides = {}) => ({
 
 // Answers the commands the Mac release preflight runs, by longest matching prefix.
 function fakeMac(answers = {}) {
-  const calls = [];
   const table = {
     "gh release view": {
       stdout: JSON.stringify({
@@ -686,21 +648,6 @@ function fakeMac(answers = {}) {
       stdout: lines([{ id: 7, run_number: 42, event: "workflow_dispatch" }]),
     },
     ...publishJobs(),
-    "gh api repos/dohchq/dohc/compare/": { stdout: "ahead\n" },
-    "gh api repos/dohchq/dohc --jq .permissions.push": { stdout: "true\n" },
-    "git rev-parse HEAD": { stdout: `${HEAD_COMMIT}\n` },
-    "git status --porcelain": { stdout: "" },
-    "security find-certificate -a -c Developer ID Application -Z": {
-      stdout: `SHA-256 hash: ${"C".repeat(64)}\nSHA-1 hash: ${"A".repeat(40)}\nkeychain: "${KEYCHAIN}"\n`,
-    },
-    "security find-generic-password -a com.apple.gke.notary.tool.saved-creds.": { stdout: "" },
-    "gh variable list": {
-      stdout: JSON.stringify([
-        { name: "DOHC_POSTHOG_KEY", value: "phc_abcdefghij0123456789" },
-        { name: "POSTHOG_CLI_PROJECT_ID", value: "42" },
-      ]),
-    },
-    "security find-generic-password -s dohc-posthog-cli-api-key": { stdout: "" },
     "security find-generic-password -s dohc-posthog-cli-api-key -w": { stdout: "phx_fixture\n" },
     "security find-generic-password -s dohc-release-keychain-password": {
       status: 44,
@@ -712,16 +659,14 @@ function fakeMac(answers = {}) {
     "xcrun notarytool history --keychain-profile": { stdout: '{"history":[]}' },
     ...answers,
   };
-  const run = (command, args) => {
+  return (command, args) => {
     const line = [command, ...args].join(" ");
-    calls.push(line);
     const prefix = Object.keys(table)
       .filter((candidate) => line.startsWith(candidate))
       .sort((a, b) => b.length - a.length)[0];
     if (!prefix) throw new Error(`The release ran an unexpected command: ${line}`);
     return { status: 0, stdout: "", stderr: "", ...table[prefix] };
   };
-  return { run, calls };
 }
 
 const nightlyArgs = ["--version", NIGHTLY_TAG, "--channel", "nightly", "--keychain", KEYCHAIN];
@@ -735,12 +680,6 @@ const releaseWith = (assets, extra = {}) => ({
     }),
   },
 });
-const macHost = (extra = {}) => ({
-  platform: "darwin",
-  arch: "arm64",
-  keychainStatus: () => 2,
-  ...extra,
-});
 const stableRelease = {
   ...releaseWith(["latest.yml"], { isPrerelease: false }),
   "gh api --paginate repos/dohchq/dohc/actions/workflows/desktop-release.yml/runs": {
@@ -750,7 +689,13 @@ const stableRelease = {
 
 test("the Mac release preflight refuses another host, a release it cannot read, and a tag no dispatched run on main published", async () => {
   const preflight = (answers = {}, host = {}, args = nightlyArgs) =>
-    preflightMacRelease(parseMacReleaseArgs(args), { run: fakeMac(answers).run, ...macHost(host) });
+    preflightMacRelease(parseMacReleaseArgs(args), {
+      platform: "darwin",
+      arch: "arm64",
+      run: fakeMac(answers),
+      keychainStatus: () => assert.fail("preflight must stop before checking the keychain"),
+      ...host,
+    });
   for (const host of [{ arch: "x64" }, { platform: "linux" }]) {
     await assert.rejects(
       preflight({}, { ...host, run: () => assert.fail("no command runs on another host") }),
@@ -850,10 +795,6 @@ cat >> "${record}"
   },
 );
 
-// The four files a Mac release uploads, as electron-builder lays them out, and the plan that uploads them.
-
-// Publishes with a release whose assets the queue gives, view by view, and records each upload.
-
 test("a real Mac release opens the release keychain only to check signing and to package, never while third-party code runs", async (t) => {
   const workRoot = await createTemporaryDirectory(join(tmpdir(), "dohc-mac-release-order-"));
   t.after(() => rm(workRoot, { recursive: true, force: true }));
@@ -931,6 +872,7 @@ test("a real Mac release opens the release keychain only to check signing and to
     if (command === "gh" && args[1] === "upload")
       for (const path of args.slice(5)) uploads.set(basename(path), asset(path));
   };
+  const fallback = fakeMac();
   const run = (command, args) => {
     const line = [command, ...args].join(" ");
     steps.push({ line, open });
@@ -949,7 +891,7 @@ test("a real Mac release opens the release keychain only to check signing and to
       return { status: 0, stderr: "", stdout: JSON.stringify({ id: "1", status: "Accepted" }) };
     if (line.startsWith("git worktree") || line.startsWith("security lock-keychain"))
       return { status: 0, stderr: "", stdout: "" };
-    return fakeMac().run(command, args);
+    return fallback(command, args);
   };
   await releaseMac(plan, {
     root: workRoot,
@@ -1001,8 +943,6 @@ test("a real Mac release opens the release keychain only to check signing and to
   assert.equal(existsSync(checkout), false, "the throwaway worktree is gone");
   assert.equal(existsSync(join(workRoot, "v0.1.0")), false, "a finished upload keeps no files");
 });
-
-// HOME moves the command's lock into a temporary directory, so the test never takes this Mac's real one.
 
 test("release checkouts do not persist credentials", () => {
   for (const [name, job] of Object.entries(releaseWorkflow.jobs)) {
@@ -1080,8 +1020,3 @@ test("the nightly job dispatches only a new main that passed verification", () =
     { kind: "dispatch" },
   );
 });
-
-// Answers the commands the nightly job runs. The job's run is 9. Run 8 ran
-// earlier, and run 10 is someone else's dispatch that starts at the same time.
-
-// The launcher is a POSIX shell script. launchd runs it only on macOS.
