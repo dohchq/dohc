@@ -1279,7 +1279,6 @@ const descendingData = {
   because: "The Data read puts empty values first in both directions and breaks ties by key in the sort's direction.",
 };
 writeFixture("collection-view-cases.json", {
-  version: 1,
   collectionPath: "views",
   schemaYaml:
     "name: View cases\nfields:\n  title:\n    type: text\n  status:\n    type: select\n    options: [Planned, Active, Done]\n  estimate:\n    type: number\n  due:\n    type: date\n  tags:\n    type: multi-select\n    options: [urgent, later]\n  link:\n    type: url\n",
