@@ -267,10 +267,8 @@ export function createLinkReadRoutes(
                     pathLevel(fresh.effectiveSelector, file.path) === "edit" &&
                     fresh.effectiveSelector.versionId === null &&
                     (fresh.effectiveSelector.wholeWorkspace === true ||
-                      fresh.effectiveSelector.paths.some(
-                        (root) =>
-                          file.path.slice(0, -"/automations.yaml".length) === root ||
-                          file.path.startsWith(`${root}/`),
+                      fresh.effectiveSelector.paths.some((root) =>
+                        file.path.startsWith(`${root}/`),
                       )) &&
                     storage.automationSwitchableFolder(
                       share.workspaceId,
@@ -315,22 +313,23 @@ export function createLinkReadRoutes(
       const since = Math.max(requestedSince, epochLogFloor);
       const limit = parseLimit(url.searchParams.get("limit"));
       const hold = parseLinkLogHold(url.searchParams.get("hold"));
-      let page = filteredLogPage(
-        share.workspaceId,
-        share.shareId,
-        () => freshRead().effectiveSelector,
-        since,
-        limit,
-        "accountless",
-
-        undefined,
-
-        ["link", capability.grantId],
-        currentOnly,
-        epochLogFloor,
-        undefined,
-        owner,
-      );
+      const readPage = (cursor: number, floor: number) =>
+        filteredLogPage(
+          share.workspaceId,
+          share.shareId,
+          () => freshRead().effectiveSelector,
+          cursor,
+          limit,
+          "accountless",
+          undefined,
+          ["link", capability.grantId],
+          currentOnly,
+          floor,
+          undefined,
+          owner,
+        );
+      let pageFloor = epochLogFloor;
+      let page = readPage(since, pageFloor);
       if (
         hold > 0 &&
         page.ops.length === 0 &&
@@ -339,126 +338,53 @@ export function createLinkReadRoutes(
       ) {
         const deadlineAtMs = Date.now() + hold;
         let scanSince = since;
+        const shouldPark = () => {
+          try {
+            if (storage.getEpochLogFloor(share.workspaceId) !== epochLogFloor) return false;
+            const checked = readPage(scanSince, epochLogFloor);
+            if (checked.ops.length > 0 || checked.hasMore) return false;
+            scanSince = checked.nextCursor;
+            return true;
+          } catch {
+            return false;
+          }
+        };
         for (;;) {
           freshRead();
           const remainingHoldMs = Math.max(0, deadlineAtMs - Date.now());
-          if (remainingHoldMs === 0) break;
-          try {
-            await discussionActivity.wait(
-              linkLogWaitGroup(share.workspaceId),
-              `link:${capability.callerKey}`,
-              {
-                holdMs: remainingHoldMs,
-                signal: request.signal,
-                shouldPark: () => {
-                  try {
-                    const currentEpochLogFloor = storage.getEpochLogFloor(share.workspaceId);
-                    if (currentEpochLogFloor !== epochLogFloor) return false;
-                    const checked = filteredLogPage(
-                      share.workspaceId,
-                      share.shareId,
-                      () => freshRead().effectiveSelector,
-                      scanSince,
-                      limit,
-                      "accountless",
-
-                      undefined,
-
-                      ["link", capability.grantId],
-                      currentOnly,
-                      currentEpochLogFloor,
-                      undefined,
-                      owner,
-                    );
-                    if (checked.ops.length > 0 || checked.hasMore) return false;
-                    scanSince = checked.nextCursor;
-                    return true;
-                  } catch {
-                    return false;
-                  }
-                },
-              },
-            );
-          } catch (error) {
-            if (error instanceof DiscussionActivityCapacityError) {
-              throw relayError("link_read_rate_limited");
+          if (remainingHoldMs > 0) {
+            try {
+              await discussionActivity.wait(
+                linkLogWaitGroup(share.workspaceId),
+                `link:${capability.callerKey}`,
+                { holdMs: remainingHoldMs, signal: request.signal, shouldPark },
+              );
+            } catch (error) {
+              if (error instanceof DiscussionActivityCapacityError) {
+                throw relayError("link_read_rate_limited");
+              }
+              throw error;
             }
-            throw error;
           }
-
-          const currentEpochLogFloor = storage.getEpochLogFloor(share.workspaceId);
-          page = filteredLogPage(
-            share.workspaceId,
-            share.shareId,
-            () => freshRead().effectiveSelector,
-            Math.max(scanSince, currentEpochLogFloor),
-            limit,
-            "accountless",
-
-            undefined,
-
-            ["link", capability.grantId],
-            currentOnly,
-            currentEpochLogFloor,
-            undefined,
-            owner,
-          );
-          scanSince = page.nextCursor;
+          // Refresh the page even if the deadline passed just before the wait.
+          pageFloor = storage.getEpochLogFloor(share.workspaceId);
+          page = readPage(Math.max(scanSince, pageFloor), pageFloor);
           if (
+            remainingHoldMs === 0 ||
             page.ops.length > 0 ||
             page.hasMore ||
-            currentEpochLogFloor !== epochLogFloor ||
+            pageFloor !== epochLogFloor ||
             Date.now() >= deadlineAtMs ||
             request.signal.aborted
-          ) {
-            freshRead();
-            return linkJsonResponse(
-              capability,
-              {
-                ok: true,
-                ...page,
-                epochLogFloor: currentEpochLogFloor,
-              },
-              request.signal,
-            );
-          }
+          )
+            break;
+          scanSince = page.nextCursor;
         }
-        const currentEpochLogFloor = storage.getEpochLogFloor(share.workspaceId);
-        page = filteredLogPage(
-          share.workspaceId,
-          share.shareId,
-          () => freshRead().effectiveSelector,
-          Math.max(scanSince, currentEpochLogFloor),
-          limit,
-          "accountless",
-
-          undefined,
-
-          ["link", capability.grantId],
-          currentOnly,
-          currentEpochLogFloor,
-          undefined,
-          owner,
-        );
-        freshRead();
-        return linkJsonResponse(
-          capability,
-          {
-            ok: true,
-            ...page,
-            epochLogFloor: currentEpochLogFloor,
-          },
-          request.signal,
-        );
       }
       freshRead();
       return linkJsonResponse(
         capability,
-        {
-          ok: true,
-          ...page,
-          epochLogFloor,
-        },
+        { ok: true, ...page, epochLogFloor: pageFloor },
         request.signal,
       );
     }
