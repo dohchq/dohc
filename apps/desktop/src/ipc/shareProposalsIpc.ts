@@ -568,7 +568,6 @@ export function createShareProposalsIpc<Operation extends WorkspaceOperation>(de
       if (settled.state === "accepted" || partialAccepted) operation.queueCloudSync();
       return SettleShareProposalResult.parse({
         state: settled.state,
-        ...(settled.remainingOps !== undefined ? { remainingOps: settled.remainingOps } : {}),
       });
     });
   };

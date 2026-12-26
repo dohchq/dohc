@@ -1,3 +1,4 @@
+import { shareProposalOperations } from "./shareOperations";
 import { describe, expect, it } from "vitest";
 import { isSafeRelativePath } from "@dohc/workspace-contracts/workspace-paths";
 
@@ -8,7 +9,6 @@ import {
   CreateRelayShareLinkPayload,
   ListRelayShareLinksPayload,
   ListRelayShareLinksResult,
-  SubmitShareChangesPayload,
   WithdrawShareChangesPayload,
 } from "./bridgeContract";
 import { WORKSPACE_TEXT_EDITOR_MAX_BYTES } from "../workspaces/workspaceTextLimits";
@@ -267,7 +267,7 @@ describe("share changes IPC contract", () => {
   // would be a client claiming which grant it is writing through.
   it("takes no share id from the renderer on either recipient channel", () => {
     expect(
-      Object.keys(SubmitShareChangesPayload.parse({ workspaceId: "ws-1", shareId: "share-9" })),
+      Object.keys(shareProposalOperations.submitShareChanges.payload.parse({ workspaceId: "ws-1", shareId: "share-9" })),
     ).toEqual(["workspaceId"]);
     expect(
       Object.keys(

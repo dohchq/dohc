@@ -555,8 +555,7 @@ export function readError(error: unknown): ReadError {
   }
   if (name === "WorkspaceFolderRefusalError")
     return { words: message, mapped: false, cause: text, ...NOT_A_WORKSPACE };
-  // The merge dialog words a merge that stopped partway, since only it knows
-  // the version. The message is the failure's own text, for Copy details.
+  // Preserve the original failure text for Copy details.
   if (name === "MergeStoppedPartwayError") return { words: null, mapped: false, cause: message };
   if (
     name === "DaemonRefusalError" &&
@@ -742,9 +741,7 @@ export function collectionsElsewhereWords(computer: { label: string; sameName: b
  * main's refusal to use a workspace's Collections here, with its words.
  * Another computer's refusal names it, or null when the error named none.
  */
-export type CollectionsRefusalRead =
-  | { kind: Exclude<CollectionsRefusalKind, "elsewhere">; words: string }
-  | { kind: "elsewhere"; words: string; computer: string | null };
+export type CollectionsRefusalRead = DatasetListRefusal;
 
 /** A moved Collection whose server dohc can't reach, with no saved copy on this computer. */
 export class CollectionServerUnreachableError extends Error {
@@ -1045,11 +1042,6 @@ export function isPathTaken(error: unknown): boolean {
   return parse(error).code === "EEXIST";
 }
 
-/** A merge failed after some of the version's files were already in Main. */
-export function isMergeStoppedPartway(error: unknown): boolean {
-  return parse(error).name === "MergeStoppedPartwayError";
-}
-
 /** A share's refusal of a write: the file is read-only inside dohc, not on disk. */
 export function isShareReadOnlyRefusal(error: unknown): boolean {
   const { name, code } = parse(error);
@@ -1057,11 +1049,6 @@ export function isShareReadOnlyRefusal(error: unknown): boolean {
     name === "SharedFileReadOnlyError" ||
     (name === "DaemonRefusalError" && code === "SHARE_READ_ONLY")
   );
-}
-
-/** History's current rules refused a restore. Its words say why and what to do next. */
-export function isRestorePolicyRefusal(error: unknown): boolean {
-  return parse(error).name === "RestorePolicyRefusalError";
 }
 
 /**

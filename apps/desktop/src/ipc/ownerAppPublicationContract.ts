@@ -7,7 +7,6 @@ import {
 export {
   isPersonalAppRequest,
   OwnerAppPublicationResult,
-  PERSONAL_APP_ACTIONS,
 } from "@dohc/cli/app-publication";
 
 // Only the desktop window inspects first-open access and confirms that exact candidate.

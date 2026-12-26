@@ -1,20 +1,15 @@
 import { canvasListsLeftOut } from "@dohc/automation-executor/canvas-lists-left-out";
 import type { IncomingWebhooksState } from "@dohc/workspace-contracts/incoming-webhooks";
-import { stripWindowsAliasSuffix, validateUserWritePath } from "@dohc/workspace-core";
+import { looseKey as normalizedKey } from "@dohc/automation-executor/automation-reach";
+import { validateUserWritePath } from "@dohc/workspace-core";
 
 // A path as the relay's pause check compares it (`loosePathKey` in
 // services/sync-relay/src/storage/incomingWebhooks.ts), from any spelling.
 function looseKey(rawPath: string): string {
-  return rawPath
+  return normalizedKey(rawPath
     .trim()
     .replaceAll("\\", "/")
-    .replace(/^\/+|\/+$/gu, "")
-    .normalize("NFC")
-    .split("/")
-    .map((segment) =>
-      stripWindowsAliasSuffix(segment).toLowerCase().toUpperCase().toLowerCase().normalize("NFC"),
-    )
-    .join("/");
+    .replace(/^\/+|\/+$/gu, ""));
 }
 
 /** What reading the server's incoming webhooks gave. */

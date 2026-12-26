@@ -76,7 +76,6 @@ import type { OperationFamily } from "@dohc/workspace-contracts/operation-declar
 import { WRITE_DECLARATION_FAMILIES } from "@dohc/workspace-contracts/all-write-declarations";
 import type { WriteFamily } from "@dohc/workspace-contracts/write-declaration";
 import {
-  operationBridge,
   type OperationBridge,
   type OperationDefinition,
   type OperationTable,
@@ -203,12 +202,6 @@ type Joined<Union> = (Union extends unknown ? (member: Union) => void : never) e
   : never;
 // Every listed row as one bridge member.
 export type OperationTablesBridge = Joined<OperationBridge<Tables>>;
-
-export function operationTablesBridge(
-  invoke: (channel: string, payload: unknown) => Promise<unknown>,
-): OperationTablesBridge {
-  return Object.assign({}, ...OPERATION_TABLES.map((table) => operationBridge(table, invoke)));
-}
 
 // Main calls this once registration ends, with every channel it handles. Each
 // listed row needs a handler, and every handled channel is a listed row or a

@@ -1,7 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 import { createMessageDeleteAction, MESSAGE_DELETE_SHARE_VIEW } from "./messageDeleteAction";
 import { messageDeleteOperations } from "./messageDeleteOperations";
-import { operationBridge, registerOperations } from "./operationTable";
+import { operationTablesBridge } from "./operationTableChannels";
+import { registerOperations } from "./operationTable";
 import { deferred } from "../testing/deferred";
 
 type Credentials = { userId: string; token: string };
@@ -48,7 +49,7 @@ function harness(options: { shareView?: unknown } = {}) {
         deleteMessage(operation as Parameters<typeof deleteMessage>[0], { threadId, messageId }),
     },
   );
-  const bridge = operationBridge(messageDeleteOperations, (channel, payload) =>
+  const bridge = operationTablesBridge((channel, payload) =>
     listeners.get(channel)!({}, payload),
   );
   return { bridge, deleteMessage, workspace, relay, remote, serverAnswered };

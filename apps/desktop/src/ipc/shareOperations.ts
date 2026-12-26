@@ -9,7 +9,6 @@ import {
   RefreshShareMountsResult,
   UnmountSharePayload,
   UnmountShareResult,
-  ListShareProposalsPayload,
   ListShareProposalsResult,
   ReadShareProposalChangesPayload,
   ReadShareProposalChangesResult,
@@ -17,10 +16,7 @@ import {
   ReadShareProposalFileContentResult,
   SettleShareProposalPayload,
   SettleShareProposalResult,
-  SubmitShareChangesPayload,
   SubmitShareChangesResult,
-  PushShareDirectWritesPayload,
-  ListMyShareChangesPayload,
   ListMyShareChangesResult,
   WithdrawShareChangesPayload,
   WithdrawShareChangesResult,
@@ -84,11 +80,9 @@ import {
   DeleteRelayShareDiscussionMessageResult,
   BlockRelayShareDiscussionPrincipalPayload,
   BlockRelayShareDiscussionPrincipalResult,
-  UnblockRelayShareDiscussionPrincipalPayload,
   UnblockRelayShareDiscussionPrincipalResult,
-  PauseRelayShareDiscussionPayload,
+  RelayShareDiscussionTargetPayload,
   PauseRelayShareDiscussionResult,
-  ResumeRelayShareDiscussionPayload,
   ResumeRelayShareDiscussionResult,
   PromoteRelayShareGrantPayload,
   PromoteRelayShareGrantResult,
@@ -171,7 +165,8 @@ export const shareProposalOperations = {
     scope: "workspace",
     guard: "active-workspace",
     inactiveMessage: "Share changes stopped because this window changed workspaces.",
-    payload: ListShareProposalsPayload,
+    // The grant owner opens proposals in their own workspace.
+    payload: WorkspaceIdPayload,
     result: ListShareProposalsResult,
   },
   readShareProposalChanges: {
@@ -208,7 +203,8 @@ export const shareProposalOperations = {
     scope: "workspace",
     guard: "active-workspace",
     inactiveMessage: "Share changes stopped because this window changed workspaces.",
-    payload: SubmitShareChangesPayload,
+    // Main resolves the share view and its pinned grant from the registry.
+    payload: WorkspaceIdPayload,
     result: SubmitShareChangesResult,
   },
   pushShareDirectWrites: {
@@ -217,7 +213,8 @@ export const shareProposalOperations = {
     scope: "workspace",
     guard: "active-workspace",
     inactiveMessage: "Share changes stopped because this window changed workspaces.",
-    payload: PushShareDirectWritesPayload,
+    // The share view, resolved by main.
+    payload: WorkspaceIdPayload,
   },
   listMyShareChanges: {
     capabilityId: "share.proposals.sent.list",
@@ -226,7 +223,8 @@ export const shareProposalOperations = {
     scope: "workspace",
     guard: "active-workspace",
     inactiveMessage: "Share changes stopped because this window changed workspaces.",
-    payload: ListMyShareChangesPayload,
+    // The share view, resolved by main.
+    payload: WorkspaceIdPayload,
     result: ListMyShareChangesResult,
   },
   withdrawShareChanges: {
@@ -544,7 +542,7 @@ export const relayShareOperations = {
     scope: "workspace",
     guard: "active-workspace",
     inactiveMessage: "Sharing stopped because this window changed workspaces.",
-    payload: UnblockRelayShareDiscussionPrincipalPayload,
+    payload: BlockRelayShareDiscussionPrincipalPayload,
     result: UnblockRelayShareDiscussionPrincipalResult,
   },
   pauseRelayShareDiscussion: {
@@ -553,7 +551,7 @@ export const relayShareOperations = {
     scope: "workspace",
     guard: "active-workspace",
     inactiveMessage: "Sharing stopped because this window changed workspaces.",
-    payload: PauseRelayShareDiscussionPayload,
+    payload: RelayShareDiscussionTargetPayload,
     result: PauseRelayShareDiscussionResult,
   },
   resumeRelayShareDiscussion: {
@@ -562,7 +560,7 @@ export const relayShareOperations = {
     scope: "workspace",
     guard: "active-workspace",
     inactiveMessage: "Sharing stopped because this window changed workspaces.",
-    payload: ResumeRelayShareDiscussionPayload,
+    payload: RelayShareDiscussionTargetPayload,
     result: ResumeRelayShareDiscussionResult,
   },
   promoteRelayShareGrant: {

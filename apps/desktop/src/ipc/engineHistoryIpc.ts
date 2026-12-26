@@ -4,7 +4,7 @@
 // automations it names them from; nothing here touches Electron or process
 // state.
 import { shownAgentName } from "@dohc/workspace-contracts/actor-presentation";
-import type { VersionedTextMomentSummary } from "@dohc/workspace-contracts/engine";
+import type { VersionedTextMomentSummary, VersionedTextConflictRecord } from "@dohc/workspace-contracts/engine";
 import type {
   WorkspaceEngineCapture,
   WorkspaceEngineMomentDetail,
@@ -281,40 +281,7 @@ export function engineMomentDetailForIpc(
   };
 }
 
-export function versionConflictForIpc(conflict: {
-  id: string;
-  path: string;
-  sourceVersionId: string;
-  targetVersionId: string;
-  // Present on engine conflict records; origin "sync" marks a two-machine
-  // divergence (the review UI labels sides as machines, not versions).
-  metadata?: { origin?: string };
-  current: {
-    exists: boolean;
-    path?: string;
-    text?: string;
-    contentKind?: "text" | "binary";
-    sha256?: string;
-    byteLength?: number;
-  };
-  incoming: {
-    exists: boolean;
-    path?: string;
-    text?: string;
-    contentKind?: "text" | "binary";
-    sha256?: string;
-    byteLength?: number;
-  };
-  base: {
-    exists: boolean;
-    text?: string;
-    contentKind?: "text" | "binary";
-    sha256?: string;
-    byteLength?: number;
-  };
-  waitingVersion?: WorkspaceVersionConflict["waitingVersion"];
-  review?: WorkspaceVersionConflict["review"];
-}): WorkspaceVersionConflict {
+export function versionConflictForIpc(conflict: VersionedTextConflictRecord): WorkspaceVersionConflict {
   // Record-level kind answers one question: can these two sides be combined as
   // text? Only the live sides decide it. A binary BASE is history, and keying
   // on it would hide two readable texts behind a binary notice; a binary

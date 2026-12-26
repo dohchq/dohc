@@ -17,10 +17,8 @@ import {
   ListAutomationPeoplePayload,
   ListAutomationTargetsPayload,
   ListAutomationHoldsPayload,
-  ListServerAutomationHoldsPayload,
+  WorkspaceIdPayload,
   ListServerAutomationRunsPayload,
-  ResetAutomationHoldsPayload,
-  RevealAutomationHoldsPayload,
   GetCollectionAutomationRunPayload,
   ListCollectionAutomationRunsPayload,
   ListCollectionAutomationsPayload,
@@ -436,7 +434,7 @@ export function registerCollectionAutomationsIpc<
 
   registerHandler(CHANNELS.listServerAutomationHolds, async (event, payload) => {
     assertTrustedSender(event);
-    const input = ListServerAutomationHoldsPayload.parse(payload);
+    const input = WorkspaceIdPayload.parse(payload);
     return withRendererWorkspaceOperation(
       event.sender,
       input.workspaceId,
@@ -453,7 +451,7 @@ export function registerCollectionAutomationsIpc<
   // allows now, so each asks for Allow again.
   registerHandler(CHANNELS.resetAutomationHolds, async (event, payload) => {
     assertTrustedSender(event);
-    const input = ResetAutomationHoldsPayload.parse(payload);
+    const input = WorkspaceIdPayload.parse(payload);
     return withRendererWorkspaceOperation(
       event.sender,
       input.workspaceId,
@@ -466,7 +464,7 @@ export function registerCollectionAutomationsIpc<
 
   registerHandler(CHANNELS.revealAutomationHolds, async (event, payload) => {
     assertTrustedSender(event);
-    const input = RevealAutomationHoldsPayload.parse(payload);
+    const input = WorkspaceIdPayload.parse(payload);
     await withRendererWorkspaceOperation(
       event.sender,
       input.workspaceId,
