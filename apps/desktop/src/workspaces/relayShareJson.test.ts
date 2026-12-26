@@ -2,6 +2,7 @@ import { DATASET_STORAGE_FULL } from "@dohc/security-contract/dataset";
 import { describe, expect, it } from "vitest";
 import { ipcWireError, readCollectionStorageFull, withErrorWords } from "../ipc/errorWords";
 import { createRelayShareJson } from "./relayShareJson";
+import { createRelayShareResponses } from "./relayShareResponses";
 
 const credentials = {
   serverUrl: "https://account",
@@ -12,12 +13,14 @@ const credentials = {
 
 describe("a Collection the relay can't open", () => {
   const refused = (body: object) =>
-    createRelayShareJson({
-      fetch: async () =>
-        new Response(JSON.stringify(body), { status: 503, headers: { "retry-after": "5" } }),
-      unauthorized: async () => false,
-      sessionEnded: () => false,
-    })(credentials, "/sync/w/datasets/00000000-0000-4000-8000-000000000001/invoke", {
+    createRelayShareJson(
+      createRelayShareResponses({
+        fetch: async () =>
+          new Response(JSON.stringify(body), { status: 503, headers: { "retry-after": "5" } }),
+        unauthorized: async () => false,
+        sessionEnded: () => false,
+      }),
+    )(credentials, "/sync/w/datasets/00000000-0000-4000-8000-000000000001/invoke", {
       method: "POST",
       body: "{}",
     }).catch((caught: unknown) => new Error(String(ipcWireError(caught))));

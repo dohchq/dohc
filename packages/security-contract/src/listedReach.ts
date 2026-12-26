@@ -22,8 +22,8 @@ export interface ListedReach {
   readonly groups: readonly { readonly channelWireId: string; readonly level: ShareAccess }[];
 }
 
-const MAX_LISTED_FOLDERS = 100_000;
-const MAX_LISTED_GROUPS = 100_000;
+export const MAX_LISTED_FOLDERS = 100_000;
+export const MAX_LISTED_GROUPS = 100_000;
 
 function isSignature(value: unknown): value is string {
   return typeof value === "string" && value.length > 0 && value.length <= 512;
@@ -87,6 +87,12 @@ export function listedGroupLevel(reach: ListedReach, channelWireId: string): Sha
   );
 }
 
+/** Index groups once for repeated lookups. A single lookup needs only the scan above. */
+export function listedGroupLevels(reach: ListedReach) {
+  const levels = new Map(reach.groups.map(({ channelWireId, level }) => [channelWireId, level]));
+  return (channelWireId: string) => levels.get(channelWireId) ?? reach.groupDefault;
+}
+
 /**
  * The level of the nearest listed folder at or above `folder`, the root
  * included. Folders match exactly, as a rule applies only in exactly its own
@@ -96,12 +102,19 @@ export function listedFolderLevel(
   reach: Pick<ListedReach, "rootLevel" | "folders">,
   folder: string,
 ): ShareAccess | null {
+  return listedFolderLevels(reach)(folder);
+}
+
+/** Reuse the folder index when comparing all paths in two reaches. */
+export function listedFolderLevels(reach: Pick<ListedReach, "rootLevel" | "folders">) {
   const listed = new Map(reach.folders.map(({ path, level }) => [path, level]));
-  for (let current = folder; current !== ""; current = accessRuleFolder(current)) {
-    const level = listed.get(current);
-    if (level !== undefined) return level;
-  }
-  return reach.rootLevel;
+  return (folder: string) => {
+    for (let current = folder; current !== ""; current = accessRuleFolder(current)) {
+      const level = listed.get(current);
+      if (level !== undefined) return level;
+    }
+    return reach.rootLevel;
+  };
 }
 
 /**

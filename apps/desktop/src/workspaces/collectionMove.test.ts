@@ -1,55 +1,28 @@
 import { expect, it, vi } from "vitest";
-import {
-  createAttachmentCollectionsSendUp,
-  finishedTransfer,
-  movedTransfer,
-  type FinishedTransfer,
-} from "./collectionMove";
+import { createAttachmentCollectionsSendUp, finishedTransfer } from "./collectionMove";
 import type { DatasetTransferStatus } from "./localDatasetTransfer";
 
-const transfer = <State extends DatasetTransferStatus["state"]>(state: State) =>
-  ({ state, targetOrigin: "https://sync.example.test" }) as DatasetTransferStatus & {
-    state: State;
-  };
+const ready = () =>
+  ({ state: "ready", targetOrigin: "https://sync.example.test" }) as DatasetTransferStatus;
 
-function moving(
-  before: DatasetTransferStatus | null,
-  options: {
-    after?: FinishedTransfer;
-    inFlight?: Promise<DatasetTransferStatus>;
-    relayUrl?: string;
-    noSession?: Error;
-  } = {},
-) {
-  let current = before;
-  const local = {
-    transferStatus: vi.fn(() => current),
-    transferInFlight: vi.fn(
-      () =>
-        options.inFlight?.then((value) => {
-          current = options.after ?? null;
-          return value;
-        }) ?? null,
-    ),
-    transferToShared: vi.fn(async (input: { targetOrigin: string }) => {
-      current = options.after ?? null;
-      return { ...options.after!, targetOrigin: input.targetOrigin };
-    }),
+function moveSession(relayUrl: string) {
+  return {
+    credentials: {
+      serverUrl: "https://account.example.test",
+      relayUrl,
+      token: "t",
+      userId: "u",
+      email: "u@example.test",
+    },
+    credentialGeneration: 1,
   };
-  const server = vi.fn(async () => {
-    if (options.noSession) throw options.noSession;
-    return {
-      credentials: {
-        serverUrl: "https://account.example.test",
-        relayUrl: options.relayUrl ?? "https://sync.example.test",
-        token: "t",
-        userId: "u",
-        email: "u@example.test",
-      },
-      credentialGeneration: 1,
-    };
-  });
-  const read = (signal: AbortSignal) => ({
+}
+
+function readMovingCollection({
+  local,
+  server,
+}: Pick<Parameters<typeof finishedTransfer>[0], "local" | "server">) {
+  return finishedTransfer({
     local,
     workspaceId: "w",
     datasetId: "d",
@@ -58,19 +31,21 @@ function moving(
     relayStream: async () => {
       throw Error("Nothing streams in this test.");
     },
-    signal,
+    signal: new AbortController().signal,
   });
-  const finish = (signal = new AbortController().signal) => finishedTransfer(read(signal));
-  const moved = () => movedTransfer(read(new AbortController().signal));
-  return { local, server, finish, moved };
 }
 
 it("keeps refusing a move to a server this workspace no longer uses, and names that server", async () => {
-  const { local, finish } = moving(transfer("ready"), {
-    after: transfer("imported"),
-    relayUrl: "https://other.example.test",
-  });
-  await expect(finish()).rejects.toThrow(
+  const local = {
+    transferStatus: ready,
+    transferInFlight: () => null,
+    transferToShared: vi.fn(async () => {
+      throw Error("Unexpected transfer");
+    }),
+  };
+  await expect(
+    readMovingCollection({ local, server: async () => moveSession("https://other.example.test") }),
+  ).rejects.toThrow(
     "This Collection is moving to sync.example.test. Sign in to sync.example.test to finish the move.",
   );
   expect(local.transferToShared).not.toHaveBeenCalled();
@@ -84,7 +59,7 @@ it("waits for the move another read resumed while this one asked for the session
     session = resolve;
   });
   const local = {
-    transferStatus: () => transfer("ready"),
+    transferStatus: ready,
     transferInFlight: () => inFlight,
     transferToShared: vi.fn(() => {
       const task = new Promise<DatasetTransferStatus>((_resolve, reject) => {
@@ -96,30 +71,13 @@ it("waits for the move another read resumed while this one asked for the session
       });
     }),
   };
-  const server = async () => {
-    await answered;
-    return {
-      credentials: {
-        serverUrl: "https://account.example.test",
-        relayUrl: "https://sync.example.test",
-        token: "t",
-        userId: "u",
-        email: "u@example.test",
-      },
-      credentialGeneration: 1,
-    };
-  };
   const read = () =>
-    finishedTransfer({
+    readMovingCollection({
       local,
-      workspaceId: "w",
-      datasetId: "d",
-      server,
-      currentCredentialGeneration: () => 1,
-      relayStream: async () => {
-        throw Error("Nothing streams in this test.");
+      server: async () => {
+        await answered;
+        return moveSession("https://sync.example.test");
       },
-      signal: new AbortController().signal,
     });
   const first = read(),
     second = read();
