@@ -74,6 +74,12 @@ let host: HTMLDivElement,
   /** Holds the next answer from this path until `letGo`. */
   heldPath: string | null,
   letGo: (() => void) | null,
+  replaced: boolean,
+  denyRows: boolean,
+  denyCreates: boolean,
+  labelField: "relation" | "attachment" | null,
+  manyRelations: boolean,
+  refreshedLabel: string | undefined,
   twoTables: boolean,
   /** Trip shows its list twice, and Work shows a page. */
   twoWidgets: boolean,
@@ -114,6 +120,8 @@ const never = (signal: AbortSignal | null | undefined) =>
   );
 
 async function answer(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
+  if (String(input).endsWith("/api/named/collection-attachment/upload"))
+    return jsonResponse({ ok: true, result: { file: { fileId: "receipt-id" } } });
   const url = new URL(String(input), "https://share.test"),
     body = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : {};
   const canvas = (id: string): NonNullable<BrowserCanvases["canvas"]> => ({
@@ -256,36 +264,81 @@ async function answer(input: RequestInfo | URL, init?: RequestInit): Promise<Res
           result: {
             datasetId: "budget",
             name: "Trip budget",
-            revision: 1,
-            revisionSha256: "a".repeat(64),
+            revision: replaced ? 2 : 1,
+            revisionSha256: (replaced ? "b" : "a").repeat(64),
             ...named(history_),
-            tables: [
-              {
-                tableId: "costs",
-                name: "Costs",
-                primaryFieldId: "item",
-                canCreate: true,
-                canDelete: true,
-                fields: [
-                  { fieldId: "item", name: "Item", type: "text", editable: true, reversible: true },
+            tables: replaced
+              ? [PLANS]
+              : [
                   {
-                    fieldId: "amount",
-                    name: "Amount",
-                    type: "number",
-                    editable: true,
-                    reversible: true,
+                    tableId: "costs",
+                    name: "Costs",
+                    primaryFieldId: "item",
+                    canCreate: !denyCreates,
+                    canDelete: true,
+                    fields: [
+                      ...(labelField
+                        ? [
+                            {
+                              fieldId: "detail",
+                              name: "Detail",
+                              type: labelField,
+                              ...(labelField === "relation"
+                                ? { relation: { many: manyRelations } }
+                                : {}),
+                              editable: true,
+                              reversible: false,
+                            },
+                          ]
+                        : []),
+                      {
+                        fieldId: "item",
+                        name: "Item",
+                        type: "text",
+                        editable: true,
+                        reversible: true,
+                      },
+                      {
+                        fieldId: "amount",
+                        name: "Amount",
+                        type: "number",
+                        editable: true,
+                        reversible: true,
+                      },
+                    ],
+                    createFields: [
+                      { fieldId: "item", name: "Item", type: "text" },
+                      { fieldId: "amount", name: "Amount", type: "number" },
+                      ...(labelField === "relation"
+                        ? [
+                            {
+                              fieldId: "detail",
+                              name: "Detail",
+                              type: "relation",
+                              relation: { many: manyRelations },
+                            },
+                          ]
+                        : []),
+                    ],
                   },
+                  ...(twoTables ? [PLANS] : []),
                 ],
-                createFields: [
-                  { fieldId: "item", name: "Item", type: "text" },
-                  { fieldId: "amount", name: "Amount", type: "number" },
-                ],
-              },
-              ...(twoTables ? [PLANS] : []),
-            ],
           },
         });
       }
+      if (operation === "collectionRelationOptions")
+        return jsonResponse({
+          ok: true,
+          result: {
+            options: [
+              { value: "person-id", label: refreshedLabel ?? "Maya" },
+              { value: "other-id", label: "Ana" },
+            ],
+            nextCursor: null,
+          },
+        });
+      if (operation === "collectionRecords" && denyRows)
+        return jsonResponse({ ok: true, result: { status: "refused", reason: "no-read" } });
       if (operation === "collectionRecords")
         return jsonResponse({
           ok: true,
@@ -295,6 +348,9 @@ async function answer(input: RequestInfo | URL, init?: RequestInit): Promise<Res
             rows: args.recordId ? rows.filter((row) => row.id === args.recordId) : rows,
             nextCursor: args.after ? null : nextCursor,
             files: {},
+            ...(refreshedLabel
+              ? { relations: { detail: { [JSON.stringify("person-id")]: refreshedLabel } } }
+              : {}),
           },
         });
       const write = { operation, ...args } as Write;
@@ -348,7 +404,11 @@ beforeEach(() => {
   writes = [];
   fates = [];
   release = letGo = heldPath = null;
-  twoTables = twoWidgets = withPage = false;
+  replaced = twoTables = twoWidgets = withPage = false;
+  denyRows = denyCreates = false;
+  labelField = null;
+  manyRelations = false;
+  refreshedLabel = undefined;
   visible("visible");
   stubLayout(() => narrow);
   vi.stubGlobal("fetch", vi.fn(answer));
@@ -485,6 +545,22 @@ describe("moving to another canvas and back", () => {
     await settle(() => slot() === null);
     await goTo("Trip");
     await settle(() => button("Edit Amount: 1010") !== undefined);
+    expect(writes).toHaveLength(1);
+  });
+
+  it("rereads a returning widget when an edit saves during its initial read", async () => {
+    await openTrip();
+    fates = ["held"];
+    await edit("1010");
+    await goTo("Work");
+    heldPath = "collectionRecords";
+    await press("Trip", host.querySelector(".cv-tabs")!);
+    await settle(() => !!letGo);
+    await act(async () => release!());
+    await settle(() => slot() === null);
+    await act(async () => letGo!());
+    expect(button("Edit Amount: 1010")).toBeDefined();
+    expect(button("Edit Amount: 960")).toBeUndefined();
     expect(writes).toHaveLength(1);
   });
 
@@ -1334,4 +1410,640 @@ it("keeps a change between a list and the files in Files", async () => {
   await press("Cancel", dialog()!);
   await press("Try again");
   await settle(() => button("Edit Amount: 1010") !== undefined);
+});
+
+describe("record actions across a refresh", () => {
+  async function delayedAdd() {
+    await open(ownerPagePath(HOME));
+    await press("Trip budget");
+    await settle(() => !!button("Edit Amount: 960"));
+    heldPath = "collectionCreate";
+    await add("Ferry");
+    await settle(() => letGo !== null);
+    const finish = letGo!;
+    letGo = null;
+    return finish;
+  }
+  function replace() {
+    replaced = true;
+    rows = [{ id: "hotel", version: 4, values: { item: "Another", amount: 88 } }];
+  }
+
+  async function staleEdit() {
+    rows[0] = { id: "hotel", version: 7, values: { item: "Hotel", amount: 500 } };
+    await edit("1010");
+    await shows("This row changed since it loaded.");
+  }
+
+  it("revokes a new sibling confirmation when crossed records reject its history", async () => {
+    twoWidgets = true;
+    await openTrip();
+    const [first, second] = host.querySelectorAll("section.cv-card");
+    await settle(() => !!button("Edit Amount: 960", second));
+    heldPath = "collectionRecords";
+    rowsHistory = () => RESTORED;
+    await press("Refresh", first);
+    await settle(() => !!letGo);
+    rowsHistory = null;
+    denyRows = true;
+    await press("Refresh", second);
+    denyRows = false;
+    await press("Refresh", second);
+    await press("Delete", second);
+    expect(button("Confirm delete", second)?.disabled).toBe(false);
+    listFails = true;
+    await act(async () => letGo!());
+    await act(async () => button("Confirm delete", second)?.click());
+    expect(writes).toEqual([]);
+    expect(button("Confirm delete", second)).toBeUndefined();
+  });
+
+  it("restarts a crossed denial without hiding a newly readable table", async () => {
+    twoWidgets = true;
+    await openTrip();
+    const [first, second] = host.querySelectorAll("section.cv-card");
+    await settle(() => !!button("Edit Amount: 960", second));
+    heldPath = "collectionRecords";
+    denyRows = true;
+    await press("Refresh", first);
+    await settle(() => !!letGo);
+    denyRows = false;
+    history_ = RESTORED;
+    await press("Refresh", second);
+    await act(async () => letGo!());
+    expect(button("Edit Amount: 960", first)).toBeDefined();
+    expect(button("Edit Amount: 960", second)).toBeDefined();
+  });
+
+  it("revokes Delete when a delayed page shows a third history", async () => {
+    twoWidgets = true;
+    await openTrip();
+    const [first, second] = host.querySelectorAll("section.cv-card");
+    await settle(() => !!button("Edit Amount: 960", second));
+    heldPath = "collectionRecords";
+    rowsHistory = () => "3".repeat(64);
+    await press("Refresh", first);
+    await settle(() => !!letGo);
+    rowsHistory = null;
+    history_ = RESTORED;
+    await press("Refresh", second);
+    await press("Delete", second);
+    expect(button("Confirm delete", second)?.disabled).toBe(false);
+    listFails = true;
+    await act(async () => letGo!());
+    await act(async () => button("Confirm delete", second)?.click());
+    expect(writes).toEqual([]);
+    expect(button("Confirm delete", second)).toBeUndefined();
+  });
+
+  it("reopens a refused create without read access to the table", async () => {
+    denyRows = true;
+    await open(ownerCanvasPath(HOME, TRIP));
+    await shows("The owner has not shared");
+    fates = [{ refused: { code: "invalid", message: "Too much." } }];
+    await add("Ferry");
+    await shows("Too much.");
+    if (host.querySelector(".named-create-form")) await press("Cancel", cards());
+    await press("Edit", cards());
+    expect(slot()).toBeNull();
+    expect(host.querySelector<HTMLTextAreaElement>(".named-create-form textarea")?.value).toBe(
+      "Ferry",
+    );
+    expect(button("Delete")).toBeUndefined();
+    await fill("Train");
+    expect(writes).toHaveLength(2);
+    expect(writes[1]!.idempotencyKey).not.toBe(writes[0]!.idempotencyKey);
+  });
+
+  it("does not install a crossed row denial during recovery", async () => {
+    twoWidgets = true;
+    await openTrip();
+    const [first, second] = host.querySelectorAll("section.cv-card");
+    await settle(() => !!button("Edit Amount: 960", second));
+    await staleEdit();
+    history_ = RESTORED;
+    denyRows = true;
+    heldPath = "collectionRecords";
+    await press("Load current row", first);
+    await settle(() => !!letGo);
+    history_ = FIRST;
+    denyRows = false;
+    await press("Refresh", second);
+    await act(async () => letGo!());
+    expect(first!.textContent).not.toContain("The owner has not shared");
+    expect(button("Try again", first)).toBeDefined();
+    expect(button("Edit Amount: 80", second)).toBeDefined();
+    expect(text()).toContain("1010");
+  });
+
+  it("keeps table choice and create controls accurate on denied reads", async () => {
+    twoTables = denyRows = denyCreates = true;
+    await open(ownerPagePath(HOME));
+    await press("Trip budget");
+    await shows("The owner has not shared");
+    const selector = () => host.querySelector<HTMLSelectElement>('select[aria-label="Table"]');
+    const pick = async (table: string) => {
+      const select = selector()!;
+      await act(async () => {
+        select.value = table;
+        select.dispatchEvent(new Event("change", { bubbles: true }));
+      });
+    };
+    expect(selector()?.value).toBe("costs");
+    expect(button("New record")).toBeUndefined();
+    denyRows = false;
+    await pick("plans");
+    expect(button("Edit Plan: Hotel")).toBeDefined();
+    expect(button("New record")).toBeDefined();
+    denyRows = true;
+    await pick("costs");
+    expect(selector()?.value).toBe("costs");
+    expect(button("New record")).toBeUndefined();
+    expect(button("Delete")).toBeUndefined();
+  });
+
+  async function staleUndo() {
+    await openTrip();
+    await edit("1010");
+    await settle(() => !!button("Undo"));
+    rows[0] = { id: "hotel", version: 7, values: { item: "Hotel", amount: 500 } };
+    await press("Undo");
+    await shows("This row changed since it loaded.");
+  }
+
+  it("finishes reloading after a failed Undo meets a restore", async () => {
+    await staleUndo();
+    history_ = RESTORED;
+    await press("Load current row");
+    expect(button("Edit Amount: 500")).toBeDefined();
+    expect(button("Undo")).toBeUndefined();
+    expect(writes).toHaveLength(2);
+  });
+
+  it("keeps typing after a failed Undo when a sibling sees new rules", async () => {
+    twoWidgets = true;
+    await staleUndo();
+    setControlValue(host.querySelector<HTMLInputElement>(".named-cell-editor input")!, "1234");
+    replace();
+    await press("Refresh", host.querySelectorAll("section.cv-card")[1]);
+    expect(host.querySelector(".named-kept-value")?.textContent).toBe("1234");
+    expect(writes).toHaveLength(2);
+  });
+
+  it("keeps a sibling's unsent change visible behind an independent editor", async () => {
+    twoWidgets = true;
+    await openTrip();
+    const [first, second] = host.querySelectorAll("section.cv-card");
+    await press("Edit Amount: 960", first);
+    await press("Edit Amount: 960", second);
+    setControlValue(second!.querySelector<HTMLInputElement>(".named-cell-editor input")!, "1010");
+    fates = ["lost-request"];
+    await press("Save", second);
+    await shows(LOST);
+    listFails = true;
+    await press("Refresh", second);
+    expect(slot()?.textContent).toContain("1010");
+    expect(first!.querySelector(".named-cell-editor")).not.toBeNull();
+    await press("Cancel", first);
+    expect(slot()).toBeNull();
+    expect(first!.textContent).toContain("1010");
+  });
+
+  it.each(["page", "row"])(
+    "revokes a sibling confirmation before restarting a crossed %s read",
+    async (via) => {
+      twoWidgets = true;
+      await openTrip();
+      const [first, second] = host.querySelectorAll("section.cv-card");
+      await settle(() => !!button("Edit Amount: 960", second));
+      if (via === "row") await staleEdit();
+      heldPath = "collection";
+      history_ = RESTORED;
+      await press(via === "row" ? "Load current row" : "Refresh", first);
+      await settle(() => !!letGo);
+      history_ = FIRST;
+      await press("Refresh", second);
+      const train = button("Edit Amount: 80", second)!.closest("tr")!;
+      await press("Delete", train);
+      expect(button("Confirm delete", second)?.disabled).toBe(false);
+      history_ = RESTORED;
+      listFails = true;
+      await act(async () => letGo!());
+      await act(async () => button("Confirm delete", second)?.click());
+      expect(writes.filter((write) => write.operation === "collectionDelete")).toEqual([]);
+      expect(button("Confirm delete", second)).toBeUndefined();
+    },
+  );
+
+  it.each(["page", "row"])("stops both views when a %s read loses access", async (via) => {
+    twoWidgets = true;
+    await openTrip();
+    const [first, second] = host.querySelectorAll("section.cv-card");
+    await settle(() => !!button("Edit Amount: 960", second));
+    if (via === "row") await staleEdit();
+    await press("Delete", button("Edit Amount: 80", second)!.closest("tr")!);
+    denyRows = true;
+    await press(via === "row" ? "Load current row" : "Refresh", first);
+    await act(async () => button("Confirm delete", second)?.click());
+    expect(writes.filter((write) => write.operation === "collectionDelete")).toEqual([]);
+    expect(button("Edit Amount: 80")).toBeUndefined();
+    if (via === "row") expect(slot()?.textContent).toContain("1010");
+  });
+
+  it("uses the latest value and version from the required full recovery read", async () => {
+    await openTrip();
+    await staleEdit();
+    history_ = RESTORED;
+    heldPath = "collectionRecords";
+    await press("Load current row");
+    await settle(() => !!letGo);
+    rows[0] = { id: "hotel", version: 8, values: { item: "Hotel", amount: 600 } };
+    await act(async () => letGo!());
+    expect(text()).toContain("It now says: 600");
+    await press("Save");
+    expect(writes.at(-1)).toMatchObject({ expectedVersion: 8, history: RESTORED });
+  });
+
+  it("finishes loading when rules change during the required recovery read", async () => {
+    await open(ownerPagePath(HOME));
+    await press("Trip budget");
+    await settle(() => !!button("Edit Amount: 960"));
+    await staleEdit();
+    history_ = RESTORED;
+    heldPath = "collectionRecords";
+    await press("Load current row");
+    await settle(() => !!letGo);
+    replace();
+    await act(async () => letGo!());
+    expect(button("Edit Plan: Another")).toBeDefined();
+    expect(slot()?.textContent).toContain("1010");
+    expect(button("Save")).toBeUndefined();
+  });
+
+  it("copies an existing selection named only by the picker after a lost answer", async () => {
+    labelField = "relation";
+    manyRelations = true;
+    rows[0]!.values.detail = ["person-id"];
+    await openTrip();
+    await press("Edit Detail: person-id");
+    await shows("Maya");
+    const options = host.querySelectorAll<HTMLInputElement>(
+      '.named-cell-editor input[type="checkbox"]',
+    );
+    expect(options[0]!.checked).toBe(true);
+    await act(async () => options[1]!.click());
+    fates = ["lost-answer"];
+    await press("Save");
+    await shows(LOST);
+    expect(host.querySelector(".named-kept-value")?.textContent).toBe("Maya, Ana");
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal("navigator", { clipboard: { writeText } });
+    await press("Copy unsent change");
+    expect(writeText).toHaveBeenCalledWith("Maya, Ana");
+    expect(writes[0]?.value).toEqual(["person-id", "other-id"]);
+    await press("Try again");
+    await settle(() => !!button("Edit Detail: Maya, Ana"));
+    expect(writes[1]).toEqual(writes[0]);
+  });
+
+  it.each([false, true])(
+    "keeps the selected name through reopening until deselected (reselect %s)",
+    async (reselect) => {
+      labelField = "relation";
+      manyRelations = true;
+      await openTrip();
+      await press("Edit Detail: empty");
+      await shows("Maya");
+      const choose = async (index: number) =>
+        act(async () =>
+          host
+            .querySelectorAll<HTMLInputElement>('.named-cell-editor input[type="checkbox"]')
+            [index]!.click(),
+        );
+      await choose(0);
+      fates = [{ refused: { code: "invalid", message: "Try another." } }];
+      await press("Save");
+      await shows("Try another.");
+      if (button("Cancel", cards())) await press("Cancel", cards());
+      refreshedLabel = "Mia";
+      await press("Edit", cards());
+      await shows("Mia");
+      if (reselect) {
+        await choose(0);
+        await choose(0);
+      }
+      await choose(1);
+      fates = ["lost-request"];
+      await press("Save");
+      await shows("dohc could not confirm this change.");
+      expect(host.querySelector(".named-kept-value")?.textContent).toBe(
+        reselect ? "Mia, Ana" : "Maya, Ana",
+      );
+      expect(writes[1]?.value).toEqual(["person-id", "other-id"]);
+      expect(writes[1]).not.toHaveProperty("relationLabels");
+    },
+  );
+
+  it.each([
+    [undefined, "lost"],
+    ["Mia", "lost"],
+    [undefined, "saved"],
+    ["Mia", "saved"],
+    [undefined, "retried"],
+    ["Mia", "retried"],
+  ] as const)(
+    "keeps both selected names when a refresh supplies %s and the answer is %s",
+    async (label, outcome) => {
+      labelField = "relation";
+      manyRelations = true;
+      const finish = await delayedAdd();
+      heldPath = "collection";
+      await act(async () => finish());
+      await settle(() => !!letGo);
+      await press("Edit Detail: empty");
+      await shows("Maya");
+      const options = () =>
+        host.querySelectorAll<HTMLInputElement>('.named-cell-editor input[type="checkbox"]');
+      await act(async () => options()[0]!.click());
+      refreshedLabel = label;
+      await act(async () => letGo!());
+      await act(async () => options()[1]!.click());
+      if (outcome !== "saved") fates = ["lost-answer"];
+      await press("Save");
+      if (outcome !== "saved") {
+        await shows(LOST);
+        expect(host.querySelector(".named-kept-value")?.textContent).toBe("Maya, Ana");
+        if (outcome === "retried") {
+          await press("Try again");
+          expect(writes[2]).toEqual(writes[1]);
+        }
+      }
+      if (outcome !== "lost") expect(button(`Edit Detail: ${label ?? "Maya"}, Ana`)).toBeDefined();
+      expect(writes[1]?.value).toEqual(["person-id", "other-id"]);
+    },
+  );
+
+  it.each(["before", "after"])(
+    "keeps Add's selected name separate when the picker answers %s the table refresh",
+    async (order) => {
+      labelField = "relation";
+      manyRelations = true;
+      rows[1]!.values.detail = ["person-id"];
+      refreshedLabel = "Maya";
+      const finish = await delayedAdd();
+      heldPath = "collection";
+      await act(async () => finish());
+      await settle(() => !!letGo);
+      const refresh = letGo!;
+      letGo = null;
+      heldPath = "collectionRelationOptions";
+      await press("New record");
+      await settle(() => !!letGo);
+      const toggle = () =>
+        host.querySelector<HTMLInputElement>('.named-create-form input[type="checkbox"]')!;
+      if (order === "before") {
+        await act(async () => letGo!());
+        await act(async () => toggle().click());
+      }
+      refreshedLabel = "Mia";
+      await act(async () => refresh());
+      expect(button("Edit Detail: Mia")).toBeDefined();
+      if (order === "after") {
+        await act(async () => letGo!());
+        expect(button("Edit Detail: Mia")).toBeDefined();
+        await act(async () => toggle().click());
+      }
+      await act(async () => toggle().click());
+      expect(toggle().checked).toBe(false);
+      await act(async () => toggle().click());
+      expect(button("Edit Detail: Mia")).toBeDefined();
+      fates = ["lost-answer", { refused: { code: "invalid", message: "No." } }];
+      await fill("Bus");
+      await shows(LOST);
+      const summary = "Item: Bus\nDetail: Maya";
+      expect(host.querySelector(".named-kept-value")?.textContent).toBe(summary);
+      const writeText = vi.fn().mockResolvedValue(undefined);
+      vi.stubGlobal("navigator", { clipboard: { writeText } });
+      await press("Copy unsent change");
+      expect(writeText).toHaveBeenCalledWith(summary);
+      const request = writes.at(-1)!;
+      expect(request.values?.detail).toEqual(["person-id"]);
+      await press("Try again");
+      await press("Add again");
+      expect(writes.at(-1)).toEqual(request);
+      await settle(() => !!toggle());
+      expect(toggle().checked).toBe(true);
+      fates = ["lost-request"];
+      await press("Save record");
+      await shows(LOST);
+      expect(host.querySelector(".named-kept-value")?.textContent).toBe(summary);
+      expect(writes.at(-1)!.values).toEqual(request.values);
+      expect(writes.at(-1)!.idempotencyKey).not.toBe(request.idempotencyKey);
+    },
+  );
+
+  it("never replaces a refreshed row name when toggling an older picker option", async () => {
+    labelField = "relation";
+    manyRelations = true;
+    rows[1]!.values.detail = ["person-id"];
+    refreshedLabel = "Maya";
+    const finish = await delayedAdd();
+    heldPath = "collection";
+    await act(async () => finish());
+    await settle(() => !!letGo);
+    await press("Edit Detail: empty");
+    const toggle = () =>
+      host.querySelector<HTMLInputElement>('.named-cell-editor input[type="checkbox"]')!;
+    await settle(() => !!toggle());
+    await act(async () => toggle().click());
+    refreshedLabel = "Mia";
+    await act(async () => letGo!());
+    expect(button("Edit Detail: Mia")).toBeDefined();
+    await act(async () => toggle().click());
+    expect(button("Edit Detail: Mia")).toBeDefined();
+    await act(async () => toggle().click());
+    expect(button("Edit Detail: Mia")).toBeDefined();
+    fates = ["lost-request"];
+    await press("Save");
+    await shows(LOST);
+    expect(host.querySelector(".named-kept-value")?.textContent).toBe("Maya");
+  });
+
+  it.each([
+    ["relation", "replacement"],
+    ["attachment", "replacement"],
+    ["relation", "compatible"],
+    ["relation", "before selection"],
+    ["attachment", "compatible"],
+  ] as const)("keeps the selected %s label across a refresh (%s)", async (kind, refresh) => {
+    labelField = kind;
+    const finish = await delayedAdd();
+    if (refresh === "replacement") replace();
+    heldPath = "collection";
+    await act(async () => finish());
+    await settle(() => !!letGo);
+    await press("Edit Detail: empty");
+    const label = kind === "relation" ? "Maya" : "Receipt.pdf";
+    if (kind === "relation") {
+      await shows(label);
+      if (refresh === "before selection") await act(async () => letGo!());
+      await act(async () =>
+        host.querySelector<HTMLInputElement>('.named-cell-editor input[type="radio"]')!.click(),
+      );
+    } else {
+      const file = host.querySelector<HTMLInputElement>('.named-cell-editor input[type="file"]')!;
+      Object.defineProperty(file, "files", { value: [new File(["receipt"], label)] });
+      await act(async () => {
+        file.dispatchEvent(new Event("change", { bubbles: true }));
+      });
+      await shows(label);
+    }
+    if (refresh !== "before selection") await act(async () => letGo!());
+    if (refresh !== "replacement") {
+      fates = ["lost-answer"];
+      await press("Save");
+      await shows(LOST);
+    }
+    expect(host.querySelector(".named-kept-value")?.textContent).toBe(label);
+    expect(writes).toHaveLength(refresh === "replacement" ? 1 : 2);
+  });
+
+  it.each(["Delete", "Edit", "Undo"])(
+    "does not move %s to another table with matching IDs",
+    async (action) => {
+      const finish = await delayedAdd();
+      if (action === "Delete") await press("Delete");
+      else {
+        await press("Edit Item: Hotel");
+        setControlValue(
+          host.querySelector<HTMLTextAreaElement>(".named-cell-editor textarea")!,
+          "Draft",
+        );
+        if (action === "Undo") {
+          await press("Save");
+          await settle(() => !!button("Undo"));
+        }
+      }
+      replace();
+      if (action === "Undo") rows[0]!.version = 5;
+      heldPath = "collectionRecords";
+      await act(async () => finish());
+      await settle(() => letGo !== null);
+      const submit = action === "Delete" ? "Confirm delete" : action === "Edit" ? "Save" : "Undo";
+      expect(button(submit)).toBeUndefined();
+      if (action === "Edit") expect(text()).toContain("Draft");
+      await act(async () => letGo!());
+      await settle(() => !!button("Edit Plan: Another"));
+      expect(button(submit)).toBeUndefined();
+      if (action === "Edit") expect(button("Copy unsent change")).toBeDefined();
+      expect(writes).toHaveLength(action === "Undo" ? 2 : 1);
+      expect(items()).toEqual(["Another"]);
+    },
+  );
+
+  it("keeps partial numbers and the original change when a single-row read finishes late", async () => {
+    const finish = await delayedAdd();
+    rows[0] = { id: "hotel", version: 7, values: { item: "Hotel", amount: 80 } };
+    await edit("1010");
+    await shows("This row changed since it loaded.");
+    heldPath = "collectionRecords";
+    await press("Load current row");
+    await settle(() => !!letGo);
+    setControlValue(host.querySelector<HTMLInputElement>(".named-cell-editor input")!, "1,2.");
+    replace();
+    await act(async () => finish());
+    await act(async () => letGo!());
+    expect(text()).toContain("1,2.");
+    expect(slot()?.textContent).toContain("1010");
+    expect(button("Save")).toBeUndefined();
+    expect(writes).toHaveLength(2);
+  });
+
+  it.each(["widget", "retry", "missing history"])(
+    "revokes a sibling delete when %s observes a restore",
+    async (via) => {
+      twoWidgets = via === "widget";
+      await openTrip();
+      const [first, second] = host.querySelectorAll("section.cv-card");
+      if (twoWidgets) await settle(() => !!button("Edit Amount: 960", second));
+      else {
+        fates = ["lost-request"];
+        await edit("95", "Edit Amount: 80");
+        await shows("dohc could not confirm this change.");
+      }
+      await press("Delete", first);
+      expect(button("Confirm delete", first)?.disabled).toBe(false);
+      history_ = via === "missing history" ? undefined : RESTORED;
+      rows[0] = { id: "hotel", version: 4, values: { item: "Another person", amount: 88 } };
+      heldPath = "collectionRecords";
+      if (twoWidgets) {
+        await press("Refresh", second);
+        await settle(() => !!letGo);
+      } else {
+        await press("Try again");
+        await shows("It may have saved.");
+      }
+      await act(async () => button("Confirm delete", first)?.click());
+      if (letGo) await act(async () => letGo!());
+      expect(button("Confirm delete", first)).toBeUndefined();
+      expect(writes.filter((w) => w.operation === "collectionDelete")).toEqual([]);
+      expect(rows[0]?.values.amount).toBe(88);
+    },
+  );
+
+  it.each([true, false])(
+    "does not install a late first page after an incompatible observation (restored %s)",
+    async (restored) => {
+      twoWidgets = true;
+      heldPath = "collectionRecords";
+      await open(ownerCanvasPath(HOME, TRIP));
+      await settle(() => !!letGo && !!button("Edit Item: Hotel"));
+      const widgets = [...host.querySelectorAll("section.cv-card")];
+      const early = widgets.find((each) => button("Edit Item: Hotel", each))!;
+      const late = widgets.find((each) => each !== early)!;
+      if (restored) {
+        history_ = RESTORED;
+        rows = [{ id: "hotel", version: 4, values: { item: "Another person", amount: 88 } }];
+      }
+      await press("Refresh", early);
+      await settle(
+        () => !!button(restored ? "Edit Item: Another person" : "Edit Item: Hotel", early),
+      );
+      await act(async () => letGo!());
+      expect(!!button("Edit Item: Hotel", late)).toBe(!restored);
+    },
+  );
+
+  it.each(["refresh", "dialog", "preflight", "late success"])(
+    "protects a historyless edit across %s",
+    async (via) => {
+      history_ = undefined;
+      await openTrip();
+      if (via === "late success") heldPath = "collectionEdit";
+      else fates = ["lost-request"];
+      await edit("1010");
+      if (via === "late success") await settle(() => !!letGo);
+      else await shows("dohc could not confirm this change.");
+      if (via === "dialog" || via === "preflight") {
+        await press("Try again");
+        await asked();
+      }
+      history_ = RESTORED;
+      rows = [{ id: "hotel", version: 4, values: { item: "Another person", amount: 88 } }];
+      if (via !== "preflight") await press("Refresh");
+      if (dialog()) await press("Try again", dialog()!);
+      if (letGo) await act(async () => letGo!());
+      expect(rows[0]!.values.amount).toBe(88);
+      expect(writes).toHaveLength(1);
+      await shows("It may have saved.");
+      expect(text()).toContain("1010");
+      await press("Load current row");
+      await shows("It now says: 88");
+      expect(writes).toHaveLength(1);
+      await press("Save");
+      await settle(() => writes.length === 2);
+      expect(writes[1]?.history).toBe(RESTORED);
+      expect(writes[1]?.idempotencyKey).not.toBe(writes[0]!.idempotencyKey);
+    },
+  );
 });
