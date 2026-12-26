@@ -534,8 +534,8 @@ fn a_refused_shared_blob_does_not_freeze_the_share() {
     );
 }
 
-fn share_view_chat_fixture() -> (ScratchDir, std::path::PathBuf, EngineStore, ShareBoundary) {
-    let (scratch, path, mut engine) = open_store();
+fn share_view_chat_fixture() -> (ScratchDir, EngineStore, ShareBoundary) {
+    let (scratch, _, mut engine) = open_store();
     VersionedTextStore::new(&mut engine)
         .ensure_main_version("ws", "main", 1_000, &NoFaults)
         .expect("main version");
@@ -552,7 +552,7 @@ fn share_view_chat_fixture() -> (ScratchDir, std::path::PathBuf, EngineStore, Sh
             access: crate::ShareAccess::Comment,
         }),
     };
-    (scratch, path, engine, boundary)
+    (scratch, engine, boundary)
 }
 
 pub(super) fn thread_message(seq: i64, thread_id: &str, message_id: &str) -> ReplicationEnvelope {
@@ -574,7 +574,7 @@ pub(super) fn thread_message(seq: i64, thread_id: &str, message_id: &str) -> Rep
 
 #[test]
 fn share_view_refuses_a_thread_scoped_op_whose_thread_is_unknown_or_out_of_grant() {
-    let (_scratch, _path, mut engine, boundary) = share_view_chat_fixture();
+    let (_scratch, mut engine, boundary) = share_view_chat_fixture();
     // Unknown locally: the four thread-scoped kinds carry no file of their
     // own, so an unresolved thread is the boundary's answer, not a guess.
     assert!(matches!(
@@ -829,7 +829,7 @@ fn a_new_copy_keeps_the_comments_that_come_before_their_file() {
 /// of main takes those on its files.
 #[test]
 fn share_view_takes_file_comments_only_through_a_share_of_main() {
-    let (_scratch, _path, mut engine, live) = share_view_chat_fixture();
+    let (_scratch, mut engine, live) = share_view_chat_fixture();
     let pinned_to = |paths: Option<Vec<String>>| {
         let mut pinned = live.clone();
         if let Some(grant) = pinned.granted.as_mut() {
@@ -912,7 +912,7 @@ fn share_view_takes_file_comments_only_through_a_share_of_main() {
 
 #[test]
 fn share_view_never_carries_the_readers_own_state_or_any_other_chat_kind() {
-    let (_scratch, _path, mut engine, boundary) = share_view_chat_fixture();
+    let (_scratch, mut engine, boundary) = share_view_chat_fixture();
     for (kind, payload) in [
         (
             "chat.follow.set",
@@ -1027,20 +1027,8 @@ fn journal_lane_conflict(
 
     let current = "current";
     let result = "result";
-    let current_sha = dohc_engine_storage::hex_sha256(current.as_bytes());
-    let result_sha = dohc_engine_storage::hex_sha256(result.as_bytes());
-    engine
-        .write_with(&NoFaults, |tx| {
-            for (sha, text) in [(&current_sha, current), (&result_sha, result)] {
-                tx.execute(
-                    "INSERT INTO blobs (sha256,byte_length,text) VALUES (?1,?2,?3)",
-                    params![sha, text.len() as i64, text],
-                )
-                .map_err(SyncError::persist)?;
-            }
-            Ok::<_, SyncError>(())
-        })
-        .unwrap();
+    let current_sha = seed_blob(engine, current);
+    let result_sha = seed_blob(engine, result);
     let head = |moment: &str, sha: &str, text: &str, at_ms| {
         HeadV1::Present(PresentHeadV1 {
             path_ref: 0,
@@ -1585,15 +1573,15 @@ fn received_native_rename_retry_keeps_recreated_source_after_quit_before_cursor_
 }
 
 /// A membership's view: the chat fixture's store under a workspace grant.
-fn member_view_fixture() -> (ScratchDir, std::path::PathBuf, EngineStore, ShareBoundary) {
-    let (scratch, path, engine, mut boundary) = share_view_chat_fixture();
+fn member_view_fixture() -> (ScratchDir, EngineStore, ShareBoundary) {
+    let (scratch, engine, mut boundary) = share_view_chat_fixture();
     boundary.granted = Some(ShareGrant {
         reach: None,
         scope: crate::ShareScope::Workspace,
         version_id: None,
         access: crate::ShareAccess::Comment,
     });
-    (scratch, path, engine, boundary)
+    (scratch, engine, boundary)
 }
 
 fn channel_create(seq: i64, wire_id: &str, kind: &str, slug: &str) -> ReplicationEnvelope {
@@ -1643,7 +1631,7 @@ fn message_body(engine: &EngineStore, message_id: &str) -> Option<String> {
 
 #[test]
 fn a_member_view_refuses_general_agent_chats_and_direct_messages() {
-    let (_scratch, _path, mut engine, boundary) = member_view_fixture();
+    let (_scratch, mut engine, boundary) = member_view_fixture();
     for refused in [
         channel_create(0, GENERAL_CHANNEL_WIRE_ID, "channel", "general"),
         channel_create(0, AGENT_CHANNEL_WIRE_ID, "agent", "agent"),
