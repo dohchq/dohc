@@ -1,6 +1,65 @@
 use super::*;
 
 #[test]
+fn a_later_fork_group_keeps_one_head_at_a_locally_written_path() {
+    let (_scratch, _path, mut engine) = open_store();
+    seed_replication_version(&mut engine, "main", "main");
+    let first = version_create_with_shipped_snapshots("peer", "draft", Vec::new());
+    assert!(matches!(
+        apply_version_envelope(&mut engine, &first, &NoFaults)
+            .unwrap()
+            .primary,
+        ApplyDisposition::Applied(_)
+    ));
+    VersionedTextStore::new(&mut engine)
+        .write_text(
+            &dohc_engine_domain::WriteText {
+                workspace_id: "ws".into(),
+                version_id: "draft".into(),
+                object_id: "local".into(),
+                path: "pending.md".into(),
+                text: "my edit".into(),
+                moment_id: "local-edit".into(),
+                metadata_origin: "api".into(),
+                metadata_summary: None,
+                metadata_correlation_id: None,
+                request_id: None,
+                author_json: None,
+                now_ms: 1_600,
+            },
+            &NoFaults,
+        )
+        .unwrap();
+    let mut later = version_create_with_shipped_snapshots(
+        "peer",
+        "draft",
+        vec![shipped_text_snapshot(
+            "remote",
+            "pending.md",
+            &dohc_engine_storage::hex_sha256(b"my edit"),
+        )],
+    );
+    later.origin_seq = 1;
+    assert!(matches!(
+        apply_version_envelope(&mut engine, &later, &NoFaults)
+            .unwrap()
+            .primary,
+        ApplyDisposition::Applied(_)
+    ));
+    for (table, expected) in [
+        ("fork_base_snapshots", "remote"),
+        ("path_aliases", "local"),
+        ("snapshots", "local"),
+    ] {
+        let objects = engine.read_with(|conn| {
+            conn.prepare(&format!("SELECT object_id FROM {table} WHERE workspace_id='ws' AND version_id='draft' AND path='pending.md'"))?
+                .query_map([], |row| row.get(0))?.collect::<rusqlite::Result<Vec<String>>>()
+        }).unwrap();
+        assert_eq!(objects, [expected], "{table}");
+    }
+}
+
+#[test]
 fn version_create_router_materializes_shipped_fork_snapshots_and_replays_idempotently() {
     let (_scratch, _path, mut engine) = open_store();
     seed_replication_version(&mut engine, "main", "main");

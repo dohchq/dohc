@@ -306,6 +306,15 @@ fn insert_shipped_snapshot(
     }
     if is_head && large {
         is_head = begins_late_with(tx, op, version_id, &snapshot, applied)?;
+    } else if is_head {
+        // Between groups a local write can claim the path, or move the
+        // object elsewhere. The shipped base still belongs to the fork.
+        is_head = tx.prepare_cached(
+            "SELECT NOT EXISTS(SELECT 1 FROM path_aliases WHERE workspace_id=?1 AND version_id=?2 AND path=?3)
+             AND NOT EXISTS(SELECT 1 FROM snapshots WHERE workspace_id=?1 AND version_id=?2 AND object_id=?4)"
+        ).and_then(|mut stmt| stmt.query_row(
+            params![op.workspace_id, version_id, snapshot.path, snapshot.object_id], |row| row.get(0)
+        )).map_err(SyncError::corrupt)?;
     }
     let (content_kind, text_sha, binary_sha) = if is_binary {
         ("binary", None, Some(snapshot.blob_sha256.as_str()))
