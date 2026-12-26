@@ -13,6 +13,7 @@ import {
   type ReactNode,
   type RefObject,
 } from "react";
+import { valueKey } from "../values";
 import { defaultRangeExtractor, useVirtualizer } from "@tanstack/react-virtual";
 import type { Range } from "@tanstack/react-virtual";
 import {
@@ -54,6 +55,7 @@ import {
 import { fitColumn, clampWidth, MIN_COLUMN_WIDTH, useTableLayout } from "./useTableLayout";
 import {
   asText,
+  asTextArray,
   CellEditor,
   FieldCell,
   type RelationChipTarget,
@@ -151,16 +153,9 @@ export interface TableCellStatuses {
 }
 
 /** A recent external change on one table cell, supplied host-agnostically. */
-export interface TableChangeMark {
-  author: string;
-  actorKind: "agent" | "collaborator" | "automation";
-  timeLabel?: string;
-  summary?: string;
+export interface TableChangeMark extends TableRowChangeMark {
   beforeText?: string;
   afterText?: string;
-  actionLabel?: string;
-  onInspect?: () => void;
-  onDismiss?: () => void;
 }
 
 /** A recent external change on a table row (e.g. any changed cell or record body). */
@@ -321,10 +316,9 @@ export interface TableViewProps {
   /** Explicitly discarded edit ids retire local input without claiming a save. */
   subscribeToDiscardedWrites?: (listener: (writeId: number) => void) => () => void;
   /**
-   * A host that returns the save's edit id, as `onCellChange` does, lets a
-   * second edit of the same cell start from this one.
+   * Returns the save's edit id so a second edit starts from this one.
    */
-  onCreateOption?: (create: CollectionOptionCreate) => number | void;
+  onCreateOption?: (create: CollectionOptionCreate) => number;
   /**
    * Changes the color of one option of a select or multi-select field. The
    * host saves it. Absent, the pickers offer no colors.
@@ -528,7 +522,7 @@ const clamp = (index: number, count: number) => Math.max(0, Math.min(index, coun
 /** The new row's key among the records' ids. No record has it. */
 const NEW_RECORD_ROW = "\u0000new-record";
 
-const blank = (value: CollectionValue | undefined) =>
+export const blank = (value: CollectionValue | undefined) =>
   value === undefined ||
   value === null ||
   value === "" ||
@@ -629,8 +623,7 @@ function createNewRow() {
       if (!row) return;
       const cell = cells.get(field.name);
       const next = blank(value) ? null : value;
-      const same = JSON.stringify(cell?.value ?? null) === JSON.stringify(next);
-      if (!typed && same) return;
+      if (!typed && valueKey(cell?.value ?? null) === valueKey(next)) return;
       // A cleared default stays in the row as an explicit empty value. A field with no default that holds nothing
       // again, as an emptied cell or an unticked box, is a field left alone.
       if ((next === null || next === false) && defaults[field.name] === undefined)
@@ -730,6 +723,80 @@ function NewRowLead(props: {
   );
 }
 
+const NOTE_BUTTON =
+  "h-6 rounded-md border border-line px-2 text-[12px] text-ink transition-colors duration-75 hover:bg-hover";
+
+type StatusWithReason = Exclude<TableCellStatus, { state: "pending" }>;
+
+export function statusAppearance(status: StatusWithReason) {
+  switch (status.state) {
+    case "waiting":
+    case "held":
+      return { Icon: Clock, tone: "text-muted" };
+    case "unconfirmed":
+      return { Icon: TriangleAlert, tone: "text-warning" };
+    case "refused":
+      return { Icon: CircleAlert, tone: "text-danger" };
+  }
+}
+
+export function StatusActions({
+  status,
+  onAct,
+  onUse,
+  tabIndex,
+}: {
+  status: StatusWithReason;
+  onAct?: () => void;
+  onUse?: (value: CollectionValue) => void;
+  tabIndex?: number;
+}) {
+  if (status.state === "waiting") return null;
+  return (
+    <div className="flex gap-1">
+      {onUse && status.state === "refused" && status.conflict ? (
+        <button
+          type="button"
+          tabIndex={tabIndex}
+          className={NOTE_BUTTON}
+          onClick={() => {
+            onAct?.();
+            onUse(status.value);
+          }}
+        >
+          {USE_MINE}
+        </button>
+      ) : null}
+      <button
+        type="button"
+        tabIndex={tabIndex}
+        className={NOTE_BUTTON}
+        onClick={() => {
+          onAct?.();
+          if (status.state === "unconfirmed") status.retry();
+          else status.dismiss();
+        }}
+      >
+        {status.state === "unconfirmed" ? "Try again" : "Dismiss"}
+      </button>
+      {status.state === "unconfirmed" && status.discard ? (
+        <button
+          type="button"
+          title={DISCARD_HINT}
+          tabIndex={tabIndex}
+          className={NOTE_BUTTON}
+          onClick={() => {
+            onAct?.();
+            status.discard?.();
+          }}
+        >
+          Discard
+        </button>
+      ) : null}
+    </div>
+  );
+}
+
 /**
  * The mark of a change the host has not confirmed, after the cell's value.
  * A pending change is a quiet dot. One that waits, could not be confirmed,
@@ -754,18 +821,7 @@ export function StatusMark({
       </span>
     );
   }
-  const Icon =
-    status.state === "waiting" || status.state === "held"
-      ? Clock
-      : status.state === "unconfirmed"
-        ? TriangleAlert
-        : CircleAlert;
-  const tone =
-    status.state === "waiting" || status.state === "held"
-      ? "text-muted"
-      : status.state === "unconfirmed"
-        ? "text-warning"
-        : "text-danger";
+  const { Icon, tone } = statusAppearance(status);
   const action =
     status.state === "unconfirmed" ? "Try again" : status.state === "waiting" ? null : "Dismiss";
   return (
@@ -900,9 +956,7 @@ export function useOpenedOn(
   return {
     opened: () => opened.current.value,
     changed: () =>
-      JSON.stringify(now()) === JSON.stringify(opened.current.value)
-        ? {}
-        : { openedOn: opened.current.value },
+      valueKey(now()) === valueKey(opened.current.value) ? {} : { openedOn: opened.current.value },
   };
 }
 
@@ -1359,7 +1413,7 @@ export function TableView({
       arriving.current.add(recordId);
       if (pinRun.current === run) setPinned((pins) => new Map(pins).set(recordId, at));
     };
-  const ordered = useMemo(
+  const rows = useMemo(
     () =>
       pinnedRows.size
         ? records.toSorted((a, b) => (pinnedRows.get(a.id) ?? 0) - (pinnedRows.get(b.id) ?? 0))
@@ -1369,12 +1423,12 @@ export function TableView({
 
   const panelShowing = openRecordId != null;
   useLayoutEffect(() => {
-    if (!onPinnedOrder || !panelShowing || ordered === records) return;
-    onPinnedOrder({ source: records, rows: ordered });
+    if (!onPinnedOrder || !panelShowing || rows === records) return;
+    onPinnedOrder({ source: records, rows });
     return () => onPinnedOrder(null);
-  }, [panelShowing, onPinnedOrder, records, ordered]);
+  }, [panelShowing, onPinnedOrder, records, rows]);
 
-  const { selected, setSelected, range, extend } = useTableSelection(ordered, fields);
+  const { selected, setSelected, range, extend } = useTableSelection(rows, fields);
   const anchor = range?.origin ?? selected;
 
   const renderCell = useCallback(
@@ -1385,32 +1439,6 @@ export function TableView({
         onCellChange !== undefined && !editingDisabled && (canEditCell?.(record, field) ?? true);
       const editable = edits && opensEditor(field, relationExecutor, host);
       const label = fieldLabel?.(field.name) ?? field.name;
-      // A host with no unconfirmed changes, no change marks, and no cells of its own gets the plain cell, which reads no store.
-      if (!cellStatuses && !host && !changeMarks) {
-        return (
-          <FieldCell
-            field={field}
-            label={label}
-            indexed={valueFor(record, field.name)}
-            personLabel={personLabel}
-            onChange={
-              edits
-                ? (value) =>
-                    onCellChange({
-                      recordId: record.id,
-                      recordPath: record.path,
-                      field: field.name,
-                      value,
-                    })
-                : undefined
-            }
-            editable={editable}
-            onOpenLink={onOpenLink}
-            onOpenRelation={onOpenRelation ? (target) => onOpenRelation(target, record) : undefined}
-            wrapRelationChip={wrapRelationChip}
-          />
-        );
-      }
       return (
         <CellContent
           field={field}
@@ -1448,9 +1476,6 @@ export function TableView({
     ],
   );
 
-  // The query and pinned order already supply the final row order. Pass the
-  // original records through so replacing one leaves every other row stable.
-  const rows = ordered;
   const rowIndexes = useMemo(() => new Map(rows.map((row, index) => [row.id, index])), [rows]);
   // The new row is the last row. It is no record, so the records' rows never hold it.
   const newRowIndex = hasDraft ? rows.length : -1;
@@ -1471,14 +1496,14 @@ export function TableView({
   const editingRowIndex = editing === null ? -1 : rowIndexOf(editing.recordId);
   const editingRow = editingRowIndex >= 0 ? rows[editingRowIndex] : undefined;
   const editingNew = editing !== null && hasDraft && editingRowIndex === newRowIndex;
-  // An editor goes with its record. Kept, it would open again, and take focus, when the record came back.
+  const editingField =
+    editing === null ? undefined : fields.find((field) => field.name === editing.field);
+  // A withdrawn editor must not keep intercepting grid keys or reopen when its cell returns.
   const editingGone =
-    editing !== null && editing.recordId !== NEW_RECORD_ROW && editingRowIndex < 0;
+    editing !== null && (!editingField || (!editingNew && (!editingRow || !onCellChange)));
   useEffect(() => {
     if (editingGone) setEditing(null);
   }, [editingGone]);
-  const editingField =
-    editing === null ? undefined : fields.find((field) => field.name === editing.field);
   const editingValue =
     editingRow && editingField ? valueFor(editingRow, editingField.name) : undefined;
   const editingColumn = editingField ? fields.indexOf(editingField) : -1;
@@ -1973,8 +1998,6 @@ export function TableView({
     const { key } = event;
     const field = fields[column];
     if (!field) return;
-    // There is no record to open yet.
-    if (key === "Enter" && (event.ctrlKey || event.metaKey)) return event.preventDefault();
     if (key === "Tab") {
       const next = column + (event.shiftKey ? -1 : 1);
       if (next >= 0 && next < fields.length) {
@@ -2326,16 +2349,10 @@ export function TableView({
       return;
     }
     const cell = { recordId: record.id, recordPath: record.path, field: field.name };
-    const carried = carriedSelection(cell);
-    const acknowledged = acknowledgedWriteId?.(record, field.name) ?? 0;
+    // A toggle or clear acts on the visible value. Only an editor starts from a refused draft.
     const value =
-      editStart(
-        field,
-        valueFor(record, field.name),
-        statuses.get(record.id, field.name),
-        carried,
-        acknowledged,
-      )?.value ?? null;
+      shownValue(field.name, valueFor(record, field.name), statuses.get(record.id, field.name))
+        ?.value ?? null;
     if (field.type === "checkbox" && (key === "Enter" || key === " ")) {
       event.preventDefault();
       noteTick(selectedCellElement()?.querySelector("input[type=checkbox]"), value !== true);
@@ -2374,10 +2391,11 @@ export function TableView({
       if (field.type === "multi-select") {
         // Clear what the picker would show, saved picks the index lacks
         // included, and carry the clear so the next edit starts from it.
+        const carried = carriedSelection(cell);
+        const acknowledged = acknowledgedWriteId?.(record, field.name) ?? 0;
         const pending = carried.pending.filter((change) => change.writeId > acknowledged);
-        const observed =
-          value === null ? [] : Array.isArray(value) ? value.map(asText) : [asText(value)];
-        const { selected, previousValues } = replayedSelection(value, observed, pending);
+        const base = pending.length ? (valueFor(record, field.name)?.value ?? null) : value;
+        const { selected, previousValues } = replayedSelection(base, asTextArray(base), pending);
         if (selected.length === 0) return;
         const writeId = onCellChange({ ...cell, value: [], previousValues });
         carried.pending = [...pending, { writeId, added: [], removed: selected }];
@@ -2511,6 +2529,71 @@ export function TableView({
     gutter + columnLeft(editingColumn),
     (pickerGrid?.scrollLeft ?? 0) + room,
   );
+  const editorOverlay = (key: string, content: ReactNode) => {
+    const fieldset = (
+      <fieldset
+        // One editor for every cell type, drawn in an overlay above
+        // the rows and anchored to the cell's top edge. Growing
+        // downward from there, a tall editor (a picker's option
+        // list) is never clipped by the fixed row height and never
+        // extends up under the column header, which would steal its
+        // clicks. Remounting on cell switch resets the editor's
+        // inputs to the next cell's value.
+        key={key}
+        ref={editorRef}
+        data-cell-editor=""
+        data-grid-cell={editingPickerWidth === null ? "" : undefined}
+        disabled={editingDisabled}
+        onChangeCapture={
+          editingNew
+            ? () => {
+                typedInEditor.current = true;
+              }
+            : undefined
+        }
+        onBlurCapture={(event) => {
+          if (editingDisabled) event.stopPropagation();
+        }}
+        // One Escape closes one surface: the editor took this one, so it is not the host's.
+        onKeyDown={(event) => {
+          if (event.key === "Escape") event.stopPropagation();
+        }}
+        className={
+          editingPickerWidth === null
+            ? `${pinned ? "pointer-events-auto sticky" : "absolute"} z-10 m-0 min-w-0 border-0 bg-bg p-0 font-normal ring-2 ring-inset ring-accent`
+            : `dohc-popover dohc-pop-in ${pinned ? "pointer-events-auto sticky" : "absolute"} z-10 m-0 min-w-0 rounded-lg border border-line bg-bg p-0 font-normal`
+        }
+        style={
+          pinned
+            ? {
+                left: pinnedLeft,
+                marginLeft: pinnedLeft,
+                width: editorWidth,
+                minHeight: ROW_HEIGHT,
+              }
+            : {
+                top: editingRowIndex * ROW_HEIGHT,
+                left: editorLeft,
+                // A picker covers its cell, so a press on the cell is a press on the picker.
+                width: editorWidth,
+                minHeight: ROW_HEIGHT,
+              }
+        }
+      >
+        {content}
+      </fieldset>
+    );
+    return pinned ? (
+      <div
+        className="pointer-events-none absolute inset-x-0 top-0"
+        style={{ paddingTop: editingRowIndex * ROW_HEIGHT }}
+      >
+        {fieldset}
+      </div>
+    ) : (
+      fieldset
+    );
+  };
   const cellOverlayStyle = (row: number, column: number, minWidth: number) =>
     column === 0
       ? { left: gutter, marginLeft: gutter, minWidth }
@@ -2713,7 +2796,11 @@ export function TableView({
                       selectedColumn={selectedColumn}
                       selectedCellId={selectedCellId}
                       describedBy={
-                        selectedColumn !== undefined && (note || (!invalid && changeOverlay))
+                        selectedColumn !== undefined &&
+                        (changeOverlay
+                          ? changeOverlay.row === item.index &&
+                            changeOverlay.column === selectedColumn
+                          : note)
                           ? noteId
                           : undefined
                       }
@@ -2771,7 +2858,9 @@ export function TableView({
                         (draftNote?.state === "invalid" && draftNote.field === field.name) ||
                         undefined
                       }
-                      aria-describedby={isSelected && invalid ? noteId : undefined}
+                      aria-describedby={
+                        isSelected && invalid && !changeOverlay ? noteId : undefined
+                      }
                       className={`dohc-grid-cell flex shrink-0 items-center overflow-hidden border-b border-r border-line px-2.5 text-ink ${isPinned ? "sticky z-[5] font-medium" : "relative"}`}
                       style={
                         isPinned
@@ -2823,90 +2912,40 @@ export function TableView({
               </div>
             ) : null}
             {editing && editingNew && editingField && draft
-              ? (() => {
-                  const fieldset = (
-                    <fieldset
-                      // The table's editor, over a cell of the new row. It saves into the row, and the row saves the record.
-                      key={`${draft.id}:${editing.field}`}
-                      ref={editorRef}
-                      data-cell-editor=""
-                      data-grid-cell={editingPickerWidth === null ? "" : undefined}
-                      disabled={editingDisabled}
-                      onChangeCapture={() => {
-                        typedInEditor.current = true;
-                      }}
-                      onBlurCapture={(event) => {
-                        if (editingDisabled) event.stopPropagation();
-                      }}
-                      onKeyDown={(event) => {
-                        if (event.key === "Escape") event.stopPropagation();
-                      }}
-                      className={
-                        editingPickerWidth === null
-                          ? `${pinned ? "pointer-events-auto sticky" : "absolute"} z-10 m-0 min-w-0 border-0 bg-bg p-0 font-normal ring-2 ring-inset ring-accent`
-                          : `dohc-popover dohc-pop-in ${pinned ? "pointer-events-auto sticky" : "absolute"} z-10 m-0 min-w-0 rounded-lg border border-line bg-bg p-0 font-normal`
-                      }
-                      style={
-                        pinned
-                          ? {
-                              left: pinnedLeft,
-                              marginLeft: pinnedLeft,
-                              width: editorWidth,
-                              minHeight: ROW_HEIGHT,
-                            }
-                          : {
-                              top: editingRowIndex * ROW_HEIGHT,
-                              left: editorLeft,
-                              width: editorWidth,
-                              minHeight: ROW_HEIGHT,
-                            }
-                      }
-                    >
-                      <CellEditor
-                        field={editingField}
-                        label={fieldLabel?.(editingField.name) ?? editingField.name}
-                        typed={editing.typed}
-                        acknowledgedWriteId={newRowEdits.current}
-                        indexed={shownValue(
-                          editingField.name,
-                          undefined,
-                          blank(newRow.value(editingField.name))
-                            ? undefined
-                            : { state: "pending", value: newRow.value(editingField.name)! },
-                        )}
-                        emit={(value) => {
-                          newRow.set(editingField, value, typedInEditor.current);
-                          return ++newRowEdits.current;
-                        }}
-                        close={closeEditor}
-                        // Text still in the editor when the table closes is the row's. Text its field cannot take is kept as text,
-                        // so the row is handed to the host whole and not saved as if it were complete.
-                        abandon={(text, value) => {
-                          if (cancelled.current) return;
-                          if (value !== undefined) newRow.set(editingField, value);
-                          else newRow.unparsed = { field: editingField.name, text };
-                        }}
-                        onOptionColorChange={
-                          onOptionColorChange
-                            ? (option, color) =>
-                                onOptionColorChange(editingField.name, option, color)
-                            : undefined
-                        }
-                        people={people}
-                      />
-                    </fieldset>
-                  );
-                  return pinned ? (
-                    <div
-                      className="pointer-events-none absolute inset-x-0 top-0"
-                      style={{ paddingTop: editingRowIndex * ROW_HEIGHT }}
-                    >
-                      {fieldset}
-                    </div>
-                  ) : (
-                    fieldset
-                  );
-                })()
+              ? editorOverlay(
+                  `${draft.id}:${editing.field}`,
+                  <CellEditor
+                    field={editingField}
+                    label={fieldLabel?.(editingField.name) ?? editingField.name}
+                    typed={editing.typed}
+                    acknowledgedWriteId={newRowEdits.current}
+                    indexed={shownValue(
+                      editingField.name,
+                      undefined,
+                      blank(newRow.value(editingField.name))
+                        ? undefined
+                        : { state: "pending", value: newRow.value(editingField.name)! },
+                    )}
+                    emit={(value) => {
+                      newRow.set(editingField, value, typedInEditor.current);
+                      return ++newRowEdits.current;
+                    }}
+                    close={closeEditor}
+                    // Text still in the editor when the table closes is the row's. Text its field cannot take is kept as text,
+                    // so the row is handed to the host whole and not saved as if it were complete.
+                    abandon={(text, value) => {
+                      if (cancelled.current) return;
+                      if (value !== undefined) newRow.set(editingField, value);
+                      else newRow.unparsed = { field: editingField.name, text };
+                    }}
+                    onOptionColorChange={
+                      onOptionColorChange
+                        ? (option, color) => onOptionColorChange(editingField.name, option, color)
+                        : undefined
+                    }
+                    people={people}
+                  />,
+                )
               : null}
             {invalid && at && !changeOverlay?.explicit
               ? (() => {
@@ -2915,7 +2954,6 @@ export function TableView({
                     <div
                       id={noteId}
                       role="note"
-                      data-cell-note="invalid"
                       className={`dohc-popover ${pinned ? "pointer-events-auto sticky w-max" : "absolute"} z-20 flex max-w-80 items-start gap-1 rounded-md border border-line bg-bg px-2 py-1 text-[12px] font-normal text-danger`}
                       style={cellOverlayStyle(at.row, at.column, columnWidth(at.column))}
                     >
@@ -2929,144 +2967,83 @@ export function TableView({
                 })()
               : null}
             {editing && editingRow && editingField && onCellChange
-              ? (() => {
-                  const fieldset = (
-                    <fieldset
-                      // One editor for every cell type, drawn in an overlay above
-                      // the rows and anchored to the cell's top edge. Growing
-                      // downward from there, a tall editor (a picker's option
-                      // list) is never clipped by the fixed row height and never
-                      // extends up under the column header, which would steal its
-                      // clicks. Remounting on cell switch resets the editor's
-                      // inputs to the next cell's value.
-                      key={`${editing.recordId}:${editing.field}`}
-                      ref={editorRef}
-                      data-cell-editor=""
-                      data-grid-cell={editingPickerWidth === null ? "" : undefined}
-                      disabled={editingDisabled}
-                      onBlurCapture={(event) => {
-                        if (editingDisabled) event.stopPropagation();
-                      }}
-                      // One Escape closes one surface: the editor took this one, so it is not the host's.
-                      onKeyDown={(event) => {
-                        if (event.key === "Escape") event.stopPropagation();
-                      }}
-                      className={
-                        editingPickerWidth === null
-                          ? `${pinned ? "pointer-events-auto sticky" : "absolute"} z-10 m-0 min-w-0 border-0 bg-bg p-0 font-normal ring-2 ring-inset ring-accent`
-                          : `dohc-popover dohc-pop-in ${pinned ? "pointer-events-auto sticky" : "absolute"} z-10 m-0 min-w-0 rounded-lg border border-line bg-bg p-0 font-normal`
-                      }
-                      style={
-                        pinned
-                          ? {
-                              left: pinnedLeft,
-                              marginLeft: pinnedLeft,
-                              width: editorWidth,
-                              minHeight: ROW_HEIGHT,
-                            }
-                          : {
-                              top: editingRowIndex * ROW_HEIGHT,
-                              left: editorLeft,
-                              // A picker covers its cell, so a press on the cell is a press on the picker.
-                              width: editorWidth,
-                              minHeight: ROW_HEIGHT,
-                            }
-                      }
-                    >
-                      {editingHost ? (
-                        editingHost.editor?.(editingRow, () => closeEditor())
-                      ) : (
-                        <CellEditor
-                          field={editingField}
-                          label={fieldLabel?.(editingField.name) ?? editingField.name}
-                          typed={editing.typed}
-                          acknowledgedWriteId={
-                            acknowledgedWriteId?.(editingRow, editingField.name) ?? 0
-                          }
-                          subscribeToDiscardedWrites={subscribeToDiscardedWrites}
-                          carried={
-                            editingField.type === "multi-select"
-                              ? carriedSelection(editing)
-                              : undefined
-                          }
-                          fromRecord={showsRecordValue(
-                            statuses.get(editing.recordId, editing.field),
-                          )}
-                          refused={
-                            statuses.get(editing.recordId, editing.field)?.state === "refused"
-                          }
-                          undone={statuses.get(editing.recordId, editing.field)?.undone}
-                          // The edit starts from what was typed, so a refused value is not typed twice.
-                          indexed={editStart(
-                            editingField,
-                            editingValue,
-                            statuses.get(editing.recordId, editing.field),
-                            carriedSelection(editing),
-                            acknowledgedWriteId?.(editingRow, editingField.name) ?? 0,
-                          )}
-                          emit={(value, previousValues) =>
-                            onCellChange({
-                              recordId: editingRow.id,
-                              recordPath: editingRow.path,
-                              field: editingField.name,
-                              value,
-                              ...(previousValues === undefined
-                                ? openedOn.changed()
-                                : { previousValues }),
-                            })
-                          }
-                          close={closeEditor}
-                          abandon={
-                            onDraftAbandoned
-                              ? (text, value) => {
-                                  if (!cancelled.current)
-                                    onDraftAbandoned({
-                                      recordId: editing.recordId,
-                                      field: editing.field,
-                                      text,
-                                      ...(value === undefined ? {} : { value }),
-                                      ...(editingPickerWidth !== null && { picker: true }),
-                                      openedOn: openedOn.opened(),
-                                    });
-                                }
-                              : undefined
-                          }
-                          onCreateOption={
-                            onCreateOption
-                              ? (option, value, previousValues) =>
-                                  onCreateOption({
-                                    recordId: editingRow.id,
-                                    recordPath: editingRow.path,
-                                    field: editingField.name,
-                                    option,
-                                    value,
-                                    ...(previousValues === undefined ? {} : { previousValues }),
-                                  })
-                              : undefined
-                          }
-                          onOptionColorChange={
-                            onOptionColorChange
-                              ? (option, color) =>
-                                  onOptionColorChange(editingField.name, option, color)
-                              : undefined
-                          }
-                          people={people}
-                          relationExecutor={relationExecutor}
-                        />
-                      )}
-                    </fieldset>
-                  );
-                  return pinned ? (
-                    <div
-                      className="pointer-events-none absolute inset-x-0 top-0"
-                      style={{ paddingTop: editingRowIndex * ROW_HEIGHT }}
-                    >
-                      {fieldset}
-                    </div>
+              ? editorOverlay(
+                  `${editing.recordId}:${editing.field}`,
+                  editingHost ? (
+                    editingHost.editor?.(editingRow, () => closeEditor())
                   ) : (
-                    fieldset
-                  );
-                })()
+                    <CellEditor
+                      field={editingField}
+                      label={fieldLabel?.(editingField.name) ?? editingField.name}
+                      typed={editing.typed}
+                      acknowledgedWriteId={
+                        acknowledgedWriteId?.(editingRow, editingField.name) ?? 0
+                      }
+                      subscribeToDiscardedWrites={subscribeToDiscardedWrites}
+                      carried={
+                        editingField.type === "multi-select" ? carriedSelection(editing) : undefined
+                      }
+                      fromRecord={showsRecordValue(statuses.get(editing.recordId, editing.field))}
+                      refused={statuses.get(editing.recordId, editing.field)?.state === "refused"}
+                      undone={statuses.get(editing.recordId, editing.field)?.undone}
+                      // The edit starts from what was typed, so a refused value is not typed twice.
+                      indexed={editStart(
+                        editingField,
+                        editingValue,
+                        statuses.get(editing.recordId, editing.field),
+                        carriedSelection(editing),
+                        acknowledgedWriteId?.(editingRow, editingField.name) ?? 0,
+                      )}
+                      emit={(value, previousValues) =>
+                        onCellChange({
+                          recordId: editingRow.id,
+                          recordPath: editingRow.path,
+                          field: editingField.name,
+                          value,
+                          ...(previousValues === undefined
+                            ? openedOn.changed()
+                            : { previousValues }),
+                        })
+                      }
+                      close={closeEditor}
+                      abandon={
+                        onDraftAbandoned
+                          ? (text, value) => {
+                              if (!cancelled.current)
+                                onDraftAbandoned({
+                                  recordId: editing.recordId,
+                                  field: editing.field,
+                                  text,
+                                  ...(value === undefined ? {} : { value }),
+                                  ...(editingPickerWidth !== null && { picker: true }),
+                                  openedOn: openedOn.opened(),
+                                });
+                            }
+                          : undefined
+                      }
+                      onCreateOption={
+                        onCreateOption
+                          ? (option, value, previousValues) =>
+                              onCreateOption({
+                                recordId: editingRow.id,
+                                recordPath: editingRow.path,
+                                field: editingField.name,
+                                option,
+                                value,
+                                ...(previousValues === undefined ? {} : { previousValues }),
+                              })
+                          : undefined
+                      }
+                      onOptionColorChange={
+                        onOptionColorChange
+                          ? (option, color) => onOptionColorChange(editingField.name, option, color)
+                          : undefined
+                      }
+                      people={people}
+                      relationExecutor={relationExecutor}
+                    />
+                  ),
+                )
               : null}
             {note && at && !changeOverlay?.explicit
               ? anchorCellOverlay(
@@ -3076,66 +3053,28 @@ export function TableView({
                     ref={noteRef}
                     id={noteId}
                     role="note"
-                    data-cell-note={note.state}
                     className={`dohc-popover ${at.column === 0 ? "pointer-events-auto sticky w-max" : "absolute"} z-20 flex max-w-80 flex-col items-start gap-1 rounded-md border border-line bg-bg px-2 py-1 text-[12px] font-normal`}
                     style={cellOverlayStyle(at.row, at.column, columnWidth(at.column))}
                     onKeyDown={(event) => onNoteKeyDown(event)}
                   >
-                    <p
-                      className={`m-0 ${note.state === "waiting" || note.state === "held" ? "text-muted" : note.state === "unconfirmed" ? "text-warning" : "text-danger"}`}
-                    >
-                      {note.reason}
-                    </p>
-                    <div className="flex gap-1 empty:hidden">
-                      {note.state === "refused" && note.conflict && noteCell ? (
-                        <button
-                          type="button"
-                          tabIndex={-1}
-                          className="h-6 rounded-md border border-line px-2 text-[12px] text-ink transition-colors hover:bg-hover"
-                          onClick={() => {
-                            leaveNote();
-                            const { field } = noteCell;
-                            onCellChange?.({
-                              ...noteCell,
-                              value: note.value,
-                              openedOn: seenValue(field, valueFor(noteRow!, field), note),
-                            });
-                          }}
-                        >
-                          {USE_MINE}
-                        </button>
-                      ) : null}
-                      {note.state !== "waiting" ? (
-                        <button
-                          type="button"
-                          // Tab on the selected cell reaches it.
-                          tabIndex={-1}
-                          className="h-6 rounded-md border border-line px-2 text-[12px] text-ink transition-colors duration-75 hover:bg-hover"
-                          onClick={() => {
-                            // The words go once the action runs, so the grid takes the keys back first.
-                            leaveNote();
-                            if (note.state === "unconfirmed") note.retry();
-                            else note.dismiss();
-                          }}
-                        >
-                          {note.state === "unconfirmed" ? "Try again" : "Dismiss"}
-                        </button>
-                      ) : null}
-                      {note.state === "unconfirmed" && note.discard ? (
-                        <button
-                          type="button"
-                          tabIndex={-1}
-                          title={DISCARD_HINT}
-                          className="h-6 rounded-md border border-line px-2 text-[12px] text-ink transition-colors duration-75 hover:bg-hover"
-                          onClick={() => {
-                            leaveNote();
-                            note.discard?.();
-                          }}
-                        >
-                          Discard
-                        </button>
-                      ) : null}
-                    </div>
+                    <p className={`m-0 ${statusAppearance(note).tone}`}>{note.reason}</p>
+                    <StatusActions
+                      status={note}
+                      tabIndex={-1}
+                      onAct={leaveNote}
+                      onUse={
+                        noteCell
+                          ? (value) => {
+                              const { field } = noteCell;
+                              onCellChange?.({
+                                ...noteCell,
+                                value,
+                                openedOn: seenValue(field, valueFor(noteRow!, field), note),
+                              });
+                            }
+                          : undefined
+                      }
+                    />
                   </div>,
                 )
               : null}
@@ -3157,7 +3096,6 @@ export function TableView({
                       id={noteId}
                       role="note"
                       data-testid="table-change-mark-popover"
-                      data-cell-note="change"
                       className={`dohc-popover dohc-pop-in ${column === 0 ? "pointer-events-auto sticky w-max" : "absolute"} z-20 flex max-w-80 flex-col items-start gap-1.5 rounded-lg border border-line bg-panel px-2.5 py-2 text-[12px] font-normal text-ink`}
                       style={cellOverlayStyle(row, column, minWidth)}
                       onKeyDown={(event) => onNoteKeyDown(event, true)}
@@ -3297,7 +3235,6 @@ export function TableView({
       {clippedAt !== null ? (
         <div
           aria-hidden="true"
-          data-table-fade=""
           className="pointer-events-none absolute top-0 z-30 w-2.5 bg-linear-to-l from-ink/10 to-transparent"
           style={{ right: clippedAt, bottom: clippedAt }}
         />

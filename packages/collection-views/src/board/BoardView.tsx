@@ -32,7 +32,8 @@ import {
   groupedNumber,
   OptionPill,
   optionColor,
-  optionTone,
+  TONES,
+  valueKey,
   shortDate,
 } from "../values";
 import { noteTick, useTickLanding } from "../useTickLanding";
@@ -95,9 +96,6 @@ interface BoardColumnModel {
   groupIndex: number | null;
 }
 
-const valueKey = (value: CollectionValue) =>
-  JSON.stringify(value, (_key, raw: unknown) => (typeof raw === "bigint" ? `${raw}n` : raw));
-
 /**
  * A select field's columns follow its options, so empty ones still show.
  * The query's no-value group comes first when it returned one; values the
@@ -131,15 +129,9 @@ function boardColumns(
 
 function withMoves(columns: BoardColumnModel[], groupBy: string, statuses: TableCellStatuses) {
   if (statuses === NO_STATUSES) return columns;
-  let hasAnyStatus = false;
-  outer: for (const column of columns) {
-    for (const record of column.records) {
-      if (statuses.get(record.id, groupBy) !== undefined) {
-        hasAnyStatus = true;
-        break outer;
-      }
-    }
-  }
+  const hasAnyStatus = columns.some((column) =>
+    column.records.some((record) => statuses.get(record.id, groupBy) !== undefined),
+  );
   if (!hasAnyStatus) return columns;
   const at = new Map(columns.map((column, index) => [valueKey(column.value), index]));
   const placed = columns.flatMap((column, from) =>
@@ -391,7 +383,7 @@ function BoardCardBody({
       {interactive && onOpen ? (
         <button
           type="button"
-          aria-label={`Open ${label}`}
+          aria-label={`Open ${title || label}`}
           title="Open"
           className="absolute right-2 top-2 grid size-6 place-items-center rounded-md text-subtle opacity-0 transition-opacity duration-75 hover:bg-hover hover:text-ink focus-visible:opacity-100 group-hover/card:opacity-100"
           onClick={(event) => {
@@ -467,7 +459,15 @@ const BoardCard = memo(function BoardCard({
   const valuesByField = useMemo(() => indexValues(record.values), [record.values]);
   const [titleField] = fields;
   const title = titleField
-    ? fieldDisplayText(titleField, valuesByField.get(titleField.name), personLabel)
+    ? fieldDisplayText(
+        titleField,
+        shownValue(
+          titleField.name,
+          valuesByField.get(titleField.name),
+          statuses.get(record.id, titleField.name),
+        ),
+        personLabel,
+      )
     : "";
   const label = recordName?.(record) ?? recordLabel(record);
   const name = title || label;
@@ -667,7 +667,7 @@ function BoardColumn({
     overscan: 5,
     rangeExtractor,
   });
-  const tint = color ? optionTone(color).column : "bg-panel/70";
+  const tint = color ? TONES[color].column : "bg-panel/70";
   return (
     <section
       ref={ref}

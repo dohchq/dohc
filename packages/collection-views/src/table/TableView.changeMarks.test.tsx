@@ -126,6 +126,9 @@ describe("TableView inline change marks", () => {
     expect(document.querySelector('[data-row-changed="agent"]')).not.toBeNull();
     expect(document.querySelector('[data-cell-changed="agent"]')).not.toBeNull();
 
+    const other = screen.getByText("Untouched task").closest('[role="gridcell"]')!;
+    fireEvent.click(other);
+    expect(other.getAttribute("aria-selected")).toBe("true");
     const trigger = screen.getByTestId("table-change-mark");
     fireEvent.click(trigger);
 
@@ -133,6 +136,7 @@ describe("TableView inline change marks", () => {
     expect(document.querySelector("[data-cell-editor]")).toBeNull();
 
     const popover = screen.getByTestId("table-change-mark-popover");
+    expect(other.getAttribute("aria-describedby")).toBeNull();
     expect(popover.textContent).toContain("Claude");
     expect(popover.textContent).toContain("In progress");
     expect(popover.textContent).toContain("Done");

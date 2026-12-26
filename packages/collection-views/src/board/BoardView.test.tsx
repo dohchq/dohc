@@ -227,12 +227,20 @@ describe("BoardView", () => {
       ]),
     ];
     render(
-      <BoardView schema={makeSchema()} groups={groups} groupBy="status" cellStatuses={store} />,
+      <BoardView
+        schema={makeSchema()}
+        groups={groups}
+        groupBy="status"
+        cellStatuses={store}
+        onOpenRecord={vi.fn()}
+      />,
     );
     expect(screen.getByText("Original title")).toBeTruthy();
 
     set({ "rec-a:title": { state: "pending", value: "Optimistic title" } });
     expect(screen.getByText("Optimistic title")).toBeTruthy();
+    expect(screen.getByRole("listitem", { name: "Optimistic title" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Open Optimistic title" })).toBeTruthy();
     expect(screen.getByText("Saving")).toBeTruthy();
 
     set({

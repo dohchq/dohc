@@ -66,6 +66,30 @@ describe("what the host allows and has not confirmed", () => {
     return { store, set };
   }
 
+  it("toggles the visible checkbox after a refusal", () => {
+    const { store } = statusStore({
+      "rec-a:done": {
+        state: "refused",
+        stored: true,
+        value: true,
+        reason: "Failed",
+        dismiss: vi.fn(),
+      },
+    });
+    const { cell, press, onCellChange } = setup({ cellStatuses: store });
+    fireEvent.click(cell(0, 2));
+    press(" ");
+    expect(onCellChange).toHaveBeenLastCalledWith(expect.objectContaining({ value: true }));
+  });
+  it("does not reopen a withdrawn editor", () => {
+    const { view, cell, press, editor, onCellChange } = setup();
+    fireEvent.click(cell(0, 0));
+    press("F2");
+    expect(editor()).toBeTruthy();
+    view.rerender(<TableView schema={schema} records={records()} />);
+    view.rerender(<TableView schema={schema} records={records()} onCellChange={onCellChange} />);
+    expect(editor()).toBeNull();
+  });
   function setup(props: Partial<TableViewProps> = {}) {
     const onCellChange = vi.fn((_change: CollectionCellChange) => 1);
     const view = render(

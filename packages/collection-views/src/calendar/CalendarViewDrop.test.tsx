@@ -17,6 +17,16 @@ vi.mock("react-big-calendar/lib/addons/dragAndDrop", () => ({
 }));
 const { CalendarView } = await import("./CalendarView");
 afterEach(cleanup);
+it("names a dated record with an empty title", () => {
+  render(
+    <CalendarView
+      schema={makeSchema()}
+      records={[makeRecord("fair", [indexedValue("title", ""), indexedValue("due", "2026-03-10")])]}
+      dateField="due"
+    />,
+  );
+  expect(calendar.events[0]?.title).toBe("fair");
+});
 
 it("says which date a record had when it was picked up, though another came meanwhile", () => {
   const change = vi.fn();

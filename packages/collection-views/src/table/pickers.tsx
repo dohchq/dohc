@@ -8,14 +8,17 @@ import { endOfWeek } from "date-fns/endOfWeek";
 import { format } from "date-fns/format";
 import { isSameDay } from "date-fns/isSameDay";
 import { isSameMonth } from "date-fns/isSameMonth";
-import { isValid } from "date-fns/isValid";
-import { parse } from "date-fns/parse";
 import { startOfMonth } from "date-fns/startOfMonth";
 import { startOfWeek } from "date-fns/startOfWeek";
 import type { CollectionValue, FieldDefinition, OptionColor } from "@dohc/workspace-contracts";
 import { OptionColorPicker } from "../colorPicker";
 import { refuse } from "../motion";
-import { DATE_VALUE_FORMAT, formatDatePreview, parseDateInput } from "../calendar/dates";
+import {
+  DATE_VALUE_FORMAT,
+  formatDatePreview,
+  parseDateInput,
+  parseIsoDate,
+} from "../calendar/dates";
 import {
   sameSelection,
   useAcknowledgedSelection,
@@ -100,7 +103,7 @@ export function PickerFrame({
   children,
 }: {
   /** Saves picks the picker still holds. A picker that saves each pick has none. */
-  save?: () => void;
+  save?: () => boolean | void;
   close: CellClose;
   className?: string;
   children: ReactNode;
@@ -108,8 +111,7 @@ export function PickerFrame({
   const frame = useRef<HTMLDivElement>(null);
   const leave = useRef<(to: CellMove | "away") => void>(() => {});
   leave.current = (to) => {
-    save?.();
-    close(to);
+    if (save?.() !== false) close(to);
   };
   useEffect(() => {
     const press = (event: PointerEvent) => {
@@ -427,6 +429,7 @@ export function OptionPicker({
   field,
   label,
   current,
+  retry,
   typed,
   emit,
   close,
@@ -434,13 +437,14 @@ export function OptionPicker({
   onColor,
 }: OptionPickerProps & {
   current: string | null;
+  retry?: boolean;
   emit: (value: CollectionValue) => number;
   onCreateOption?: (option: string, nextValue: CollectionValue) => void;
 }) {
   const [query, setQuery] = useState(typed ?? "");
   const name = query.trim();
   const pick = (next: string | null) => {
-    if (next !== current) emit(next);
+    if (retry || next !== current) emit(next);
     close();
   };
   const rows = field.options
@@ -522,12 +526,12 @@ export function TagsPicker({
   subscribeToDiscardedWrites?: (listener: (writeId: number) => void) => () => void;
   carried?: CarriedSelection;
   emit: (value: CollectionValue, previousValues?: readonly CollectionValue[]) => number;
-  /** Returns the save's edit id when the host has one, so a second edit starts from this one. */
+  /** Returns the save's edit id, so a second edit starts from this one. */
   onCreateOption?: (
     option: string,
     nextValue: CollectionValue,
     previousValues?: readonly CollectionValue[],
-  ) => number | void;
+  ) => number;
 }) {
   const { selected, select } = useAcknowledgedSelection({
     value,
@@ -540,10 +544,8 @@ export function TagsPicker({
   const [query, setQuery] = useState(typed ?? "");
   const [draft, setDraft] = useState(NO_PICKS);
   const [createdOptions, setCreatedOptions] = useState<string[]>([]);
-  const [flushed, setFlushed] = useState<{ base: readonly string[]; picks: string[] } | null>(null);
-  const base = flushed && sameSelection(flushed.base, selected) ? flushed.picks : selected;
   // Chips keep the order they were picked in: the saved ones, then the new.
-  const kept = base.filter((option) => !draft.removed.includes(option));
+  const kept = selected.filter((option) => !draft.removed.includes(option));
   const picks = [...kept, ...draft.added.filter((option) => !kept.includes(option))];
   const options = [
     ...field.options,
@@ -557,14 +559,14 @@ export function TagsPicker({
         ? {
             added: draft.added.filter((entry) => entry !== option),
             removed:
-              base.includes(option) && !draft.removed.includes(option)
+              selected.includes(option) && !draft.removed.includes(option)
                 ? [...draft.removed, option]
                 : draft.removed,
           }
         : { ...draft, added: [...draft.added, option] },
     );
   };
-  const unsaved = !sameSelection(picks, base);
+  const unsaved = !sameSelection(picks, selected);
   const end = useAbandonedPick(
     abandon && unsaved ? () => abandon(picks.join(", "), picks) : null,
     close,
@@ -572,7 +574,6 @@ export function TagsPicker({
   const save = () => {
     if (!unsaved && !refused) return;
     select(picks);
-    setFlushed(null);
     setDraft(NO_PICKS);
   };
   const rows = options
@@ -593,16 +594,10 @@ export function TagsPicker({
       content: createContent(field, name),
       pick: () => {
         const nextPicks = [...picks, name];
-        let writeId: number | void = undefined;
-        select(nextPicks, (next, previousValues) => {
-          writeId = onCreateOption(name, next, previousValues);
-          return writeId;
-        });
+        select(nextPicks, (next, previousValues) => onCreateOption(name, next, previousValues));
         setCreatedOptions((current) => (current.includes(name) ? current : [...current, name]));
         setQuery("");
         setDraft(NO_PICKS);
-        if (typeof writeId !== "number") setFlushed({ base: selected, picks: nextPicks });
-        else setFlushed(null);
       },
     });
   }
@@ -641,6 +636,7 @@ export function PeoplePicker({
   people,
   label,
   current,
+  retry,
   typed,
   emit,
   close,
@@ -648,6 +644,7 @@ export function PeoplePicker({
   people: readonly TablePerson[];
   label: string;
   current: string | null;
+  retry?: boolean;
   typed?: string;
   emit: (value: CollectionValue) => number;
   close: CellClose;
@@ -655,7 +652,7 @@ export function PeoplePicker({
   const [query, setQuery] = useState(typed ?? "");
   const name = query.trim();
   const pick = (next: string | null) => {
-    if (next !== current) emit(next);
+    if (retry || next !== current) emit(next);
     close();
   };
   const listed =
@@ -736,14 +733,14 @@ export function DatePicker({
   abandon?: (text: string, value: CollectionValue | undefined) => void;
 }) {
   const [today] = useState(() => new Date());
-  const parsed = current === null ? null : parse(current, DATE_VALUE_FORMAT, today);
-  const stored = parsed !== null && isValid(parsed) ? parsed : null;
+  const stored = current === null ? null : parseIsoDate(current, today);
   const [cursor, setCursor] = useState(stored ?? today);
   const [draft, setDraft] = useState(() =>
     stored ? format(stored, DATE_VALUE_FORMAT) : refused ? (current ?? "") : "",
   );
   // A refused value is not saved yet, so Enter saves it as it stands.
-  const [edited, setEdited] = useState(refused);
+  const [edited, setEdited] = useState(false);
+  const input = useRef<HTMLInputElement>(null);
   const [invalid, setInvalid] = useState(false);
   const grid = useRef<HTMLDivElement>(null);
   useEffect(() => grid.current?.focus({ preventScroll: true }), []);
@@ -754,15 +751,27 @@ export function DatePicker({
   const typed = draft.trim(),
     date = parsedDraft && format(parsedDraft, DATE_VALUE_FORMAT);
   const end = useAbandonedPick(
-    abandon && edited
+    abandon && (edited || refused)
       ? () => abandon(date ?? typed, typed === "" ? null : (date ?? undefined))
       : null,
     close,
   );
-  const pick = (next: string | null) => {
+  const save = (next: string | null) => {
     // The date being undone, typed again, is a new edit.
     if (refused || (undone && edited) || next !== current) emit(next);
+  };
+  const pick = (next: string | null) => {
+    save(next);
     end();
+  };
+  const saveDraft = () => {
+    if (typed && !date) {
+      refuse(input.current);
+      setInvalid(true);
+      return false;
+    }
+    save(date);
+    return true;
   };
   // The week starts where the calendar view's does.
   const days = eachDayOfInterval({
@@ -773,10 +782,12 @@ export function DatePicker({
     days.slice(week * 7, week * 7 + 7),
   );
   return (
-    <PickerFrame close={end}>
+    <PickerFrame save={edited ? saveDraft : undefined} close={end}>
       <div className="px-1 pt-1">
         <input
           type="text"
+          ref={input}
+          data-unsaved={invalid || undefined}
           aria-label="Date"
           placeholder="Dec 5, tomorrow, YYYY-MM-DD"
           value={draft}
@@ -796,22 +807,14 @@ export function DatePicker({
             if (event.key !== "Enter") return;
             event.preventDefault();
             // Untouched, the box still holds the date it opened on, so a date read since stays.
-            if (!edited) return end();
-            const trimmed = draft.trim();
-            if (trimmed === "") return pick(null);
-            const valid = parseDateInput(trimmed, today);
-            if (!valid) {
-              refuse(event.currentTarget);
-              return setInvalid(true);
-            }
-            pick(format(valid, DATE_VALUE_FORMAT));
+            if ((!edited && !refused) || saveDraft()) end();
           }}
         />
         {invalid ? (
           <p id={errorId} role="alert" className="m-0 mt-1 text-[12px] text-danger">
             Enter a date, such as 2026-12-05, tomorrow, or next Friday.
           </p>
-        ) : edited && parsedDraft !== null ? (
+        ) : (edited || refused) && parsedDraft !== null ? (
           <p aria-live="polite" className="m-0 mt-1 text-[12px] text-muted">
             {formatDatePreview(parsedDraft, today)}
           </p>
@@ -912,30 +915,23 @@ export function DatePicker({
       </div>
       <div className="flex flex-col gap-0.5 border-t border-line pt-1">
         <div className="grid grid-cols-3 gap-0.5 px-1">
-          <button
-            type="button"
-            tabIndex={-1}
-            className={PRESET_BUTTON}
-            onClick={() => pick(format(today, DATE_VALUE_FORMAT))}
-          >
-            Today
-          </button>
-          <button
-            type="button"
-            tabIndex={-1}
-            className={PRESET_BUTTON}
-            onClick={() => pick(format(addDays(today, 1), DATE_VALUE_FORMAT))}
-          >
-            Tomorrow
-          </button>
-          <button
-            type="button"
-            tabIndex={-1}
-            className={PRESET_BUTTON}
-            onClick={() => pick(format(addDays(today, 7), DATE_VALUE_FORMAT))}
-          >
-            Next week
-          </button>
+          {(
+            [
+              ["Today", 0],
+              ["Tomorrow", 1],
+              ["Next week", 7],
+            ] as const
+          ).map(([label, offset]) => (
+            <button
+              key={label}
+              type="button"
+              tabIndex={-1}
+              className={PRESET_BUTTON}
+              onClick={() => pick(format(addDays(today, offset), DATE_VALUE_FORMAT))}
+            >
+              {label}
+            </button>
+          ))}
         </div>
         {current !== null ? (
           <button type="button" tabIndex={-1} className={DAY_ROW} onClick={() => pick(null)}>
