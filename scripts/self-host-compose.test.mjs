@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { parseEnv } from "node:util";
 import test from "node:test";
-import { defineMappingTag, defineScalarTag, defineSequenceTag, load, YAML11_SCHEMA } from "js-yaml";
+import { defineMappingTag, defineScalarTag, load, YAML11_SCHEMA } from "js-yaml";
 import {
   addSessionSealKey,
   initialSettings,
@@ -400,12 +400,6 @@ const overlaySchema = YAML11_SCHEMA.withTags(
     has: () => false,
     keys: () => [],
     get: () => undefined,
-  }),
-  defineSequenceTag("!override", {
-    create: () => [],
-    addItem: (items, value) => {
-      items.push(value);
-    },
   }),
 );
 

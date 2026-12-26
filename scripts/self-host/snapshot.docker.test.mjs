@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
 import { cpSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
+import { dockerRunner } from "./docker.fixture.mjs";
 
 // Not in the root test list: it needs Docker with Linux containers and current builds of @dohc/app-backend-runtime and @dohc/sync-relay.
 // It uses the plain Node image and the checkout's bundles, so it needs no self-host image.
@@ -45,19 +45,7 @@ test(
     let failed = true;
     const scratch = mkdtempSync(join(tmpdir(), `${owner}-`));
     const key = randomBytes(32).toString("base64url");
-    function docker(args, { allowFailure = false, snapshotKey } = {}) {
-      const result = spawnSync("docker", args, {
-        cwd: root,
-        encoding: "utf8",
-        windowsHide: true,
-        timeout: 300_000,
-        maxBuffer: 64 * 1024 * 1024,
-        env: snapshotKey ? { ...process.env, DOHC_SNAPSHOT_KEY: snapshotKey } : process.env,
-      });
-      if (!allowFailure)
-        assert.equal(result.status, 0, `docker ${args.slice(0, 3).join(" ")}: ${result.stderr}`);
-      return result;
-    }
+    const docker = dockerRunner({ cwd: root, timeout: 300_000, maxBuffer: 64 * 1024 * 1024 });
     const volume = (kind) => `${owner}-${kind}`;
     const mount = (kind, target, readonly = false) => [
       "--mount",
