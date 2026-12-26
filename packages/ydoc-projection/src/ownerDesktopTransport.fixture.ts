@@ -8,6 +8,7 @@ import { insertShare, insertShareGrant } from "../../../services/sync-relay/src/
 import { liveBrowserActor } from "../../../services/sync-relay/src/liveBrowserContext.js";
 import { createLiveMembershipRegistry } from "../../../services/sync-relay/src/liveMembership.js";
 import { createLiveTickets } from "../../../services/sync-relay/src/liveTickets.js";
+import { relayDeviceFixture } from "./configuredHostTestSupport.js";
 import { readRelayDeviceDeliveryConfig } from "../../../services/sync-relay/src/deviceLiveHostConfig.js";
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
@@ -359,36 +360,7 @@ export async function ownerDesktopTransport({
     expect(
       deployment.storage.provisionDeviceHostCredential({ credential, updatedAtMs: 1 }).ok,
     ).toBe(true);
-    const limits = {
-      maxConnections: 4,
-      maxHeaderBytes: 8192,
-      maxCredentialBytes: 4096,
-      maxPayloadBytes: 4096,
-      maxPendingBytes: 4_000_000,
-      maxFragments: 8,
-      maxBufferedChunks: 16,
-      handshakeTimeoutMs: 10_000,
-      heartbeatIntervalMs: 500,
-      heartbeatTimeoutMs: 10_000,
-      closeTimeoutMs: 1000,
-    };
-    const relayConfig = join(root, "relay-device.json");
-    writeFileSync(
-      relayConfig,
-      JSON.stringify({
-        version: 1,
-        workspaceIds: ["workspace"],
-        maxQueuedBytes: 4_000_000,
-        maxActiveDrains: 2,
-        client: {
-          aggregateBytes: 200_000_000,
-          maxUploads: 2,
-          connectTimeoutMs: 30_000,
-          requestDeadlineMs: 30_000,
-          maxFrameBytes: 1_048_576,
-        },
-      }),
-    );
+    const { relayConfig, limits } = relayDeviceFixture(root);
     const frameChanges = createNamedFrameChanges(16);
     const control = createDeviceControl({
       storage: deployment.storage,
@@ -489,50 +461,6 @@ export async function ownerDesktopTransport({
         registeredAtMs: 3,
       }).kind,
     ).toBe("registered");
-    deployment.storage.createShare({
-      share: {
-        shareId: "share",
-        workspaceId: "workspace",
-        granterUserId: "owner",
-        selectorJson: JSON.stringify({ paths: ["docs"], versionId: null }),
-        createdAtMs: 3,
-      },
-      grant: {
-        grantId: "grant",
-        shareId: "share",
-        principalKind: "user",
-        principalUserId: "reader",
-        principalEmail: null,
-        access: "edit",
-        generation: 1,
-        status: "active",
-        createdAtMs: 3,
-        revokedAtMs: null,
-        parentGrantId: null,
-      },
-    });
-    deployment.storage.createShare({
-      share: {
-        shareId: "named-share",
-        workspaceId: "workspace",
-        granterUserId: "owner",
-        selectorJson: JSON.stringify({ paths: ["docs/a.md"], versionId: null }),
-        createdAtMs: 3,
-      },
-      grant: {
-        grantId: "named-grant",
-        shareId: "named-share",
-        principalKind: "user",
-        principalUserId: "reader",
-        principalEmail: null,
-        access: "edit",
-        generation: 1,
-        status: "active",
-        createdAtMs: 3,
-        revokedAtMs: null,
-        parentGrantId: null,
-      },
-    });
     const drain = async () => {
       let result: unknown, failure: unknown;
       await expect
@@ -799,21 +727,19 @@ export async function ownerDesktopTransport({
       relayReader.close();
     }
     await control.settle(document);
-    for (let index = 0; index < 4; index++) {
-      const before = Y.encodeStateVector(remote);
-      remote.getMap("frontmatter").set(`later${index}`, index);
-      const bytes = Y.encodeStateAsUpdate(remote, before),
-        current = deployment.storage.resolveCurrentLiveDocumentBinding({ document, actor }),
-        cut = deployment.storage.readLiveUpdateJournalCut({ document });
+    const remoteStorage = deployment.storage;
+    const commitRemote = (deliveryId: string, bytes: Uint8Array) => {
+      const current = remoteStorage.resolveCurrentLiveDocumentBinding({ document, actor }),
+        cut = remoteStorage.readLiveUpdateJournalCut({ document });
       if (current.kind !== "current" || cut.kind !== "cut")
-        throw new Error("Later remote cut unavailable.");
+        throw new Error(deliveryId + ": remote cut unavailable.");
       expect(
-        deployment.storage.commitLiveUpdateJournal({
+        remoteStorage.commitLiveUpdateJournal({
           host,
           actor,
           expectedAuthority: current.authority,
           metadata: {
-            deliveryId: `later-${index}`,
+            deliveryId,
             updateDigest: hash(bytes),
             binding: current.binding,
           },
@@ -829,6 +755,11 @@ export async function ownerDesktopTransport({
           receivedAtMs: Date.now(),
         }).result.kind,
       ).toBe("accepted");
+    };
+    for (let index = 0; index < 4; index++) {
+      const before = Y.encodeStateVector(remote);
+      remote.getMap("frontmatter").set(`later${index}`, index);
+      commitRemote(`later-${index}`, Y.encodeStateAsUpdate(remote, before));
     }
     // A pass applies at most maxAdoptionEvents (2) of the four later updates.
     for (
@@ -843,34 +774,9 @@ export async function ownerDesktopTransport({
     await control.settle(document);
     const beforeGrowth = Y.encodeStateVector(remote);
     remote.getMap("frontmatter").set("growth", "x".repeat(1_000_100));
-    const growth = Y.encodeStateAsUpdate(remote, beforeGrowth),
-      growthCurrent = deployment.storage.resolveCurrentLiveDocumentBinding({ document, actor }),
-      growthCut = deployment.storage.readLiveUpdateJournalCut({ document });
+    const growth = Y.encodeStateAsUpdate(remote, beforeGrowth);
     expect(growth.byteLength).toBeGreaterThan(1_000_000);
-    if (growthCurrent.kind !== "current" || growthCut.kind !== "cut")
-      throw new Error("Growth cut unavailable.");
-    expect(
-      deployment.storage.commitLiveUpdateJournal({
-        host,
-        actor,
-        expectedAuthority: growthCurrent.authority,
-        metadata: {
-          deliveryId: "growth",
-          updateDigest: hash(growth),
-          binding: growthCurrent.binding,
-        },
-        cutToken: growthCut.cut,
-        validation: createLiveMarkdownJournalValidator(policy)({
-          document,
-          currentPath: "docs/a.md",
-          checkpoint: growthCut.cut.checkpoint.bytes,
-          suffix: growthCut.cut.suffix.map((row) => row.bytes),
-          candidate: growth,
-        }),
-        updateBytes: growth,
-        receivedAtMs: Date.now(),
-      }).result.kind,
-    ).toBe("accepted");
+    commitRemote("growth", growth);
     await control.settle(document);
     const captured = captures.mock.calls.length,
       requests = vi.spyOn(singleton, "sendRequest");

@@ -64,7 +64,7 @@ function summarizePlan(how: ReturnType<typeof howToWriteOrWhy>) {
 function assertDifferentialEquivalence(
   doc: Y.Doc,
   buildTxs: (base: ReturnType<BodyWriting["reader"]["reading"]>["doc"]) => Transform[],
-  options: { expectFastPath?: boolean } = {},
+  options: { expectFastPath: boolean },
 ) {
   const writing = makeWriting(doc);
   const base = writing.reader.reading().doc;
@@ -74,9 +74,9 @@ function assertDifferentialEquivalence(
   const windowRun = runWithTrialSpy(writing, txs, "window");
 
   expect(summarizePlan(windowRun.result)).toEqual(summarizePlan(noteRun.result));
-  if (options.expectFastPath === true) {
+  if (options.expectFastPath) {
     expect(windowRun.trialDocs).toBe(0);
-  } else if (options.expectFastPath === false) {
+  } else {
     expect(windowRun.trialDocs).toBeGreaterThan(0);
   }
 

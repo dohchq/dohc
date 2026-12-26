@@ -7,7 +7,7 @@
 // After a change from elsewhere, Yjs's formatting cleanup deletes formatting items that no update names. The checks'
 // replay does not run it, as the engine's does not, so it keeps them and those rows are accepted. Every other
 // deletion no update names is refused.
-import { createHash } from "node:crypto";
+import { documentFor } from "./bodySequenceChecksTestSupport.js";
 import * as encoding from "lib0/encoding";
 import { describe, expect, it } from "vitest";
 import * as Y from "yjs";
@@ -47,13 +47,6 @@ function session(markdown: string) {
   };
   return { baseline, rows, open, receive };
 }
-
-const documentFor = (checkpoint: Uint8Array) => ({
-  workspaceId: "workspace",
-  mainVersionId: "main",
-  objectId: "object",
-  lineageClaimId: createHash("sha256").update(checkpoint).digest("hex"),
-});
 
 function elements(doc: Y.Doc, name: string): Y.XmlElement[] {
   const found: Y.XmlElement[] = [];
@@ -173,13 +166,8 @@ function undeclared(checkpoint: Uint8Array, rows: readonly Uint8Array[]): Undecl
   return found;
 }
 
-/** A row holding one item from `client`, at clock 0, with the origins given. */
-function oneItemRow(
-  client: number,
-  origin: Y.ID | null,
-  rightOrigin: Y.ID | null,
-  values: unknown[],
-) {
+/** A row holding one item from `client`, at clock 0, with a right origin only. */
+function oneItemRow(client: number, rightOrigin: Y.ID) {
   const encoder = new Y.UpdateEncoderV1();
   encoding.writeVarUint(encoder.restEncoder, 1);
   encoding.writeVarUint(encoder.restEncoder, 1);
@@ -188,12 +176,12 @@ function oneItemRow(
   new Y.Item(
     Y.createID(client, 0),
     null,
-    origin,
+    null,
     null,
     rightOrigin,
     null,
     null,
-    new Y.ContentAny(values),
+    new Y.ContentAny(["x"]),
   ).write(encoder, 0);
   encoding.writeVarUint(encoder.restEncoder, 0);
   return encoder.toUint8Array();
@@ -223,25 +211,13 @@ function detailOf(
   return { detail, stage: cut.kind === "refused" ? cut.stage : undefined };
 }
 
-/**
- * Accepted is what should be true. A refusal must be the proof's: the final proof's, or an earlier row's proof when
- * activation checks every prefix. A refusal for any other reason fails the first assertion and can't stand in for this one.
- */
 function expectAccepted(
   checkpoint: Uint8Array,
   rows: readonly Uint8Array[],
   result: LiveMarkdownJournalResult,
-  source: "final" | "admitted-cut" = "final",
 ) {
-  if (result.kind === "refused") {
-    const { detail, stage } = detailOf(checkpoint, rows, result);
-    expect(
-      { reason: result.reason, source: result.source, stage },
-      `refused for another reason: ${detail}`,
-    ).toEqual({ reason: "invalid-update", source, stage: { kind: "final" } });
-    expect(result.kind, detail).toBe("accepted");
-  }
-  return result as Extract<LiveMarkdownJournalResult, { kind: "accepted" }>;
+  if (result.kind === "refused") throw new Error(detailOf(checkpoint, rows, result).detail);
+  return result;
 }
 
 function expectFinalProofRefusal(
@@ -371,7 +347,7 @@ describe("concurrent edits that Yjs deletes on merge", () => {
     expect(rows).toHaveLength(4);
     // Activation proves each prefix, so the merge's deletion is first met by the proof of row 2 of 4.
     const { result, visits } = activate(baseline, rows);
-    expectAccepted(baseline, rows, result, "admitted-cut");
+    expectAccepted(baseline, rows, result);
     expect(visits).toBe(rows.length);
     admitEach(baseline, rows);
   });
@@ -388,7 +364,7 @@ describe("the same key set at once: one of the two is kept, the same for everyon
     const review = Y.decodeUpdate(rows[0]!).structs.find(
       (struct): struct is Y.Item => struct instanceof Y.Item,
     )!;
-    const named = oneItemRow(4, null, review.id, ["x"]);
+    const named = oneItemRow(4, review.id);
     for (const order of [
       [rows[0]!, named],
       [rows[0]!, rows[1]!, named],

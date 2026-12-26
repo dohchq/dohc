@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import * as encoding from "lib0/encoding";
 import * as Y from "yjs";
 import { recordsOfContainer } from "./bodySequenceGrammar.js";
@@ -178,3 +179,10 @@ export function changeMadeBy(
   doc.destroy();
   return sent;
 }
+
+export const documentFor = (checkpoint: Uint8Array) => ({
+  workspaceId: "workspace",
+  mainVersionId: "main",
+  objectId: "object",
+  lineageClaimId: createHash("sha256").update(checkpoint).digest("hex"),
+});

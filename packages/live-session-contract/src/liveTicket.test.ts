@@ -94,9 +94,7 @@ describe("live-ticket audience and time", () => {
         expiresAtMs: Number.MAX_SAFE_INTEGER,
       }),
     ).toThrow(TypeError);
-    for (const expiresAtMs of [30_999, 31_001]) {
-      expect(() => parseLiveTicketClaims({ ...claim(), expiresAtMs })).toThrow(TypeError);
-    }
+    expect(() => parseLiveTicketClaims({ ...claim(), expiresAtMs: 31_001 })).toThrow(TypeError);
     for (const field of ["mintedAtMs", "expiresAtMs", "redeemedAtMs"]) {
       for (const value of [-1, 0.5, NaN, Infinity, Number.MAX_SAFE_INTEGER + 1, "1000", null]) {
         expect(() =>

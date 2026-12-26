@@ -11,18 +11,10 @@ import {
 } from "./import-export.js";
 import { updateYFragment, yXmlFragmentToProseMirrorRootNode } from "y-prosemirror";
 import { forgedSources } from "./artifact-witness.fixture.js";
-import rows from "./engine-markdown-reader.fixture.json";
+import { readings } from "./engine-markdown-reader.fixture.json";
 import { createLiveMarkdownJournalValidator } from "./liveDocumentValidation.js";
+import { fixturePolicy as policy } from "./liveValidationTestPolicy.js";
 
-const policy = {
-  maxStructVisits: 1_000_000,
-  maxValueNodeVisits: 5_000_000,
-  maxDecodedPayloadByteVisits: 100_000_000,
-  maxStructClientGroupVisits: 1_000_000,
-  maxDeleteClientGroupVisits: 1_000_000,
-  maxDeleteIntervalVisits: 1_000_000,
-  maxIndexOperations: 10_000_000,
-};
 const bytesReader = createEngineMarkdownReader(policy);
 // Fixtures stay readable; production accepts bytes only.
 const reader = {
@@ -43,9 +35,10 @@ const document = {
 };
 const context = { document, currentPath: "note.md" };
 
-it.each([
-  "A **bold** word, an *italic* word, and a [link](https://example.com).\r\n\r\n- parent\r\n  - child\r\n",
-])("constructs an exact native outside fold for %j", (source) => {
+it("constructs an exact native outside fold with nested lists and inline marks", () => {
+  const source =
+    "A **bold** word, an *italic* word, and a [link](https://example.com).\r\n\r\n- parent\r\n  - child\r\n";
+
   const base = formatOneNote("Before\n\n- parent\n  - child"),
     imported = formatOneNote(source);
   try {
@@ -65,17 +58,17 @@ it.each([
     expect(
       [...base.getMap("meta").keys()].filter((key) => key.startsWith("dohcMarkdownSource")),
     ).toEqual([]);
-    if (source.includes("**bold**")) {
-      const json = JSON.stringify(tree(base).toJSON());
-      for (const mark of ["bold", "italic", "link"]) expect(json).toContain(`"type":"${mark}"`);
-    }
+    const json = JSON.stringify(tree(base).toJSON());
+    for (const mark of ["bold", "italic", "link"]) expect(json).toContain(`"type":"${mark}"`);
   } finally {
     base.destroy();
     imported.destroy();
   }
 });
 
-it.each(["* parent\n  * child"])("refuses a non-exact native outside fold for %j", (source) => {
+it("refuses a non-exact native outside fold for a nested list", () => {
+  const source = "* parent\n  * child";
+
   const base = formatOneNote("Before");
   try {
     expect(
@@ -217,126 +210,101 @@ it("constructs and proves an empty source against a version-1 checkpoint", () =>
   }
 });
 
-const readRows = new Set([
-  "docs/how-to/self-host.md",
-  "reference link",
-  "line-start wikilink",
-  "code angle brackets",
-  "apps/desktop/e2e/document-open-layout.spec.ts:21:DOC",
-]);
-
-it.each(rows.filter(({ name }) => readRows.has(name)))(
-  "constructs and replays the desktop reading: $name",
-  (row) => {
-    const base = formatOneNote(row.earlier, { clientID: 1234 });
+it.each(readings)("constructs and replays the desktop reading: $name", (row) => {
+  const base = formatOneNote(row.earlier, { clientID: 1234 });
+  try {
     const checkpoint = Y.encodeStateAsUpdate(base);
-    if (!row.accepted) {
-      try {
-        expect(reader.construct({ ...context, source: row.source, checkpoint })).toEqual({
-          kind: "refused",
-          reason: "invalid-schema",
-        });
-      } finally {
-        base.destroy();
-      }
-      return;
-    }
     const result = reader.construct({ ...context, source: row.source, checkpoint });
-    {
-      expect(result.kind).toBe("accepted");
-      if (result.kind !== "accepted") throw new Error(JSON.stringify(result));
-      const replay = new Y.Doc({ gc: false }),
-        imported = formatOneNote(row.source);
-      try {
-        Y.applyUpdate(replay, checkpoint);
-        Y.applyUpdate(replay, result.delta);
-        expect(tree(replay).eq(tree(imported))).toBe(true);
-        expect(replay.getMap("frontmatter").toJSON()).toEqual(
-          imported.getMap("frontmatter").toJSON(),
-        );
-        expect(Y.decodeStateVector(result.stateVector).has(1234)).toBe(true);
-        expect(Y.encodeStateVector(replay)).toEqual(result.stateVector);
-        expect(result.canonical).toBe(yDocToMarkdown(imported));
-        expect(result.sourceSha256).toBe(sha(row.source));
-        expect(result.sourceByteLength).toBe(new TextEncoder().encode(row.source).length);
-        expect(replay.getMap("meta").get("dohcMarkdownSource")).toBe(row.source);
-        expect(replay.getMap("meta").get("dohcMarkdownSourceSha256")).toBe(sha(row.source));
-        expect(replay.getMap("meta").get("dohcMarkdownSourceProjectionSha256")).toBe(
-          sha(result.canonical),
-        );
-        const proof = reader.prove({
-          ...context,
-          source: row.source,
-          checkpoint: Y.encodeStateAsUpdate(replay),
-        });
-        expect(proof).toMatchObject({
-          kind: "accepted",
-          canonical: result.canonical,
-          stateSha256: result.stateSha256,
-          stateVector: result.stateVector,
-        });
-      } finally {
-        replay.destroy();
-        imported.destroy();
-      }
+    expect(result.kind).toBe("accepted");
+    if (result.kind !== "accepted") throw new Error(JSON.stringify(result));
+    const replay = new Y.Doc({ gc: false }),
+      imported = formatOneNote(row.source);
+    try {
+      Y.applyUpdate(replay, checkpoint);
+      Y.applyUpdate(replay, result.delta);
+      expect(tree(replay).eq(tree(imported))).toBe(true);
+      expect(replay.getMap("frontmatter").toJSON()).toEqual(
+        imported.getMap("frontmatter").toJSON(),
+      );
+      expect(Y.decodeStateVector(result.stateVector).has(1234)).toBe(true);
+      expect(Y.encodeStateVector(replay)).toEqual(result.stateVector);
+      expect(result.canonical).toBe(yDocToMarkdown(imported));
+      expect(result.sourceSha256).toBe(sha(row.source));
+      expect(result.sourceByteLength).toBe(new TextEncoder().encode(row.source).length);
+      expect(replay.getMap("meta").get("dohcMarkdownSource")).toBe(row.source);
+      expect(replay.getMap("meta").get("dohcMarkdownSourceSha256")).toBe(sha(row.source));
+      expect(replay.getMap("meta").get("dohcMarkdownSourceProjectionSha256")).toBe(
+        sha(result.canonical),
+      );
+      const proof = reader.prove({
+        ...context,
+        source: row.source,
+        checkpoint: Y.encodeStateAsUpdate(replay),
+      });
+      expect(proof).toMatchObject({
+        kind: "accepted",
+        canonical: result.canonical,
+        stateSha256: result.stateSha256,
+        stateVector: result.stateVector,
+      });
+    } finally {
+      replay.destroy();
+      imported.destroy();
     }
     expect(Y.encodeStateAsUpdate(base)).toEqual(checkpoint);
+  } finally {
     base.destroy();
-  },
-);
+  }
+});
 
-it.each([new RangeError("Maximum call stack size exceeded")])(
-  "keeps resource and unexpected check failures fatal: %s",
-  (error) => {
-    const doc = formatOneNote("Body");
-    bind(doc, "Body");
+it("keeps a stack overflow during the document check fatal", () => {
+  const error = new RangeError("Maximum call stack size exceeded");
+
+  const doc = formatOneNote("Body");
+  bind(doc, "Body");
+  const checkpoint = Y.encodeStateAsUpdate(doc);
+  const trap = vi.spyOn(Object.getPrototypeOf(tree(doc)), "check").mockImplementation(() => {
+    throw error;
+  });
+  try {
+    expect(() => reader.prove({ ...context, source: "Body", checkpoint })).toThrow(error);
+    // The relay's journal too: a validator failure retries an owner's edit instead of refusing it.
+    for (const engineReader of [true, false]) {
+      expect(() =>
+        createLiveMarkdownJournalValidator(
+          policy,
+          engineReader,
+        )({ ...context, checkpoint, suffix: [], candidate: new Uint8Array([0, 0]) }),
+      ).toThrow(error);
+    }
+  } finally {
+    trap.mockRestore();
+    doc.destroy();
+  }
+});
+
+it.each(forgedSources)("requires the actual snapshot for the #2116 vector: %s", (source) => {
+  const doc = formatOneNote(source);
+  try {
+    bind(doc, source);
     const checkpoint = Y.encodeStateAsUpdate(doc);
-    const trap = vi.spyOn(Object.getPrototypeOf(tree(doc)), "check").mockImplementation(() => {
-      throw error;
-    });
+    expect(reader.prove({ ...context, source: "The actual file", checkpoint }).kind).toBe(
+      "refused",
+    );
+    // E may keep these bytes only when the engine actually holds this source.
+    expect(reader.prove({ ...context, source, checkpoint }).kind).toBe("accepted");
+    const base = formatOneNote("Earlier\n");
     try {
-      expect(() => reader.prove({ ...context, source: "Body", checkpoint })).toThrow(error);
-      // The relay's journal too: a validator failure retries an owner's edit instead of refusing it.
-      for (const engineReader of [true, false]) {
-        expect(() =>
-          createLiveMarkdownJournalValidator(
-            policy,
-            engineReader,
-          )({ ...context, checkpoint, suffix: [], candidate: new Uint8Array([0, 0]) }),
-        ).toThrow(error);
-      }
+      expect(
+        reader.construct({ ...context, source, checkpoint: Y.encodeStateAsUpdate(base) }).kind,
+      ).toBe("accepted");
     } finally {
-      trap.mockRestore();
-      doc.destroy();
+      base.destroy();
     }
-  },
-);
-
-it.each(forgedSources.slice(0, 5))(
-  "requires the actual snapshot for the #2116 vector: %s",
-  (source) => {
-    const doc = formatOneNote(source);
-    try {
-      bind(doc, source);
-      const checkpoint = Y.encodeStateAsUpdate(doc);
-      expect(reader.prove({ ...context, source: "The actual file", checkpoint }).kind).toBe(
-        "refused",
-      );
-      // E may keep these bytes only when the engine actually holds this source.
-      expect(reader.prove({ ...context, source, checkpoint }).kind).toBe("accepted");
-      const base = formatOneNote("Earlier\n");
-      try {
-        expect(
-          reader.construct({ ...context, source, checkpoint: Y.encodeStateAsUpdate(base) }).kind,
-        ).toBe("accepted");
-      } finally {
-        base.destroy();
-      }
-    } finally {
-      doc.destroy();
-    }
-  },
-);
+  } finally {
+    doc.destroy();
+  }
+});
 
 it.each(["literal", "href", "source digest"])(
   "refuses a forged %s even with matching canonical spelling where possible",

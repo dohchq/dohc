@@ -8,7 +8,7 @@ import { afterAll, beforeAll, expect, it } from "vitest";
 import * as Y from "yjs";
 import { buildEngineReader } from "../scripts/build-engine-reader.mjs";
 import { formatOneNote } from "./import-export.js";
-import rows from "./engine-markdown-reader.fixture.json";
+import { host as hostFixture } from "./engine-markdown-reader.fixture.json";
 
 let directory: string, bundle: string;
 beforeAll(async () => {
@@ -45,12 +45,8 @@ async function start() {
     stdio: ["pipe", "pipe", "pipe"],
   });
   const closed = once(child, "close");
-  const diagnostics: Buffer[] = [],
-    output: Buffer[] = [];
+  const diagnostics: Buffer[] = [];
   child.stderr.on("data", (bytes) => diagnostics.push(bytes));
-  child.stdout.on("data", (bytes) => {
-    output.push(bytes);
-  });
   child.stdin.on("error", () => {});
   const iterator = child.stdout[Symbol.asyncIterator]();
   let pending = Buffer.alloc(0);
@@ -74,7 +70,6 @@ async function start() {
     closed,
     read,
     diagnostics,
-    output,
     async expectNoUnreadOutput() {
       child.stdin.end();
       const unread = [pending];
@@ -172,9 +167,8 @@ async function success(host: Awaited<ReturnType<typeof start>>, id: number) {
 
 it("constructs and proves a saved fixture that starts with a BOM", async () => {
   const host = await start(),
-    row = rows.find((row) => row.accepted)!,
-    base = formatOneNote(row.earlier);
-  const source = new TextEncoder().encode("\ufeff" + row.source);
+    base = formatOneNote(hostFixture.earlier);
+  const source = new TextEncoder().encode("\ufeff" + hostFixture.source);
   try {
     await hello(host);
     request(host.child, 2, "construct", source, Y.encodeStateAsUpdate(base));
@@ -205,7 +199,6 @@ it("constructs and proves a saved fixture that starts with a BOM", async () => {
 
 type Host = Awaited<ReturnType<typeof start>>;
 async function rejection(host: Host, bytes: Buffer) {
-  host.output.length = 0;
   let rejectOutput!: (error: Error) => void;
   const output = new Promise<never>((_, reject) => {
     rejectOutput = reject;
@@ -220,7 +213,6 @@ async function rejection(host: Host, bytes: Buffer) {
     host.child.stdin.write(bytes);
     expect((await Promise.race([host.closed, output]))[0]).toBe(1);
     await host.expectNoUnreadOutput();
-    expect(Buffer.concat(host.output).length).toBe(0);
     expect(Buffer.concat(host.diagnostics).toString()).toBe("");
   } finally {
     host.child.stdout.off("data", onOutput);

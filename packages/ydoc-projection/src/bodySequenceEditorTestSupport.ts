@@ -100,8 +100,6 @@ export function containerRulesBroken(before: Y.Doc, after: Y.Doc): string[] {
   return broken;
 }
 
-export const FULL = process.env.BODY_SEQUENCE_EDITOR_FULL === "1";
-
 export const boundariesMadeIn = (update: Uint8Array) =>
   Y.decodeUpdate(update).structs.flatMap((struct) =>
     struct instanceof Y.Item &&
@@ -111,14 +109,6 @@ export const boundariesMadeIn = (update: Uint8Array) =>
       ? [`${String(struct.id.client)}:${String(struct.id.clock)}`]
       : [],
   );
-
-export function random(seed: number) {
-  let state = seed;
-  return () => {
-    state = (state * 1664525 + 1013904223) >>> 0;
-    return state / 0x100000000;
-  };
-}
 
 export function textPlaces(doc: ProseMirrorNode): { pos: number; size: number }[] {
   const places: { pos: number; size: number }[] = [];

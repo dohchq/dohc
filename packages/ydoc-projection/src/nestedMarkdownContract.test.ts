@@ -16,6 +16,7 @@ import {
   parseRichdocMarkdown,
   getDohcProseMirrorSchema,
 } from "./import-export.js";
+import { fixturePolicy as policy } from "./liveValidationTestPolicy.js";
 
 const corpus = JSON.parse(
   readFileSync(
@@ -31,7 +32,6 @@ const corpus = JSON.parse(
     sourceCanonical?: string;
     projectedCanonical?: string;
     witnessSeed?: boolean;
-    foldRefuse?: boolean;
     refuse?: boolean;
     projected?: boolean;
     rustBase64?: string;
@@ -107,15 +107,6 @@ it.each(corpus.cases.filter((item) => item.stableTree))(
   },
 );
 
-const policy = {
-  maxStructVisits: 1_000_000,
-  maxValueNodeVisits: 5_000_000,
-  maxDecodedPayloadByteVisits: 100_000_000,
-  maxStructClientGroupVisits: 1_000_000,
-  maxDeleteClientGroupVisits: 1_000_000,
-  maxDeleteIntervalVisits: 1_000_000,
-  maxIndexOperations: 10_000_000,
-};
 const registration = createLiveMarkdownRegistrationValidator(policy);
 const journal = createLiveMarkdownJournalValidator(policy);
 const document = {
@@ -165,22 +156,8 @@ it.each(
   }
 });
 
-it.each(corpus.cases.filter((item) => item.name.startsWith("r24-")))(
-  "keeps Marked item boundaries for $name in projected reading",
-  (item) => {
-    const doc = markdownToYDoc(item.source, { reading: "projection" });
-    try {
-      expect(yDocToMarkdown(doc)).toBe(
-        (item as typeof item & { projectedCanonical: string }).projectedCanonical,
-      );
-    } finally {
-      doc.destroy();
-    }
-  },
-);
-
-it.each(corpus.cases.filter((item) => item.name.startsWith("r25-")))(
-  "keeps round 25 boundaries for $name in projected reading",
+it.each(corpus.cases.filter((item) => /^r2[456]-/.test(item.name)))(
+  "keeps item boundaries for $name in projected reading",
   (item) => {
     if (item.refuse) {
       expect(() => markdownToYDoc(item.source, { reading: "projection" })).toThrow(
@@ -190,9 +167,7 @@ it.each(corpus.cases.filter((item) => item.name.startsWith("r25-")))(
     }
     const doc = markdownToYDoc(item.source, { reading: "projection" });
     try {
-      expect(yDocToMarkdown(doc)).toBe(
-        (item as typeof item & { projectedCanonical: string }).projectedCanonical,
-      );
+      expect(yDocToMarkdown(doc)).toBe(item.projectedCanonical);
     } finally {
       doc.destroy();
     }
@@ -206,18 +181,6 @@ it.each(corpus.cases.filter((item) => item.rereadCanonical))(
       const second = serializeRichdocBody(parseRichdocMarkdown(item.canonical!, reading));
       expect(second).toBe(item.rereadCanonical);
       expect(serializeRichdocBody(parseRichdocMarkdown(second, reading))).toBe(second);
-    }
-  },
-);
-
-it.each(corpus.cases.filter((item) => item.name.startsWith("r26-")))(
-  "keeps round 26 boundaries for $name in projected reading",
-  (item) => {
-    const doc = markdownToYDoc(item.source, { reading: "projection" });
-    try {
-      expect(yDocToMarkdown(doc)).toBe(item.projectedCanonical ?? item.canonical);
-    } finally {
-      doc.destroy();
     }
   },
 );

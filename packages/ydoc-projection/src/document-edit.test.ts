@@ -36,14 +36,15 @@ describe("documentMarkdown", () => {
     expect(markdownOf(markdownToYDoc(""))).toBe("");
   });
 
-  test.each([["- a *b*\n- [ ] c\n", "a *", "a "]])(
-    "refuses an edit to %j that changes text outside it",
-    (markdown, find, replacement) => {
-      const doc = markdownToYDoc(markdown);
-      expect(() => documentEditUpdate(state(doc), { find, replacement }, open)).toThrow();
-      expect(yDocToMarkdown(doc)).toBe(markdown);
-    },
-  );
+  test("refuses a list edit that changes text outside the match", () => {
+    const markdown = "- a *b*\n- [ ] c\n";
+    const find = "a *";
+    const replacement = "a ";
+
+    const doc = markdownToYDoc(markdown);
+    expect(() => documentEditUpdate(state(doc), { find, replacement }, open)).toThrow();
+    expect(yDocToMarkdown(doc)).toBe(markdown);
+  });
 });
 
 describe("documentEditUpdate", () => {
@@ -81,15 +82,14 @@ describe("documentEditUpdate", () => {
 });
 
 describe("documentCreateUpdate", () => {
-  test.each(["---\ntitle: Trip\n---\n\nBody."])(
-    "refuses frontmatter, which would land as body blocks: %j",
-    (markdown) => {
-      expect(startsWithFrontmatter(markdown)).toBe(true);
-      expect(() => documentCreateUpdate(state(markdownToYDoc("")), markdown, open)).toThrow(
-        FRONTMATTER_REFUSAL,
-      );
-    },
-  );
+  test("refuses frontmatter that would land as body blocks", () => {
+    const markdown = "---\ntitle: Trip\n---\n\nBody.";
+
+    expect(startsWithFrontmatter(markdown)).toBe(true);
+    expect(() => documentCreateUpdate(state(markdownToYDoc("")), markdown, open)).toThrow(
+      FRONTMATTER_REFUSAL,
+    );
+  });
 });
 
 describe("an edit merged with a person typing", () => {
@@ -265,13 +265,12 @@ describe("an edit to a note whose body is one sequence", () => {
     expect(markdownOf(doc)).toBe("# Hi\n\nThere.\n");
   });
 
-  test.each([["the find starts inside", { find: "\uDE00 now", replacement: "\uDE03 now" }]])(
-    "refuses an edit where %s half of a character",
-    (_case, edit) => {
-      const doc = sequenceNote("Smile 😀 now");
-      expect(() => documentEditUpdate(state(doc), edit, open)).toThrow("half of a character");
-    },
-  );
+  test("refuses a match starting inside a surrogate pair", () => {
+    const edit = { find: "\uDE00 now", replacement: "\uDE03 now" };
+
+    const doc = sequenceNote("Smile 😀 now");
+    expect(() => documentEditUpdate(state(doc), edit, open)).toThrow("half of a character");
+  });
 
   test("refuses an attribute a note can't hold instead of dropping it", () => {
     const doc = sequenceNote("```js\nx\n```");
@@ -283,14 +282,11 @@ describe("an edit to a note whose body is one sequence", () => {
   });
 
   const TABLE = "| a | b |\n| - | - |\n| c | d |\n| e | f |";
-  test.each([
-    [
-      "inserts a row",
-      { find: "| c   | d   |", replacement: "| c   | d   |\n| x   | y   |" },
-      "abcdef",
-      "| a   | b   |\n| --- | --- |\n| c   | d   |\n| x   | y   |\n| e   | f   |\n",
-    ],
-  ])("%s of a table and keeps the other rows", (_case, edit, kept, expected) => {
+  test("inserts a table row and keeps the other rows", () => {
+    const edit = { find: "| c   | d   |", replacement: "| c   | d   |\n| x   | y   |" };
+    const kept = "abcdef";
+    const expected = "| a   | b   |\n| --- | --- |\n| c   | d   |\n| x   | y   |\n| e   | f   |\n";
+
     const doc = sequenceNote(TABLE);
     const letter = (text: string) =>
       tokens(doc).find((token) => token.kind === "letter" && token.text === text)?.id;
@@ -300,17 +296,14 @@ describe("an edit to a note whose body is one sequence", () => {
     expect([...kept].map(letter)).toEqual(before);
   });
 
-  test.each([
-    [
-      "adds a table column",
-      TABLE,
-      {
-        find: "| a   | b   |\n| --- | --- |",
-        replacement: "| a   | b   | z   |\n| --- | --- | --- |",
-      },
-      "adding or removing a table column",
-    ],
-  ])("refuses an edit that %s and says what to do instead", (_case, markdown, edit, said) => {
+  test("refuses adding a table column and says what to do instead", () => {
+    const markdown = TABLE;
+    const edit = {
+      find: "| a   | b   |\n| --- | --- |",
+      replacement: "| a   | b   | z   |\n| --- | --- | --- |",
+    };
+    const said = "adding or removing a table column";
+
     expect(() => documentEditUpdate(state(sequenceNote(markdown)), edit, open)).toThrow(said);
   });
 

@@ -3,16 +3,9 @@ import { describe, expect, it } from "vitest";
 import * as Y from "yjs";
 import { getDohcYDocFrontmatter } from "./import-export.js";
 import { createLiveMarkdownRegistrationValidator } from "./liveDocumentValidation.js";
+import { fixturePolicy as policy } from "./liveValidationTestPolicy.js";
 
-const validate = createLiveMarkdownRegistrationValidator({
-  maxStructVisits: 1_000_000,
-  maxValueNodeVisits: 5_000_000,
-  maxDecodedPayloadByteVisits: 100_000_000,
-  maxStructClientGroupVisits: 1_000_000,
-  maxDeleteClientGroupVisits: 1_000_000,
-  maxDeleteIntervalVisits: 1_000_000,
-  maxIndexOperations: 10_000_000,
-});
+const validate = createLiveMarkdownRegistrationValidator(policy);
 const document = {
   workspaceId: "workspace",
   mainVersionId: "main",

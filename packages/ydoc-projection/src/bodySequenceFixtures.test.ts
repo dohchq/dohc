@@ -37,6 +37,12 @@ const MARKDOWN_NOT_COMPARED: Record<string, string> = Object.fromEntries(
 const base64 = (bytes: Uint8Array) => Buffer.from(bytes).toString("base64");
 const named = (key: string, value: unknown) => Object.fromEntries([[key, value]]);
 
+const element = (name: string, attrs: Record<string, unknown>) => {
+  const made = new Y.XmlElement(name);
+  for (const [key, value] of Object.entries(attrs)) made.setAttribute(key, value as string);
+  return made;
+};
+
 function note(clientID: number, from?: Uint8Array) {
   const doc = new Y.Doc({ gc: false });
   doc.clientID = clientID;
@@ -44,11 +50,6 @@ function note(clientID: number, from?: Uint8Array) {
   const records = doc.getMap<unknown>(BODY_CONTAINERS_FIELD);
   if (from) Y.applyUpdate(doc, from);
   else doc.getMap("meta").set("schemaVersion", 2);
-  const element = (name: string, attrs: Record<string, unknown>) => {
-    const made = new Y.XmlElement(name);
-    for (const [key, value] of Object.entries(attrs)) made.setAttribute(key, value as string);
-    return made;
-  };
   return {
     doc,
     sequence,
@@ -1057,11 +1058,6 @@ function editedAtLength(lines: number, edits: number) {
     }
     return { boundary, formatting: Object.fromEntries(formatting) };
   };
-  const element = (name: string, attrs: Record<string, unknown>) => {
-    const made = new Y.XmlElement(name);
-    for (const [key, value] of Object.entries(attrs)) made.setAttribute(key, value as string);
-    return made;
-  };
   const MARKS = [
     () => ({ bold: {} }),
     () => ({ italic: {} }),
@@ -1212,11 +1208,6 @@ function updatesBuilt(): Record<string, string> {
     const sequence = doc.getText(BODY_SEQUENCE_FIELD);
     if (from) Y.applyUpdate(doc, from);
     return { doc, sequence };
-  };
-  const element = (name: string, attrs: Record<string, string | number>) => {
-    const made = new Y.XmlElement(name);
-    for (const [key, value] of Object.entries(attrs)) made.setAttribute(key, value as string);
-    return made;
   };
   const changeOf = (doc: Y.Doc, change: () => void) => {
     const updates: Uint8Array[] = [];

@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { expect, it } from "vitest";
 import * as Y from "yjs";
+import { random, editorOf, textsOf } from "./liveEditingTestSupport.js";
 import { formatOneNote, markdownToYDoc } from "./import-export.js";
 import {
   createLiveJournalReplays,
@@ -8,24 +9,10 @@ import {
   type LiveMarkdownJournalResult,
 } from "./liveDocumentValidation.js";
 import { WORKER_LIVE_VALIDATION_POLICY } from "./liveValidationPolicy.js";
-import {
-  JournalReplays,
-  validateJournalCutForProjection,
-  type OrderedLiveUpdateCutPolicy,
-} from "./orderedLiveUpdateCut.js";
+import { JournalReplays, validateJournalCutForProjection } from "./orderedLiveUpdateCut.js";
 
 const policy = WORKER_LIVE_VALIDATION_POLICY;
 const hash = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
-
-function random(seed: number) {
-  let state = seed >>> 0;
-  return (below: number) => {
-    state = (state + 0x6d2b79f5) >>> 0;
-    let mixed = Math.imul(state ^ (state >>> 15), state | 1);
-    mixed ^= mixed + Math.imul(mixed ^ (mixed >>> 7), mixed | 61);
-    return ((mixed ^ (mixed >>> 14)) >>> 0) % below;
-  };
-}
 
 const notes = {
   "a one-sequence note": (clientID: number) =>
@@ -65,40 +52,6 @@ function journalOf(note: Y.Doc, objectId = "object") {
   return journal;
 }
 
-/** One editor's page, whose every change is one update. */
-function editorOf(note: Y.Doc, clientID: number) {
-  const page = new Y.Doc({ gc: false });
-  page.clientID = clientID;
-  Y.applyUpdate(page, Y.encodeStateAsUpdate(note));
-  return {
-    page,
-    change(edit: () => void): Uint8Array | undefined {
-      let sent: Uint8Array | undefined;
-      const hear = (update: Uint8Array) => (sent = update);
-      page.on("update", hear);
-      try {
-        page.transact(edit);
-      } finally {
-        page.off("update", hear);
-      }
-      return sent;
-    },
-  };
-}
-
-function textsOf(page: Y.Doc): Y.Text[] {
-  if (page.getMap("meta").get("schemaVersion") === 2) return [page.getText("sequence")];
-  const texts: Y.Text[] = [];
-  const visit = (parent: Y.XmlFragment | Y.XmlElement) => {
-    for (const child of parent.toArray()) {
-      if (child instanceof Y.XmlText) texts.push(child);
-      else if (child instanceof Y.XmlElement) visit(child);
-    }
-  };
-  visit(page.getXmlFragment("body"));
-  return texts;
-}
-
 const KINDS = ["letters", "pair", "delete", "replace", "mark", "unmark", "key", "rekey"] as const;
 /** One change: letters most often, and otherwise each other kind a page makes. */
 function someChange(editor: ReturnType<typeof editorOf>, pick: (below: number) => number) {
@@ -124,11 +77,8 @@ function someChange(editor: ReturnType<typeof editorOf>, pick: (below: number) =
 }
 
 /** Changes no validator takes, each for another reason: `which` is one of four. */
-function refusedChange(
-  editor: ReturnType<typeof editorOf>,
-  pick: (below: number) => number,
-  which = pick(4),
-) {
+function refusedChange(editor: ReturnType<typeof editorOf>, pick: (below: number) => number) {
+  const which = pick(4);
   // Bytes that are no update at all.
   if (which === 0) return Uint8Array.from({ length: 12 }, () => pick(256));
   // A root a note can't have.
@@ -229,9 +179,9 @@ it("reads a cut from nothing unless it is the kept cut and one row more, byte fo
   const replays = createLiveJournalReplays();
   const keeping = createLiveMarkdownJournalValidator(policy, false, undefined, replays);
   const fresh = createLiveMarkdownJournalValidator(policy);
-  const take = (input: ReturnType<typeof journal.input>, validate = keeping) => {
+  const take = (input: ReturnType<typeof journal.input>) => {
     const before = replays.resumedCuts;
-    const answer = validate(input);
+    const answer = keeping(input);
     expect(read(answer)).toEqual(read(fresh(input)));
     if (answer.kind === "accepted" && input.suffix.length === journal.suffix.length)
       journal.suffix.push(input.candidate);
@@ -319,12 +269,11 @@ it("reads a cut from nothing unless it is the kept cut and one row more, byte fo
 /** A cut read as the validator reads it, and what it took, with its document kept or let go. */
 function cut(
   input: { checkpoint: Uint8Array; suffix: Uint8Array[]; candidate: Uint8Array },
-  limits: OrderedLiveUpdateCutPolicy,
   replays?: JournalReplays,
 ) {
   const result = validateJournalCutForProjection(
     { mode: "journal-candidate", ...input },
-    limits,
+    policy,
     false,
     undefined,
     undefined,
@@ -377,9 +326,9 @@ it("takes exactly what a cut read from nothing takes", () => {
   // Every count of every cut, under the worker's policy.
   const replays = new JournalReplays();
   for (let step = 0; step < rows.length; step++) {
-    const expected = cut(inputAt(step), policy);
+    const expected = cut(inputAt(step));
     expect(expected.kind, `step ${step}`).toBe("accepted");
-    expect(cut(inputAt(step), policy, replays), `step ${step}`).toEqual(expected);
+    expect(cut(inputAt(step), replays), `step ${step}`).toEqual(expected);
   }
   expect(replays.resumedCuts).toBe(rows.length - 1);
   for (const doc of [...editors.map((editor) => editor.page), note]) doc.destroy();

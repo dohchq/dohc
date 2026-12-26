@@ -1,9 +1,9 @@
-import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { prosemirrorJSONToYXmlFragment } from "y-prosemirror";
 import * as Y from "yjs";
 import { readBodySequence } from "./bodySequenceYjs.js";
 import {
+  documentFor,
   anyAsWritten,
   changeMadeBy,
   element,
@@ -35,12 +35,6 @@ const admit = createLiveMarkdownJournalValidator(POLICY);
 const engineReaderAdmit = createLiveMarkdownJournalValidator(POLICY, true);
 const activate = createLiveMarkdownHistoryValidator(POLICY);
 
-const documentFor = (checkpoint: Uint8Array) => ({
-  workspaceId: "workspace",
-  mainVersionId: "main",
-  objectId: "object",
-  lineageClaimId: createHash("sha256").update(checkpoint).digest("hex"),
-});
 const said = (result: { kind: string; reason?: string; source?: string }) =>
   result.kind === "refused"
     ? `refused: ${String(result.reason)} (${String(result.source)})`
@@ -82,11 +76,7 @@ function room(baseline: Uint8Array) {
       } catch {
         return undefined;
       }
-      const copy = new Y.Doc({ gc: false });
-      Y.applyUpdate(copy, Y.encodeStateAsUpdate(note));
-      const fits = liveEditRefusal(copy, kept) === undefined;
-      copy.destroy();
-      return fits ? kept : undefined;
+      return this.fitsAsSent(kept) ? kept : undefined;
     },
     /** What every later check says of a change the room's check took. */
     laterChecks(kept: Uint8Array) {
@@ -150,37 +140,16 @@ function inBothFormats(lines: readonly Line[], meta: Record<string, unknown> = {
   return notes;
 }
 
-/** One change to a format-1 note with a property, as the room's check and the journal check see it. */
-function offeredToAFormat1Note(change: (page: Y.Doc) => void) {
-  const doc = formatOneNote("---\nstatus: draft\n---\n\nBody\n", { clientID: 1 });
-  const note = Y.encodeStateAsUpdate(doc);
-  doc.destroy();
-  const page = new Y.Doc({ gc: false });
-  page.clientID = 77;
-  Y.applyUpdate(page, note);
-  let sent: Uint8Array | undefined;
-  page.on("update", (update: Uint8Array) => {
-    sent = update;
-  });
-  page.transact(() => change(page));
-  page.destroy();
-  const copy = new Y.Doc({ gc: false });
-  Y.applyUpdate(copy, note);
-  const taken = liveEditRefusal(copy, sent!) === undefined;
-  copy.destroy();
-  return {
-    room: taken,
-    journal: () =>
-      said(
-        admit({
-          document: documentFor(note),
-          currentPath: PATH,
-          checkpoint: note,
-          suffix: [],
-          candidate: sent!,
-        }),
-      ),
-  };
+/** Compare the room and journal checks on the same change to a format-1 note. */
+function offeredChange(note: Uint8Array, change: (page: Y.Doc) => void) {
+  const sent = changeMadeBy(note, 77, ({ doc }) => change(doc));
+  if (!sent) throw new Error("Expected a change to the first-format note");
+  const held = room(note);
+  try {
+    return { room: held.fitsAsSent(sent), journal: held.journal(sent) };
+  } finally {
+    held.note.destroy();
+  }
 }
 
 const registered = (note: Uint8Array) =>
@@ -485,9 +454,12 @@ describe("what a later check still refuses of a note whose every change intake t
     const kept = held.offer(changeMadeBy(note, 77, ({ doc }) => alone(doc))!);
     expect(kept, "the room's check").toBeDefined();
     expect(held.journal(kept!)).toBe(REFUSED_AT_SAVE);
-    const first = offeredToAFormat1Note(alone);
+    const doc = formatOneNote("---\nstatus: draft\n---\n\nBody\n", { clientID: 1 });
+    const baseline = Y.encodeStateAsUpdate(doc);
+    doc.destroy();
+    const first = offeredChange(baseline, alone);
     expect(first.room).toBe(true);
-    expect(first.journal()).toBe(REFUSED_AT_SAVE);
+    expect(first.journal).toBe(REFUSED_AT_SAVE);
   });
 });
 
@@ -512,9 +484,7 @@ describe("what the room keeps of a value no encoder writes", () => {
     const item = Y.decodeUpdate(kept).structs.find(
       (struct): struct is Y.Item => struct instanceof Y.Item,
     )!;
-    return item.content instanceof Y.ContentFormat
-      ? (item.content.value as unknown)
-      : (item.content.getContent()[0] as unknown);
+    return item.content.getContent()[0] as unknown;
   };
 
   it.each([
@@ -638,33 +608,7 @@ describe("a format-1 note", () => {
     doc.getXmlFragment("body").insert(0, [paragraph]);
     const baseline = Y.encodeStateAsUpdate(doc);
     doc.destroy();
-    const offered = (change: (page: Y.Doc) => void) => {
-      const page = new Y.Doc({ gc: false });
-      page.clientID = 77;
-      Y.applyUpdate(page, baseline);
-      let sent: Uint8Array | undefined;
-      page.on("update", (bytes: Uint8Array) => {
-        sent = bytes;
-      });
-      page.transact(() => change(page));
-      const copy = new Y.Doc({ gc: false });
-      Y.applyUpdate(copy, baseline);
-      const verdict = {
-        room: liveEditRefusal(copy, sent!) === undefined,
-        journal: said(
-          admit({
-            document: documentFor(baseline),
-            currentPath: PATH,
-            checkpoint: baseline,
-            suffix: [],
-            candidate: sent!,
-          }),
-        ),
-      };
-      copy.destroy();
-      page.destroy();
-      return verdict;
-    };
+    const offered = (change: (page: Y.Doc) => void) => offeredChange(baseline, change);
     expect(
       offered((page) => {
         const text = (page.getXmlFragment("body").get(0) as Y.XmlElement).get(0) as Y.XmlText;
@@ -688,6 +632,18 @@ describe("which root a note that says its body is one sequence is read from", ()
     paragraph.insert(0, [new Y.XmlText("stray")]);
     doc.getXmlFragment("body").insert(0, [paragraph]);
   };
+
+  it("reads an older body when a newer marker arrived without any sequence items", () => {
+    const doc = formatOneNote("Legacy body\n");
+    try {
+      doc.getMap("meta").set("schemaVersion", 2);
+      expect(doc.getXmlFragment("body").length).toBeGreaterThan(0);
+      expect(doc.getText(BODY_SEQUENCE_FIELD).length).toBe(0);
+      expect(yDocToMarkdown(doc)).toBe("Legacy body\n");
+    } finally {
+      doc.destroy();
+    }
+  });
 
   it("its lines in its sequence and a paragraph a writer that does not know the format put under body: the file holds its lines", () => {
     const doc = new Y.Doc({ gc: false });

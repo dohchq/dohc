@@ -1,6 +1,6 @@
 import type { Command } from "@tiptap/pm/state";
 import { recordsOfContainer } from "./bodySequenceGrammar.js";
-import { boundary, noteOf, schema, type Person } from "./bodySequenceTestSupport.js";
+import { boundary, elementsOf, noteOf, schema, type Person } from "./bodySequenceTestSupport.js";
 
 export type Frame = [id: string, type: string, attrs?: Record<string, unknown>];
 export type Row = [path: string[] | null, text: string, attrs?: Record<string, unknown>];
@@ -19,6 +19,13 @@ export const noteIn = (frames: readonly Frame[], rows: readonly Row[]) =>
       sequence.insert(sequence.length, text, {});
     }
   });
+
+export const pathsOf = (a: Person) =>
+  elementsOf(a.sequence, "boundary").map(
+    (token) =>
+      (Object.fromEntries(JSON.parse(token.attrs) as [string, unknown][]) as { path: string[] })
+        .path,
+  );
 
 export type Act = (a: Person, next: () => number) => boolean;
 

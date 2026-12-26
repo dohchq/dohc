@@ -42,10 +42,6 @@ async function tempWorkspace(workspaceId = "workspace-sessions-test") {
   return { workspaceId, rootPath: await tempRoot() };
 }
 
-function deferred<T>() {
-  return Promise.withResolvers<T>();
-}
-
 // A joined copy's rebuild holds the workspace, whichever attachment has it
 // open: the open binding closes once its run ends, nothing opens it again,
 // and the release lets the next run open it.
@@ -59,7 +55,7 @@ it("holds every session of a workspace closed for its rebuild", async () => {
       workspaceOpenDeadlineMs: 60_000,
     },
   );
-  const running = deferred<void>();
+  const running = Promise.withResolvers<void>();
   const run = sessions.run(workspace, async () => {
     await running.promise;
   });
@@ -128,7 +124,7 @@ it("reports the current binding's .dohc/local readiness only while that open sta
   const closing = sessions.closeWorkspaceBinding(workspace);
   expect(readiness()).toBeNull();
   await closing;
-  const held = deferred<void>();
+  const held = Promise.withResolvers<void>();
   ready.holdOpen = held.promise;
   const reopening = sessions.run(workspace, async () => undefined);
   expect(readiness()).toBeNull();
@@ -420,8 +416,8 @@ describe("EngineWorkspaceSessions", () => {
 
   it("drains active runs and blocks replacement opens until closeWorkspace finishes", async () => {
     const workspace = await tempWorkspace();
-    const operationGate = deferred<void>();
-    const closeGate = deferred<void>();
+    const operationGate = Promise.withResolvers<void>();
+    const closeGate = Promise.withResolvers<void>();
     const requests: Request[] = [];
     let openCount = 0;
     const client: EngineDaemonClient = {
@@ -445,7 +441,7 @@ describe("EngineWorkspaceSessions", () => {
     const sessions = new EngineWorkspaceSessions({
       currentClient: () => client,
     });
-    const firstOperationStarted = deferred<void>();
+    const firstOperationStarted = Promise.withResolvers<void>();
     const firstRun = sessions.run(workspace, async () => {
       firstOperationStarted.resolve();
       await operationGate.promise;
@@ -663,7 +659,7 @@ describe("EngineWorkspaceSessions", () => {
       // daemon finishes the open on its own after the app exits. Waiting on
       // it runs quit past its budget on a busy disk.
       const workspace = await tempWorkspace("workspace-first-open-quit");
-      const opened = deferred<Response>();
+      const opened = Promise.withResolvers<Response>();
       const requests: Request[] = [];
       const client: EngineDaemonClient = {
         close: () => undefined,

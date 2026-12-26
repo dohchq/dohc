@@ -1,144 +1,20 @@
-import { seedCurrentFiles } from "../../../services/sync-relay/src/testing/seedCurrentFiles.js";
-import { createHash } from "node:crypto";
-import { mkdtempSync, rmSync } from "node:fs";
-import { createRequire } from "node:module";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import {
+  fixture,
+  checkpoint,
+  validated,
+  hash,
+  host,
+  cleanupLiveDeliveryFixtures,
+} from "./liveCommittedDeliveryTestSupport.js";
 import { afterEach, expect, it, vi } from "vitest";
-import * as Y from "yjs";
-import { parseHostEpoch } from "@dohc/live-session-contract/host-control";
-import { markdownToYDoc } from "./import-export.js";
 import { liveDeliveryBookkeepingBytes } from "./liveDeliveryQuotaTestSupport.js";
 import { liveBaselineStoredBytes } from "./liveBaselineQuotaTestSupport.js";
-import { createLiveMarkdownRegistrationValidator } from "./liveDocumentValidation.js";
 import {
   openSyncRelayStorage,
   type LiveDocumentBaselineRegistrationInput,
 } from "../../../services/sync-relay/src/storage.js";
 
-const validate = createLiveMarkdownRegistrationValidator({
-  maxStructVisits: 1_000_000,
-  maxValueNodeVisits: 5_000_000,
-  maxDecodedPayloadByteVisits: 100_000_000,
-  maxStructClientGroupVisits: 1_000_000,
-  maxDeleteClientGroupVisits: 1_000_000,
-  maxDeleteIntervalVisits: 1_000_000,
-  maxIndexOperations: 10_000_000,
-});
-const { DatabaseSync } = createRequire(import.meta.url)(
-  "node:sqlite",
-) as typeof import("node:sqlite");
-const hash = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
-const host = {
-  mode: "device",
-  hostId: "host",
-  hostEpoch: parseHostEpoch(1),
-  instanceId: "instance",
-  connectionId: "connection",
-} as const;
-const roots: string[] = [];
-afterEach(() => {
-  for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
-});
-
-function checkpoint(markdown = "Hello"): Uint8Array {
-  const doc = markdownToYDoc(markdown);
-  try {
-    return Y.encodeStateAsUpdate(doc);
-  } finally {
-    doc.destroy();
-  }
-}
-function validated(bytes = checkpoint(), currentPath = "docs/a.md", objectId = "object") {
-  const captured = new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  const document = {
-    workspaceId: "workspace",
-    mainVersionId: "main",
-    objectId,
-    lineageClaimId: hash(captured),
-  };
-  const result = validate({ document, currentPath, checkpoint: captured });
-  expect(result.kind).toBe("accepted");
-  if (result.kind !== "accepted") throw new Error(JSON.stringify(result));
-  const baselineBytes = Uint8Array.from(captured);
-  expect(hash(baselineBytes)).toBe(result.evidence.checkpoint.updateDigest);
-  return { host: { ...host }, evidence: result.evidence, baselineBytes, registeredAtMs: 10 };
-}
-function fixture(options: { workspaceQuotaBytes?: number } = {}) {
-  const root = mkdtempSync(join(tmpdir(), "dohc-baseline-storage-"));
-  roots.push(root);
-  const path = join(root, "relay.sqlite");
-  const storage = openSyncRelayStorage(path, options);
-  const raw = new DatabaseSync(path);
-  try {
-    raw
-      .prepare(
-        "INSERT INTO sync_relay_workspaces (workspace_id, owner_user_id, created_at_ms) VALUES (?, ?, ?)",
-      )
-      .run("workspace", "owner", 0);
-    storage.provisionLiveHostControl({
-      mode: host.mode,
-      hostId: host.hostId,
-      updatedAtMs: 1,
-      guard() {},
-    });
-    storage.registerLiveHost({ ...host, updatedAtMs: 2, guard() {} });
-  } catch (error) {
-    raw.close();
-    storage.close();
-    throw error;
-  }
-  const moment = (
-    input: ReturnType<typeof validated>,
-    sequence = 1,
-    changes: Record<string, unknown> = {},
-  ) => {
-    const row = {
-      workspace_id: "workspace",
-      object_id: input.evidence.document.objectId,
-      relay_seq: sequence,
-      moment_id: `moment-${sequence}`,
-      version_id: "main",
-      path: input.evidence.currentPath,
-      blob_sha256: input.evidence.projectedMarkdownSha256,
-      content_kind: "text",
-      byte_length: input.evidence.projectedMarkdownByteLength,
-      recorded_at_ms: sequence,
-      ...changes,
-    };
-    raw
-      .prepare(
-        `INSERT INTO sync_relay_object_moments (${Object.keys(row).join(",")}) VALUES (${Object.keys(
-          row,
-        )
-          .map(() => "?")
-          .join(",")})`,
-      )
-      .run(...(Object.values(row) as Array<string | number | null>));
-    seedCurrentFiles(path);
-  };
-  const rows = () => ({
-    documents: raw
-      .prepare("SELECT * FROM sync_relay_live_documents ORDER BY lineage_claim_id")
-      .all(),
-    ranges: raw
-      .prepare(
-        "SELECT * FROM sync_relay_live_document_baseline_ranges ORDER BY client_id, start_clock",
-      )
-      .all(),
-  });
-  return {
-    storage,
-    raw,
-    path,
-    moment,
-    rows,
-    close() {
-      raw.close();
-      storage.close();
-    },
-  };
-}
+afterEach(cleanupLiveDeliveryFixtures);
 
 it("stores a real validated baseline with first fence 1 and replays without writes after reopen", () => {
   const f = fixture();

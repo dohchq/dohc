@@ -20,14 +20,6 @@ const decline = {
   limitBytes: 20,
   observedBytes: 21,
 };
-const admission = {
-  workspaceId: "workspace",
-  originId: "owner",
-  originSeq: 2,
-  versionId: "main",
-  objectId: "object",
-  path: "work.md",
-};
 const change = { versionId: "main", path: "work.md", operation: "write", contentKind: "text" };
 const refusal = {
   workspaceId: "workspace",
@@ -37,24 +29,13 @@ const refusal = {
   code: "invalid-input",
   reason: "Cannot apply this operation.",
 };
-const push = {
+const pull = {
   status: "complete",
   pushed: 0,
-  fetched: 0,
-  applied: 0,
-  refused: 0,
   skipped: 0,
   conflictsOpened: 0,
   hasMore: false,
-  nextCursor: null,
-  pendingCursor: null,
-  changedPaths: [],
-  refusals: [],
-  ownerAdmissionPending: [admission],
   sharingDeclined: [decline],
-};
-const pull = {
-  ...push,
   holdsWork: true,
   fetched: 2,
   applied: 1,
@@ -202,7 +183,6 @@ const hosted = {
   departed: ["gone"],
   departedThrough: null,
 };
-// What `newlyHeld` names of a hold: only what holding it needs.
 
 describe("hosted native sync contract", () => {
   it("keeps the issued hosted cursor, every hold with its fields, departed documents, and a pass that adopted a scope", () => {

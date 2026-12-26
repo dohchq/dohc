@@ -1,6 +1,7 @@
 import { LIVE_MARKDOWN_MAX_BYTES } from "@dohc/live-session-contract/limits";
 import { expect, it } from "vitest";
 import * as Y from "yjs";
+import { random, editorOf, textsOf } from "./liveEditingTestSupport.js";
 import { bodySequenceEngineNodes } from "./bodySequenceIntake.js";
 import { formatOneNote, markdownToYDoc } from "./import-export.js";
 import {
@@ -25,16 +26,6 @@ type Fit = ReturnType<typeof liveSaveFit>;
 type Reads = OrderedLiveUpdateCutUsage | undefined;
 const policy = WORKER_LIVE_VALIDATION_POLICY;
 
-function random(seed: number) {
-  let state = seed >>> 0;
-  return (below: number) => {
-    state = (state + 0x6d2b79f5) >>> 0;
-    let mixed = Math.imul(state ^ (state >>> 15), state | 1);
-    mixed ^= mixed + Math.imul(mixed ^ (mixed >>> 7), mixed | 61);
-    return ((mixed ^ (mixed >>> 14)) >>> 0) % below;
-  };
-}
-
 /** A room's copy of a note: it takes each change whole and is asked about after each one. */
 function copyOf(note: Y.Doc) {
   const copy = new Y.Doc({ gc: false });
@@ -42,44 +33,9 @@ function copyOf(note: Y.Doc) {
   return copy;
 }
 
-/** One editor's page, whose every change is one update. */
-function editorOf(note: Y.Doc, clientID: number) {
-  const page = new Y.Doc({ gc: false });
-  page.clientID = clientID;
-  Y.applyUpdate(page, Y.encodeStateAsUpdate(note));
-  return {
-    page,
-    change(edit: () => void): Uint8Array | undefined {
-      let sent: Uint8Array | undefined;
-      const hear = (update: Uint8Array) => (sent = update);
-      page.on("update", hear);
-      try {
-        page.transact(edit);
-      } finally {
-        page.off("update", hear);
-      }
-      return sent;
-    },
-  };
-}
-
 function readsOf(change: Uint8Array, limits = policy): Reads {
   const reads = liveEditReads(change, limits);
   return "reason" in reads ? undefined : reads;
-}
-
-/** Every text an editor can type into: the one sequence, or each line of a first-format body. */
-function textsOf(page: Y.Doc): Y.Text[] {
-  if (page.getMap("meta").get("schemaVersion") === 2) return [page.getText("sequence")];
-  const texts: Y.Text[] = [];
-  const visit = (parent: Y.XmlFragment | Y.XmlElement) => {
-    for (const child of parent.toArray()) {
-      if (child instanceof Y.XmlText) texts.push(child);
-      else if (child instanceof Y.XmlElement) visit(child);
-    }
-  };
-  visit(page.getXmlFragment("body"));
-  return texts;
 }
 
 const LETTERS = ["a", "b", " ", "é", "1.", "*", "&", "\n", "word ", "[x](y)", "|"];

@@ -4,7 +4,7 @@ import * as Y from "yjs";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { Plugin, TextSelection, type Transaction } from "@tiptap/pm/state";
-import { recordsOfContainer } from "./bodySequenceGrammar.js";
+import { noteIn, pathsOf as boundaryPaths, type Frame } from "./bodySequenceEditorPlaySupport.js";
 import { bodySequenceAnchor, bodySequenceAnchorPosition } from "./bodySequenceEditor.js";
 import { readBodySequence } from "./bodySequenceYjs.js";
 import {
@@ -539,40 +539,31 @@ describe("a change of the sequence from elsewhere", () => {
   });
 });
 
-const CONTAINERS = [
+const CONTAINERS: Frame[] = [
   ["L", "bulletList"],
   ["a", "listItem"],
   ["b", "listItem"],
-  ["q", "callout"],
+  ["q", "callout", { title: "Careful" }],
   ["T", "table"],
   ["r", "tableRow"],
   ["c1", "tableCell"],
   ["c2", "tableCell"],
   ["N", "taskList"],
   ["t", "taskItem"],
-] as const;
+];
 
-function noteWithContainers(): Uint8Array {
-  return noteOf(({ sequence, containers }) => {
-    for (const [id, type] of CONTAINERS)
-      for (const [key, value] of recordsOfContainer(schema, { id, type, attrs: {} }))
-        containers.set(key, value);
-    containers.set("q.title", "Careful");
-    const line = (path: string[], text: string, attrs: Record<string, unknown> = {}) => {
-      sequence.insertEmbed(sequence.length, boundary({ path, ...attrs }), {});
-      sequence.insert(sequence.length, text, {});
-    };
-    line([], "Top");
-    line(["L", "a"], "first");
-    line(["L", "a"], "more of first");
-    line(["L", "b"], "second");
-    line(["q"], "inside a callout");
-    line(["T", "r", "c1"], "cell one");
-    line(["T", "r", "c2"], "cell two");
-    line(["N", "t"], "a to-do", { type: "heading", level: 2 });
-    line([], "Bottom");
-  });
-}
+const noteWithContainers = () =>
+  noteIn(CONTAINERS, [
+    [[], "Top"],
+    [["L", "a"], "first"],
+    [["L", "a"], "more of first"],
+    [["L", "b"], "second"],
+    [["q"], "inside a callout"],
+    [["T", "r", "c1"], "cell one"],
+    [["T", "r", "c2"], "cell two"],
+    [["N", "t"], "a to-do", { type: "heading", level: 2 }],
+    [[], "Bottom"],
+  ]);
 
 const NESTED = [
   "Top",
@@ -587,14 +578,7 @@ const NESTED = [
   "Bottom",
 ];
 
-const pathsOf = (a: Person) =>
-  elementsOf(a.sequence, "boundary").map((token) =>
-    (
-      Object.fromEntries(JSON.parse(token.attrs) as [string, unknown][]) as {
-        path: string[];
-      }
-    ).path.join("/"),
-  );
+const pathsOf = (a: Person) => boundaryPaths(a).map((path) => path.join("/"));
 
 describe("a note that has lists, a callout and a table, written by someone else", () => {
   it("types, marks, splits and joins inside a container, and each new boundary has the container's path", () => {
@@ -653,7 +637,7 @@ describe("a note that has lists, a callout and a table, written by someone else"
   ) as Fixture[];
 
   it.each(FIXTURES)(
-    "shows the stored note with $name, and types at every place in it",
+    "shows the stored note with $name, and types at a sample of its text positions",
     ({ update }) => {
       const baseline = Buffer.from(update, "base64");
       const a = person(baseline, 10);
@@ -662,18 +646,16 @@ describe("a note that has lists, a callout and a table, written by someone else"
       expect(a.sent).toEqual([]);
       const asStored = a.view.state.doc.toJSON();
       const totalPlaces = textPlaces(a.view.state.doc).length;
-      const sampleIndices = [
-        ...new Set([
-          0,
-          Math.floor(totalPlaces / 3),
-          Math.floor((2 * totalPlaces) / 3),
-          totalPlaces - 1,
-        ]),
-      ].filter((index) => index >= 0 && index < totalPlaces);
-      let typed = 0;
+      expect(totalPlaces).toBeGreaterThan(0);
+      const sampleIndices = new Set([
+        0,
+        Math.floor(totalPlaces / 3),
+        Math.floor((2 * totalPlaces) / 3),
+        totalPlaces - 1,
+      ]);
       for (const index of sampleIndices) {
         const place = textPlaces(a.view.state.doc)[index];
-        if (!place) break;
+        if (!place) throw new Error("Missing text position " + index);
         a.view.dispatch(
           a.view.state.tr.setSelection(
             TextSelection.create(a.view.state.doc, place.pos + place.size),
@@ -687,9 +669,7 @@ describe("a note that has lists, a callout and a table, written by someone else"
         );
         a.type("y");
         a.expectMirror();
-        typed += 1;
       }
-      expect(typed).toBeGreaterThan(0);
       exchange(a, b);
       b.expectMirror();
       expect(b.view.state.doc.toJSON()).toEqual(a.view.state.doc.toJSON());
@@ -888,8 +868,6 @@ describe.each(["bare", "hosted"] as const)("one dispatch of the editor on a %s p
   });
 });
 
-const loneSurrogate = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/u;
-
 describe.each(["bare", "hosted"] as const)(
   "on a %s page, a dispatch while Yjs tells of a transaction",
   (shape) => {
@@ -911,7 +889,7 @@ describe.each(["bare", "hosted"] as const)(
       for (const each of [a, b]) {
         each.expectMirror();
         expect(each.lines()).toEqual([`!aX${String.fromCodePoint(0x1f600)}bc`]);
-        expect(loneSurrogate.test(each.sequence.toString())).toBe(false);
+        expect(each.sequence.toString().isWellFormed()).toBe(true);
       }
       a.typeAt(0, 3, "Y");
       expect(a.lines()).toEqual([`!aXY${String.fromCodePoint(0x1f600)}bc`]);

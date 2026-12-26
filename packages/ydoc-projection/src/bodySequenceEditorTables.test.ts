@@ -87,16 +87,13 @@ const selectedCells =
   };
 
 const moved =
-  (what: "row" | "column", pick: (count: number, at: number) => number): Act =>
+  (what: "row" | "column", to: number): Act =>
   (a) => {
     const { $from } = a.view.state.selection;
     for (let depth = $from.depth; depth > 0; depth--) {
       if ($from.node(depth).type.name !== "table") continue;
-      const table = $from.node(depth);
       const row = $from.index(depth);
-      const count = what === "row" ? table.childCount : table.child(row).childCount;
       const from = what === "row" ? row : $from.index(depth + 1);
-      const to = pick(count, from);
       if (to === from) return false;
       const move = what === "row" ? moveTableRow : moveTableColumn;
       return move({ from, to })(a.view.state, a.view.dispatch);
@@ -135,7 +132,7 @@ const WRITTEN: Written[] = [
   [
     "a row moved down",
     "apple",
-    moved("row", () => 2),
+    moved("row", 2),
     {},
     ["before", "name", "size", "wide", "apple", "big", "after"],
   ],
@@ -194,20 +191,9 @@ describe("table changes the editor writes", () => {
   });
 
   it("pastes no cells into a table with rows of 1, 1 and 2 cells, where they would land in the wrong rows, and says so", () => {
-    const ids = [1, 1, 2].map((width, row) =>
-      Array.from({ length: width }, (_, col) => `${"abcd"[row]!}${String(col + 1)}`),
-    );
-    const frames: Frame[] = [
-      ["TB", "table"],
-      ...ids.map((_, row): Frame => [`R${String(row)}`, "tableRow"]),
-      ...ids.flat().map((id): Frame => [id, "tableCell"]),
-    ];
-    const rows = ids.flatMap((cells, row) =>
-      cells.map((id): Row => [["TB", `R${String(row)}`, id], id]),
-    );
     const told: BodySequenceUnwritten[] = [];
     const guard = unevenTableGuard((why) => told.push(why));
-    const a = person(noteIn(frames, rows), 10, "bare", [guard, tableEditing()]);
+    const a = person(grid([["a1"], ["b1"], ["c1", "c2"]]), 10, "bare", [guard, tableEditing()]);
     const { tableRow, tableCell, paragraph } = schema.nodes;
     const cell = (text: string) =>
       tableRow!.create(null, tableCell!.create(null, paragraph!.create(null, schema.text(text))));
@@ -275,17 +261,7 @@ describe("an uneven table a person evens out", () => {
       ["f", "g"],
     ];
     const spans = { b: { rowspan: 3 }, f: { colspan: 2 } };
-    const frames: Frame[] = [
-      ["TB", "table"],
-      ...rows.flatMap((row, at): Frame[] => [
-        [`R${String(at)}`, "tableRow"],
-        ...row.map((text): Frame => [text, "tableCell", spans[text as keyof typeof spans] ?? {}]),
-      ]),
-    ];
-    const lines = rows.flatMap((row, at) =>
-      row.map((text): Row => [["TB", `R${String(at)}`, text], text]),
-    );
-    const a = person(noteIn(frames, lines), 10);
+    const a = person(grid(rows, spans), 10);
     const before = a.view.state.doc.child(0);
     expect(isUnevenTable(before)).toBe(true);
     expect(evenOut(a, 0)).toBe(true);
@@ -298,13 +274,16 @@ describe("an uneven table a person evens out", () => {
   });
 });
 
-const grid = (rows: string[][], spans: Record<string, number> = {}) =>
+const grid = (
+  rows: string[][],
+  spans: Record<string, { rowspan?: number; colspan?: number }> = {},
+) =>
   noteIn(
     [
       ["TB", "table"],
       ...rows.flatMap((row, at): Frame[] => [
         [`R${String(at)}`, "tableRow"],
-        ...row.map((text): Frame => [text, "tableCell", { rowspan: spans[text] ?? 1 }]),
+        ...row.map((text): Frame => [text, "tableCell", spans[text] ?? {}]),
       ]),
     ],
     rows.flatMap((row, at) => row.map((text): Row => [["TB", `R${String(at)}`, text], text])),
@@ -317,7 +296,7 @@ const KEPT: [name: string, rows: string[][], act: Act, gone: string, lines: stri
       ["a", "b", "KEEP"],
       ["c", "d", "SAFE"],
     ],
-    moved("column", () => 1),
+    moved("column", 1),
     "bd",
     ["b", "a", "KE!EP", "d", "c", "SA!FE"],
   ],
@@ -328,7 +307,7 @@ const KEPT: [name: string, rows: string[][], act: Act, gone: string, lines: stri
       ["KEEP", "SAFE"],
       ["c", "d"],
     ],
-    moved("row", () => 2),
+    moved("row", 2),
     "ab",
     ["KE!EP", "SA!FE", "c", "d", "a", "b"],
   ],
@@ -353,7 +332,7 @@ describe("a table change keeps the cells it does not move", () => {
   );
 
   it("keeps what someone types in a cell that a deleted row hands down to the row under it", () => {
-    const note = grid([["TALL", "a"], ["b"]], { TALL: 2 });
+    const note = grid([["TALL", "a"], ["b"]], { TALL: { rowspan: 2 } });
     const was = person(note, 30).view.state.doc;
     const a = person(note, 10);
     const b = person(note, 20);
