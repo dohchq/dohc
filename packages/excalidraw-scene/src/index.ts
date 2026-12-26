@@ -1,11 +1,9 @@
 import { generateKeyBetween, generateNKeysBetween } from "fractional-indexing";
 import * as Y from "yjs";
 import { EXCALIDRAW_SCENE_ROOTS } from "@dohc/workspace-contracts/live-documents";
+import { compareCodePoints as compareUnicodeScalar } from "@dohc/workspace-contracts/chat-order";
 
-export const EXCALIDRAW_SCENE_SCHEMA = {
-  version: 1,
-  roots: EXCALIDRAW_SCENE_ROOTS,
-} as const;
+export { compareUnicodeScalar };
 
 type JsonPrimitive = string | number | boolean | null;
 export type JsonValue = JsonPrimitive | JsonValue[] | { [key: string]: JsonValue };
@@ -38,12 +36,7 @@ export interface FoldedScene {
   assets: Record<string, SceneAsset>;
 }
 
-export interface IncrementalSceneFold {
-  current(): FoldedScene;
-  element(id: string): ElementSnapshot | undefined;
-  refresh(): FoldedScene;
-  update(transaction: Y.Transaction): FoldedScene;
-}
+export type IncrementalSceneFold = Pick<RetainedSceneFold, keyof RetainedSceneFold>;
 
 export const EXCALIDRAW_EXPORTABLE_APP_STATE = [
   "gridSize",
@@ -73,9 +66,9 @@ export class SceneCodecError extends Error {
 
 export function declareSceneRoots(doc: Y.Doc) {
   return {
-    revisions: doc.getMap<string>(EXCALIDRAW_SCENE_SCHEMA.roots.revisions),
-    appState: doc.getMap<string>(EXCALIDRAW_SCENE_SCHEMA.roots.appState),
-    assets: doc.getMap<string>(EXCALIDRAW_SCENE_SCHEMA.roots.assets),
+    revisions: doc.getMap<string>(EXCALIDRAW_SCENE_ROOTS.revisions),
+    appState: doc.getMap<string>(EXCALIDRAW_SCENE_ROOTS.appState),
+    assets: doc.getMap<string>(EXCALIDRAW_SCENE_ROOTS.assets),
   };
 }
 
@@ -246,7 +239,7 @@ export function foldScene(doc: Y.Doc): FoldedScene {
     const element = readElementRevision(key, encoded);
     if (!element) continue;
     const previous = winners.get(element.id);
-    if (!previous || compareRevision(element, previous) > 0) {
+    if (!previous || revisionDominates(element, previous.version, previous.versionNonce)) {
       winners.set(element.id, element);
     }
   }
@@ -285,8 +278,10 @@ export function validateSceneElements(elements: readonly unknown[]): ElementSnap
 export function applySceneDelta(
   doc: Y.Doc,
   elements: readonly unknown[],
+  // An edit computed synchronously from this document already has its winners.
+  current = foldScene(doc).elements,
 ): { update: Uint8Array | null; written: ElementSnapshot[] } {
-  const currentById = new Map(foldScene(doc).elements.map((e) => [e.id, e]));
+  const currentById = new Map(current.map((e) => [e.id, e]));
   const scratch = new Y.Doc();
   try {
     Y.applyUpdate(scratch, Y.encodeStateAsUpdate(doc));
@@ -310,7 +305,7 @@ export function createIncrementalSceneFold(doc: Y.Doc): IncrementalSceneFold {
   return new RetainedSceneFold(doc);
 }
 
-class RetainedSceneFold implements IncrementalSceneFold {
+class RetainedSceneFold {
   private readonly roots: ReturnType<typeof declareSceneRoots>;
   private readonly revisionKeysByElement = new Map<string, Set<string>>();
   private readonly elementsById = new Map<string, ElementSnapshot>();
@@ -428,7 +423,7 @@ class RetainedSceneFold implements IncrementalSceneFold {
     let winner: ElementSnapshot | undefined;
     for (const key of this.revisionKeysByElement.get(id) ?? []) {
       const element = readElementRevision(key, this.roots.revisions.get(key));
-      if (element && (!winner || compareRevision(element, winner) > 0)) {
+      if (element && (!winner || revisionDominates(element, winner.version, winner.versionNonce))) {
         winner = element;
       }
     }
@@ -439,7 +434,7 @@ class RetainedSceneFold implements IncrementalSceneFold {
 function readElementRevision(key: string, encoded: unknown): ElementSnapshot | undefined {
   try {
     if (typeof encoded !== "string") return undefined;
-    const parsed = parseStored(encoded, "element revision");
+    const parsed = JSON.parse(encoded) as JsonValue;
     // This canonical-encoding check is the stableJson pass validateElement
     // would repeat, so the shape check below skips it. The key comparison
     // also rejects every key parseRevisionKey would reject, because
@@ -463,7 +458,7 @@ function readAppStateProperty(
 ): JsonValue | typeof INVALID_SCENE_ENTRY {
   try {
     if (typeof encoded !== "string") return INVALID_SCENE_ENTRY;
-    const parsed = parseStored(encoded, "app-state value");
+    const parsed = JSON.parse(encoded) as JsonValue;
     validateAppStateProperty(key, parsed);
     return stableJson(parsed) === encoded ? parsed : INVALID_SCENE_ENTRY;
   } catch {
@@ -474,7 +469,7 @@ function readAppStateProperty(
 function readSceneAsset(id: string, encoded: unknown): SceneAsset | undefined {
   try {
     if (typeof encoded !== "string") return undefined;
-    const parsed = parseStored(encoded, "asset");
+    const parsed = JSON.parse(encoded) as JsonValue;
     if (stableJson(parsed) !== encoded) return undefined;
     const asset = validateAsset(parsed);
     return asset.id === id ? asset : undefined;
@@ -539,10 +534,14 @@ const MIN_ORDER_INT = `A${"0".repeat(26)}`;
 const MAX_ORDER_INT = `z${"z".repeat(26)}`;
 const BUDGET_EXCEEDED = Symbol("budget-exceeded");
 
-function integerPart(key: string): string {
+function integerLength(key: string): number {
   const code = key.charCodeAt(0);
-  const length = code >= 97 && code <= 122 ? code - 97 + 2 : 90 - code + 2;
-  return key.slice(0, length);
+  if (code >= 97 && code <= 122) return code - 97 + 2;
+  return code >= 65 && code <= 90 ? 90 - code + 2 : 0;
+}
+
+function integerPart(key: string): string {
+  return key.slice(0, integerLength(key));
 }
 
 function fractionalMidpoint(lower: string, upper: string | null, maxBytes: number): string {
@@ -673,7 +672,7 @@ function generateNKeysBetweenBounded(
 // Order keys for elements to put above everything in this drawing, which lists
 // its elements in order.
 export function keysAbove(elements: readonly ElementSnapshot[], count: number): string[] {
-  const top = elements.filter((element) => typeof element.index === "string").at(-1)?.index;
+  const top = elements.findLast((element) => typeof element.index === "string")?.index;
   return generateNKeysBetween((top as string | undefined) ?? null, null, count);
 }
 
@@ -807,16 +806,12 @@ export function exportPortableScene(doc: Y.Doc): string {
       new Set(Object.keys(scene.assets)),
     ),
   );
-  const appState: JsonObject = {};
-  for (const key of Object.keys(scene.appState).sort(compareUnicodeScalar)) {
-    if (EXPORTABLE_APP_STATE.has(key)) appState[key] = scene.appState[key]!;
-  }
   return stableJson({
     type: "excalidraw",
     version: 2,
     source: "https://excalidraw.com",
     elements,
-    appState,
+    appState: scene.appState,
     files: {},
   });
 }
@@ -948,19 +943,12 @@ function validFractionalIndex(value: unknown): boolean {
   if (value === undefined || value === null) return true;
   if (typeof value !== "string" || !/^[0-9A-Za-z]+$/.test(value)) return false;
 
-  const head = value[0];
-  let integerLength = 0;
-  if (head >= "a" && head <= "z") {
-    integerLength = head.charCodeAt(0) - "a".charCodeAt(0) + 2;
-  } else if (head >= "A" && head <= "Z") {
-    integerLength = "Z".charCodeAt(0) - head.charCodeAt(0) + 2;
-  }
-  const fractionalPart = value.slice(integerLength);
+  const length = integerLength(value);
   return (
-    integerLength > 0 &&
-    value.length >= integerLength &&
-    value !== `A${"0".repeat(26)}` &&
-    !fractionalPart.endsWith("0")
+    length > 0 &&
+    value.length >= length &&
+    value !== MIN_ORDER_INT &&
+    !value.slice(length).endsWith("0")
   );
 }
 
@@ -1039,28 +1027,12 @@ export function revisionDominates(
   return element.version > version || (element.version === version && element.versionNonce < nonce);
 }
 
-function compareRevision(left: ElementSnapshot, right: ElementSnapshot): number {
-  if (left.version !== right.version) return left.version - right.version;
-  return right.versionNonce - left.versionNonce;
-}
-
 function compareElementOrder(left: ElementSnapshot, right: ElementSnapshot): number {
   const leftIndex = indexKey(left);
   const rightIndex = indexKey(right);
   const indexOrder =
     leftIndex[0] - rightIndex[0] || compareUnicodeScalar(leftIndex[1], rightIndex[1]);
   return indexOrder || compareUnicodeScalar(left.id, right.id);
-}
-
-export function compareUnicodeScalar(left: string, right: string): number {
-  const leftPoints = [...left].map((character) => character.codePointAt(0)!);
-  const rightPoints = [...right].map((character) => character.codePointAt(0)!);
-  const length = Math.min(leftPoints.length, rightPoints.length);
-  for (let index = 0; index < length; index += 1) {
-    const difference = leftPoints[index]! - rightPoints[index]!;
-    if (difference !== 0) return difference;
-  }
-  return leftPoints.length - rightPoints.length;
 }
 
 function assertWellFormedUnicode(value: string): void {
@@ -1141,14 +1113,6 @@ function repairElementReferences(
     repaired.fileId = null;
   }
   return repaired;
-}
-
-function parseStored(encoded: string, label: string): JsonValue {
-  try {
-    return JSON.parse(encoded) as JsonValue;
-  } catch {
-    throw new SceneCodecError(`The stored ${label} is not valid JSON.`);
-  }
 }
 
 function isObject(value: unknown): value is Record<string, unknown> {
