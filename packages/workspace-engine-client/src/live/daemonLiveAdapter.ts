@@ -72,13 +72,19 @@ export class DaemonRefusalError extends Error {
   }
 }
 
+export function isTransportError(error: unknown): boolean {
+  return (
+    typeof error === "object" &&
+    error !== null &&
+    "code" in error &&
+    error.code === "transport-error"
+  );
+}
+
 export function isDaemonReconnectError(error: unknown): boolean {
   return (
     (error instanceof DaemonRefusalError && error.disposition === "afterReconnect") ||
-    (typeof error === "object" &&
-      error !== null &&
-      "code" in error &&
-      error.code === "transport-error")
+    isTransportError(error)
   );
 }
 
@@ -469,9 +475,7 @@ const RETRYABILITIES: readonly Retryability[] = [
   "afterReconnect",
 ];
 
-// This intentionally duck-types EngineClientError because the package cannot
-// import the desktop app. Source of truth:
-// packages/workspace-engine-client/src/daemon/engineClient.ts:422-447.
+// Read EngineClientError.wireError without importing the client at runtime.
 function wireErrorFrom(error: unknown): WireError | null {
   return isRecord(error) ? parseWireError(error.wireError) : null;
 }
@@ -616,14 +620,5 @@ export class WorkspaceDaemonRequester {
       throw new DaemonProtocolError(`Expected response ${id}, received ${response.id}.`);
     }
     return response.result;
-  }
-
-  closeTransport(): void {
-    if (!("close" in this.client) || typeof this.client.close !== "function") {
-      throw new DaemonProtocolError(
-        "This daemon requester client does not expose transport close.",
-      );
-    }
-    this.client.close();
   }
 }

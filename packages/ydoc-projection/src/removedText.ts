@@ -1,18 +1,8 @@
+import { renderMarkdownImage } from "./image-src.js";
 import * as Y from "yjs";
-import { BLOCK_ELEMENT, BODY_SEQUENCE_FIELD } from "./bodySequenceStore.js";
+import { BLOCK_ELEMENT, BODY_SEQUENCE_FIELD, INLINE_ITEMS } from "./bodySequenceStore.js";
 
 type DeleteSet = ReturnType<typeof Y.decodeUpdate>["ds"];
-
-/** The editor's inline nodes; removedText.test.ts checks this against the schema. */
-export const INLINE_NODES: ReadonlySet<string> = new Set([
-  "hardBreak",
-  "image",
-  "wikilink",
-  "inlineAtom",
-  "mathInline",
-  "escapedPunctuation",
-  "rawInline",
-]);
 
 /** Text a merged change removed without its author having seen it. */
 export interface RemovedText {
@@ -43,7 +33,7 @@ export function applyUpdateFindingRemovedText(
   doc: Y.Doc,
   update: Uint8Array,
   origin: unknown,
-  named: () => DeleteSet,
+  named: DeleteSet,
   keep: (item: Y.Item) => boolean,
 ): RemovedText | null {
   // A delete that arrived before the text it names waits here and is applied with this update.
@@ -55,7 +45,7 @@ export function applyUpdateFindingRemovedText(
     // update's own list can arrive in any order.
     removed = findRemovedText(
       transaction,
-      () => Y.mergeDeleteSets(waiting ? [named(), Y.decodeUpdateV2(waiting).ds] : [named()]),
+      () => Y.mergeDeleteSets(waiting ? [named, Y.decodeUpdateV2(waiting).ds] : [named]),
       keep,
     );
   };
@@ -204,7 +194,7 @@ function holdsText(item: Y.Item, sequence: unknown): boolean {
   return (
     content instanceof Y.ContentType &&
     content.type instanceof Y.XmlElement &&
-    INLINE_NODES.has(content.type.nodeName)
+    INLINE_ITEMS.has(content.type.nodeName)
   );
 }
 
@@ -334,7 +324,11 @@ function inline(element: Y.XmlElement): string {
     case "hardBreak":
       return "\n";
     case "image":
-      return `![${attribute(element, "alt")}](${attribute(element, "src")})`;
+      return renderMarkdownImage({
+        alt: attribute(element, "alt"),
+        src: attribute(element, "src"),
+        title: attribute(element, "title"),
+      });
     case "wikilink": {
       const label = attribute(element, "label");
       return `[[${attribute(element, "target")}${label ? `|${label}` : ""}]]`;

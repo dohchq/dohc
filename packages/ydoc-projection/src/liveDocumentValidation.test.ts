@@ -9,7 +9,7 @@ import { type OrderedLiveUpdateCutPolicy } from "./orderedLiveUpdateCut.js";
 import {
   createLiveMarkdownJournalValidator,
   createLiveMarkdownRegistrationValidator,
-  liveEditFitsCopy,
+  liveEditRefusal,
   liveEditReads,
   type LiveMarkdownRegistrationEvidence,
 } from "./liveDocumentValidation.js";
@@ -346,7 +346,7 @@ describe("live edit format guard", () => {
     Y.applyUpdate(copy, Y.encodeStateAsUpdate(note));
     return copy;
   };
-  const fits = (note: Y.Doc, edit: Uint8Array) => liveEditFitsCopy(copyOf(note), edit);
+  const fits = (note: Y.Doc, edit: Uint8Array) => liveEditRefusal(copyOf(note), edit) === undefined;
 
   it("takes a whole note and the edits a page makes to it", () => {
     const note = formatOneNote(markdown);

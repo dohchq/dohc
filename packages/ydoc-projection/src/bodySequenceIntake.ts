@@ -1,4 +1,6 @@
 import * as Y from "yjs";
+import { countBelow } from "./bodySequenceReading.js";
+import { splitsALetter } from "./bodySequenceWriter.js";
 import { getDohcProseMirrorSchema } from "./import-export.js";
 import { linkSpelling } from "./linkSpelling.js";
 import {
@@ -11,7 +13,6 @@ import {
   type LiveUpdateAsRead,
   type OrderedLiveUpdateCutPolicy,
   type OrderedLiveUpdateCutRefusalReason,
-  type OrderedLiveUpdateCutUsage,
 } from "./orderedLiveUpdateCut.js";
 import {
   BLOCK_ELEMENT,
@@ -24,6 +25,8 @@ import {
   INLINE_ITEMS,
   MAX_SEQUENCE_DEPTH,
   ONLY_CHILD,
+  storedContent,
+  storedValue,
 } from "./bodySequenceStore.js";
 
 export interface BodySequenceIntakeRules {
@@ -33,14 +36,6 @@ export interface BodySequenceIntakeRules {
    * whether the key may hold it.
    */
   readonly metadata: (key: string, shown?: { readonly value: unknown }) => boolean;
-}
-
-/** What one check went through. */
-export interface BodySequenceIntakeWork {
-  /** One for each struct, delete range, index lookup and value, each time the check is at it. */
-  steps: number;
-  /** What reading the change's bytes took, in the cut's own counters. */
-  read?: OrderedLiveUpdateCutUsage;
 }
 
 type Stored = ReturnType<Y.Doc["get"]>;
@@ -113,13 +108,7 @@ function recordKey(key: string): boolean {
  * values one change may hold is the room's limit, not a rule here: the room saves several changes
  * as one, and a limit on the sum would refuse a save of changes each of which the room took.
  */
-function jsonLike(
-  value: unknown,
-  depth: number,
-  asJson: boolean,
-  work: BodySequenceIntakeWork,
-): boolean {
-  work.steps += 1;
+function jsonLike(value: unknown, depth: number, asJson: boolean): boolean {
   if (depth > MAX_VALUE_DEPTH) return false;
   if (value === null || typeof value === "boolean") return true;
   if (typeof value === "string") return wellFormed(value);
@@ -128,30 +117,29 @@ function jsonLike(
   if (typeof value !== "object" || value instanceof Uint8Array) return false;
   if (Array.isArray(value)) {
     for (let index = 0; index < value.length; index += 1)
-      if (!jsonLike(value[index], depth + 1, asJson, work)) return false;
+      if (!jsonLike(value[index], depth + 1, asJson)) return false;
     return true;
   }
   for (const key of Object.keys(value))
     if (
       key === "__proto__" ||
       !wellFormed(key) ||
-      !jsonLike((value as Record<string, unknown>)[key], depth + 1, asJson, work)
+      !jsonLike((value as Record<string, unknown>)[key], depth + 1, asJson)
     )
       return false;
   return true;
 }
 
 /** How many levels of arrays and objects a value has under it. */
-function levelsUnder(value: unknown, work: BodySequenceIntakeWork): number {
-  work.steps += 1;
+function levelsUnder(value: unknown): number {
   if (typeof value !== "object" || value === null) return 0;
   let deepest = 0;
   if (Array.isArray(value))
     for (let index = 0; index < value.length; index += 1)
-      deepest = Math.max(deepest, 1 + levelsUnder(value[index], work));
+      deepest = Math.max(deepest, 1 + levelsUnder(value[index]));
   else
     for (const key in value)
-      deepest = Math.max(deepest, 1 + levelsUnder((value as Record<string, unknown>)[key], work));
+      deepest = Math.max(deepest, 1 + levelsUnder((value as Record<string, unknown>)[key]));
   return deepest;
 }
 
@@ -171,28 +159,18 @@ function structAt(note: Y.Doc, client: number, clock: number): Y.Item | Y.GC | u
 function insideAPairTheNoteHolds(note: Y.Doc, client: number, clock: number): boolean {
   const struct = structAt(note, client, clock);
   if (!(struct instanceof Y.Item) || !(struct.content instanceof Y.ContentString)) return false;
-  const at = clock - struct.id.clock;
-  const { str } = struct.content;
-  return (
-    at > 0 &&
-    str.charCodeAt(at - 1) >= 0xd800 &&
-    str.charCodeAt(at - 1) <= 0xdbff &&
-    str.charCodeAt(at) >= 0xdc00 &&
-    str.charCodeAt(at) <= 0xdfff
-  );
+  return splitsALetter(struct.content.str, clock - struct.id.clock);
 }
 
 /** The last of one client's sorted, disjoint ranges that starts at or before `clock`. */
 function rangeAtOrBefore(
   ranges: readonly ClockRange[] | undefined,
   clock: number,
-  work: BodySequenceIntakeWork,
 ): ClockRange | undefined {
   if (!ranges) return undefined;
   let low = 0;
   let high = ranges.length;
   while (low < high) {
-    work.steps += 1;
     const middle = (low + high) >>> 1;
     if (ranges[middle]!.start <= clock) low = middle + 1;
     else high = middle;
@@ -200,23 +178,8 @@ function rangeAtOrBefore(
   return ranges[low - 1];
 }
 
-function holdsPoint(
-  points: readonly number[] | undefined,
-  point: number,
-  work: BodySequenceIntakeWork,
-): boolean {
-  if (!points) return false;
-  let low = 0;
-  let high = points.length - 1;
-  while (low <= high) {
-    work.steps += 1;
-    const middle = (low + high) >>> 1;
-    const held = points[middle]!;
-    if (held === point) return true;
-    if (held < point) low = middle + 1;
-    else high = middle - 1;
-  }
-  return false;
+function holdsPoint(points: readonly number[] | undefined, point: number): boolean {
+  return points?.[countBelow(points, point)] === point;
 }
 
 /**
@@ -229,9 +192,8 @@ interface Sent {
   readonly deletes: () => ReadonlyMap<number, readonly ClockRange[]>;
 }
 
-function indexed(read: Read, work: BodySequenceIntakeWork): Sent {
+function indexed(read: Read): Sent {
   const add = (into: Map<number, ClockRange[]>, client: number, range: ClockRange) => {
-    work.steps += 1;
     const held = into.get(client);
     if (held) held.push(range);
     else into.set(client, [range]);
@@ -249,7 +211,6 @@ function indexed(read: Read, work: BodySequenceIntakeWork): Sent {
             start: struct.id.clock,
             end: struct.id.clock + struct.length,
           });
-        else work.steps += 1;
       return items;
     },
     deletes() {
@@ -268,14 +229,13 @@ function indexed(read: Read, work: BodySequenceIntakeWork): Sent {
  * or a delete range that starts or ends inside a pair the change sends, so those are looked up
  * only in the note.
  */
-function fitsAsSent(before: Y.Doc | undefined, sent: Sent, work: BodySequenceIntakeWork): boolean {
+function fitsAsSent(before: Y.Doc | undefined, sent: Sent): boolean {
   const { read } = sent;
   const insideAPairOfTheNote = (client: number, clock: number) =>
     before !== undefined && insideAPairTheNoteHolds(before, client, clock);
   const insideAPair = (client: number, clock: number) =>
-    insideAPairOfTheNote(client, clock) || holdsPoint(read.insidePairs.get(client), clock, work);
+    insideAPairOfTheNote(client, clock) || holdsPoint(read.insidePairs.get(client), clock);
   for (const struct of read.structs) {
-    work.steps += 1;
     if (struct instanceof Y.Skip) return false;
     const { client, clock } = struct.id;
     if (insideAPairOfTheNote(client, clock) || insideAPairOfTheNote(client, clock + struct.length))
@@ -291,9 +251,9 @@ function fitsAsSent(before: Y.Doc | undefined, sent: Sent, work: BodySequenceInt
     const content = struct.content;
     if (content instanceof Y.ContentAny) {
       for (let index = 0; index < content.arr.length; index += 1)
-        if (!jsonLike(content.arr[index], 0, false, work)) return false;
+        if (!jsonLike(content.arr[index], 0, false)) return false;
     } else if (content instanceof Y.ContentFormat) {
-      if (!wellFormed(content.key) || !jsonLike(content.value, 0, true, work)) return false;
+      if (!wellFormed(content.key) || !jsonLike(content.value, 0, true)) return false;
     } else if (content instanceof Y.ContentType) {
       const type = content.type as Stored;
       if (!plainType(type, Y.XmlElement) && !plainType(type, Y.Map) && !plainType(type, Y.Array))
@@ -306,7 +266,6 @@ function fitsAsSent(before: Y.Doc | undefined, sent: Sent, work: BodySequenceInt
   // there though the two joined are not.
   for (const [client, clocks] of read.deleteEndpoints)
     for (const clock of clocks) {
-      work.steps += 1;
       if (insideAPairOfTheNote(client, clock)) return false;
     }
   return true;
@@ -323,7 +282,6 @@ function refusalAsPlaced(
   sent: Sent,
   rules: BodySequenceIntakeRules,
   kind: "state" | "change",
-  work: BodySequenceIntakeWork,
 ): Refusal | undefined {
   const allowed = bodySequenceNames();
   const roots = new Map<unknown, string>();
@@ -345,7 +303,6 @@ function refusalAsPlaced(
         above = known;
         break;
       }
-      work.steps += 1;
       passed.push(at);
       at = (at._item?.parent as Stored | null | undefined) ?? null;
     }
@@ -361,16 +318,16 @@ function refusalAsPlaced(
     if (!(item.content instanceof Y.ContentAny)) return level > MAX_VALUE_DEPTH;
     const { arr } = item.content;
     for (let index = 0; index < arr.length; index += 1)
-      if (level + levelsUnder(arr[index], work) > MAX_VALUE_DEPTH) return true;
+      if (level + levelsUnder(arr[index]) > MAX_VALUE_DEPTH) return true;
     return false;
   };
   let deep = false;
   const sentAsAnItem = (client: number, from: number, to: number) => {
-    const last = rangeAtOrBefore(sent.items().get(client), to - 1, work);
+    const last = rangeAtOrBefore(sent.items().get(client), to - 1);
     return last !== undefined && last.end > from;
   };
   const deletedByTheChange = (client: number, from: number, to: number) => {
-    const range = rangeAtOrBefore(sent.deletes().get(client), from, work);
+    const range = rangeAtOrBefore(sent.deletes().get(client), from);
     return range !== undefined && range.end >= to;
   };
   const keyedValue = (item: Y.Item, key: (name: string) => boolean) =>
@@ -433,7 +390,6 @@ function refusalAsPlaced(
     if (from >= to) continue;
     const structs = note.store.clients.get(client)!;
     for (let index = Y.findIndexSS(structs, from); index < structs.length; index += 1) {
-      work.steps += 1;
       const struct = structs[index]!;
       if (struct instanceof Y.Item) {
         if (!fits(struct)) return "invalid-schema";
@@ -442,7 +398,6 @@ function refusalAsPlaced(
     }
   }
   for (const struct of sent.read.structs) {
-    work.steps += 1;
     if (!(struct instanceof Y.Item) || struct.length < 2) continue;
     const { client, clock } = struct.id;
     const placed = structAt(note, client, clock);
@@ -472,17 +427,15 @@ export function bodySequenceChangeRefusal(
   update: Uint8Array,
   apply: () => void,
   rules: BodySequenceIntakeRules,
-  work: BodySequenceIntakeWork = { steps: 0 },
 ): Refusal | undefined {
   const read = readLiveUpdateAsTheCutDoes(update, rules.policy);
   if (read.kind === "refused") return refusalOf(read.reason);
-  work.read = read.usage;
-  const sent = indexed(read, work);
-  if (!fitsAsSent(note, sent, work)) return "invalid-schema";
+  const sent = indexed(read);
+  if (!fitsAsSent(note, sent)) return "invalid-schema";
   const marker = formatMarker(note);
   let refusal: Refusal | undefined;
   const placed = (transaction: Y.Transaction) => {
-    refusal ??= refusalAsPlaced(note, transaction, sent, rules, "change", work);
+    refusal ??= refusalAsPlaced(note, transaction, sent, rules, "change");
   };
   note.on("beforeObserverCalls", placed);
   try {
@@ -508,7 +461,6 @@ export function bodySequenceStateRefusal(
   state: Uint8Array,
   apply: () => void,
   rules: BodySequenceIntakeRules,
-  work: BodySequenceIntakeWork = { steps: 0 },
 ): Refusal | undefined {
   let refusal: Refusal | undefined;
   const placed = (transaction: Y.Transaction) => {
@@ -518,10 +470,9 @@ export function bodySequenceStateRefusal(
       refusal = refusalOf(read.reason);
       return;
     }
-    work.read = read.usage;
-    const sent = indexed(read, work);
-    refusal = fitsAsSent(undefined, sent, work)
-      ? refusalAsPlaced(note, transaction, sent, rules, "state", work)
+    const sent = indexed(read);
+    refusal = fitsAsSent(undefined, sent)
+      ? refusalAsPlaced(note, transaction, sent, rules, "state")
       : "invalid-schema";
   };
   note.on("beforeObserverCalls", placed);
@@ -576,10 +527,7 @@ export interface BodySequenceChangeSize {
  * key once decoded, and its copies are not counted: the strict read refuses such a change at the
  * second copy. It throws for bytes that do not decode.
  */
-export function bodySequenceChangeSize(
-  update: Uint8Array,
-  work: BodySequenceIntakeWork = { steps: 0 },
-): BodySequenceChangeSize {
+export function bodySequenceChangeSize(update: Uint8Array): BodySequenceChangeSize {
   const { structs, ds } = Y.decodeUpdate(update);
   let deletes = 0;
   for (const ranges of ds.clients.values()) deletes += ranges.length;
@@ -607,7 +555,6 @@ export function bodySequenceChangeSize(
         for (const key of Object.keys(holder)) count((holder as Record<string, unknown>)[key]);
     }
   }
-  work.steps += structs.length + values + deletes;
   return { structs: structs.length, elements, values, deletes };
 }
 
@@ -624,12 +571,11 @@ export function bodySequenceChangeSize(
 export function bodySequenceChangeLimit(
   update: Uint8Array,
   save: OrderedLiveUpdateCutPolicy,
-  work: BodySequenceIntakeWork = { steps: 0 },
 ): string | undefined {
   if (update.byteLength <= BODY_SEQUENCE_CHANGE_MAX_VALUES) return undefined;
   let size: BodySequenceChangeSize;
   try {
-    size = bodySequenceChangeSize(update, work);
+    size = bodySequenceChangeSize(update);
   } catch {
     return undefined;
   }
@@ -675,12 +621,6 @@ interface ReadMarks extends Run {
   readonly generation: number;
 }
 
-const stored = (holder: { readonly _map: Map<string, Y.Item> } | undefined, key: string) => {
-  const item = holder?._map.get(key);
-  return item && !item.deleted && item.content instanceof Y.ContentAny
-    ? { value: item.content.arr.at(-1) as unknown }
-    : undefined;
-};
 const isWidth = (width: unknown) =>
   typeof width === "bigint"
     ? width >= 0n && width <= BigInt(Number.MAX_SAFE_INTEGER)
@@ -700,14 +640,15 @@ export function bodySequenceEngineNodes(note: Y.Doc): number {
   const markNames = Object.keys(schema.marks).filter((name) => name !== "code");
   const linkAttributes = Object.entries(schema.marks.link!.spec.attrs ?? {});
   let nodes = 0;
-  const attributes = (kind: string, from: (name: string) => { value: unknown } | undefined) => {
+  const attributes = (kind: string, from: (name: string) => Y.ContentAny | undefined) => {
     for (const name of Object.keys(schema.nodes[kind]?.spec.attrs ?? {})) {
-      const held = from(name);
-      if (!held) continue;
+      const content = from(name);
+      if (content === undefined) continue;
       nodes += 1;
-      if (name !== "colwidth" || !Array.isArray(held.value)) continue;
-      if (held.value.length > MAX_COLUMN_WIDTHS) continue;
-      for (const width of held.value as unknown[]) {
+      const held: unknown = content.arr.at(-1);
+      if (name !== "colwidth" || !Array.isArray(held)) continue;
+      if (held.length > MAX_COLUMN_WIDTHS) continue;
+      for (const width of held as unknown[]) {
         nodes += 1;
         if (!isWidth(width)) break;
       }
@@ -785,7 +726,7 @@ export function bodySequenceEngineNodes(note: Y.Doc): number {
       nodes += 1;
       if (typeof id !== "string" || !CONTAINER_ID.test(id)) break;
       if (path.some((frame) => frame.id === id)) break;
-      const recorded = stored(containers, id)?.value;
+      const recorded = storedValue(containers, id);
       if (typeof recorded !== "string") break;
       const kind: string = (parent !== null && ONLY_CHILD[parent]) || recorded;
       if (!childrenOf(parent).has(kind)) break;
@@ -797,11 +738,11 @@ export function bodySequenceEngineNodes(note: Y.Doc): number {
   };
   const boundary = (element: Y.XmlElement) => {
     closeLeaf();
-    const type = stored(element, "type")?.value;
+    const type = storedValue(element, "type");
     const leafType = typeof type === "string" ? schema.nodes[type] : undefined;
     const known = leafType?.isBlock && (leafType.isTextblock || leafType.isLeaf);
     const tag = known ? leafType!.name : "paragraph";
-    const path = pathOf(stored(element, "path")?.value);
+    const path = pathOf(storedValue(element, "path"));
     let shared = 0;
     while (
       shared < Math.min(open.length, path.length) &&
@@ -812,11 +753,11 @@ export function bodySequenceEngineNodes(note: Y.Doc): number {
     closeTo(shared);
     for (const frame of path.slice(shared)) {
       nodes += 1;
-      attributes(frame.kind, (name) => stored(containers, `${frame.id}.${name}`));
+      attributes(frame.kind, (name) => storedContent(containers, `${frame.id}.${name}`));
       open.push({ ...frame });
     }
     nodes += 1;
-    attributes(tag, (name) => stored(element, name));
+    attributes(tag, (name) => storedContent(element, name));
     leaf = newLeaf(tag);
   };
   const letters = (text: string) => {
@@ -840,7 +781,7 @@ export function bodySequenceEngineNodes(note: Y.Doc): number {
   };
   const inlineItem = (element: Y.XmlElement) => {
     nodes += 1;
-    attributes(element.nodeName, (name) => stored(element, name));
+    attributes(element.nodeName, (name) => storedContent(element, name));
     const place = placeFor(holdsInlineItems);
     place.used = true;
     place.last = undefined;

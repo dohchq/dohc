@@ -1,5 +1,5 @@
 import { exceedsLiveMarkdownLimit } from "@dohc/live-session-contract/limits";
-import { digest } from "lib0/hash/sha256";
+import { sha256Hex } from "./artifact-markdown.js";
 import { Marked } from "marked";
 import * as Y from "yjs";
 import { readBodySequence } from "./bodySequenceYjs.js";
@@ -95,10 +95,6 @@ export function lossyNoteRefusal(path: string): string {
   return `dohc can't change ${path} without also changing parts it can't show. Edit the file directly instead.`;
 }
 
-const utf8 = new TextEncoder();
-const sha256 = (text: string) =>
-  Array.from(digest(utf8.encode(text)), (byte) => byte.toString(16).padStart(2, "0")).join("");
-
 /** Whether saving needs consent for the source the current head still holds. */
 export function isLossyDocument(doc: Y.Doc, headSha256: string | null): boolean {
   return (
@@ -143,7 +139,7 @@ export function checkMarkdownWitness(
   if (
     typeof source !== "string" ||
     exceedsLiveMarkdownLimit(source) ||
-    sourceSha !== sha256(source) ||
+    sourceSha !== sha256Hex(source) ||
     typeof projectionSha !== "string" ||
     !/^[a-f0-9]{64}$/.test(projectionSha)
   )
@@ -168,7 +164,7 @@ export function checkMarkdownWitness(
     // how dohc writes a note changes its projection but not its meaning.
     return (
       sameMarkdownMeaning(source, canonical) &&
-      ((!sealed && since === 0) || projectionSha === sha256(canonical))
+      ((!sealed && since === 0) || projectionSha === sha256Hex(canonical))
     );
   });
 }

@@ -2,6 +2,7 @@ import { STORE_BUSY_RETRY_BUDGET_MS, storeBusyBackoffMs } from "./storeBusyRetry
 import {
   DaemonRefusalError,
   isDaemonReconnectError,
+  isTransportError,
   isEngineStoreBusyRefusal,
   isLiveSettlementCapacityRefusal,
   isWorkspaceUpdatingRefusal,
@@ -330,18 +331,7 @@ function requiresBackoff(error: unknown): boolean {
   return error instanceof DaemonRefusalError && error.disposition === "afterBackoff";
 }
 
-function isTransportError(error: unknown): boolean {
-  return (
-    typeof error === "object" &&
-    error !== null &&
-    "code" in error &&
-    error.code === "transport-error"
-  );
-}
-
-export function isEngineSessionReconnectError(error: unknown): boolean {
-  return isDaemonReconnectError(error);
-}
+export { isDaemonReconnectError as isEngineSessionReconnectError };
 
 function daemonMayBeRelaunching(error: unknown): boolean {
   return (
@@ -1142,17 +1132,12 @@ export class EngineWorkspaceSessions {
    */
   async holdForRebuild(workspaceId: string): Promise<void> {
     this.rebuildHolds.add(workspaceId);
-    const keys = [...this.entries]
-      .filter(([, entry]) => entry.workspaceId === workspaceId)
-      .map(([key]) => key);
-    for (const key of keys) {
-      const entry = this.entries.get(key);
-      if (entry) {
-        entry.reopening = false;
-        this.wakeOpenWaiters(entry);
-      }
+    const entries = [...this.entries].filter(([, entry]) => entry.workspaceId === workspaceId);
+    for (const [, entry] of entries) {
+      entry.reopening = false;
+      this.wakeOpenWaiters(entry);
     }
-    await Promise.all(keys.map((key) => this.closeWorkspaceEntry(key, false)));
+    await Promise.all(entries.map(([key]) => this.closeWorkspaceEntry(key, false)));
   }
 
   releaseRebuildHold(workspaceId: string): void {
@@ -1173,18 +1158,7 @@ export class EngineWorkspaceSessions {
 
   /** Checks a retained binding without opening a workspace or acquiring a run. */
   assertCurrentBinding(workspace: EngineWorkspace, binding: EngineWorkspaceBinding): void {
-    const key = this.sessionKey(workspace),
-      entry = this.entries.get(key);
-    if (
-      !this.acceptingRuns ||
-      this.isRebuilding(key, workspace.workspaceId) ||
-      !entry ||
-      entry.closing ||
-      entry.workspaceId !== workspace.workspaceId ||
-      entry.rootPath !== workspace.rootPath ||
-      entry.binding !== binding ||
-      binding.client !== this.source.currentClient()
-    ) {
+    if (this.currentBinding(workspace) !== binding) {
       throw new Error("Rust engine workspace binding retired.");
     }
   }
@@ -1242,19 +1216,8 @@ export class EngineWorkspaceSessions {
 
   async closeAll(): Promise<void> {
     this.acceptingRuns = false;
-    const workspaces = [...this.entries.entries()].map(([key, entry]) =>
-      typeof key === "symbol"
-        ? {
-            workspaceId: entry.workspaceId,
-            rootPath: entry.rootPath,
-            attachmentId: key,
-          }
-        : key,
-    );
     await Promise.allSettled(
-      workspaces.map(async (workspace) => {
-        await this.closeWorkspace(workspace);
-      }),
+      [...this.entries.keys()].map((key) => this.closeWorkspaceEntry(key, true)),
     );
   }
 
@@ -1311,7 +1274,8 @@ export class EngineWorkspaceSessions {
       }
       const entry = this.entry(workspace);
       if (entry.closing) {
-        await entry.closing;
+        // The closing caller owns the error. Recheck the workspace before opening again.
+        await entry.closing.catch(() => undefined);
         continue;
       }
       entry.activeRuns += 1;

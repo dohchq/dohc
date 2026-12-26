@@ -1144,6 +1144,29 @@ describe("YdocLiveAdapter", () => {
     adapter.dispose();
   });
 
+  it("journals a literal replacement character without quarantining subsequent typing", async () => {
+    const engine = seedPlaintextEngine();
+    const adapter = new YdocLiveAdapter(engine);
+    const session = await adapter.openSession({
+      workspace: WORKSPACE,
+      versionId: VERSION,
+      path: PATH,
+      contentKind: "plaintext",
+    });
+    const peer = new Y.Doc();
+    peer.getText("plainText").insert(0, "a�b");
+    await session.applyLocalUpdate(Y.encodeStateAsUpdate(peer));
+    await session.applyLocalTextEdit({ root: "plainText", index: 3, insert: "�" });
+    await session.applyLocalEdit((doc) => {
+      doc.getMap("meta").set("label", "a�");
+      doc.getText("plainText").delete(1, 1);
+    });
+    expect(engine.sessionText(session.sessionId)).toBe("ab�");
+    peer.destroy();
+    await session.close({ settle: true });
+    adapter.dispose();
+  });
+
   it("rejects and quarantines an opaque ill-formed edit without wedging Yjs", async () => {
     const engine = seedPlaintextEngine();
     const adapter = new YdocLiveAdapter(engine);
@@ -1175,45 +1198,43 @@ describe("YdocLiveAdapter", () => {
     adapter.dispose();
   });
 
-  it("rejects a split masked behind offsetting U+FFFD deletions (BYPASS-1)", async () => {
-    // A single raw transaction deletes two pre-existing U+FFFD while a
-    // mid-surrogate split adds two, netting to zero. Aggregate counting
-    // misses it; deleted-U+FFFD accounting rejects it. Divergence vs the real
-    // engine: yrs="😀x" vs editor="�x�"
-    // (crates/dohc-engine-collab).
-    const engine = seedPlaintextEngine();
-    const adapter = new YdocLiveAdapter(engine);
-    const session = await adapter.openSession({
-      workspace: WORKSPACE,
-      versionId: VERSION,
-      path: PATH,
-      contentKind: "plaintext",
-    });
-    // The pre-existing U+FFFD arrives the way a REMOTE update would
-    // (ENGINE_DELIVERED_ORIGIN bypasses the local-edit validator below) — a
-    // captured file whose own bytes hold raw U+FFFD can no longer open as a
-    // live session at all: the seed is now a real LOCAL_EDITOR_ORIGIN
-    // recordUpdate, and this same validator would refuse it before
-    // the session ever existed.
-    session.doc.transact(() => {
-      session.doc.getText("plainText").insert(0, "��😀");
-    }, ENGINE_DELIVERED_ORIGIN);
+  it.each(["x", "�"])(
+    "rejects a split masked behind offsetting U+FFFD deletions when inserting %s",
+    async (insert) => {
+      // A single raw transaction deletes two pre-existing U+FFFD while a
+      // mid-surrogate split adds two, netting to zero. Aggregate counting
+      // misses it; deleted-U+FFFD accounting rejects it. Divergence vs the real
+      // engine: yrs="😀x" vs editor="�x�"
+      // (crates/dohc-engine-collab).
+      const engine = seedPlaintextEngine();
+      const adapter = new YdocLiveAdapter(engine);
+      const session = await adapter.openSession({
+        workspace: WORKSPACE,
+        versionId: VERSION,
+        path: PATH,
+        contentKind: "plaintext",
+      });
+      // Deliver the literal replacement characters and the emoji together.
+      session.doc.transact(() => {
+        session.doc.getText("plainText").insert(0, "��😀");
+      }, ENGINE_DELIVERED_ORIGIN);
 
-    expect(() =>
-      session.applyLocalEdit((doc) => {
-        const text = doc.getText("plainText");
-        text.delete(0, 2);
-        text.insert(1, "x");
-      }),
-    ).toThrow(IllFormedUtf16EditError);
-    expect(engine.recordedUpdates).toHaveLength(0);
-    expect(engine.requests.map((request) => request.method)).not.toContain(
-      YDOC_METHOD.recordUpdate,
-    );
+      expect(() =>
+        session.applyLocalEdit((doc) => {
+          const text = doc.getText("plainText");
+          text.delete(0, 2);
+          text.insert(1, insert);
+        }),
+      ).toThrow(IllFormedUtf16EditError);
+      expect(engine.recordedUpdates).toHaveLength(0);
+      expect(engine.requests.map((request) => request.method)).not.toContain(
+        YDOC_METHOD.recordUpdate,
+      );
 
-    await session.close({ settle: false });
-    adapter.dispose();
-  });
+      await session.close({ settle: false });
+      adapter.dispose();
+    },
+  );
 
   it("treats a failed remote apply prefix as authoritative and converges on full delivery", async () => {
     const engine = seedPlaintextEngine();
@@ -1244,10 +1265,9 @@ describe("YdocLiveAdapter", () => {
     const surfaced = surfacedErrors[0];
     expect(surfaced).toBeInstanceOf(RemoteYdocApplyError);
     expect(session.doc.getText("plainText").length).toBeGreaterThan(0);
-    expect(Array.from(surfaced?.postAttemptStateUpdate ?? [])).toEqual(
-      Array.from(session.currentStateUpdate()),
-    );
-
+    // The failed delivery must start recovery before another event arrives.
+    await session.resyncIfNeeded();
+    expect(engine.requests.some((request) => request.method === YDOC_METHOD.resync)).toBe(true);
     engine.applyRemoteUpdate(session.sessionId, fullUpdate);
 
     expect(session.doc.getText("plainText").toString()).toBe(sourceText.toString());

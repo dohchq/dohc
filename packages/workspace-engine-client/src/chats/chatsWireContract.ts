@@ -1,12 +1,18 @@
-import { ChatLinksEnginePage } from "@dohc/workspace-contracts/chat-links";
-import { ChatFileMentionsPage } from "@dohc/workspace-contracts/chat-file-mentions";
-import { ProtocolShapeError, mutableStruct } from "../wireSchema";
-import * as Result from "effect/Result";
+import {
+  ChatLinksEnginePage,
+  type ChatLinksEngineInput,
+} from "@dohc/workspace-contracts/chat-links";
+import {
+  ChatFileMentionsPage,
+  type ChatFileMentionsEngineInput,
+} from "@dohc/workspace-contracts/chat-file-mentions";
+import { ProtocolShapeError, mutableStruct, decodeWireSchema } from "../wireSchema";
 import * as Schema from "effect/Schema";
-import * as SchemaIssue from "effect/SchemaIssue";
 import type { JsonValue } from "../protocol";
 import type {
+  ChatAgentReader,
   ChatChannelType,
+  ChatMessageAutomationInput,
   ChatReportedAgent,
   ChatThreadLane,
 } from "@dohc/workspace-contracts/engine";
@@ -154,32 +160,11 @@ type ChatChannelEnsureAgentParams = ChatChannelEnsureParams & {
 };
 type ChatChannelFindBySlugParams = ChatsJsonObject & { slug: string };
 
-type ChatThreadStartParams = ChatsJsonObject & {
+type ChatThreadStartParams = ChatMessageParams & {
   channelId: string;
-  threadId: string;
-  messageId: string;
   title?: string;
   lane?: ChatThreadLane;
   ownThread?: boolean;
-  authorKind: ChatMessageAuthorKind;
-  authorDisplayName: string;
-  authorOwnerDisplayName?: string;
-  authorUserId?: string;
-  authorActorKey?: string;
-  origin?: "cli" | "app";
-  body: string;
-  needsDecision?: boolean;
-  options?: string[];
-  optionDetails?: (string | null)[];
-  attachments?: ChatLocalAttachmentParams[];
-  automation?: ChatMessageAutomationParams;
-  authorAgentId?: string;
-  authorReported?: ChatReportedAgent;
-  work?: ChatWorkReport;
-  wakeAgentIds?: string[];
-  nowMs?: number;
-  // Record a stage receipt; needs an idempotency key.
-  stageReceipt?: true;
 };
 type ChatThreadCreateParams = ChatsJsonObject & {
   threadId: string;
@@ -207,12 +192,9 @@ type ChatThreadProjectionParams = ChatThreadParams & {
 // automation author only with it. Only the relay writes a link author, so no
 // local write names one.
 type ChatMessageAuthorKind = "human" | "agent" | "automation";
-export type ChatWriteActor = { kind: ChatMessageAuthorKind; displayName: string };
-type ChatMessageAutomationParams = ChatsJsonObject & {
-  automationId: string;
-  chainDepth: number;
-};
-type ChatMessageSendParams = ChatsJsonObject & {
+type ChatMessageAutomationParams = ChatsJsonObject & ChatMessageAutomationInput;
+type ChatMessageSendParams = ChatMessageParams & { parentMessageId?: string };
+type ChatMessageParams = ChatsJsonObject & {
   threadId: string;
   messageId: string;
   authorKind: ChatMessageAuthorKind;
@@ -220,7 +202,6 @@ type ChatMessageSendParams = ChatsJsonObject & {
   authorOwnerDisplayName?: string;
   authorUserId?: string;
   authorActorKey?: string;
-  parentMessageId?: string;
   origin?: "cli" | "app";
   body: string;
   needsDecision?: boolean;
@@ -233,6 +214,7 @@ type ChatMessageSendParams = ChatsJsonObject & {
   work?: ChatWorkReport;
   wakeAgentIds?: string[];
   nowMs?: number;
+  // Record a stage receipt; needs an idempotency key.
   stageReceipt?: true;
 };
 type ChatMessagesListParams = ChatsJsonObject & {
@@ -285,38 +267,20 @@ type ChatReactionSetParams = ChatsJsonObject & {
   stageReceipt?: true;
 };
 type ChatThreadPageParams = ChatPageParams & { threadId: string };
-type ChatFileMentionsParams = ChatsJsonObject & {
-  subject?: { path: string } | { objectId: string };
-  cursor?: string;
-  scope: string;
-  sharedChannelRowsUncovered: number;
-};
+type ChatFileMentionsParams = ChatsJsonObject & Omit<ChatFileMentionsEngineInput, "workspaceId">;
 type ChatMentionsParams = ChatPageParams & {
   handle: string;
 };
-// Which agent reads. A run dohc dispatched names itself, and the engine reads
-// its agent from the run's record.
-type ChatAgentReaderParams =
-  | (ChatsJsonObject & { kind: "run"; runId: string })
-  | (ChatsJsonObject & { kind: "unnamed"; requesters: string[]; unattributedCounts: boolean })
-  | (ChatsJsonObject & {
-      kind: "connected";
-      agentId: string;
-      handle: string;
-      requesters: string[];
-      unattributedCounts: boolean;
-    });
-type ChatAgentUnreadThreadsParams = ChatPageParams & { reader: ChatAgentReaderParams };
-type ChatAgentRequestsParams = ChatPageParams & { reader: ChatAgentReaderParams };
+type ChatAgentRequestsParams = ChatPageParams & { reader: ChatAgentReader };
 type ChatAgentRequestsPageParams = ChatsJsonObject & {
-  reader: ChatAgentReaderParams;
+  reader: ChatAgentReader;
   channelId?: string;
   threadId?: string;
   after?: ChatsJsonObject & { createdAtMs: number; messageId: string };
   pageLimit?: number;
 };
 type ChatAgentReadMarkParams = ChatsJsonObject & {
-  reader: ChatAgentReaderParams;
+  reader: ChatAgentReader;
   threadId: string;
   upTo: ChatsJsonObject & { createdAtMs: number; messageId: string };
   lastArrivedMessageId?: string;
@@ -439,7 +403,6 @@ type ChatDispatchFailParams = ChatsJsonObject & {
 };
 
 export type ChatRunMessagesPage = ChatsMethodResultMap[typeof CHATS_METHOD.dispatchListRunMessages];
-type ChatThreadRunsPage = typeof RunRecordsPageSchema.Type;
 export type ChatRecoveriesPage =
   ChatsMethodResultMap[typeof CHATS_METHOD.dispatchListFailedRunRecoveries];
 export type ChatFeedPage = ChatsMethodResultMap[typeof CHATS_METHOD.feedListPersonal];
@@ -476,17 +439,12 @@ export type ChatsMethodParamsMap = {
   [CHATS_METHOD.reactionSet]: ChatReactionSetParams;
   [CHATS_METHOD.reactionsList]: ChatThreadPageParams;
   [CHATS_METHOD.attachmentsListForThread]: ChatThreadPageParams;
-  [CHATS_METHOD.conversationLinks]: ChatsJsonObject & {
-    channelWireId: string;
-    scope: string;
-    sharedChannelRowsUncovered: number;
-    cursor?: string;
-  };
+  [CHATS_METHOD.conversationLinks]: ChatsJsonObject & Omit<ChatLinksEngineInput, "workspaceId">;
   [CHATS_METHOD.attachmentsListFileMentions]: ChatFileMentionsParams;
   [CHATS_METHOD.mentionsListForHandle]: ChatMentionsParams;
   [CHATS_METHOD.agentReadListRequestsPage]: ChatAgentRequestsPageParams;
   [CHATS_METHOD.agentReadListUnreadRequests]: ChatAgentRequestsParams;
-  [CHATS_METHOD.agentReadListUnreadThreads]: ChatAgentUnreadThreadsParams;
+  [CHATS_METHOD.agentReadListUnreadThreads]: ChatAgentRequestsParams;
   [CHATS_METHOD.agentReadMarkThreadRead]: ChatAgentReadMarkParams;
   [CHATS_METHOD.followsSet]: ChatFollowSetParams;
   [CHATS_METHOD.followsList]: ChatFollowListParams;
@@ -533,25 +491,6 @@ export type ChatsMethodResultMap = {
       ? ChatLinksEnginePage
       : (typeof ChatsResultSchemas)[M]["Type"];
 };
-
-function decodeChatsSchema<S extends Schema.ConstraintDecoder<unknown>>(
-  schema: S,
-  value: JsonValue,
-  label: string,
-): S["Type"] {
-  const decoded = Schema.decodeUnknownResult(schema, {
-    onExcessProperty: "error",
-  })(value);
-  if (Result.isFailure(decoded)) {
-    const issue = SchemaIssue.makeFormatterStandardSchemaV1()(decoded.failure.issue).issues[0];
-    const path =
-      issue?.path
-        ?.map((part) => (typeof part === "number" ? `[${part}]` : `.${String(part)}`))
-        .join("") ?? "";
-    throw new ProtocolShapeError(`${label}${path}: ${issue?.message ?? decoded.failure.message}`);
-  }
-  return decoded.success;
-}
 
 const NonnegativeInt = Schema.Natural;
 const AnyInt = Schema.Int;
@@ -789,17 +728,7 @@ const ChatChannelSchema = mutableStruct({
   updatedAtMs: AnyInt,
 });
 const ChatChannelSummarySchema = mutableStruct({
-  workspaceId: Schema.String,
-  channelId: Schema.String,
-  name: Schema.String,
-  slug: Schema.String,
-  kind: ChannelKindSchema,
-  type: ChannelTypeSchema,
-  purpose: Schema.String,
-  folderPath: Schema.optional(Schema.String),
-  agentId: Schema.optional(Schema.String),
-  createdAtMs: AnyInt,
-  updatedAtMs: AnyInt,
+  ...ChatChannelSchema.fields,
   threadCount: NonnegativeInt,
   unreadCount: NonnegativeInt,
   // The canonical wire id `chats.channels.getWireId` returns; null when the
@@ -1168,17 +1097,6 @@ const ChatsResultSchemas = {
   [CHATS_METHOD.dispatchFail]: mutableStruct({ failed: Schema.Literal(true) }),
 } as const;
 
-export function decodeChatMessage(value: JsonValue, label = "chat message"): ChatMessage {
-  return decodeChatsSchema(ChatMessageSchema, value, label);
-}
-
-function decodeRunRecordsForThread(value: JsonValue, label: string): ChatThreadRunsPage {
-  const decoded = decodeChatsSchema(RunRecordsPageSchema, value, label);
-  const runs: Record<string, ChatRun> = Object.create(null);
-  Object.assign(runs, decoded.runs);
-  return { runs, nextCursor: decoded.nextCursor };
-}
-
 export function decodeChatsResult<M extends ChatsMethod>(
   method: M,
   value: JsonValue,
@@ -1193,8 +1111,5 @@ export function decodeChatsResult<M extends ChatsMethod>(
   }
   const schema = ChatsResultSchemas[method];
   const label = `${method} result`;
-  if (method === CHATS_METHOD.dispatchRunRecordsForThread) {
-    return decodeRunRecordsForThread(value, label) as ChatsMethodResultMap[M];
-  }
-  return decodeChatsSchema(schema, value, label) as ChatsMethodResultMap[M];
+  return decodeWireSchema(schema, value, label) as ChatsMethodResultMap[M];
 }

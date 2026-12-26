@@ -195,6 +195,7 @@ export class YdocSessionQuarantinedError extends YdocAdapterError {
 }
 
 export type YdocResyncReason =
+  | "remote-apply-failed"
   | "event-decode-failed"
   | "event-sequence-gap"
   | "session-generation-changed"
@@ -202,36 +203,23 @@ export type YdocResyncReason =
 
 export class YdocResyncNeededError extends YdocAdapterError {
   readonly reason: YdocResyncReason;
-  readonly event: Event;
   override readonly cause: unknown;
 
-  constructor(input: { reason: YdocResyncReason; event: Event; cause?: unknown }) {
+  constructor(reason: YdocResyncReason, cause?: unknown) {
     super(
       "resync-needed",
-      `The Y.Doc session is stale (${input.reason}); engine resynchronization is required.`,
+      `The Y.Doc session is stale (${reason}); engine resynchronization is required.`,
     );
     this.name = "YdocResyncNeededError";
-    this.reason = input.reason;
-    this.event = input.event;
-    this.cause = input.cause;
+    this.reason = reason;
+    this.cause = cause;
   }
 }
 
 export class RemoteYdocApplyError extends YdocAdapterError {
-  readonly attemptedUpdate: Uint8Array;
-  readonly postAttemptStateUpdate: Uint8Array;
-  override readonly cause: unknown;
-
-  constructor(input: {
-    attemptedUpdate: Uint8Array;
-    postAttemptStateUpdate: Uint8Array;
-    cause: unknown;
-  }) {
+  constructor(override readonly cause: unknown) {
     super("invalid-update", "An engine-delivered Y.Doc update failed during local application.");
     this.name = "RemoteYdocApplyError";
-    this.attemptedUpdate = input.attemptedUpdate;
-    this.postAttemptStateUpdate = input.postAttemptStateUpdate;
-    this.cause = input.cause;
   }
 }
 
@@ -533,14 +521,10 @@ export class YdocAdapterSession {
   private readonly adapter: YdocLiveAdapter;
   private closed = false;
   private seedReserved = false;
-  private lastSettledSha: string | null = null;
   private recordChain: Promise<void> = Promise.resolve();
   private activeLocalRecordCapture: LocalRecordCapture | null = null;
   // Contract: an observer-detected local hazard is reject-and-quarantine.
   // Structured text edits reject before a transaction and do not quarantine.
-  // Whether a transient refusal left the engine behind this document. Owned
-  // by the session because the session is what the engine refused, and read
-  // by close() to decide whether releasing would discard the only copy.
   private quarantinedError: YdocSessionQuarantinedError | null = null;
   private staleError: YdocAdapterError | null = null;
   private resyncPending: Promise<Uint8Array> | null = null;
@@ -628,10 +612,6 @@ export class YdocAdapterSession {
     this.activeDoc.off("update", this.handleDocUpdate);
     this.utf16.dispose();
     return this.activeDoc;
-  }
-
-  canonicalSource(): "ydoc" {
-    return "ydoc";
   }
 
   applyLocalUpdate(
@@ -783,7 +763,8 @@ export class YdocAdapterSession {
         // nor return it to a lineage that has already changed.
         if (isYdocUpdateAdmissionRefusal(refusal) || isLineageChange(refusal)) throw refusal;
         try {
-          return await this.recoverCanonicalState(edit, generation);
+          await this.mergeRecoveryState(generation);
+          return await this.requestRecordUpdateInOrder(edit);
         } catch (recoveryFailure) {
           // Recovery resent under the caller's key and the engine found the
           // key already used. That answer outranks whatever sent us here.
@@ -1031,14 +1012,6 @@ export class YdocAdapterSession {
     this.installState(durableState.update, this.pairableHead(durableState.headSha256));
   }
 
-  private async recoverCanonicalState(
-    edit: YdocPendingEdit,
-    generation: DocumentGeneration,
-  ): Promise<YdocRecordUpdateResult> {
-    await this.mergeRecoveryState(generation);
-    return this.requestRecordUpdateInOrder(edit);
-  }
-
   /**
    * Send the edits a transient refusal left unsent before this one. An edit
    * can build on them, and an owner's engine refuses for good an edit whose
@@ -1152,7 +1125,6 @@ export class YdocAdapterSession {
         this.requestPairedResync();
     }
     const result = decodeYdocResult(YDOC_METHOD.settle, raw);
-    this.lastSettledSha = result.sha256;
     if (this.closed) return result;
     if (this.installs !== installs || this.resyncPending !== null) {
       // State that arrived while this settle ran may be older or newer than
@@ -1166,10 +1138,6 @@ export class YdocAdapterSession {
       this.deliver(EMPTY_UPDATE, { sha256: result.sha256, committed: true });
     }
     return result;
-  }
-
-  isSelfMaterializedSha(sha256: string): boolean {
-    return this.lastSettledSha === sha256;
   }
 
   /**
@@ -1222,10 +1190,6 @@ export class YdocAdapterSession {
     return () => this.sessionErrorListeners.delete(handler);
   }
 
-  currentStateUpdate(): Uint8Array {
-    return Y.encodeStateAsUpdate(this.doc);
-  }
-
   receiveRemoteUpdate(update: Uint8Array): void {
     if (this.closed) return;
     if (this.staleError !== null) {
@@ -1248,28 +1212,24 @@ export class YdocAdapterSession {
         this.requestPairedResync();
       }
     } catch (cause) {
-      const error = new RemoteYdocApplyError({
-        attemptedUpdate: update,
-        postAttemptStateUpdate: Y.encodeStateAsUpdate(this.doc),
-        cause,
-      });
+      // Yjs may already have applied a prefix. The previous head no longer
+      // proves what the editor holds, even if no further events arrive.
+      this.installs += 1;
+      this.headSha256 = undefined;
+      const error = new RemoteYdocApplyError(cause);
+      this.markStale(new YdocResyncNeededError("remote-apply-failed", error));
       this.notifyListeners(this.remoteApplyErrorListeners, error);
     }
   }
 
   markStale(error: YdocResyncNeededError): void {
     if (this.closed) return;
-    if (this.staleError !== null) {
-      // A gap/generation event observed while already stale is still an
-      // event whose update this doc missed — the in-flight resync must run
-      // one more pass rather than resetting the baseline past it. With no
-      // resync in flight, the last one failed, and this request retries it.
-      this.requestPairedResync();
-      return;
+    if (this.staleError === null) {
+      this.staleError = error;
+      this.notifyListeners(this.resyncNeededListeners, error);
     }
-    this.staleError = error;
-    this.notifyListeners(this.resyncNeededListeners, error);
-    void this.resync().catch((cause: unknown) => this.surfaceSessionError(cause));
+    // A read already in flight can predate the missed event.
+    this.requestPairedResync();
   }
 
   async resyncIfNeeded(): Promise<void> {
@@ -1573,7 +1533,7 @@ export class YdocAdapterSession {
 
       const capture = this.activeLocalRecordCapture;
       const verdict = this.utf16.verdict(transaction);
-      if (verdict.illFormed || (verdict.newReplacement && !capture?.seedUpdate))
+      if (verdict.illFormed || (verdict.splitExistingText && !capture?.seedUpdate))
         throw new IllFormedUtf16EditError();
       if (capture?.originalUpdate !== undefined) return;
       const operation = this.enqueueRecordUpdate(
@@ -1888,7 +1848,7 @@ export class YdocLiveAdapter {
         return;
       }
       if ("resyncRequired" in payload) {
-        session.markStale(new YdocResyncNeededError({ reason: "native-state-changed", event }));
+        session.markStale(new YdocResyncNeededError("native-state-changed"));
         return;
       }
       const previous = this.eventPositions.get(payload.sessionId);
@@ -1897,32 +1857,16 @@ export class YdocLiveAdapter {
         sessionGeneration: event.sessionGeneration,
       });
       if (previous !== undefined && event.sessionGeneration !== previous.sessionGeneration) {
-        session.markStale(
-          new YdocResyncNeededError({
-            reason: "session-generation-changed",
-            event,
-          }),
-        );
+        session.markStale(new YdocResyncNeededError("session-generation-changed"));
         return;
       }
       if (previous !== undefined && event.seq !== previous.seq + 1) {
-        session.markStale(
-          new YdocResyncNeededError({
-            reason: "event-sequence-gap",
-            event,
-          }),
-        );
+        session.markStale(new YdocResyncNeededError("event-sequence-gap"));
         return;
       }
       session.receiveRemoteUpdate(base64ToBytes(payload.updateBase64));
     } catch (cause) {
-      this.markAllSessionsStale(
-        new YdocResyncNeededError({
-          reason: "event-decode-failed",
-          event,
-          cause,
-        }),
-      );
+      this.markAllSessionsStale(new YdocResyncNeededError("event-decode-failed", cause));
     }
   }
 

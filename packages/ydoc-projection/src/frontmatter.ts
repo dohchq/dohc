@@ -438,8 +438,7 @@ export function parseFrontmatter(
   const source = src.slice(0, src.length - block.rest.length + separator.length);
   let canonical: string;
   try {
-    canonical =
-      Object.keys(block.value).length === 0 ? "" : `---\n${frontmatterYaml(block.value)}---\n\n`;
+    canonical = frontmatterBlockFor(block.value, undefined, "", "\n");
   } catch {
     return { meta: {}, body: src };
   }

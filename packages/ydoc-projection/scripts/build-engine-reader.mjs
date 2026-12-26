@@ -120,14 +120,10 @@ export async function buildEngineReader(destination = join(packageRoot, "dist/en
       sha256: hash(await readFile(resolve(repoRoot, name))),
     });
   }
-  const sourceHash = (name) =>
-    sources.find((source) => source.path === `packages/ydoc-projection/src/${name}`)?.sha256;
   const identity = {
     version: 1,
     bundleSha256: hash(output.contents),
     sourcesSha256: hash(JSON.stringify(sources)),
-    importerSha256: sourceHash("import-export.ts"),
-    schemaSha256: sourceHash("dohc-markdown-extensions.ts"),
     lockSha256: hash(await readFile(join(repoRoot, "pnpm-lock.yaml"))),
     runtime: {
       version: process.versions.node,

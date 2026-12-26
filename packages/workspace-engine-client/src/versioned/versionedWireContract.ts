@@ -1,7 +1,5 @@
-import { ProtocolShapeError, mutableStruct } from "../wireSchema";
-import * as Result from "effect/Result";
+import { ProtocolShapeError, mutableStruct, decodeWireSchema } from "../wireSchema";
 import * as Schema from "effect/Schema";
-import * as SchemaIssue from "effect/SchemaIssue";
 import type { JsonValue } from "../protocol";
 
 export const VERSIONED_METHOD = {
@@ -122,7 +120,7 @@ type VersionedTextReadBlobParams = JsonObject & {
   sha256: string;
 };
 
-type VersionedBinaryWriteParams = MutationMetadata & {
+type BinaryWriteFields = MutationMetadata & {
   createOnly?: boolean;
   expectedSha256?: string;
   expectedPathClearSinceOrder?: number;
@@ -131,26 +129,13 @@ type VersionedBinaryWriteParams = MutationMetadata & {
   versionId: string;
   objectId?: string;
   path: string;
-  bytes?: number[];
   bytesBase64?: string;
   restoreBeforeMomentId?: string;
   momentId?: string;
 };
 
-type VersionedBinaryWriteBlobParams = MutationMetadata & {
-  createOnly?: boolean;
-  expectedSha256?: string;
-  expectedPathClearSinceOrder?: number;
-  expectedPathClearObjectId?: string;
-  expectedPathClearHeadMomentId?: string;
-  versionId: string;
-  objectId?: string;
-  path: string;
-  sha256: string;
-  bytesBase64?: string;
-  restoreBeforeMomentId?: string;
-  momentId?: string;
-};
+type VersionedBinaryWriteParams = BinaryWriteFields & { bytes?: number[] };
+type VersionedBinaryWriteBlobParams = BinaryWriteFields & { sha256: string };
 
 // `captureHoldId` names the `capture.hold` the change records under. The
 // engine refuses it once that hold ended.
@@ -375,11 +360,7 @@ type BinaryWriteSnapshot = JsonObject & {
 
 export type MomentRecord = typeof MomentRecordSchema.Type;
 
-type VersionedTextWriteResult = typeof TextWriteResultSchema.Type;
-
 export type VersionedTextReadValue = typeof VersionedTextReadValueSchema.Type;
-
-type VersionedTextReadResult = VersionedTextReadValue | null;
 
 type VersionedBinaryWriteResult = JsonObject & {
   object: FileObject;
@@ -393,44 +374,9 @@ type VersionedBinaryWriteResult = JsonObject & {
 
 type MaterializeOutcome = "applied" | "skipped" | "conflict" | "superseded" | "parked" | "error";
 
-type VersionedTextRenameResult = typeof TextRenameResultSchema.Type;
+export type VersionedTextListEntry = (typeof TextListResultSchema.Type)["files"][number];
 
-type VersionedTextDeleteResult = typeof TextDeleteResultSchema.Type;
-
-type VersionedTextRollbackResult = typeof TextRollbackResultSchema.Type;
-
-export type VersionedTextListEntry = JsonObject & {
-  path: string;
-  objectId: string;
-  contentKind: VersionedContentKind;
-  sha256: string;
-  byteLength: number | null;
-  binarySha256: string | null;
-  updatedAtMs: number;
-  latestMomentId: string;
-  metadataOrigin: string;
-  // Is this path owned by the Y.Doc editor (a ydoc_docs marker exists)? A
-  // settled Y.Doc is bounded by nothing, so callers that hold size limits for
-  // ordinary captured content must not mistake the engine's own artifact for
-  // content it cannot own.
-  hasYdocMarker: boolean;
-  metadataSummary?: string | null;
-  metadataCorrelationId?: string | null;
-};
-
-type VersionedTextListResult = typeof TextListResultSchema.Type;
-
-type VersionedBinaryReadResult = typeof BinaryReadResultSchema.Type;
-
-type VersionedBinaryReadBlobResult =
-  | (JsonObject & { bytesBase64: string })
-  | (JsonObject & {
-      bytesBase64: null;
-      byteLength: number;
-      inbandLimitBytes: number;
-    });
-
-type VersionedTextReadBlobResult =
+type BlobReadResult =
   | (JsonObject & { bytesBase64: string })
   | (JsonObject & {
       bytesBase64: null;
@@ -440,47 +386,17 @@ type VersionedTextReadBlobResult =
 
 export type VersionRecord = typeof VersionRecordSchema.Type;
 
-type VersionsCreateNamedResult = typeof VersionsCreateNamedResultSchema.Type;
-
-type VersionsListResult = typeof VersionsListResultSchema.Type;
-type VersionsSetActiveResult = typeof VersionsSetActiveResultSchema.Type;
 /** The files that stop a version change, by reason. `files` lists only the first few of `count`. */
 export type VersionBlockedFiles = typeof VersionBlockedFilesSchema.Type;
 /** The files the active version does not show, by what each still holds. */
 export type VersionUnwrittenFiles = typeof VersionUnwrittenFilesSchema.Type;
-type VersionsEnsureMainResult = VersionRecord;
-type VersionsActiveResult = VersionRecord | null;
-
-type VersionsMergeResult = typeof VersionsMergeResultSchema.Type;
 
 export type VersionedComparisonRecord = typeof VersionedComparisonRecordSchema.Type;
 
-type VersionsCompareResult = typeof VersionedComparisonRecordSchema.Type;
-
-type VersionsCompareFilesResult = typeof VersionsCompareFilesResultSchema.Type;
-
 export type SecretMomentRecord = typeof SecretMomentRecordSchema.Type;
 
-type SecretWriteResult = typeof SecretWriteResultSchema.Type;
-
-type SecretsListResult = typeof SecretsListResultSchema.Type;
-type SecretsMaterializeResult = typeof SecretsMaterializeResultSchema.Type;
-type SecretDeleteResult = typeof SecretDeleteResultSchema.Type;
-type SecretsForkResult = JsonObject;
-export type SecretCompareEntry = JsonObject & {
-  path: string;
-  status: VersionChangeStatus;
-};
-type SecretCompareResult = typeof SecretCompareResultSchema.Type;
-type SecretApplyResult = typeof SecretApplyResultSchema.Type;
-type SecretRestoreResult = typeof SecretRestoreResultSchema.Type;
-type SecretsMomentsListResult = typeof SecretsMomentsListResultSchema.Type;
-type SecretsMomentsGetResult = SecretMomentRecord | null;
-
+export type SecretCompareEntry = (typeof SecretCompareResultSchema.Type)["entries"][number];
 export type MomentsListResult = typeof MomentsListResultSchema.Type;
-type MomentsGetResult = MomentRecord | null;
-type HistoryPageResult = typeof HistoryPageResultSchema.Type;
-type SearchEnsureIndexResult = JsonObject;
 
 export type VersionedMethodParamsMap = {
   [VERSIONED_METHOD.textCaptureSources]: JsonObject & {
@@ -544,73 +460,19 @@ export type VersionedMethodParamsMap = {
   [VERSIONED_METHOD.searchEnsureIndex]: SearchEnsureIndexParams;
 };
 
-export type VersionedMethodResultMap = {
-  [VERSIONED_METHOD.textCaptureSources]: SourceCapture;
-  [VERSIONED_METHOD.textWrite]: VersionedTextWriteResult;
-  [VERSIONED_METHOD.textWriteBlob]: typeof TextBlobWriteResultSchema.Type;
-  [VERSIONED_METHOD.textRead]: VersionedTextReadResult;
-  [VERSIONED_METHOD.textReadBlob]: VersionedTextReadBlobResult;
-  [VERSIONED_METHOD.textRename]: VersionedTextRenameResult;
-  [VERSIONED_METHOD.textCheckMove]: { allowed: true };
-  [VERSIONED_METHOD.textDelete]: VersionedTextDeleteResult;
-  [VERSIONED_METHOD.textRollback]: VersionedTextRollbackResult;
-  [VERSIONED_METHOD.textList]: VersionedTextListResult;
+// Blob reads strip transport fields and binary writes normalize the snapshot.
+type NormalizedResults = {
   [VERSIONED_METHOD.binaryWrite]: VersionedBinaryWriteResult;
   [VERSIONED_METHOD.binaryWriteBlob]: VersionedBinaryWriteResult;
-  [VERSIONED_METHOD.binaryRead]: VersionedBinaryReadResult;
-  [VERSIONED_METHOD.binaryReadBlob]: VersionedBinaryReadBlobResult;
-  [VERSIONED_METHOD.versionsCreateNamed]: VersionsCreateNamedResult;
-  [VERSIONED_METHOD.versionsList]: VersionsListResult;
-  [VERSIONED_METHOD.versionsSetActive]: VersionsSetActiveResult;
-  [VERSIONED_METHOD.versionsSetArchived]: VersionRecord;
-  [VERSIONED_METHOD.versionsEnsureMain]: VersionsEnsureMainResult;
-  [VERSIONED_METHOD.versionsActive]: VersionsActiveResult;
-  [VERSIONED_METHOD.versionsMerge]: VersionsMergeResult;
-  [VERSIONED_METHOD.versionsCompare]: VersionsCompareResult;
-  [VERSIONED_METHOD.versionsCompareFiles]: VersionsCompareFilesResult;
-  [VERSIONED_METHOD.orderFileSteps]: string[];
-  [VERSIONED_METHOD.secretsWrite]: SecretWriteResult;
-  [VERSIONED_METHOD.secretsList]: SecretsListResult;
-  [VERSIONED_METHOD.secretsStateExists]: boolean;
-  [VERSIONED_METHOD.secretsMaterialize]: SecretsMaterializeResult;
-  [VERSIONED_METHOD.secretsRecorded]: typeof SecretsRecordedResultSchema.Type;
-  [VERSIONED_METHOD.secretsSetAside]: typeof SecretsSetAsideResultSchema.Type;
-  [VERSIONED_METHOD.secretsDelete]: SecretDeleteResult;
-  [VERSIONED_METHOD.secretsFork]: SecretsForkResult;
-  [VERSIONED_METHOD.secretsCompare]: SecretCompareResult;
-  [VERSIONED_METHOD.secretsApply]: SecretApplyResult;
-  [VERSIONED_METHOD.secretsRestore]: SecretRestoreResult;
-  [VERSIONED_METHOD.secretsMomentsList]: SecretsMomentsListResult;
-  [VERSIONED_METHOD.secretsMomentsGet]: SecretsMomentsGetResult;
-  [VERSIONED_METHOD.momentsList]: MomentsListResult;
-  [VERSIONED_METHOD.momentsGet]: MomentsGetResult;
-  [VERSIONED_METHOD.publicationApplied]: boolean;
-  [VERSIONED_METHOD.historyPage]: HistoryPageResult;
-  [VERSIONED_METHOD.historyDayPages]: typeof HistoryDayPagesSchema.Type;
-  [VERSIONED_METHOD.historyOperations]: typeof HistoryOperationSchema.Type;
-  [VERSIONED_METHOD.historyUndo]: typeof HistoryUndoSchema.Type;
-  [VERSIONED_METHOD.historyRewriteLinks]: typeof HistoryLinkRewriteSchema.Type;
-  [VERSIONED_METHOD.searchEnsureIndex]: SearchEnsureIndexResult;
+  [VERSIONED_METHOD.binaryReadBlob]: BlobReadResult;
+  [VERSIONED_METHOD.textReadBlob]: BlobReadResult;
 };
 
-function decodeVersionedSchema<S extends Schema.ConstraintDecoder<unknown>>(
-  schema: S,
-  value: JsonValue,
-  label: string,
-): S["Type"] {
-  const decoded = Schema.decodeUnknownResult(schema, {
-    onExcessProperty: "error",
-  })(value);
-  if (Result.isFailure(decoded)) {
-    const issue = SchemaIssue.makeFormatterStandardSchemaV1()(decoded.failure.issue).issues[0];
-    const path =
-      issue?.path
-        ?.map((part) => (typeof part === "number" ? `[${part}]` : `.${String(part)}`))
-        .join("") ?? "";
-    throw new ProtocolShapeError(`${label}${path}: ${issue?.message ?? decoded.failure.message}`);
-  }
-  return decoded.success;
-}
+export type VersionedMethodResultMap = {
+  [M in VersionedMethod]: M extends keyof NormalizedResults
+    ? NormalizedResults[M]
+    : (typeof VersionedResultSchemas)[M]["Type"];
+};
 
 const NullableString = Schema.NullOr(Schema.String);
 const NullableInt = Schema.NullOr(Schema.Int);
@@ -684,13 +546,13 @@ const PublicAuthorSchema = mutableStruct({
   principalId: Schema.String,
   grantId: Schema.String,
 });
-const NamedAuthorSchema = mutableStruct({
+export const NamedAuthorSchema = mutableStruct({
   kind: Schema.Literal("named"),
   userId: Schema.String,
   grantId: Schema.String,
   grantGeneration: Schema.Int,
 });
-const LinkAuthorSchema = mutableStruct({
+export const LinkAuthorSchema = mutableStruct({
   kind: Schema.Literal("link"),
   grantId: Schema.String,
   grantGeneration: Schema.Int,
@@ -1185,6 +1047,10 @@ const TextListResultSchema = mutableStruct({
         updatedAtMs: Schema.Int,
         latestMomentId: Schema.String,
         metadataOrigin: Schema.String,
+        // Is this path owned by the Y.Doc editor (a ydoc_docs marker exists)? A
+        // settled Y.Doc is bounded by nothing, so callers that hold size limits for
+        // ordinary captured content must not mistake the engine's own artifact for
+        // content it cannot own.
         hasYdocMarker: Schema.Boolean,
         metadataSummary: Schema.optionalKey(NullableString),
         metadataCorrelationId: Schema.optionalKey(NullableString),
@@ -1264,7 +1130,7 @@ const VersionedResultSchemas = {
 } as const;
 
 function decodeVersionedBinaryWriteResult(value: JsonValue): VersionedBinaryWriteResult {
-  const decoded = decodeVersionedSchema(
+  const decoded = decodeWireSchema(
     BinaryWriteResultWireSchema,
     value,
     "versionedBinary.write result",
@@ -1284,8 +1150,8 @@ function decodeVersionedBinaryWriteResult(value: JsonValue): VersionedBinaryWrit
   } as VersionedBinaryWriteResult;
 }
 
-function decodeBlobReadResult(value: JsonValue, label: string): VersionedBinaryReadBlobResult {
-  const decoded = decodeVersionedSchema(BlobReadResultSchema, value, label);
+function decodeBlobReadResult(value: JsonValue, label: string): BlobReadResult {
+  const decoded = decodeWireSchema(BlobReadResultSchema, value, label);
   return typeof decoded.bytesBase64 === "string" ? { bytesBase64: decoded.bytesBase64 } : decoded;
 }
 
@@ -1301,5 +1167,5 @@ export function decodeVersionedResult<M extends VersionedMethod>(
   }
   const schema = VersionedResultSchemas[method];
   if (schema === undefined) throw new ProtocolShapeError(`Unsupported versioned method: ${method}`);
-  return decodeVersionedSchema(schema, value, `${method} result`) as VersionedMethodResultMap[M];
+  return decodeWireSchema(schema, value, `${method} result`) as VersionedMethodResultMap[M];
 }

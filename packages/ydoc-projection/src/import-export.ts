@@ -36,13 +36,13 @@ import {
   DohcProjectedMarkdownLists,
   MarkdownParagraph,
   MarkdownTaskList,
-  markdownListParseState,
+  markdownParseState,
   readInline,
   writingTableCellTokens,
 } from "./dohc-markdown-extensions.js";
 import { assertSupportedListMarkdown } from "./list-markdown.js";
 import { sanitizeImageSrc } from "./image-src.js";
-import { backtickFence, codeBlockFence } from "./markdown-fence.js";
+import { delimiterFence, codeBlockFence } from "./markdown-fence.js";
 import { DohcMarkdownManager, type InlineTokens } from "./inline-marks.js";
 import { DohcLink, readingLinkSpelling, shortLinkAt } from "./linkSpelling.js";
 import { getDohcYDocBodyFragment } from "./body-fragment.js";
@@ -60,7 +60,6 @@ import {
   FRONTMATTER_SOURCE_META_KEY,
   frontmatterBlockFor,
   MARKDOWN_CRLF_META_KEY,
-  orderFrontmatter,
   parseFrontmatter,
 } from "./frontmatter.js";
 import {
@@ -718,19 +717,22 @@ export function readNote(
   return { doc, body: parsed };
 }
 
-/**
- * Whether a file's note keeps a link's short spelling, punctuation written as text, or a loose
- * list, which gives its seed another client.
- */
-export function keepsFileSpelling(markdown: string): boolean {
-  const { body } = parseFrontmatter(markdown, markdown.includes("\r\n"));
-  const keeps = (node: JSONContent): boolean =>
+function alreadyReshaped(node: JSONContent): boolean {
+  return (
     node.attrs?.loose === true ||
     !!node.marks?.some((mark) => mark.attrs?.spelling || mark.type === LITERAL_PUNCTUATION) ||
-    !!node.content?.some(keeps);
-  return keeps(
-    readingLinkSpelling(true, () => parseRichdocMarkdown(body, undefined, undefined, true, true)),
+    !!node.content?.some(alreadyReshaped)
   );
+}
+
+/** Whether this file needs the second format-2 seed client. */
+export function keepsFileSpelling(markdown: string): boolean {
+  const { body } = parseFrontmatter(markdown, markdown.includes("\r\n"));
+  const images = { changed: false };
+  const parsed = readingLinkSpelling(true, () =>
+    parseRichdocMarkdown(body, undefined, undefined, true, true, images),
+  );
+  return images.changed || alreadyReshaped(parsed);
 }
 
 /**
@@ -767,13 +769,14 @@ export function formatOneSchema(): Schema {
 
 /**
  * Each reading a witness of a file's text may have been saved under, oldest first: before short
- * link spellings, since them, since literal punctuation, and since loose lists.
+ * link spellings, since them, since literal punctuation, loose lists and image descriptions.
  */
 export const MARKDOWN_READINGS = [
   {},
   { linkSpelling: true },
   { linkSpelling: true, literalPunctuation: true },
   { linkSpelling: true, literalPunctuation: true, looseLists: true },
+  { linkSpelling: true, literalPunctuation: true, looseLists: true, imageDescriptions: true },
 ] as const satisfies readonly NewNoteOptions[];
 
 /** The reading dohc opens a file under today. */
@@ -789,20 +792,29 @@ type NewNoteOptions = {
   literalPunctuation?: boolean;
   /** Whether a list the file spaces with blank lines reads as `loose`. */
   looseLists?: boolean;
+  /** Keep custom inline text in images when a distinct seed client is available. */
+  imageDescriptions?: boolean;
 };
 
 function newNote(markdown: string, options: NewNoteOptions) {
   const usesCrlf = markdown.includes("\r\n");
   const { meta, body, frontmatterSource } = parseFrontmatter(markdown, usesCrlf);
-  const tiptapJson = readingLinkSpelling(options.linkSpelling ?? false, () =>
-    parseRichdocMarkdown(
-      body,
-      options.reading,
-      undefined,
-      options.literalPunctuation,
-      options.looseLists,
-    ),
-  );
+  const read = (images: false | { changed: boolean }) =>
+    readingLinkSpelling(options.linkSpelling ?? false, () =>
+      parseRichdocMarkdown(
+        body,
+        options.reading,
+        undefined,
+        options.literalPunctuation,
+        options.looseLists,
+        images,
+      ),
+    );
+  const images = options.imageDescriptions ? { changed: false } : false;
+  let tiptapJson = read(images);
+  // Older builds already used the second seed client for short links, literal
+  // punctuation and loose lists. Neither client can name a new shape for those files.
+  if (images && images.changed && alreadyReshaped(tiptapJson)) tiptapJson = read(false);
   // Checked before the Y.Doc is built, which costs far more memory than parsing.
   if (options.maxElements !== undefined && !withinElements(tiptapJson, options.maxElements))
     throw new MarkdownCapacityError();
@@ -833,6 +845,7 @@ export function parseRichdocMarkdown(
   note?: string,
   literalPunctuation = false,
   looseLists = false,
+  images: boolean | { changed: boolean } = true,
 ): JSONContent {
   markdown = markdown.replace(/\r\n?/gu, "\n");
   const reservedSentinels = new Set(markdown.match(PARSE_SENTINEL_RE) ?? []);
@@ -951,8 +964,9 @@ export function parseRichdocMarkdown(
   let parsed: JSONContent;
   try {
     // Include escaped and multiline labels, including definitions inside quotes.
-    markdownListParseState.references = markdown.includes("]:") || !!note?.includes("]:");
-    markdownListParseState.loose = looseLists;
+    markdownParseState.references = markdown.includes("]:") || !!note?.includes("]:");
+    markdownParseState.loose = looseLists;
+    markdownParseState.images = images;
     parsed = (reading === "projection" ? projectedMarkdownManager() : markdownManager).parse(
       prepared,
     );
@@ -961,8 +975,9 @@ export function parseRichdocMarkdown(
     parseTabs = new Map();
     noteLinks = undefined;
     literalSentinel = undefined;
-    markdownListParseState.references = true;
-    markdownListParseState.loose = false;
+    markdownParseState.references = true;
+    markdownParseState.loose = false;
+    markdownParseState.images = true;
     rawHtmlMarkup = { lt: "<", gt: ">", used: false };
     writtenLinks = { openers: new Set(), runs: new Map(), length: -1, sentinels: new WeakMap() };
   }
@@ -1127,14 +1142,10 @@ function restoreBlockEntityParseSentinels(
       node.type === "callout" ||
       node.type === "rawBlock" ||
       node.type === "rawInline";
-    const attributes = restoreAttributeSentinels(
+    restored.attrs = restoreAttributeSentinels(
       node.attrs,
       preservesLiteralAttributes ? encodedEntities : decodedEntities,
     );
-    if (node.type === "image") {
-      attributes.src = sanitizeImageSrc(String(attributes.src ?? ""));
-    }
-    restored.attrs = attributes;
   }
   if (node.marks) {
     restored.marks = node.marks.map((mark) => ({
@@ -1234,7 +1245,7 @@ export function yDocPropertiesToMarkdown(doc: Y.Doc): string {
 }
 
 function markdownWithBody(doc: Y.Doc, body: string): string {
-  const frontmatter = orderFrontmatter(getDohcYDocFrontmatter(doc));
+  const frontmatter = getDohcYDocFrontmatter(doc);
   const internalMeta = doc.getMap(META_FIELD);
   const usesCrlf =
     internalMeta.get(MARKDOWN_CRLF_META_KEY) === true &&
@@ -1353,26 +1364,20 @@ export function serializeRichdocBody(root: JSONContent): string {
     reservedTokens.add(token);
     return token;
   };
-  const encodeLeadingWhitespace = (value: " " | "\t"): string => {
-    const existing = leadingWhitespaceSentinels.get(value);
-    if (existing) return existing;
-
-    const token = reserveToken("LEADING_WHITESPACE");
-    leadingWhitespaceSentinels.set(value, token);
-    return token;
-  };
-  const encodeBackslash = (): string =>
-    replaceCharacters("\\", characterSentinels, () => reserveToken("CHARACTER"), /\\/g);
-  const encodeBlockEscape = (value: string): string => {
-    const existing = blockEscapeSentinels.get(value);
-    if (existing) return existing;
-
-    const token = reserveToken("BLOCK_ESCAPE");
-    blockEscapeSentinels.set(value, token);
-    return token;
-  };
-  const encodeRaw = (text: string): string =>
-    replaceCharacters(text, characterSentinels, () => reserveToken("CHARACTER"), /[\s\S]+/g);
+  const tokensFor =
+    (kind: string, tokens: Map<string, string>) =>
+    (value: string): string => {
+      if (!value) return value;
+      const existing = tokens.get(value);
+      if (existing) return existing;
+      const token = reserveToken(kind);
+      tokens.set(value, token);
+      return token;
+    };
+  const encodeLeadingWhitespace = tokensFor("LEADING_WHITESPACE", leadingWhitespaceSentinels);
+  const encodeBlockEscape = tokensFor("BLOCK_ESCAPE", blockEscapeSentinels);
+  const encodeRaw = tokensFor("CHARACTER", characterSentinels);
+  const encodeBackslash = () => encodeRaw("\\");
   const heldCharacters = new Map<string, string>();
   const heldTokens = new Map<string, string>();
   const literalTokens = new Set<string>();
@@ -1462,23 +1467,13 @@ export function serializeRichdocBody(root: JSONContent): string {
   // written whole, so no later escape reads it.
   const asWritten = (text: string, highlighted: boolean): string => {
     if (!opensBlock(text)) {
-      const kept = replaceCharacters(
-        text,
-        characterSentinels,
-        () => reserveToken("CHARACTER"),
-        /[&<>\u00a0*_`\\]|(?<=\n)[^\n\r]/g,
-      );
+      const kept = text.replace(/[&<>\u00a0*_`\\]|(?<=\n)[^\n\r]/g, encodeRaw);
       return opaque[0] + kept + opaque[1];
     }
     const written = highlighted
       ? text.split("\\=").map(writtenDefinition).join("\\=")
       : writtenDefinition(text);
-    const kept = replaceCharacters(
-      written,
-      characterSentinels,
-      () => reserveToken("CHARACTER"),
-      /[^\n]+/g,
-    );
+    const kept = written.replace(/[^\n]+/g, encodeRaw);
     return opaque[0] + kept + opaque[1];
   };
 
@@ -1583,13 +1578,8 @@ export function serializeRichdocBody(root: JSONContent): string {
           ? { type: "text", text: opaque[0] + encodeRaw(child.text ?? "") + opaque[1] }
           : child,
       );
-      content = renderInlineCodeRuns(
-        content,
-        characterSentinels,
-        () => reserveToken("CHARACTER"),
-        opaque,
-      );
-      content = protectMarkdownSyntax(content, characterSentinels, () => reserveToken("CHARACTER"));
+      content = renderInlineCodeRuns(content, encodeRaw, opaque);
+      content = protectMarkdownSyntax(content, encodeRaw);
       content = openNoDelimitersAroundWhitespace(content);
     }
 
@@ -1788,8 +1778,7 @@ function escapePostNewlineMarkdownBlockOpeners(
   content: JSONContent[],
   encodeBlockEscape: (value: string) => string,
 ): JSONContent[] {
-  type Replacement = { readonly text: string; readonly preserveMarks: boolean };
-  const replacements = new Map<number, Map<number, Replacement>>();
+  const replacements = new Map<number, Map<number, string>>();
   let capturesLine = false;
   let line = "";
   let positions: Array<readonly [number, number]> = [];
@@ -1797,7 +1786,7 @@ function escapePostNewlineMarkdownBlockOpeners(
 
   const addReplacement = (
     [nodeIndex, offset]: readonly [number, number],
-    replacement: Replacement,
+    replacement: string,
   ): void => {
     const nodeReplacements = replacements.get(nodeIndex) ?? new Map();
     nodeReplacements.set(offset, replacement);
@@ -1809,15 +1798,12 @@ function escapePostNewlineMarkdownBlockOpeners(
       const escapeIndexes = leadingMarkdownBlockEscapeIndexes(line);
       // The line break keeps its marks, so a mark across it stays one.
       if (escapeIndexes.length > 0 && lineBreakPosition) {
-        addReplacement(lineBreakPosition, { text: "\n", preserveMarks: true });
+        addReplacement(lineBreakPosition, "\n");
       }
       for (const escapeIndex of escapeIndexes) {
         const position = positions[escapeIndex];
         if (!position) continue;
-        addReplacement(position, {
-          text: encodeBlockEscape(line[escapeIndex] ?? ""),
-          preserveMarks: true,
-        });
+        addReplacement(position, encodeBlockEscape(line[escapeIndex] ?? ""));
       }
     }
     line = "";
@@ -1857,11 +1843,7 @@ function escapePostNewlineMarkdownBlockOpeners(
       if (offset > chunkStart) {
         output.push({ ...node, text: node.text.slice(chunkStart, offset) });
       }
-      output.push(
-        replacement.preserveMarks
-          ? { ...node, text: replacement.text }
-          : { type: "text", text: replacement.text },
-      );
+      output.push({ ...node, text: replacement });
       chunkStart = offset + 1;
     }
     if (chunkStart < node.text.length) {
@@ -2288,8 +2270,7 @@ type TitleScan = {
 // and each delimiter's title scan for each of three streams of title starts
 // that only grow. A run whose destinations hold `)` is walked once. So the
 // work is linear in the text, and the storage is linear in the candidates
-// of one run. Every character it reads goes through `charAt` or
-// `charCodeAt`, which the tests count.
+// of one run.
 function emptyLinkReader(text: string): (link: number) => number {
   const n = text.length;
   const char = (index: number) => text.charAt(index);
@@ -2569,14 +2550,13 @@ function openNoDelimitersAroundWhitespace(content: JSONContent[]): JSONContent[]
 
 function protectMarkdownSyntax(
   content: JSONContent[],
-  sentinels: Map<string, string>,
-  reserveSentinel: () => string,
+  encodeRaw: (value: string) => string,
 ): JSONContent[] {
   return content.map((node) => {
     if (typeof node.text !== "string") return node;
     return {
       ...node,
-      text: replaceCharacters(node.text, sentinels, reserveSentinel, /[\\`*_[\]~]/g),
+      text: node.text.replace(/[\\`*_[\]~]/g, encodeRaw),
     };
   });
 }
@@ -2602,8 +2582,7 @@ function textContent(content: JSONContent[]): string {
 
 function renderInlineCodeRuns(
   content: JSONContent[],
-  entitySentinels: Map<string, string>,
-  reserveSentinel: () => string,
+  encodeRaw: (value: string) => string,
   opaque: readonly [string, string],
 ): JSONContent[] {
   const output: JSONContent[] = [];
@@ -2617,38 +2596,19 @@ function renderInlineCodeRuns(
 
     let end = index + 1;
     let value = node.text ?? "";
-    while (end < content.length && sameInlineCodeMark(node, content[end])) {
+    while (end < content.length && sameInlineCodeMarks(node, content[end])) {
       value += content[end].text ?? "";
       end += 1;
     }
     const marks = node.marks?.filter((mark) => mark.type !== "code");
     output.push({
       ...node,
-      text:
-        opaque[0] +
-        renderInlineCode(replaceCharacters(value, entitySentinels, reserveSentinel)) +
-        opaque[1],
+      text: opaque[0] + renderInlineCode(value.replace(/[&<>]/g, encodeRaw)) + opaque[1],
       marks: marks?.length ? marks : undefined,
     });
     index = end;
   }
   return output;
-}
-
-function replaceCharacters(
-  value: string,
-  replacements: Map<string, string>,
-  reserveSentinel: () => string,
-  pattern = /[&<>]/g,
-): string {
-  return value.replace(pattern, (character) => {
-    const existing = replacements.get(character);
-    if (existing) return existing;
-
-    const sentinel = reserveSentinel();
-    replacements.set(character, sentinel);
-    return sentinel;
-  });
 }
 
 function isInlineCodeText(node: JSONContent): boolean {
@@ -2659,15 +2619,15 @@ function isInlineCodeText(node: JSONContent): boolean {
   );
 }
 
-function sameInlineCodeMark(left: JSONContent, right: JSONContent): boolean {
+function sameInlineCodeMarks(left: JSONContent, right: JSONContent): boolean {
   if (!isInlineCodeText(right)) return false;
-  const leftCode = left.marks?.find((mark) => mark.type === "code");
-  const rightCode = right.marks?.find((mark) => mark.type === "code");
-  return JSON.stringify(leftCode?.attrs ?? {}) === JSON.stringify(rightCode?.attrs ?? {});
+  const a = left.marks ?? [],
+    b = right.marks ?? [];
+  return a.length === b.length && a.every((mark, index) => sameMark(mark, b[index]!));
 }
 
 function renderInlineCode(value: string): string {
-  const fence = backtickFence(value, 1);
+  const fence = delimiterFence(value, 1, "`");
   const hasEdgeBacktick = value.startsWith("`") || value.endsWith("`");
   const hasEdgeSpace = value.startsWith(" ") || value.endsWith(" ");
   const padding = hasEdgeBacktick || (hasEdgeSpace && !/^ *$/.test(value)) ? " " : "";

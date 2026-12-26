@@ -22,7 +22,7 @@ import {
   createLiveMarkdownHistoryValidator,
   createLiveMarkdownJournalValidator,
   createLiveMarkdownRegistrationValidator,
-  liveEditFitsCopy,
+  liveEditRefusal,
 } from "./liveDocumentValidation.js";
 import { WORKER_LIVE_VALIDATION_POLICY } from "./liveValidationPolicy.js";
 import { BODY_CONTAINERS_FIELD, BODY_SEQUENCE_FIELD } from "./bodySequenceStore.js";
@@ -65,7 +65,7 @@ function room(baseline: Uint8Array) {
     fitsAsSent(bytes: Uint8Array): boolean {
       const copy = new Y.Doc({ gc: false });
       Y.applyUpdate(copy, Y.encodeStateAsUpdate(note));
-      const fits = liveEditFitsCopy(copy, bytes);
+      const fits = liveEditRefusal(copy, bytes) === undefined;
       copy.destroy();
       return fits;
     },
@@ -84,7 +84,7 @@ function room(baseline: Uint8Array) {
       }
       const copy = new Y.Doc({ gc: false });
       Y.applyUpdate(copy, Y.encodeStateAsUpdate(note));
-      const fits = liveEditFitsCopy(copy, kept);
+      const fits = liveEditRefusal(copy, kept) === undefined;
       copy.destroy();
       return fits ? kept : undefined;
     },
@@ -166,7 +166,7 @@ function offeredToAFormat1Note(change: (page: Y.Doc) => void) {
   page.destroy();
   const copy = new Y.Doc({ gc: false });
   Y.applyUpdate(copy, note);
-  const taken = liveEditFitsCopy(copy, sent!);
+  const taken = liveEditRefusal(copy, sent!) === undefined;
   copy.destroy();
   return {
     room: taken,
@@ -650,7 +650,7 @@ describe("a format-1 note", () => {
       const copy = new Y.Doc({ gc: false });
       Y.applyUpdate(copy, baseline);
       const verdict = {
-        room: liveEditFitsCopy(copy, sent!),
+        room: liveEditRefusal(copy, sent!) === undefined,
         journal: said(
           admit({
             document: documentFor(baseline),

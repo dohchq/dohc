@@ -136,16 +136,11 @@ export interface EngineDaemonLifecycleOptions {
   ownProcessGroup?: boolean;
   launch?: (options: EngineClientSpawnOptions) => Promise<EngineDaemonClient>;
   fileExists?: (path: string) => boolean;
-  tokenFactory?: () => string;
   sleep?: (delayMs: number) => Promise<void>;
   maxRestarts?: number;
   initialBackoffMs?: number;
   maxBackoffMs?: number;
   healthyResetMs?: number;
-  restartWindowMs?: number;
-  maxRestartsPerWindow?: number;
-  monotonicNowMs?: () => number;
-  wallNowMs?: () => number;
   // Cap on one startup smoke request, and its wire deadline.
   requestTimeoutMs?: number;
   // Quiet time before a pending lifecycle request probes the engine.
@@ -155,7 +150,6 @@ export interface EngineDaemonLifecycleOptions {
   pingIntervalMs?: number;
   pingExpiryMs?: number;
   maxPingExpiries?: number;
-  maxConsecutiveWedges?: number;
   onFailure?: (error: Error, terminal: boolean) => void;
   // Retire work owned by the previous daemon before callers can open workspaces
   // on its replacement. This barrier must not request the unpublished client.
@@ -248,12 +242,6 @@ function killForReplacement(client: EngineDaemonClient): void {
 // The restart window reaches the user through a dialog, so it is spoken in
 // minutes there. Test-scale windows stay in milliseconds; no honest wording
 // rounds 40ms to a minute.
-function describeWindow(windowMs: number): string {
-  const minutes = windowMs / 60_000;
-  if (!Number.isInteger(minutes) || minutes < 1) return `${windowMs}ms`;
-  return minutes === 1 ? "1 minute" : `${minutes} minutes`;
-}
-
 function resultObject(response: Response, method: string): Record<string, JsonValue | undefined> {
   const result = response.result;
   if (result === null || Array.isArray(result) || typeof result !== "object") {
@@ -266,11 +254,8 @@ export class EngineDaemonLifecycle {
   private readonly options: EngineDaemonLifecycleOptions;
   private readonly launch: (options: EngineClientSpawnOptions) => Promise<EngineDaemonClient>;
   private readonly fileExists: (path: string) => boolean;
-  private readonly tokenFactory: () => string;
   private readonly sleep: (delayMs: number) => Effect.Effect<void, unknown>;
   private readonly stopController = new AbortController();
-  private readonly monotonicNowMs: () => number;
-  private readonly wallNowMs: () => number;
   private client: EngineDaemonClient | null = null;
   private restartPromise: Promise<void> | null = null;
   private stopPromise: Promise<void> | null = null;
@@ -326,12 +311,6 @@ export class EngineDaemonLifecycle {
     this.options = options;
     this.launch = options.launch ?? createEngineClient;
     this.fileExists = options.fileExists ?? isFile;
-    // The token is deliberately process-local and regenerated for every
-    // launch. On Linux, another process owned by the same uid can inspect
-    // /proc/<pid>/environ; the boundary here is other OS accounts. If the
-    // threat model expands, replace this with an inherited fd or a 0600
-    // create-exclusive file rather than persisting this token normally.
-    this.tokenFactory = options.tokenFactory ?? (() => randomBytes(32).toString("hex"));
     const sleep = options.sleep;
     this.sleep = sleep
       ? (delayMs) => Effect.tryPromise({ try: () => sleep(delayMs), catch: (error) => error })
@@ -341,8 +320,6 @@ export class EngineDaemonLifecycle {
             timer.unref();
             return Effect.sync(() => clearTimeout(timer));
           });
-    this.monotonicNowMs = options.monotonicNowMs ?? (() => performance.now());
-    this.wallNowMs = options.wallNowMs ?? (() => Date.now());
   }
 
   async start(): Promise<void> {
@@ -358,11 +335,6 @@ export class EngineDaemonLifecycle {
     await this.launchTracked("background");
   }
 
-  async smokeWorkspace(rootDir: string, workspaceId: string): Promise<JsonValue> {
-    const client = this.requireClient();
-    return await this.smokeWorkspaceWithClient(client, rootDir, workspaceId);
-  }
-
   // A read is the caller's budget, not a verdict on the engine. The CLI waits
   // 30s for its whole command and falls back when a read fails, so the wait in
   // this root's queue, the open, the read, and the release share one short
@@ -375,7 +347,7 @@ export class EngineDaemonLifecycle {
     params: Request["params"],
   ): Promise<JsonValue> {
     const budgetMs = this.options.workspaceReadTimeoutMs ?? DEFAULT_WORKSPACE_READ_TIMEOUT_MS;
-    const endsAt = this.monotonicNowMs() + budgetMs;
+    const endsAt = performance.now() + budgetMs;
     const unstarted = () =>
       new EngineDaemonUnavailableError(
         `Rust engine ${method} did not start within its ${budgetMs}ms budget.`,
@@ -387,7 +359,7 @@ export class EngineDaemonLifecycle {
       .catch(() => undefined)
       .then(async (): Promise<JsonValue> => {
         // After a stall this can run before the overdue timer, so read the clock.
-        if (expired || this.monotonicNowMs() >= endsAt) {
+        if (expired || performance.now() >= endsAt) {
           expired = true;
           throw unstarted();
         }
@@ -430,9 +402,9 @@ export class EngineDaemonLifecycle {
     params: Request["params"],
     endsAt: number,
   ): Promise<JsonValue> {
-    const client = this.requireClient();
+    const client = this.currentClient();
     const budgetMs = this.options.workspaceReadTimeoutMs ?? DEFAULT_WORKSPACE_READ_TIMEOUT_MS;
-    const remaining = () => Math.max(1, Math.ceil(endsAt - this.monotonicNowMs()));
+    const remaining = () => Math.max(1, Math.ceil(endsAt - performance.now()));
     // An attach open takes the engine's one open lock and mints a handle. The
     // desktop's own opens and closes hold that lock for as long as they run,
     // so a slow attach is evidence against the engine only when it had nearly
@@ -470,7 +442,7 @@ export class EngineDaemonLifecycle {
     }
     const workspace = opened.workspace as WorkspaceHandle;
     try {
-      if (this.monotonicNowMs() >= endsAt) {
+      if (performance.now() >= endsAt) {
         throw new EngineDaemonUnavailableError(
           `Rust engine ${method} ran out of its ${budgetMs}ms budget before the read.`,
         );
@@ -513,7 +485,10 @@ export class EngineDaemonLifecycle {
   }
 
   currentClient(): EngineDaemonClient {
-    return this.requireClient();
+    if (!this.running || !this.client) {
+      throw new EngineDaemonUnavailableError("Rust engine daemon is not available.");
+    }
+    return this.client;
   }
 
   onClientChanged(handler: () => void): () => void {
@@ -573,7 +548,7 @@ export class EngineDaemonLifecycle {
     client: EngineDaemonClient,
     rootDir: string,
     workspaceId: string,
-  ): Promise<JsonValue> {
+  ): Promise<void> {
     const smokeCap = {
       capMs: this.options.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS,
       condemnOnCap: () => true,
@@ -608,9 +583,8 @@ export class EngineDaemonLifecycle {
         },
         smokeCap,
       );
-    let active: Response;
     try {
-      active = await this.sendLifecycleRequest(
+      await this.sendLifecycleRequest(
         client,
         {
           id: this.requestId(),
@@ -627,20 +601,12 @@ export class EngineDaemonLifecycle {
       throw error;
     }
     await close();
-    return active.result;
   }
 
   private requestId(): number {
     const id = this.nextRequestId;
     this.nextRequestId += 1;
     return id;
-  }
-
-  private requireClient(): EngineDaemonClient {
-    if (!this.running || !this.client) {
-      throw new EngineDaemonUnavailableError("Rust engine daemon is not available.");
-    }
-    return this.client;
   }
 
   // The cap ends the request even when it progresses. Only a request with no
@@ -672,15 +638,15 @@ export class EngineDaemonLifecycle {
       controller.signal,
       bound.cancelOnStall ?? true,
     );
-    const startedAt = this.monotonicNowMs(),
+    const startedAt = performance.now(),
       activityBefore = client.inboundActivity?.();
     let timeout: ReturnType<typeof setTimeout> | undefined;
     let settled = false;
     const deadline = new Promise<never>((_resolve, reject) => {
       timeout = setTimeout(() => {
-        const elapsedMs = Math.round(this.monotonicNowMs() - startedAt);
+        const elapsedMs = Math.round(performance.now() - startedAt);
         const diagnostic = {
-          at: new Date(this.wallNowMs()).toISOString(),
+          at: new Date(Date.now()).toISOString(),
           method,
           requestId: request.id,
           timeoutMs,
@@ -828,7 +794,7 @@ export class EngineDaemonLifecycle {
           seen = beforeProbe;
           continue;
         }
-        const probedAt = this.monotonicNowMs();
+        const probedAt = performance.now();
         const answered = await this.sendPing(client, signal);
         await drained();
         if (stopped || signal.aborted) return await new Promise<never>(() => {});
@@ -839,7 +805,7 @@ export class EngineDaemonLifecycle {
           seen = afterProbe;
           continue;
         }
-        if (!answered && this.monotonicNowMs() - probedAt > expiryMs + LATE_TIMER_TOLERANCE_MS)
+        if (!answered && performance.now() - probedAt > expiryMs + LATE_TIMER_TOLERANCE_MS)
           continue;
         if (
           cancelOnStall &&
@@ -901,7 +867,8 @@ export class EngineDaemonLifecycle {
     if (this.stopping) return;
     const generation = ++this.launchGeneration;
     this.activeGeneration = generation;
-    const authToken = this.tokenFactory();
+    // Each launch gets a new process-local token.
+    const authToken = randomBytes(32).toString("hex");
     let client: EngineDaemonClient;
     try {
       client = await this.launch({
@@ -1004,15 +971,20 @@ export class EngineDaemonLifecycle {
   }
 
   private async runSmoke(client: EngineDaemonClient): Promise<void> {
-    await runEngineDaemonSmoke(
-      async (rootDir, workspaceId) =>
-        await this.smokeWorkspaceWithClient(client, rootDir, workspaceId),
-      (error) =>
+    const rootDir = await mkdtemp(join(tmpdir(), "dohc-rust-engine-smoke-"));
+    try {
+      await this.smokeWorkspaceWithClient(client, rootDir, `desktop-startup-smoke-${randomUUID()}`);
+    } finally {
+      try {
+        await rm(rootDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+      } catch (error) {
+        // A locked temporary file does not make a responsive daemon unhealthy.
         this.reportFailure(
           new Error("Could not delete the engine startup smoke directory.", { cause: error }),
           false,
-        ),
-    );
+        );
+      }
+    }
   }
 
   // The first launch's smoke checks workspace work after the handshake, or
@@ -1124,20 +1096,20 @@ export class EngineDaemonLifecycle {
   // it, so only this window can end a daemon that dies just past
   // healthyResetMs over and over.
   private recordCrash(exitError: Error): void {
-    const windowMs = this.options.restartWindowMs ?? DEFAULT_RESTART_WINDOW_MS;
-    const maxPerWindow = this.options.maxRestartsPerWindow ?? DEFAULT_MAX_RESTARTS_PER_WINDOW;
+    const windowMs = DEFAULT_RESTART_WINDOW_MS;
+    const maxPerWindow = DEFAULT_MAX_RESTARTS_PER_WINDOW;
     // Neither clock survives both failure modes alone, so an entry expires
     // when either says it is older than the window. A backwards wall step
     // (NTP, VM adjust) under-ages entries the monotonic side still expires; a
     // host suspend stops the monotonic clock, and the wall side expires the
     // entries that slept through the window.
-    const mono = this.monotonicNowMs();
-    const wall = this.wallNowMs();
+    const mono = performance.now();
+    const wall = Date.now();
     this.restartTimestamps = this.restartTimestamps.filter(
       (at) => at.mono > mono - windowMs && at.wall > wall - windowMs,
     );
     if (this.restartTimestamps.length >= maxPerWindow) {
-      const window = describeWindow(windowMs);
+      const window = `${windowMs / 60_000} minutes`;
       const terminal = new EngineDaemonUnavailableError(
         `The Rust engine crashed again after ${this.restartTimestamps.length} restarts in the last ${window}. The limit is ${maxPerWindow} restarts per ${window}. dohc stopped restarting it.`,
         { cause: exitError },
@@ -1291,7 +1263,7 @@ export class EngineDaemonLifecycle {
     this.clearPingTimer();
     this.pingExpiries = 0;
     this.consecutiveWedges += 1;
-    const maxWedges = this.options.maxConsecutiveWedges ?? DEFAULT_MAX_CONSECUTIVE_WEDGES;
+    const maxWedges = DEFAULT_MAX_CONSECUTIVE_WEDGES;
     const expiryMs = this.options.pingExpiryMs ?? DEFAULT_PING_EXPIRY_MS;
     const silence = `${maxExpiries} probes in a row expired after ${expiryMs}ms each with no frame of any kind from the engine`;
     // The crash window cannot end a wedge loop: one wedge cycle is longer than
@@ -1332,25 +1304,6 @@ export class EngineDaemonLifecycle {
       this.options.onFailure?.(error, terminal);
     } catch {
       // Failure reporting must never restart or crash the supervisor itself.
-    }
-  }
-}
-
-async function runEngineDaemonSmoke(
-  smokeWorkspace: (rootDir: string, workspaceId: string) => Promise<JsonValue>,
-  onCleanupFailure?: (error: unknown) => void,
-): Promise<JsonValue> {
-  const rootDir = await mkdtemp(join(tmpdir(), "dohc-rust-engine-smoke-"));
-  try {
-    // Concurrent lifecycles and restarts must use separate workspace identities.
-    return await smokeWorkspace(rootDir, `desktop-startup-smoke-${randomUUID()}`);
-  } finally {
-    try {
-      await rm(rootDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
-    } catch (error) {
-      // A locked temporary file does not make a responsive daemon unhealthy.
-      if (!onCleanupFailure) throw error;
-      onCleanupFailure(error);
     }
   }
 }

@@ -2,7 +2,7 @@
 // Every surface that builds a dohc schema imports its definitions from here,
 // so a fix to a tokenizer reaches the editor and the projection together.
 import { Extension, Mark, Node, markInputRule } from "@tiptap/core";
-import type { JSONContent, MarkdownRendererHelpers } from "@tiptap/core";
+import type { JSONContent, MarkdownRendererHelpers, MarkdownToken } from "@tiptap/core";
 import { getDefaults, Lexer, Tokenizer, type Tokens } from "marked";
 import {
   preprocessTablePipes,
@@ -13,7 +13,7 @@ import {
 } from "@tiptap/extension-table";
 import { BulletList, ListItem, OrderedList, TaskItem, TaskList } from "@tiptap/extension-list";
 import { Paragraph } from "@tiptap/extension-paragraph";
-import { sanitizeImageSrc } from "./image-src.js";
+import { sanitizeImageSrc, renderMarkdownImage, escapeMarkdownLineBreaks } from "./image-src.js";
 import { TABLE_ROW_HEIGHTS_RE, tableRowHeight, tableRowHeights } from "./table-row-heights.js";
 
 export { DohcLink } from "./linkSpelling.js";
@@ -212,55 +212,59 @@ function splitWikilinkInner(inner: string): [string, string | null] {
   return [unescapeWikilinkPart(inner), null];
 }
 
-function renderMarkdownImage(attrs: { alt?: unknown; src?: unknown; title?: unknown }): string {
-  const alt = escapeMarkdownLineBreaks(
-    String(attrs.alt ?? "")
-      .replaceAll("\\", "\\\\")
-      .replaceAll("[", "\\[")
-      .replaceAll("]", "\\]"),
-  );
-  const sanitizedSrc = sanitizeImageSrc(String(attrs.src ?? ""));
-  // A destination with spaces is only valid CommonMark inside angle
-  // brackets — without them the src would not re-parse and the round-trip
-  // would break. Line breaks are handled by escapeMarkdownLineBreaks (they
-  // become a literal "\n" sequence), so only inline whitespace matters here.
-  const src = /[ \t]/.test(sanitizedSrc)
-    ? `<${escapeMarkdownLineBreaks(
-        sanitizedSrc.replaceAll("\\", "\\\\").replaceAll("<", "\\<").replaceAll(">", "\\>"),
-      )}>`
-    : escapeMarkdownLineBreaks(
-        sanitizedSrc.replaceAll("\\", "\\\\").replaceAll("(", "\\(").replaceAll(")", "\\)"),
-      );
-  const title =
-    typeof attrs.title === "string" && attrs.title.length > 0
-      ? ` "${escapeMarkdownLineBreaks(
-          attrs.title.replaceAll("\\", "\\\\").replaceAll('"', '\\"'),
-        )}"`
-      : "";
-  return `![${alt}](${src}${title})`;
+function imageAltText(token: MarkdownToken): string {
+  if (!token.tokens) return token.text ?? "";
+  const reading = markdownParseState.images;
+  if (reading === true) return token.tokens.map(imageAltPart).join("");
+  // File seeds and earlier witnesses used only the immediate child fields.
+  const previous = token.tokens
+    .map((child) => String(child.content ?? child.text ?? child.value ?? ""))
+    .join("");
+  if (!reading) return previous;
+  const current = token.tokens.map(imageAltPart).join("");
+  if (previous !== current) reading.changed = true;
+  return current;
 }
 
-function escapeMarkdownLineBreaks(value: string): string {
-  return value.replaceAll("\n", "\\n").replaceAll("\r", "\\r");
-}
-
-function imageAltText(token: {
-  content?: unknown;
-  text?: unknown;
-  tokens?: Array<{ content?: unknown; text?: unknown; value?: unknown }>;
-}): string {
-  if (Array.isArray(token.tokens)) {
-    return token.tokens
-      .map((child) => String(child.content ?? child.text ?? child.value ?? ""))
-      .join("");
+function imageAltPart(token: MarkdownToken): string {
+  // A mark's final backslash can carry the parser's literal-punctuation
+  // marker. An image description has no marks, only the escaped character.
+  if (token.type === "escape" && token.raw === "\\\\") return "\\";
+  switch (token.type) {
+    case "mathInline":
+      return String(token.tex ?? "");
+    case "inlineAtom":
+      return token.raw ?? "";
+    case "wikilink":
+      return String(token.label ?? token.target ?? "");
+    case "highlight":
+      return (token.tokens ?? [])
+        .map(imageAltPart)
+        .join("")
+        .replaceAll(HIGHLIGHT_EQUALS_PLACEHOLDER, "=");
+    default:
+      return String(token.content ?? token.text ?? token.value ?? "");
   }
-  return String(token.content ?? token.text ?? "");
 }
 
-function imageTokenAttr(token: unknown, name: string, fallback: unknown): string {
-  const attrGet = (token as { attrGet?: (name: string) => unknown }).attrGet;
-  const value = typeof attrGet === "function" ? attrGet(name) : fallback;
-  return String(value ?? "");
+// Tiptap otherwise converts strings such as "001" and "false" to numbers and booleans.
+function textAttribute(name: string, fallback: string | null = "") {
+  return {
+    default: fallback,
+    parseHTML: (element: HTMLElement) => element.getAttribute(name) ?? fallback,
+  };
+}
+
+function delimitedText(open: string, close = open) {
+  return {
+    default: "",
+    parseHTML: (element: HTMLElement) => {
+      const text = element.textContent ?? "";
+      return text.startsWith(open) && text.endsWith(close)
+        ? text.slice(open.length, -close.length)
+        : text;
+    },
+  };
 }
 
 export const DohcImage = Node.create({
@@ -272,26 +276,17 @@ export const DohcImage = Node.create({
 
   addAttributes() {
     return {
-      src: { default: "" },
-      alt: { default: "" },
-      title: { default: null },
+      src: {
+        default: "",
+        parseHTML: (element: HTMLElement) => sanitizeImageSrc(element.getAttribute("src") ?? ""),
+      },
+      alt: textAttribute("alt"),
+      title: textAttribute("title", null),
     };
   },
 
   parseHTML() {
-    return [
-      {
-        tag: "img[src]",
-        getAttrs: (dom) => {
-          if (typeof dom === "string") return false;
-          return {
-            src: sanitizeImageSrc(dom.getAttribute("src") || ""),
-            alt: dom.getAttribute("alt") || "",
-            title: dom.getAttribute("title") || null,
-          };
-        },
-      },
-    ];
+    return [{ tag: "img[src]" }];
   },
 
   renderHTML({ node }) {
@@ -309,9 +304,9 @@ export const DohcImage = Node.create({
 
   parseMarkdown: (token, helpers) =>
     helpers.createNode("image", {
-      src: sanitizeImageSrc(imageTokenAttr(token, "src", token.href)),
+      src: sanitizeImageSrc(String(token.href ?? "")),
       alt: imageAltText(token),
-      title: imageTokenAttr(token, "title", token.title) || null,
+      title: String(token.title ?? "") || null,
     }),
 
   renderMarkdown: (node) => renderMarkdownImage(node.attrs ?? {}),
@@ -381,8 +376,8 @@ const DohcWikilink = Node.create({
 
   addAttributes() {
     return {
-      target: { default: "" },
-      label: { default: null },
+      target: textAttribute("data-dohc-wikilink"),
+      label: textAttribute("data-dohc-wikilink-label", null),
     };
   },
 
@@ -440,9 +435,9 @@ const DohcInlineAtom = Node.create({
 
   addAttributes() {
     return {
-      atomId: { default: "" },
-      params: { default: "" },
-      source: { default: "" },
+      atomId: textAttribute("data-dohc-inline-atom"),
+      params: textAttribute("data-dohc-inline-atom-params"),
+      source: delimitedText("{{", "}}"),
     };
   },
 
@@ -544,26 +539,11 @@ function findClosingHighlight(src: string): number {
 // one char early. The base markdown manager renders a mark's inner text
 // verbatim (only its opening/closing `==` delimiters come from renderMarkdown),
 // so this escaping has to be applied to the highlight-marked text nodes before
-// serialization — see escapeHighlightMarkdown below. Each `\=` round-trips back
-// through the `dohcEscape` token (an escapedPunctuation node whose
-// renderMarkdown re-emits `\=`), so once escaped the text carries no bare `=`.
-function escapeHighlightBody(body: string): string {
-  return body.replace(/=/g, "\\=");
-}
-
-function hasHighlightMark(node: JSONContent): boolean {
-  return (node.marks ?? []).some((mark) => mark.type === "highlight");
-}
-
-// Escape literal `==` inside every highlight-marked text node so a highlight
-// applied over text containing `==` (only reachable via the toggle command,
-// which wraps an arbitrary selection) serializes to an unambiguous, losslessly
-// reversible `==a\=\=b==` instead of the ambiguous `==a==b==`. Returns a fresh
-// tree; the input JSON is not mutated.
+// serialization. Return a fresh tree to keep the original text intact.
 export function escapeHighlightMarkdown(node: JSONContent): JSONContent {
   const next: JSONContent = { ...node };
-  if (typeof node.text === "string" && hasHighlightMark(node)) {
-    next.text = escapeHighlightBody(node.text);
+  if (typeof node.text === "string" && node.marks?.some((mark) => mark.type === "highlight")) {
+    next.text = node.text.replace(/=/g, "\\=");
   }
   if (Array.isArray(node.content)) {
     next.content = node.content.map(escapeHighlightMarkdown);
@@ -667,9 +647,13 @@ const DohcCallout = Node.create({
 
   addAttributes() {
     return {
-      calloutType: { default: DEFAULT_CALLOUT_TYPE },
-      title: { default: "" },
-      fold: { default: "" },
+      calloutType: textAttribute("data-callout-type", DEFAULT_CALLOUT_TYPE),
+      title: textAttribute("data-callout-title"),
+      fold: {
+        default: "",
+        parseHTML: (element: HTMLElement) =>
+          normalizeCalloutFold(element.getAttribute("data-fold")),
+      },
     };
   },
 
@@ -751,7 +735,6 @@ const DohcCallout = Node.create({
         }
         break;
       }
-      if (count === 0) return undefined;
       const consumed = lines.slice(0, count);
       const inner = consumed.map(stripBlockquotePrefix);
       const [, calloutType = "", fold = "", title = ""] = header;
@@ -850,7 +833,6 @@ const DohcHighlight = Mark.create({
     },
     tokenize(src, _tokens, helpers) {
       if (!src.startsWith("==")) return undefined;
-      if (src.length < 5) return undefined;
       if (/\s/.test(src[2] ?? "")) return undefined;
       const closing = findClosingHighlight(src);
       if (closing === -1) return undefined;
@@ -874,8 +856,7 @@ const DohcHighlight = Mark.create({
 
 /**
  * Marks a `*`, `_`, backtick, or backslash typed as text, so the writers keep
- * it text. It shows nothing and parses from no HTML, so a copy or a paste
- * carries none. Code drops it, as code drops every mark.
+ * it text. A span preserves the mark on copy and paste. Code drops it.
  */
 export const LITERAL_PUNCTUATION = "literalPunctuation";
 const DohcLiteralPunctuation = Mark.create({
@@ -922,7 +903,7 @@ export const DohcMathInline = Node.create({
 
   addAttributes() {
     return {
-      tex: { default: "" },
+      tex: delimitedText("$"),
     };
   },
 
@@ -965,7 +946,6 @@ export const DohcMathInline = Node.create({
       if (/\d/.test(src[closing + 1] ?? "")) return undefined;
       const raw = src.slice(0, closing + 1);
       const tex = raw.slice(1, -1);
-      if (!tex) return undefined;
       return { type: "mathInline", raw, tex };
     },
   },
@@ -983,7 +963,7 @@ export const DohcMathBlock = Node.create({
 
   addAttributes() {
     return {
-      tex: { default: "" },
+      tex: delimitedText("$$"),
     };
   },
 
@@ -1188,8 +1168,13 @@ export const DohcCodeBlock = Extension.create({
 });
 
 // Standalone editor managers must also wait for later reference definitions. `loose` reads a
-// list the file spaces with blank lines as `loose: true`.
-export const markdownListParseState = { references: true, loose: false };
+// list the file spaces with blank lines as `loose: true`. When checking a seed,
+// record whether the image descriptions differ from those an earlier reader wrote.
+export const markdownParseState = {
+  references: true,
+  loose: false,
+  images: true as boolean | { changed: boolean },
+};
 
 function markdownLists(projected = false) {
   const tokenizer = new Tokenizer();
@@ -1222,7 +1207,7 @@ function markdownLists(projected = false) {
           /^[0-9]{1,9}([.)]) [A-Za-z][^\n\t]*(?:\n[0-9]{1,9}\1 [A-Za-z][^\n\t]*)*(?=\n\n[A-Za-z]|\n?$)/u.exec(
             src,
           );
-        if (flat && (!markdownListParseState.references || !flat[0].includes("["))) {
+        if (flat && (!markdownParseState.references || !flat[0].includes("["))) {
           const raw = flat[0];
           const ordered = /^[0-9]/u.test(raw);
           const lines = raw.split("\n");
@@ -1286,7 +1271,7 @@ function markdownLists(projected = false) {
       if (token.type !== "list") return [];
       const lists: JSONContent[] = [];
       // Each part of a loose list that mixes plain and task items is loose.
-      const loose = !projected && markdownListParseState.loose && token.loose === true;
+      const loose = !projected && markdownParseState.loose && token.loose === true;
       let separate = false;
       for (const item of token.items ?? []) {
         const emptyTask = /^[ ]*[-+*] \[([ xX])\] *\n?$/u.exec(item.raw ?? "");
