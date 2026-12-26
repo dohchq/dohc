@@ -215,8 +215,7 @@ describe("WorkspaceEngineCapture generated Markdown", () => {
           loopback: new VersionedLoopbackEngine(),
         }),
         diskWriter: {
-          writeTextFile: disk.writeTextFile,
-          writeBinaryFile: disk.writeBinaryFile,
+          ...disk,
           async deletePath(path) {
             if (failDelete) {
               failDelete = false;
