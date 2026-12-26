@@ -515,8 +515,8 @@ fn switch_projection_matches_active(
         let matches = if secret {
             let tip_sha = super::versions::secret_ciphertext_sha(
                 store,
-                workspace_id,
-                version_id,
+                &workspace_id,
+                &version_id,
                 &job.target_path,
             )?;
             match job.operation {

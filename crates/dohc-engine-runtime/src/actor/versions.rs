@@ -324,6 +324,7 @@ struct SwitchSnapshotMeta {
     updated_at_ms: i64,
     content_sha256: String,
     captured: bool,
+    binary_with_text_copy: bool,
 }
 
 fn list_switch_snapshot_metadata(
@@ -336,7 +337,8 @@ fn list_switch_snapshot_metadata(
             let mut stmt = conn
                 .prepare_cached(
                     "SELECT s.path, s.updated_at_ms, COALESCE(s.content_kind, 'text'), \
-                     b.sha256, bb.sha256, s.metadata_origin = 'capture' \
+                     b.sha256, bb.sha256, s.metadata_origin = 'capture', \
+                     EXISTS(SELECT 1 FROM blobs WHERE sha256 = s.binary_sha256) \
                      FROM snapshots s \
                      LEFT JOIN blobs b ON b.sha256 = s.blob_sha256 \
                      LEFT JOIN binary_blobs bb ON bb.sha256 = s.binary_sha256 \
@@ -353,13 +355,21 @@ fn list_switch_snapshot_metadata(
                         row.get::<_, Option<String>>(3)?,
                         row.get::<_, Option<String>>(4)?,
                         row.get::<_, bool>(5)?,
+                        row.get::<_, bool>(6)?,
                     ))
                 })
                 .map_err(StorageError::corrupt_public)?;
             let mut out = Vec::new();
             for row in rows {
-                let (path, updated_at_ms, content_kind, text_sha, binary_sha, captured) =
-                    row.map_err(StorageError::corrupt_public)?;
+                let (
+                    path,
+                    updated_at_ms,
+                    content_kind,
+                    text_sha,
+                    binary_sha,
+                    captured,
+                    binary_with_text_copy,
+                ) = row.map_err(StorageError::corrupt_public)?;
                 let content_sha256 = match content_kind.as_str() {
                     "text" => text_sha.ok_or(DomainError::StateCorrupt {
                         reason: "text snapshot is missing its blob",
@@ -378,6 +388,7 @@ fn list_switch_snapshot_metadata(
                     updated_at_ms,
                     content_sha256,
                     captured,
+                    binary_with_text_copy,
                 });
             }
             Ok::<_, DomainError>(out)
@@ -394,6 +405,19 @@ fn stage_empty_blob_if_deleting(
         .any(|projection| projection.operation == MaterializationOperation::Delete)
     {
         put_binary_blob(tx, &[])?;
+    }
+    Ok(())
+}
+
+// A text copy can share a binary head's digest. Verify the binary itself
+// when that copy could satisfy the text-first materialization read.
+fn verify_binary_head(conn: &rusqlite::Connection, sha: &str) -> Result<(), StorageError> {
+    if !dohc_engine_storage::is_stored_in_parts(conn, sha)?
+        && dohc_engine_storage::get_binary_blob(conn, sha)?.is_none()
+    {
+        return Err(StorageError::BlobIntegrity {
+            sha256: sha.to_owned(),
+        });
     }
     Ok(())
 }
@@ -1258,6 +1282,9 @@ fn plan_plaintext_switch(
             && !spelling_differs(probe, &spelling_aliases, &snapshot.path)
         {
             continue;
+        }
+        if snapshot.binary_with_text_copy {
+            store.read_with(|conn| verify_binary_head(conn, desired_sha256))?;
         }
         projections.push(planned_projection(
             workspace_id,
@@ -2721,6 +2748,8 @@ fn relay_ordinary_head_sha_in_conn(
             let sha = binary_sha.ok_or(DomainError::StateCorrupt {
                 reason: "binary snapshot is missing its blob",
             })?;
+            // Check the live kind before duplicate digests are skipped.
+            verify_binary_head(conn, &sha)?;
             Ok(Some(sha))
         }
         _ => Err(DomainError::StateCorrupt {
@@ -2768,52 +2797,11 @@ fn relay_head(
             })
         }
         // A redelivered page can predate a change between text and binary.
-        // Keep verifying binary reads even when the file is already current.
-        "binary" => match head_in_parts(store, workspace_id, active, path)? {
-            Some(sha) => Some(RelayHead::ordinary(sha)),
-            None => match VersionedTextStore::new(store).read_binary(workspace_id, active, path) {
-                Ok(head) => head.map(|head| RelayHead::ordinary(head.sha256)),
-                Err(DomainError::TextHeadNotBinary) => {
-                    relay_ordinary_head_sha(store, workspace_id, active, path)?
-                        .map(RelayHead::ordinary)
-                }
-                Err(error) => return Err(error.into()),
-            },
-        },
-        "text" => {
+        "binary" | "text" => {
             relay_ordinary_head_sha(store, workspace_id, active, path)?.map(RelayHead::ordinary)
         }
         _ => return Err(invalid_relay_kind()),
     })
-}
-
-/// The digest of the head at `path`, if its content is stored in parts.
-fn head_in_parts(
-    store: &EngineStore,
-    workspace_id: &str,
-    version_id: &str,
-    path: &str,
-) -> Result<Option<String>, RuntimeError> {
-    Ok(store.read_with(|conn| {
-        let sha: Option<String> = conn
-            .prepare_cached(
-                "SELECT s.binary_sha256 FROM path_aliases a JOIN snapshots s \
-                 ON s.workspace_id = a.workspace_id AND s.version_id = a.version_id \
-                 AND s.object_id = a.object_id \
-                 WHERE a.workspace_id = ?1 AND a.version_id = ?2 AND a.path = ?3",
-            )
-            .and_then(|mut query| {
-                query
-                    .query_row(params![workspace_id, version_id, path], |row| row.get(0))
-                    .optional()
-            })
-            .map_err(StorageError::corrupt_public)?
-            .flatten();
-        match sha {
-            Some(sha) if dohc_engine_storage::is_stored_in_parts(conn, &sha)? => Ok(Some(sha)),
-            _ => Ok::<_, StorageError>(None),
-        }
-    })?)
 }
 
 /// Whether [`relay_head`] finds a head at `change`'s path in `active`, read
@@ -3319,7 +3307,7 @@ pub(super) mod tests {
             Some(same_sha.as_str())
         );
 
-        let sha = binary_head(&mut store, "main");
+        let sha = binary_head(&mut store, "main", b"\x89PNG\r\n");
         assert_eq!(
             relay_ordinary_head_sha(&store, "ws", "main", "pic.png").unwrap(),
             Some(sha)
@@ -3330,9 +3318,13 @@ pub(super) mod tests {
         ));
     }
 
-    fn binary_head(store: &mut dohc_engine_storage::EngineStore, version: &str) -> String {
+    fn binary_head(
+        store: &mut dohc_engine_storage::EngineStore,
+        version: &str,
+        bytes: &[u8],
+    ) -> String {
         use dohc_engine_storage::StorageError;
-        let bin_sha = store.put_binary_blob(b"\x89PNG\r\n").unwrap();
+        let bin_sha = store.put_binary_blob(bytes).unwrap();
         store
             .write_with(&NoFaults, |tx| {
                 tx.execute(
@@ -3365,7 +3357,7 @@ pub(super) mod tests {
     fn relay_uses_the_current_file_kind_on_redelivery() {
         let (scratch, _, mut store) = dohc_engine_testkit::open_store();
         ensure_mutation_version_on_store(&mut store, "ws", "main", 1, &NoFaults).unwrap();
-        binary_head(&mut store, "main");
+        binary_head(&mut store, "main", b"\x89PNG\r\n");
         write_head(&mut store, "text", "note.md", "current", 2);
         for (path, content_kind) in [("pic.png", "text"), ("note.md", "binary")] {
             materialize_relay_page_on_store(
@@ -3392,7 +3384,91 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn a_stale_text_event_still_verifies_the_current_binary() {
+        check_damaged_binary_head(false);
+    }
+
+    #[test]
+    fn a_matching_text_blob_cannot_mask_a_damaged_binary_before_rename() {
+        check_damaged_binary_head(true);
+    }
+
+    fn check_damaged_binary_head(rename: bool) {
+        use dohc_engine_storage::StorageError;
+
+        let (scratch, _, mut store) = dohc_engine_testkit::open_store();
+        ensure_mutation_version_on_store(&mut store, "ws", "main", 1, &NoFaults).unwrap();
+        write_head(&mut store, "note", "a.md", "original", 2);
+        let sha = binary_head(&mut store, "main", b"original");
+        damage_binary(&mut store, &sha);
+        let source = if rename { "Pic.png" } else { "pic.png" };
+        std::fs::write(scratch.join(source), b"original").unwrap();
+        let page = if rename {
+            vec![
+                change("a.md", "write"),
+                MomentMaterializationChange {
+                    content_kind: "binary",
+                    ..change(source, "delete")
+                },
+                MomentMaterializationChange {
+                    content_kind: "binary",
+                    ..change("pic.png", "write")
+                },
+            ]
+        } else {
+            // The current binary is already on disk and the page still calls it text.
+            vec![change("pic.png", "write")]
+        };
+        let result = materialize_relay_page_on_store(
+            &mut store,
+            "ws",
+            &scratch,
+            page,
+            &(),
+            30,
+            &CancellationToken::new(),
+        );
+        assert_eq!(std::fs::read(scratch.join(source)).unwrap(), b"original");
+        assert!(
+            matches!(
+                result,
+                Err(RuntimeError::Domain(DomainError::Storage(
+                    StorageError::BlobIntegrity { .. }
+                ))) | Err(RuntimeError::Storage(StorageError::BlobIntegrity { .. }))
+            ),
+            "rename={rename}: {result:?}"
+        );
+        assert!(
+            store
+                .list_pending_materialization_jobs()
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    fn damage_binary(store: &mut dohc_engine_storage::EngineStore, sha: &str) {
+        store
+            .write_with(&NoFaults, |tx| {
+                tx.execute(
+                    "UPDATE binary_blobs SET bytes = zeroblob(byte_length) WHERE sha256 = ?1",
+                    [sha],
+                )
+                .map_err(dohc_engine_storage::StorageError::persist_public)
+            })
+            .unwrap();
+    }
+
+    #[test]
     fn a_damaged_binary_blocks_a_switch_before_a_paired_delete() {
+        check_damaged_switch_target(b"\x89PNG\r\n");
+    }
+
+    #[test]
+    fn a_matching_text_blob_cannot_mask_a_damaged_switch_target() {
+        check_damaged_switch_target(b"only copy");
+    }
+
+    fn check_damaged_switch_target(bytes: &[u8]) {
         use dohc_engine_storage::StorageError;
         let (scratch, _, mut store) = dohc_engine_testkit::open_store();
         ensure_mutation_version_on_store(&mut store, "ws", "main", 1, &NoFaults).unwrap();
@@ -3408,17 +3484,9 @@ pub(super) mod tests {
                 .map_err(StorageError::persist_public)
             })
             .unwrap();
-        let sha = binary_head(&mut store, "v2");
+        let sha = binary_head(&mut store, "v2", bytes);
         assert!(store.holds_whole_content(&sha, false).unwrap());
-        store
-            .write_with(&NoFaults, |tx| {
-                tx.execute(
-                    "UPDATE binary_blobs SET bytes = zeroblob(byte_length) WHERE sha256 = ?1",
-                    [&sha],
-                )
-                .map_err(StorageError::persist_public)
-            })
-            .unwrap();
+        damage_binary(&mut store, &sha);
         let result = super::switch_active_version_on_store(
             &mut store,
             "ws",
@@ -3460,15 +3528,7 @@ pub(super) mod tests {
     fn damaged_inline_bytes_do_not_count_as_a_whole_copy() {
         let (_scratch, _, mut store) = dohc_engine_testkit::open_store();
         let sha = store.put_binary_blob(b"original").unwrap();
-        store
-            .write_with(&NoFaults, |tx| {
-                tx.execute(
-                    "UPDATE binary_blobs SET bytes = zeroblob(byte_length) WHERE sha256 = ?1",
-                    [&sha],
-                )
-                .map_err(dohc_engine_storage::StorageError::persist_public)
-            })
-            .unwrap();
+        damage_binary(&mut store, &sha);
         assert!(!store.holds_whole_content(&sha, false).unwrap());
     }
 
