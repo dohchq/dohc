@@ -1,7 +1,7 @@
 import { queued } from "../server/testMessages";
 import { describe, expect, it, vi } from "vitest";
 import { launch, READY, ops } from "./testOutbox";
-import { OutboxError } from "../server/outbox";
+import { OutboxError, type OutboxState } from "../server/outbox";
 import { keptDisk } from "../server/testKeptDisk";
 import { testServer } from "../server/testServer";
 import {
