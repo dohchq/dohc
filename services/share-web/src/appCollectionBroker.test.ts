@@ -7,7 +7,6 @@ import { once } from "node:events";
 import {
   attachAppCollectionBroker,
   type AppBrokerHostActions,
-  type AppBrokerLimits,
   type AppBrokerObservation,
 } from "@dohc/app-browser/broker";
 
@@ -17,15 +16,8 @@ function harness(
     signal: AbortSignal,
     request: { activated: boolean; pageRows?: number },
   ) => Promise<Response> = async (body) => Response.json(body),
-  limits?: AppBrokerLimits,
   hostActions?: AppBrokerHostActions,
-  {
-    attach = attachAppCollectionBroker,
-    observe,
-  }: {
-    attach?: typeof attachAppCollectionBroker;
-    observe?: (event: AppBrokerObservation) => void;
-  } = {},
+  observe?: (event: AppBrokerObservation) => void,
 ) {
   vi.stubGlobal("MessageChannel", NodeMessageChannel);
   const frame = new EventTarget();
@@ -49,7 +41,14 @@ function harness(
     },
   });
   const lifetime = new AbortController();
-  attach(frame as HTMLIFrameElement, send, lifetime.signal, observe, limits, hostActions);
+  attachAppCollectionBroker(
+    frame as HTMLIFrameElement,
+    send,
+    lifetime.signal,
+    observe,
+    undefined,
+    hostActions,
+  );
   frame.dispatchEvent(new Event("load"));
   const request = (body: unknown) => {
     const response = once(port, "message");
@@ -57,9 +56,7 @@ function harness(
     return response.then(([value]) => value);
   };
   return {
-    frame,
     port,
-    lifetime,
     request,
     close() {
       lifetime.abort();
@@ -68,17 +65,16 @@ function harness(
   };
 }
 
+function stubActivation() {
+  const userActivation = { isActive: false };
+  vi.stubGlobal("navigator", { userActivation });
+  return userActivation;
+}
+
 const collectionTable = "00000000-0000-4000-8000-000000000001";
 
 it("requires frame activation and refuses overlapping and recent Collection opens", async () => {
-  let active = false;
-  vi.stubGlobal("navigator", {
-    userActivation: {
-      get isActive() {
-        return active;
-      },
-    },
-  });
+  const activation = stubActivation();
   let now = Date.now();
   const clock = vi.spyOn(Date, "now").mockImplementation(() => now);
   const pending = Promise.withResolvers<boolean>();
@@ -87,7 +83,7 @@ it("requires frame activation and refuses overlapping and recent Collection open
     started.resolve();
     return pending.promise;
   });
-  const f = harness(undefined, undefined, { openCollection });
+  const f = harness(undefined, { openCollection });
   const body = {
     id: "open",
     op: "host.openCollection",
@@ -98,7 +94,7 @@ it("requires frame activation and refuses overlapping and recent Collection open
   try {
     expect(await f.request(body)).toMatchObject({ value: false });
     expect(openCollection).not.toHaveBeenCalled();
-    active = true;
+    activation.isActive = true;
     f.port.postMessage(body);
     await started.promise;
     expect(openCollection).toHaveBeenCalledExactlyOnceWith(
@@ -220,26 +216,9 @@ it("bounds requests, pending messages and repeated request ids", async () => {
 });
 
 it("gates host.copy and host.print on user activation, size bounds, and anti-spam cooldowns without consuming backend slots", async () => {
-  vi.stubGlobal("MessageChannel", NodeMessageChannel);
-  let isActive = false;
-  vi.stubGlobal("navigator", {
-    userActivation: {
-      get isActive() {
-        return isActive;
-      },
-    },
-  });
+  const activation = stubActivation();
   let now = 2_000_000;
   const nowSpy = vi.spyOn(Date, "now").mockImplementation(() => now);
-  const frame = new EventTarget();
-  let port!: NodeMessagePort;
-  Object.assign(frame, {
-    contentWindow: {
-      postMessage(_message: unknown, _target: string, ports: NodeMessagePort[]) {
-        port = ports[0]!;
-      },
-    },
-  });
   const copied: string[] = [];
   const printed: Array<{ height?: number }> = [];
   let releasePrint!: () => void;
@@ -247,17 +226,16 @@ it("gates host.copy and host.print on user activation, size bounds, and anti-spa
   const backendGate = new Promise<void>((resolve) => {
     releaseBackend = resolve;
   });
-  const lifetime = new AbortController();
-  const events: unknown[] = [];
-  attachAppCollectionBroker(
-    frame as HTMLIFrameElement,
+  const events: AppBrokerObservation[] = [];
+  const {
+    port,
+    request: send,
+    close,
+  } = harness(
     async () => {
       await backendGate;
       return Response.json({ result: null, revision: 1, replayed: false });
     },
-    lifetime.signal,
-    (event) => events.push(event),
-    undefined,
     {
       copyText: async (text) => {
         copied.push(text);
@@ -269,15 +247,9 @@ it("gates host.copy and host.print on user activation, size bounds, and anti-spa
         });
       },
     },
+    (event) => events.push(event),
   );
   try {
-    frame.dispatchEvent(new Event("load"));
-    const send = (body: unknown) => {
-      const reply = once(port, "message");
-      port.postMessage(body);
-      return reply.then(([value]) => value);
-    };
-
     expect(await send({ id: "c-no-act", op: "host.copy", text: "secret" })).toEqual({
       id: "c-no-act",
       ok: false,
@@ -299,7 +271,7 @@ it("gates host.copy and host.print on user activation, size bounds, and anti-spa
     expect(copied).toEqual([]);
     expect(printed).toEqual([]);
 
-    isActive = true;
+    activation.isActive = true;
     expect(await send({ id: "c-bad-key", op: "host.copy", text: "ok", extra: 1 })).toEqual({
       id: "c-bad-key",
       ok: false,
@@ -419,27 +391,17 @@ it("gates host.copy and host.print on user activation, size bounds, and anti-spa
   } finally {
     releaseBackend();
     nowSpy.mockRestore();
-    lifetime.abort();
-    vi.unstubAllGlobals();
+    close();
   }
 });
 
 it("asks the agent only with the host's action, after a click, and one message at a time per 10 s", async () => {
   let now = Date.now();
   const clock = vi.spyOn(Date, "now").mockImplementation(() => now);
-  let active = false;
-  const activation = () =>
-    vi.stubGlobal("navigator", {
-      userActivation: {
-        get isActive() {
-          return active;
-        },
-      },
-    });
-  activation();
+  const bareActivation = stubActivation();
   const bare = harness();
   try {
-    active = true;
+    bareActivation.isActive = true;
     // The host offers askAgent only to an app approved with "agent": true.
     expect(await bare.request({ id: "u", op: "host.askAgent", text: "hi" })).toEqual({
       id: "u",
@@ -461,15 +423,14 @@ it("asks the agent only with the host's action, after a click, and one message a
       ),
   );
   const openFile = vi.fn(async () => true);
-  activation();
-  const f = harness(undefined, undefined, { askAgent, openFile });
+  const activation = stubActivation();
+  const f = harness(undefined, { askAgent, openFile });
   try {
-    active = false;
     expect(await f.request({ id: "a", op: "host.askAgent" })).toMatchObject({
       value: "unavailable",
     });
     expect(askAgent).not.toHaveBeenCalled();
-    active = true;
+    activation.isActive = true;
     expect(await f.request({ id: "b", op: "host.askAgent" })).toMatchObject({ value: "ready" });
     expect(askAgent).toHaveBeenLastCalledWith(
       {},
@@ -512,12 +473,12 @@ it("asks the agent only with the host's action, after a click, and one message a
       expect(await f.request({ id: "i", op: "host.askAgent", ...extra })).toMatchObject({
         status: 400,
       });
-    active = false;
+    activation.isActive = false;
     expect(await f.request({ id: "j", op: "host.openFile", path: "a.md" })).toMatchObject({
       value: false,
     });
     expect(openFile).not.toHaveBeenCalled();
-    active = true;
+    activation.isActive = true;
     expect(await f.request({ id: "k", op: "host.openFile", path: "a.md" })).toMatchObject({
       value: true,
     });
