@@ -2,7 +2,6 @@ import { z } from "zod";
 import type { AppBackendJson } from "@dohc/security-contract/app-backend";
 import {
   datasetColumnFields,
-  isDatasetDate,
   type DatasetDescription,
 } from "@dohc/security-contract/dataset";
 import { supportsDatasetSort } from "@dohc/security-contract/dataset-sort";
@@ -62,8 +61,6 @@ function filterFits(
   switch (field.type) {
     case "checkbox":
       return typeof value === "boolean";
-    case "date":
-      return typeof value === "string" && isDatasetDate(value);
     case "select":
       return typeof value === "string" && !!field.options?.includes(value);
     case "multi-select":
@@ -84,8 +81,6 @@ function filterFits(
     case "vector":
       return false;
     case "text":
-    case "url":
-    case "attachment":
       return typeof value === "string";
     default:
       return true;

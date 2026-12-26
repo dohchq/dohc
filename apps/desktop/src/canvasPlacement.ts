@@ -16,7 +16,7 @@ import {
   type Source,
 } from "./canvasLayout";
 
-export { sameWidget, nextZ, widgetSize };
+export {nextZ, widgetSize};
 
 /** A Widget on the stage. `source` is null while its reference can't be opened. */
 export type Placement = Pick<Card, "id" | "bounds" | "z"> & {

@@ -166,9 +166,14 @@ export async function withRoomLayout<T>(
       ?.wireId !== room.wireId
   )
     throw new CliCommandError("This Room changed. Open the canvas and ask again.");
-  for (let attempt = 0; attempt < 3; attempt++) {
-    const verify = await context.checkRoom(room);
-    const check = () => {
+  const checkRoom = context.checkRoom;
+  return visitCanvasLayout<T>(
+    context, options, room.folder,
+    () => readRoomLayout(rootPath, room.folder, room.wireId),
+    "The canvas and Room no longer match. Reopen the intended canvas.",
+    async () => {
+    const verify = await checkRoom(room);
+    return () => {
       const slot = current();
       if (
         !slot?.secret ||
@@ -178,62 +183,18 @@ export async function withRoomLayout<T>(
         throw new CliCommandError("This Room run ended. Ask again in the Room.");
       verify();
     };
-    check();
-    const record = await readRoomLayout(rootPath, room.folder, room.wireId).catch(() => {
-      throw new CliCommandError(
-        "Could not read this canvas. It may need a newer dohc. If dohc is up to date, check its layout file and reopen it.",
-      );
-    });
-    if (!record)
-      throw new CliCommandError("The canvas and Room no longer match. Reopen the intended canvas.");
-    if (record.layout.deleted)
-      throw new CliCommandError("This canvas was deleted. Restore it in Canvases before using it.");
-    check();
-    const { layout, path, hash } = record;
+    },
+    (layout, folder, check) => {
     let receipts = createdLists.get(room);
     if (receipts?.runId !== active.agentRunId) {
       receipts = { runId: active.agentRunId, created: new Map() };
       createdLists.set(room, receipts);
     }
-    const next = await visit(layout, room.folder, check, { ...receipts, check });
-    if (!next.layout) return next.result;
-    if (!context.writeFiles)
-      throw new CliCommandError(
-        "Can't save canvas changes here. Open the owning home and try again.",
-      );
-    const saved = await context.writeFiles(
-      [
-        {
-          path,
-          expectedSha256: hash,
-          contentBase64: layoutBase64(record, next.layout),
-        },
-      ],
-      editOrigin(context.writer),
-      randomUUID(),
-      {
-        expectedVersionId: "main",
-        check(target) {
-          check();
-          next.check?.();
-          if (target !== path) throw new Error("The layout path changed. Reopen the canvas.");
-        },
-      },
-    );
-    if (saved.ok) {
-      try {
-        await options.onWrite?.(context, { path });
-      } catch (error) {
-        options.onError?.(error);
-      }
-      return next.result;
-    }
-    if (saved.currentSha256 === undefined) throw new CliCommandError(saved.reason);
-  }
-  throw new CliCommandError(
-    "The canvas is still changing. Try again when the other edit finishes.",
+      return visit(layout, folder, check, { ...receipts, check });
+    },
   );
 }
+
 
 function shortCanvasTitle(input: string) {
   if (input.length > 64 || input.search(HIDDEN_IN_NAMES) !== -1) return;
@@ -292,10 +253,7 @@ async function withOwnedCanvasLayout<T>(
     return withRoomLayout(context, options, visit);
   }
   let folder = requestedCanvas;
-  if (folder !== undefined) {
-    if (!isCanvasFolder(folder))
-      throw new CliCommandError("Give a canvas folder name (canvas-<uuid>).");
-  } else {
+  if (folder === undefined) {
     const { canvases, unreadable } = await listCanvasLayouts(rootPath);
     if (canvases.length > 1) {
       const choices = canvases.map((entry) => `${entry.folder} (${entry.layout.title})`).join(", ");
@@ -318,15 +276,31 @@ async function withOwnedCanvasLayout<T>(
         throw new CliCommandError("This agent run ended. Start a new run to try again.");
     }
   };
+  return visitCanvasLayout(context, options, folder,
+    () => readCanvasLayout(rootPath, folder),
+    "The canvas layout id does not match its folder. Check the file.",
+    () => check, visit);
+}
+
+async function visitCanvasLayout<T>(
+  context: CliWorkspaceContext,
+  options: CliServerOptions,
+  folder: string,
+  read: () => Promise<CanvasLayoutRecord | null>,
+  mismatch: string,
+  guard: () => (() => void) | Promise<() => void>,
+  visit: (layout: Layout, folder: string, check: () => void) => Promise<Visited<T>>,
+): Promise<T> {
   for (let attempt = 0; attempt < 3; attempt++) {
+    const check = await guard();
     check();
-    const record = await readCanvasLayout(rootPath, folder).catch(() => {
+    const record = await read().catch(() => {
       throw new CliCommandError(
         "Could not read this canvas. It may need a newer dohc. If dohc is up to date, check its layout file and reopen it.",
       );
     });
     if (!record)
-      throw new CliCommandError("The canvas layout id does not match its folder. Check the file.");
+      throw new CliCommandError(mismatch);
     if (record.layout.deleted)
       throw new CliCommandError("This canvas was deleted. Restore it in Canvases before using it.");
     check();
@@ -431,45 +405,25 @@ export async function listCanvases(
     };
   }
   const access = assertCanvasAccess(context, options);
+  async function summary(folder: string, layout: Layout) {
+    const drawing = inkPath(folder);
+    const drawn = (await lstat(join(context.rootPath, drawing)).catch(() => null))?.isFile();
+    const widgetCount = layout.cards.filter(
+      (card) => isWorkCard(card) && card.reference !== "room",
+    ).length;
+    return { folder, title: layout.title, widgetCount, ...(drawn ? { drawing } : {}) };
+  }
   if (access.mode === "room") {
     return withRoomLayout(context, options, async (layout, folder, check) => {
-      const drawing = inkPath(folder);
-      const drawn = (await lstat(join(context.rootPath, drawing)).catch(() => null))?.isFile();
-      const widgetCount = layout.cards.filter(
-        (card) => isWorkCard(card) && card.reference !== "room",
-      ).length;
+      const canvas = await summary(folder, layout);
       check();
-      return {
-        result: {
-          canvases: [
-            {
-              folder,
-              title: layout.title,
-              widgetCount,
-              ...(drawn ? { drawing } : {}),
-            },
-          ],
-        },
-      };
+      return { result: { canvases: [canvas] } };
     });
   }
-  const { canvases: records } = await listCanvasLayouts(context.rootPath);
-  const canvases = await Promise.all(
-    records.map(async ({ folder, layout }) => {
-      const drawing = inkPath(folder);
-      const drawn = (await lstat(join(context.rootPath, drawing)).catch(() => null))?.isFile();
-      const widgetCount = layout.cards.filter(
-        (card) => isWorkCard(card) && card.reference !== "room",
-      ).length;
-      return {
-        folder,
-        title: layout.title,
-        widgetCount,
-        ...(drawn ? { drawing } : {}),
-      };
-    }),
-  );
-  return { canvases };
+  const { canvases, unreadable } = await listCanvasLayouts(context.rootPath);
+  if (unreadable.length)
+    throw new CliCommandError("Could not inspect all canvases in this workspace. Check their layout files and try again.");
+  return { canvases: await Promise.all(canvases.map(({ folder, layout }) => summary(folder, layout))) };
 }
 
 // Parsed first, so a card just written and the same card read back agree.
@@ -638,31 +592,13 @@ export async function removeWidget(
   });
 }
 
-type CanvasResult = CliResultByVerb["canvasRead" | "canvasPlace"];
-export function roomCanvas(
+export async function readCanvas(
   context: CliWorkspaceContext,
   options: CliServerOptions,
-  target?: { canvas?: string; reference?: undefined },
-): Promise<CliResultByVerb["canvasRead"]>;
-export function roomCanvas(
-  context: CliWorkspaceContext,
-  options: CliServerOptions,
-  target: { canvas?: string; reference: string; view?: CanvasView; bounds?: Bounds },
-): Promise<CliResultByVerb["canvasPlace"]>;
-export async function roomCanvas(
-  context: CliWorkspaceContext,
-  options: CliServerOptions,
-  target?: { canvas?: string; reference?: string; view?: CanvasView; bounds?: Bounds },
-): Promise<CanvasResult> {
-  const reference = target?.reference;
-  if (context.readOnly && reference === undefined) return receivedCanvas(context, target?.canvas);
-  return withOwnedCanvasLayout<CanvasResult>(
-    context,
-    options,
-    target?.canvas,
-    async (layout, folder, check) => {
-      const { title, cards } = layout;
-      if (!reference) {
+  canvas?: string,
+): Promise<CliResultByVerb["canvasRead"]> {
+  if (context.readOnly) return receivedCanvas(context, canvas);
+  return withOwnedCanvasLayout(context, options, canvas, async ({ title, cards }, folder, check) => {
         const widgets = cards.flatMap((c) =>
           isWorkCard(c) && c.reference !== "room"
             ? [
@@ -697,11 +633,22 @@ export async function roomCanvas(
             ...(drawn ? { drawing } : {}),
           },
         };
-      }
+  });
+}
 
+export async function placeWidget(
+  context: CliWorkspaceContext,
+  options: CliServerOptions,
+  target: { canvas?: string; reference: string; view?: CanvasView; bounds?: Bounds },
+): Promise<CliResultByVerb["canvasPlace"]> {
+  const { reference } = target;
+  return withOwnedCanvasLayout<CliResultByVerb["canvasPlace"]>(
+    context, options, target.canvas,
+    async (layout, _folder, check) => {
+      const { title, cards } = layout;
       const found = await canvasSource(context, reference);
       const source =
-        found && target?.view
+        found && target.view
           ? { ...found, view: await listView(context, found, target.view) }
           : found;
       const unavailable =
@@ -716,7 +663,7 @@ export async function roomCanvas(
         if (info.size > MAX_CANVAS_FILE_BYTES)
           throw new CliCommandError(canvasFileTooLargeWords("This page", info.size, true));
       } else if (source.kind === "table") {
-        if (!target?.view) await describeList(context, source);
+        if (!target.view) await describeList(context, source);
       } else if (source.kind !== "app") {
         throw new CliCommandError(unavailable);
       } else {
@@ -750,12 +697,12 @@ export async function roomCanvas(
         at,
         size,
         at,
-        target?.view ? "view" : "reference",
+        target.view ? "view" : "reference",
       );
       const added = placed.layout !== layout;
       const card = WorkCard.parse({
         ...placed.focus,
-        ...(added && target?.bounds ? { bounds: target.bounds } : {}),
+        ...(added && target.bounds ? { bounds: target.bounds } : {}),
       });
       const receipt = {
         title,
