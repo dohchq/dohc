@@ -267,6 +267,7 @@ function makeBridge(
     createWorkspaceFile: vi.fn(async ({ relativePath }: { relativePath: string }) => ({
       relativePath,
     })),
+    listWorkspaceSecrets: vi.fn(async () => ({ kind: "ready" as const, limit: 10, secrets: [] })),
     listAutomationGroups: vi.fn(async (): Promise<ListAutomationGroupsResult> => ({ groups: [] })),
     listAutomationPeople: vi.fn(async (): Promise<ListAutomationPeopleResult> => ({
       status: "listed",
@@ -638,6 +639,107 @@ describe("the builder", () => {
     expect(step(0)).toContain("Cannot post in Trip.");
     expect(step(1)).toContain("Cannot change the record.");
   });
+
+  it("keeps numbers, booleans and lists typed when editing a JSON body", async () => {
+    const fields = [
+      { key: "count", value: { kind: "literal" as const, value: 5 } },
+      { key: "ready", value: { kind: "literal" as const, value: true } },
+      { key: "tags", value: { kind: "literal" as const, value: ["a", "b", 3, false, null] } },
+      { key: "code", value: { kind: "literal" as const, value: "001" } },
+    ];
+    const request: Automation["do"][number] = {
+      kind: "http",
+      method: "POST",
+      url: { kind: "literal", url: "https://example.com/events" },
+      as: null,
+      headers: [],
+      secretHeaders: [],
+      body: { kind: "json", fields },
+    };
+    const { written } = makeBridge(read([summary({ ...stamp, do: [request] })]));
+    const user = userEvent.setup();
+    render(<Panel />);
+    await openBuilder(user);
+    const value = (index: number) => "Step 1, body field " + index + " value";
+    const count = screen.getByLabelText(value(1));
+    await user.clear(count);
+    await user.type(count, "6");
+    await user.selectOptions(screen.getByLabelText(value(2)), "false");
+    await user.type(screen.getByLabelText(value(3) + ", item 2"), ", c");
+    const numberItem = screen.getByLabelText(value(3) + ", item 3");
+    await user.clear(numberItem);
+    await user.type(numberItem, "-");
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    expect(screen.getByText("Enter a number.")).toBeTruthy();
+    expect(written).toEqual([]);
+    await user.type(numberItem, "4.25");
+    await user.selectOptions(screen.getByLabelText(value(3) + ", item 4"), "true");
+    // A text field can switch to a formula and back without losing its leading zeros.
+    await user.selectOptions(screen.getByLabelText(value(4) + ", kind"), "formula");
+    expect(screen.getByLabelText<HTMLInputElement>(value(4)).value).toBe("001");
+    await user.selectOptions(screen.getByLabelText(value(4) + ", kind"), "text");
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(written).toHaveLength(1));
+    expect(written[0]!.automations[0]!.do).toEqual([
+      {
+        ...request,
+        body: {
+          kind: "json",
+          fields: [
+            { key: "count", value: { kind: "literal", value: 6 } },
+            { key: "ready", value: { kind: "literal", value: false } },
+            { key: "tags", value: { kind: "literal", value: ["a", "b, c", -4.25, true, null] } },
+            fields[3],
+          ],
+        },
+      },
+    ]);
+  });
+
+  it.each([
+    ["-", "2.5", -2.5],
+    ["5.", "25", 5.25],
+  ] as const)(
+    "keeps an incomplete JSON number %s in a restored draft until it can be saved",
+    async (partial, rest, expected) => {
+      const request: Automation["do"][number] = {
+        kind: "http",
+        method: "POST",
+        url: { kind: "literal", url: "https://example.com/events" },
+        as: null,
+        headers: [],
+        secretHeaders: [],
+        body: { kind: "json", fields: [{ key: "count", value: { kind: "literal", value: 5 } }] },
+      };
+      const { written } = makeBridge(read([summary({ ...stamp, do: [request] })]));
+      const user = userEvent.setup();
+      const { unmount } = render(<Panel />);
+      await openBuilder(user);
+      const label = "Step 1, body field 1 value";
+      const count = screen.getByLabelText(label);
+      await user.clear(count);
+      await user.type(count, partial);
+      unmount();
+      render(<Panel />);
+      const restored = await screen.findByLabelText<HTMLInputElement>(label);
+      expect(restored.value).toBe(partial);
+      await user.click(screen.getByRole("button", { name: "Save" }));
+      expect(screen.getByText("Enter a number.")).toBeTruthy();
+      expect(written).toEqual([]);
+      await user.type(restored, rest);
+      await user.click(screen.getByRole("button", { name: "Save" }));
+      await waitFor(() => expect(written).toHaveLength(1));
+      expect(written[0]!.automations[0]!.do).toEqual([
+        {
+          ...request,
+          body: {
+            kind: "json",
+            fields: [{ key: "count", value: { kind: "literal", value: expected } }],
+          },
+        },
+      ]);
+    },
+  );
 
   it("updates the fields offered by an Add step as this Collection changes", async () => {
     makeBridge(read([summary(stamp)]));
