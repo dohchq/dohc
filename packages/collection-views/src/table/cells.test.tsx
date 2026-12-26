@@ -3,8 +3,7 @@ import { act, cleanup, fireEvent, render, renderHook, screen } from "@testing-li
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { CollectionValue, FieldDefinition } from "@dohc/workspace-contracts";
 import type { CollectionQueryExecutor } from "../store";
-import type { CarriedSelection } from "../useAcknowledgedSelection";
-import { CellEditor } from "./cells";
+import { CellEditor, type CellEditorProps } from "./cells";
 import { V1_FIELDS, indexedValue, makeQueryResult, makeRecord } from "../testSupport";
 
 import { useOpenedOn } from "./TableView";
@@ -202,18 +201,9 @@ function writeEmitter() {
   );
 }
 
-interface EditorCase {
-  fieldName: string;
-  value: CollectionValue;
-  typed?: string;
-  emit?: (value: CollectionValue, previousValues?: readonly CollectionValue[]) => number;
-  close?: (to?: string) => void;
-  onCreateOption?: (option: string, nextValue: CollectionValue) => number;
-  onOptionColorChange?: (option: string, color: string) => void;
-  people?: ReadonlyArray<{ id: string; name: string }>;
-  relationExecutor?: CollectionQueryExecutor;
-  carried?: CarriedSelection;
-}
+type EditorCase = { fieldName: string; value: CollectionValue } & Partial<
+  Pick<CellEditorProps, "emit" | "close" | "onCreateOption" | "relationExecutor">
+>;
 
 function renderEditor({ fieldName, value, emit, close, ...rest }: EditorCase) {
   return render(

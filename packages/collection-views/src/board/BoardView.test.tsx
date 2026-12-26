@@ -2,23 +2,7 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-// @dnd-kit/dom references ResizeObserver while its module evaluates and
-// tracks droppable geometry with IntersectionObserver. jsdom implements
-// neither, so the stubs must exist before the imports below run.
-vi.hoisted(() => {
-  class ObserverStub {
-    observe() {}
-    unobserve() {}
-    disconnect() {}
-    takeRecords(): never[] {
-      return [];
-    }
-  }
-  Object.assign(globalThis, {
-    ResizeObserver: ObserverStub,
-    IntersectionObserver: ObserverStub,
-  });
-});
+import "../observers.test-helper";
 
 import { BoardView } from "./BoardView";
 import { indexedValue, makeGroup, makeRecord, makeSchema, statusStore } from "../testSupport";

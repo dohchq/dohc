@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import type { CollectionQueryResult, CollectionRecordGroup } from "@dohc/workspace-contracts";
 import { createCollectionStore, type CollectionQueryInput } from "./store";
-import { deferred, indexedValue, makeQueryResult, makeRecord } from "./testSupport";
+import { indexedValue, makeQueryResult, makeRecord } from "./testSupport";
 
 const CURSOR = {
   sortValues: [{ present: true, value: "a" }],
@@ -11,8 +11,8 @@ const CURSOR = {
 
 describe("createCollectionStore", () => {
   it("drops a stale response that resolves after a newer one", async () => {
-    const stale = deferred<CollectionQueryResult>();
-    const fresh = deferred<CollectionQueryResult>();
+    const stale = Promise.withResolvers<CollectionQueryResult>();
+    const fresh = Promise.withResolvers<CollectionQueryResult>();
     const executor = vi.fn().mockReturnValueOnce(stale.promise).mockReturnValueOnce(fresh.promise);
     const store = createCollectionStore({ collectionPath: "tasks", executor });
 
@@ -151,8 +151,8 @@ describe("record invalidation", () => {
   });
 
   it("keeps the edit when paging races a refresh in either order", async () => {
-    const page = deferred<CollectionQueryResult>();
-    const edit = deferred<CollectionQueryResult>();
+    const page = Promise.withResolvers<CollectionQueryResult>();
+    const edit = Promise.withResolvers<CollectionQueryResult>();
     const executor = vi
       .fn()
       .mockResolvedValueOnce(makeQueryResult([a, b], { nextCursor: CURSOR }))

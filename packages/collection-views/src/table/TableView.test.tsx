@@ -1,34 +1,16 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { fireEvent, render, screen } from "@testing-library/react";
+import { describe, expect, it, vi } from "vitest";
 import { TableView, type CollectionCellChange, type TableViewProps } from "./TableView";
-import { indexedValue, makeQueryResult, makeRecord, makeSchema } from "../testSupport";
+import {
+  virtualViewport,
+  indexedValue,
+  makeQueryResult,
+  makeRecord,
+  makeSchema,
+} from "../testSupport";
 
-// The virtualizer measures its scroll element through offsetWidth and
-// offsetHeight, which jsdom reports as 0. Give every element a nonzero box
-// so rows render (CollectionPage.test.tsx precedent in apps/desktop).
-const offsetDescriptors = {
-  offsetHeight: Object.getOwnPropertyDescriptor(HTMLElement.prototype, "offsetHeight"),
-  offsetWidth: Object.getOwnPropertyDescriptor(HTMLElement.prototype, "offsetWidth"),
-};
-
-beforeEach(() => {
-  Object.defineProperty(HTMLElement.prototype, "offsetHeight", {
-    configurable: true,
-    value: 600,
-  });
-  Object.defineProperty(HTMLElement.prototype, "offsetWidth", {
-    configurable: true,
-    value: 900,
-  });
-});
-
-afterEach(() => {
-  cleanup();
-  for (const [name, descriptor] of Object.entries(offsetDescriptors)) {
-    if (descriptor) Object.defineProperty(HTMLElement.prototype, name, descriptor);
-  }
-});
+virtualViewport();
 
 function makeRecords(count: number) {
   return Array.from({ length: count }, (_, index) =>
@@ -96,11 +78,10 @@ describe("selection and keys", () => {
     );
     const view = render(table());
     const grid = screen.getByRole("grid");
-    const gutter = props.onOpenRecord ? 1 : 0;
     const cell = (row: number, column: number) => {
       const found = grid.querySelectorAll<HTMLElement>(
         `[role="row"][data-index="${row}"] [role="gridcell"]`,
-      )[column + gutter];
+      )[column];
       if (!found) throw new Error(`no cell at row ${row}, column ${column}`);
       return found;
     };
@@ -110,7 +91,7 @@ describe("selection and keys", () => {
       expect(grid.getAttribute("aria-activedescendant")).toBe(active.id);
       expect(grid.querySelectorAll('[aria-selected="true"]')).toHaveLength(1);
       const row = active.parentElement!;
-      return [Number(row.dataset.index), [...row.children].indexOf(active) - gutter];
+      return [Number(row.dataset.index), [...row.children].indexOf(active)];
     };
     /** Presses a key on the grid. False when the grid kept the key from the browser. */
     const press = (key: string) => fireEvent.keyDown(grid, { key });
