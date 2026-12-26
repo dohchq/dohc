@@ -78,237 +78,189 @@ pub struct CaptureApplyProbe {
     #[cfg(test)]
     task_stop: Arc<tokio::sync::Notify>,
     #[cfg(test)]
-    task_stop_panics: Arc<std::sync::atomic::AtomicBool>,
-    #[cfg(test)]
     capture_batch_wait: Option<Arc<dyn Fn(std::time::Duration) + Send + Sync>>,
-    #[cfg(test)]
-    pub(crate) observation_root: Option<PathBuf>,
-    #[cfg(test)]
-    open_install_actor: Arc<std::sync::Mutex<Option<ActorHandle>>>,
     #[cfg(feature = "harness")]
     inner: Arc<CaptureApplyProbeInner>,
-    #[cfg(any(test, feature = "harness"))]
-    open_install_armed: Arc<std::sync::atomic::AtomicBool>,
-    #[cfg(any(test, feature = "harness"))]
-    open_install_reached: Arc<tokio::sync::Notify>,
-    #[cfg(any(test, feature = "harness"))]
-    open_install_release: Arc<tokio::sync::Notify>,
-    #[cfg(any(test, feature = "harness"))]
-    open_budget_armed: Arc<std::sync::atomic::AtomicBool>,
-    #[cfg(any(test, feature = "harness"))]
-    open_budget_reached: Arc<tokio::sync::Notify>,
-    #[cfg(any(test, feature = "harness"))]
-    open_budget_release: Arc<tokio::sync::Notify>,
-}
-
-#[cfg(any(test, feature = "harness"))]
-impl CaptureApplyProbe {
-    pub fn pause_next_open_install(&self) {
-        self.open_install_armed.store(true, Ordering::Release);
-    }
-
-    pub async fn wait_until_open_install_paused(&self) {
-        self.open_install_reached.notified().await;
-    }
-
-    pub fn release_open_install(&self) {
-        self.open_install_release.notify_one();
-    }
-
-    pub fn pause_next_open_budget(&self) {
-        self.open_budget_armed.store(true, Ordering::Release);
-    }
-
-    pub async fn wait_until_open_budget_paused(&self) {
-        self.open_budget_reached.notified().await;
-    }
-
-    pub fn release_open_budget(&self) {
-        self.open_budget_release.notify_one();
-    }
 }
 
 #[cfg(feature = "harness")]
-struct CaptureApplyProbeInner {
+struct PauseGate<R> {
     armed: std::sync::atomic::AtomicBool,
     entered: tokio::sync::Semaphore,
-    release: tokio::sync::Semaphore,
-    open_wait_entered: tokio::sync::Semaphore,
-    open_ready: Mutex<Option<tokio::sync::watch::Receiver<bool>>>,
-    fence_armed: std::sync::atomic::AtomicBool,
-    fence_entered: tokio::sync::Semaphore,
-    fence_release: tokio::sync::Semaphore,
-    undo_placement_armed: std::sync::atomic::AtomicBool,
-    undo_placement_entered: tokio::sync::Semaphore,
-    undo_placement_release: tokio::sync::Semaphore,
-    undo_after_fence_armed: std::sync::atomic::AtomicBool,
-    undo_after_fence_entered: tokio::sync::Semaphore,
-    undo_after_fence_release: tokio::sync::Semaphore,
-    commit_armed: std::sync::atomic::AtomicBool,
-    commit_entered: tokio::sync::Semaphore,
-    commit_release: tokio::sync::Semaphore,
-    apply_gate_waiting: tokio::sync::watch::Sender<bool>,
-    close_gate_waiting: tokio::sync::watch::Sender<bool>,
-    worker_armed: std::sync::atomic::AtomicBool,
-    worker_entered: tokio::sync::Semaphore,
-    worker_release: (Mutex<bool>, std::sync::Condvar),
-    import_commit_armed: std::sync::atomic::AtomicBool,
-    import_commit_entered: tokio::sync::Semaphore,
-    import_commit_release: (Mutex<bool>, std::sync::Condvar),
-    fail_before_worker_armed: std::sync::atomic::AtomicU32,
-    version_scan_count: std::sync::atomic::AtomicU64,
-    second_look_count: std::sync::atomic::AtomicU64,
-    manifest_refresh_count: std::sync::atomic::AtomicU64,
-    layer_start_count: std::sync::atomic::AtomicU64,
-    layer_start_hashed: std::sync::atomic::AtomicU64,
+    release: R,
 }
 
 #[cfg(feature = "harness")]
-impl Default for CaptureApplyProbeInner {
-    fn default() -> Self {
+impl<R> PauseGate<R> {
+    fn new(release: R) -> Self {
         Self {
             armed: std::sync::atomic::AtomicBool::new(false),
             entered: tokio::sync::Semaphore::new(0),
-            release: tokio::sync::Semaphore::new(0),
-            open_wait_entered: tokio::sync::Semaphore::new(0),
-            open_ready: Mutex::new(None),
-            fence_armed: std::sync::atomic::AtomicBool::new(false),
-            fence_entered: tokio::sync::Semaphore::new(0),
-            fence_release: tokio::sync::Semaphore::new(0),
-            undo_placement_armed: std::sync::atomic::AtomicBool::new(false),
-            undo_placement_entered: tokio::sync::Semaphore::new(0),
-            undo_placement_release: tokio::sync::Semaphore::new(0),
-            undo_after_fence_armed: std::sync::atomic::AtomicBool::new(false),
-            undo_after_fence_entered: tokio::sync::Semaphore::new(0),
-            undo_after_fence_release: tokio::sync::Semaphore::new(0),
-            commit_armed: std::sync::atomic::AtomicBool::new(false),
-            commit_entered: tokio::sync::Semaphore::new(0),
-            commit_release: tokio::sync::Semaphore::new(0),
-            apply_gate_waiting: tokio::sync::watch::channel(false).0,
-            close_gate_waiting: tokio::sync::watch::channel(false).0,
-            worker_armed: std::sync::atomic::AtomicBool::new(false),
-            worker_entered: tokio::sync::Semaphore::new(0),
-            worker_release: (Mutex::new(false), std::sync::Condvar::new()),
-            import_commit_armed: std::sync::atomic::AtomicBool::new(false),
-            import_commit_entered: tokio::sync::Semaphore::new(0),
-            import_commit_release: (Mutex::new(false), std::sync::Condvar::new()),
-            fail_before_worker_armed: std::sync::atomic::AtomicU32::new(0),
-            version_scan_count: std::sync::atomic::AtomicU64::new(0),
-            second_look_count: std::sync::atomic::AtomicU64::new(0),
-            manifest_refresh_count: std::sync::atomic::AtomicU64::new(0),
-            layer_start_count: std::sync::atomic::AtomicU64::new(0),
-            layer_start_hashed: std::sync::atomic::AtomicU64::new(0),
+            release,
         }
     }
+
+    fn arm(&self) {
+        self.armed.store(true, Ordering::Release);
+    }
+
+    fn enter(&self) -> bool {
+        if !self.armed.swap(false, Ordering::AcqRel) {
+            return false;
+        }
+        self.entered.add_permits(1);
+        true
+    }
+
+    async fn wait_until_paused(&self) {
+        self.entered
+            .acquire()
+            .await
+            .expect("capture probe remains open")
+            .forget();
+    }
+}
+
+#[cfg(feature = "harness")]
+type AsyncPause = PauseGate<tokio::sync::Semaphore>;
+
+#[cfg(feature = "harness")]
+impl Default for AsyncPause {
+    fn default() -> Self {
+        Self::new(tokio::sync::Semaphore::new(0))
+    }
+}
+
+#[cfg(feature = "harness")]
+impl AsyncPause {
+    async fn pause_if_armed(&self) {
+        if self.enter() {
+            self.wait_for_release().await;
+        }
+    }
+
+    async fn wait_for_release(&self) {
+        self.release
+            .acquire()
+            .await
+            .expect("capture probe remains open")
+            .forget();
+    }
+
+    fn release(&self) {
+        self.release.add_permits(1);
+    }
+}
+
+// The plain worker threads have no async runtime. Each consumes one
+// release flag, including a release that arrived before the wait.
+#[cfg(feature = "harness")]
+type WorkerPause = PauseGate<(Mutex<bool>, std::sync::Condvar)>;
+
+#[cfg(feature = "harness")]
+impl Default for WorkerPause {
+    fn default() -> Self {
+        Self::new(Default::default())
+    }
+}
+
+#[cfg(feature = "harness")]
+impl WorkerPause {
+    fn pause_if_armed(&self) {
+        if self.enter() {
+            let (release, wake) = &self.release;
+            let mut released = crate::lock(release);
+            while !*released {
+                released = wake
+                    .wait(released)
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+            }
+            *released = false;
+        }
+    }
+
+    fn release(&self) {
+        let (release, wake) = &self.release;
+        *crate::lock(release) = true;
+        wake.notify_one();
+    }
+}
+
+#[cfg(feature = "harness")]
+#[derive(Default)]
+struct CaptureApplyProbeInner {
+    apply: AsyncPause,
+    fence: AsyncPause,
+    undo_placement: AsyncPause,
+    undo_after_fence: AsyncPause,
+    commit: AsyncPause,
+    apply_gate_waiting: tokio::sync::watch::Sender<bool>,
+    close_gate_waiting: tokio::sync::watch::Sender<bool>,
+    worker: WorkerPause,
+    import_commit: WorkerPause,
+    version_scan_count: std::sync::atomic::AtomicU64,
+    second_look_count: std::sync::atomic::AtomicU64,
+    manifest_refresh_count: std::sync::atomic::AtomicU64,
+    layer_start_hashed: std::sync::atomic::AtomicU64,
 }
 
 #[cfg(feature = "harness")]
 impl CaptureApplyProbe {
     pub fn pause_next_apply(&self) {
-        self.inner.armed.store(true, Ordering::Release);
+        self.inner.apply.arm();
     }
 
     pub async fn wait_until_paused(&self) {
-        self.inner
-            .entered
-            .acquire()
-            .await
-            .expect("capture apply probe remains open")
-            .forget();
+        self.inner.apply.wait_until_paused().await;
     }
 
     pub fn release(&self) {
-        self.inner.release.add_permits(1);
-    }
-
-    pub async fn wait_until_open_waiting(&self) {
-        self.inner
-            .open_wait_entered
-            .acquire()
-            .await
-            .expect("open readiness probe remains open")
-            .forget();
-    }
-
-    pub fn is_open_ready(&self) -> bool {
-        let open_ready = self
-            .inner
-            .open_ready
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        *open_ready
-            .as_ref()
-            .expect("capture driver started")
-            .borrow()
+        self.inner.apply.release();
     }
 
     pub fn pause_next_version_fence(&self) {
-        self.inner.fence_armed.store(true, Ordering::Release);
+        self.inner.fence.arm();
     }
 
     pub async fn wait_until_version_fence_paused(&self) {
-        self.inner
-            .fence_entered
-            .acquire()
-            .await
-            .expect("version fence probe remains open")
-            .forget();
+        self.inner.fence.wait_until_paused().await;
     }
 
     pub fn release_version_fence(&self) {
-        self.inner.fence_release.add_permits(1);
+        self.inner.fence.release();
     }
 
     pub fn pause_next_undo_placement(&self) {
-        self.inner
-            .undo_placement_armed
-            .store(true, Ordering::Release);
+        self.inner.undo_placement.arm();
     }
     pub async fn wait_until_undo_placement_paused(&self) {
-        self.inner
-            .undo_placement_entered
-            .acquire()
-            .await
-            .expect("Undo probe open")
-            .forget();
+        self.inner.undo_placement.wait_until_paused().await;
     }
     pub fn release_undo_placement(&self) {
-        self.inner.undo_placement_release.add_permits(1);
+        self.inner.undo_placement.release();
     }
 
     /// Pauses the next Undo after its fence releases the gates, before Undo's turns start.
     pub fn pause_next_undo_after_fence(&self) {
-        self.inner
-            .undo_after_fence_armed
-            .store(true, Ordering::Release);
+        self.inner.undo_after_fence.arm();
     }
     pub async fn wait_until_undo_after_fence_paused(&self) {
-        self.inner
-            .undo_after_fence_entered
-            .acquire()
-            .await
-            .expect("Undo probe open")
-            .forget();
+        self.inner.undo_after_fence.wait_until_paused().await;
     }
     pub fn release_undo_after_fence(&self) {
-        self.inner.undo_after_fence_release.add_permits(1);
+        self.inner.undo_after_fence.release();
     }
 
     pub fn pause_next_version_commit(&self) {
-        self.inner.commit_armed.store(true, Ordering::Release);
+        self.inner.commit.arm();
     }
 
     pub async fn wait_until_version_commit_paused(&self) {
-        self.inner
-            .commit_entered
-            .acquire()
-            .await
-            .expect("version commit probe remains open")
-            .forget();
+        self.inner.commit.wait_until_paused().await;
     }
 
     pub fn release_version_commit(&self) {
-        self.inner.commit_release.add_permits(1);
+        self.inner.commit.release();
     }
 
     pub async fn wait_until_apply_gate_waiting(&self) {
@@ -345,57 +297,29 @@ impl CaptureApplyProbe {
     /// the capture sink. The blocking release is deliberate: this seam proves
     /// the async driver can time out while its `done_rx` remains pending.
     pub fn pause_next_apply_worker(&self) {
-        self.inner.worker_armed.store(true, Ordering::Release);
+        self.inner.worker.arm();
     }
 
     pub async fn wait_until_apply_worker_paused(&self) {
-        self.inner
-            .worker_entered
-            .acquire()
-            .await
-            .expect("capture apply worker probe remains open")
-            .forget();
+        self.inner.worker.wait_until_paused().await;
     }
 
     pub fn release_apply_worker(&self) {
-        let (release, wake) = &self.inner.worker_release;
-        *release
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = true;
-        wake.notify_one();
+        self.inner.worker.release();
     }
 
     /// Pause a fresh import's apply worker after its next durable unit and
     /// that unit's progress wake.
     pub fn pause_after_next_import_commit(&self) {
-        self.inner
-            .import_commit_armed
-            .store(true, Ordering::Release);
+        self.inner.import_commit.arm();
     }
 
     pub async fn wait_until_import_commit_paused(&self) {
-        self.inner
-            .import_commit_entered
-            .acquire()
-            .await
-            .expect("import commit probe remains open")
-            .forget();
+        self.inner.import_commit.wait_until_paused().await;
     }
 
     pub fn release_import_commit(&self) {
-        let (release, wake) = &self.inner.import_commit_release;
-        *release
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = true;
-        wake.notify_one();
-    }
-
-    /// Fail each of the next `count` applies before its plain worker starts.
-    /// The normal all-failed acknowledgment keeps the plan dirty for a retry.
-    pub fn fail_next_applies_before_worker(&self, count: u32) {
-        self.inner
-            .fail_before_worker_armed
-            .store(count, Ordering::Release);
+        self.inner.import_commit.release();
     }
 
     pub fn version_scan_count(&self) -> u64 {
@@ -409,10 +333,6 @@ impl CaptureApplyProbe {
 
     pub fn manifest_refresh_count(&self) -> u64 {
         self.inner.manifest_refresh_count.load(Ordering::Acquire)
-    }
-
-    pub fn layer_start_count(&self) -> u64 {
-        self.inner.layer_start_count.load(Ordering::Acquire)
     }
 
     /// Files the most recent files layer hashed while it settled its
@@ -441,190 +361,60 @@ impl Drop for CaptureGateWait<'_> {
 }
 
 impl CaptureApplyProbe {
-    pub(crate) fn pause_open_install_if_armed(&self, _actor: &ActorHandle) {
-        #[cfg(any(test, feature = "harness"))]
-        if self.open_install_armed.swap(false, Ordering::AcqRel) {
-            #[cfg(test)]
-            {
-                *crate::lock(&self.open_install_actor) = Some(_actor.clone());
-            }
-            self.open_install_reached.notify_one();
-            tokio::runtime::Handle::current().block_on(self.open_install_release.notified());
-        }
-    }
-
-    pub(crate) fn pause_open_budget_if_armed(&self) {
-        #[cfg(any(test, feature = "harness"))]
-        if self.open_budget_armed.swap(false, Ordering::AcqRel) {
-            self.open_budget_reached.notify_one();
-            tokio::runtime::Handle::current().block_on(self.open_budget_release.notified());
-        }
-    }
-
     async fn pause_if_armed(&self) {
         #[cfg(feature = "harness")]
-        {
-            if self.inner.armed.swap(false, Ordering::AcqRel) {
-                self.inner.entered.add_permits(1);
-                self.inner
-                    .release
-                    .acquire()
-                    .await
-                    .expect("capture apply probe remains open")
-                    .forget();
-            }
-        }
+        self.inner.apply.pause_if_armed().await;
     }
 
     async fn pause_initial_if_armed(&self, _cancel: &CancellationToken) {
         #[cfg(feature = "harness")]
-        {
-            if self.inner.armed.swap(false, Ordering::AcqRel) {
-                self.inner.entered.add_permits(1);
-                tokio::select! {
-                    biased;
-                    () = _cancel.cancelled() => {}
-                    permit = self.inner.release.acquire() => {
-                        permit.expect("capture apply probe remains open").forget();
-                    }
-                }
+        if self.inner.apply.enter() {
+            tokio::select! {
+                biased;
+                () = _cancel.cancelled() => {}
+                () = self.inner.apply.wait_for_release() => {}
             }
         }
     }
 
     pub(crate) async fn pause_version_fence_if_armed(&self) {
         #[cfg(feature = "harness")]
-        {
-            if self.inner.fence_armed.swap(false, Ordering::AcqRel) {
-                self.inner.fence_entered.add_permits(1);
-                self.inner
-                    .fence_release
-                    .acquire()
-                    .await
-                    .expect("version fence probe remains open")
-                    .forget();
-            }
-        }
+        self.inner.fence.pause_if_armed().await;
     }
 
     pub(crate) async fn pause_undo_placement_if_armed(&self) {
         #[cfg(feature = "harness")]
-        if self
-            .inner
-            .undo_placement_armed
-            .swap(false, Ordering::AcqRel)
-        {
-            self.inner.undo_placement_entered.add_permits(1);
-            self.inner
-                .undo_placement_release
-                .acquire()
-                .await
-                .expect("Undo probe open")
-                .forget();
-        }
+        self.inner.undo_placement.pause_if_armed().await;
     }
 
     pub(crate) async fn pause_undo_after_fence_if_armed(&self) {
         #[cfg(feature = "harness")]
-        if self
-            .inner
-            .undo_after_fence_armed
-            .swap(false, Ordering::AcqRel)
-        {
-            self.inner.undo_after_fence_entered.add_permits(1);
-            self.inner
-                .undo_after_fence_release
-                .acquire()
-                .await
-                .expect("Undo probe open")
-                .forget();
-        }
+        self.inner.undo_after_fence.pause_if_armed().await;
     }
 
     pub(crate) async fn pause_version_commit_if_armed(&self) {
         #[cfg(feature = "harness")]
-        {
-            if self.inner.commit_armed.swap(false, Ordering::AcqRel) {
-                self.inner.commit_entered.add_permits(1);
-                self.inner
-                    .commit_release
-                    .acquire()
-                    .await
-                    .expect("version commit probe remains open")
-                    .forget();
-            }
-        }
+        self.inner.commit.pause_if_armed().await;
     }
 
     fn pause_worker_if_armed(&self) {
         #[cfg(feature = "harness")]
-        {
-            if !self.inner.worker_armed.swap(false, Ordering::AcqRel) {
-                return;
-            }
-            self.inner.worker_entered.add_permits(1);
-            let (release, wake) = &self.inner.worker_release;
-            let mut released = release
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            while !*released {
-                released = wake
-                    .wait(released)
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-            }
-            *released = false;
-        }
+        self.inner.worker.pause_if_armed();
     }
 
     fn pause_after_import_commit_if_armed(&self) {
         #[cfg(feature = "harness")]
-        {
-            if !self.inner.import_commit_armed.swap(false, Ordering::AcqRel) {
-                return;
-            }
-            self.inner.import_commit_entered.add_permits(1);
-            let (release, wake) = &self.inner.import_commit_release;
-            let mut released = release
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            while !*released {
-                released = wake
-                    .wait(released)
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-            }
-            *released = false;
-        }
+        self.inner.import_commit.pause_if_armed();
     }
 
     #[cfg(test)]
-    pub(crate) fn stop_task_for_test(&self, panic: bool) {
-        self.task_stop_panics.store(panic, Ordering::Release);
+    pub(crate) fn stop_task_for_test(&self) {
         self.task_stop.notify_one();
     }
 
     #[cfg(test)]
     async fn stop_task_if_requested(&self) {
         self.task_stop.notified().await;
-        assert!(
-            !self.task_stop_panics.load(Ordering::Acquire),
-            "capture task test panic"
-        );
-    }
-
-    fn fail_before_worker_if_armed(&self) -> bool {
-        #[cfg(feature = "harness")]
-        {
-            self.inner
-                .fail_before_worker_armed
-                .fetch_update(Ordering::AcqRel, Ordering::Acquire, |left| {
-                    left.checked_sub(1)
-                })
-                .is_ok()
-        }
-        #[cfg(not(feature = "harness"))]
-        {
-            false
-        }
     }
 
     pub(crate) fn record_version_scan(&self) {
@@ -647,13 +437,6 @@ impl CaptureApplyProbe {
             self.inner
                 .manifest_refresh_count
                 .fetch_add(1, Ordering::AcqRel);
-        }
-    }
-
-    fn record_layer_start(&self) {
-        #[cfg(feature = "harness")]
-        {
-            self.inner.layer_start_count.fetch_add(1, Ordering::AcqRel);
         }
     }
 
@@ -870,17 +653,12 @@ pub(crate) struct ScanGauge(Arc<Mutex<Option<Arc<PoolGauge>>>>);
 
 impl ScanGauge {
     fn set(&self, gauge: &Arc<PoolGauge>) {
-        *self
-            .0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Arc::clone(gauge));
+        *crate::lock(&self.0) = Some(Arc::clone(gauge));
     }
 
     /// Files the current layer has hashed. It moves while a scan runs.
     pub(crate) fn hashed(&self) -> u64 {
-        self.0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+        crate::lock(&self.0)
             .as_ref()
             .map_or(0, |gauge| gauge.hashed() as u64)
     }
@@ -1082,16 +860,9 @@ impl DriverStatus {
                 Some(transition(bits))
             });
     }
-    // SINGLE-flag conveniences. Correct on their own (one flag cannot
-    // self-contradict); combinations must use [`DriverStatus::snapshot`] —
-    // which is why production consumers (the RPC handler, flush answers)
-    // use the snapshot and these are test-only.
+    /// Use [`DriverStatus::snapshot`] to read several flags together.
     pub(crate) fn degraded(&self) -> bool {
         self.snapshot().degraded
-    }
-    #[cfg_attr(not(test), expect(dead_code))]
-    pub(crate) fn terminal(&self) -> bool {
-        self.snapshot().terminal
     }
     fn set_running(&self, running: bool) {
         self.update(|bits| {
@@ -1232,9 +1003,7 @@ mod supervision_tests;
 
 /// Loop-level tests. These drive the real `drive_loop` against a scripted
 /// environment under paused time, so they observe what the loop actually
-/// waits on and rebuilds. The earlier suite asserted on `RestartTracker`
-/// alone and stayed green when the loop's cadence was reverted to the very
-/// bug it was written for; every test here fails under that mutation.
+/// waits on and rebuilds.
 #[cfg(test)]
 mod drive_loop_tests;
 
@@ -1322,14 +1091,6 @@ impl CaptureDriver {
             .store(initial_lease_generation, Ordering::Release);
         let author_json = Arc::new(Mutex::new(initial_author_json));
         let (open_ready_tx, open_ready) = tokio::sync::watch::channel(false);
-        #[cfg(feature = "harness")]
-        if let Some(probe) = &apply_probe {
-            *probe
-                .inner
-                .open_ready
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(open_ready.clone());
-        }
         let (flush_tx, flush_rx) = tokio::sync::mpsc::channel(8);
         let refresh_epoch = Arc::new(std::sync::atomic::AtomicU64::new(0));
         let scan = ScanGauge::default();
@@ -1435,46 +1196,18 @@ impl CaptureDriver {
     }
 
     pub(crate) fn set_author_json(&self, author_json: Option<String>) {
-        *self
-            .author_json
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = author_json;
+        *crate::lock(&self.author_json) = author_json;
     }
 
     pub(crate) fn author_json(&self) -> Option<String> {
-        self.author_json
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone()
+        crate::lock(&self.author_json).clone()
     }
 
     /// Wait for the first point at which handing out the workspace handle is
     /// safe. This is normally the settled baseline; only a proven fresh import
     /// can publish `Importing` before its bounded actor batches finish.
     pub(crate) async fn wait_for_open_ready(&self) {
-        let mut open_ready = self.open_ready.clone();
-        while !*open_ready.borrow() {
-            let changed = open_ready.changed();
-            #[cfg(feature = "harness")]
-            let changed = async {
-                tokio::pin!(changed);
-                let mut observed = false;
-                std::future::poll_fn(|cx| {
-                    let result = std::future::Future::poll(changed.as_mut(), cx);
-                    if result.is_pending() && !observed {
-                        observed = true;
-                        if let Some(probe) = &self.apply_probe {
-                            probe.inner.open_wait_entered.add_permits(1);
-                        }
-                    }
-                    result
-                })
-                .await
-            };
-            if changed.await.is_err() {
-                return;
-            }
-        }
+        let _ = self.open_ready.clone().wait_for(|ready| *ready).await;
     }
 
     pub(crate) fn status(&self) -> &Arc<DriverStatus> {
@@ -1540,10 +1273,7 @@ impl CaptureDriver {
 
     /// The running layer's files actor, or `None` while no layer runs.
     pub(crate) fn live_files(&self) -> Option<FilesHandle> {
-        self.live_files
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone()
+        crate::lock(&self.live_files).clone()
     }
 
     /// Signal shutdown without taking the driver handle. Close uses this to
@@ -2621,10 +2351,7 @@ async fn last_look(
 
 impl RealEnv {
     fn set_live_files(&self, files: Option<FilesHandle>) {
-        *self
-            .live_files
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = files;
+        *crate::lock(&self.live_files) = files;
     }
 
     /// Write the files actor's current hints and file ids when its manifest
@@ -2755,10 +2482,7 @@ impl RealEnv {
     }
 
     fn capture_author(&self) -> Option<String> {
-        self.author_json
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone()
+        crate::lock(&self.author_json).clone()
     }
 
     /// Context for a live watcher-batch apply: default provenance (per-file
@@ -2805,10 +2529,6 @@ impl RealEnv {
             import_priority: early_import.then(|| Arc::clone(&self.import_priority)),
             ..self.apply_context_with(provenance.clone())
         }
-    }
-
-    async fn initial_settle_deadline(&self) {
-        tokio::time::sleep(EARLY_IMPORT_APPLY_DEADLINE).await;
     }
 
     /// Rename in History the folders a person renamed on disk, those whose time
@@ -3206,19 +2926,13 @@ impl DriverEnv for RealEnv {
                 (settled, left)
             };
             tokio::pin!(initial_settle);
-            let initial_deadline = self.initial_settle_deadline();
-            tokio::pin!(initial_deadline);
             tokio::select! {
                 biased;
                 result = &mut initial_settle => (result, false),
-                () = &mut initial_deadline, if early_import => {
+                () = async { tokio::time::sleep(EARLY_IMPORT_APPLY_DEADLINE).await }, if early_import => {
                     initial_cancel.cancel();
                     self.status.mark_initial_apply_timed_out();
                     self.events.emit_initial_settled(&self.workspace_id);
-                    // `workspace.open` already received this edge for an early
-                    // import. Re-sending is harmless and makes the timeout's
-                    // observable transition explicit if that contract changes.
-                    let _ = self.open_ready_tx.send(true);
                     (initial_settle.await, true)
                 }
             }
@@ -3274,9 +2988,6 @@ impl DriverEnv for RealEnv {
         // Unsafe starts release only here, after the bounded settle attempt.
         // An early import already sent this edge; watch::Sender coalesces it.
         let _ = self.open_ready_tx.send(true);
-        if let Some(probe) = &self.apply_probe {
-            probe.record_layer_start();
-        }
         // This look consumed no identity for a file its seed already matched.
         if self.self_writes.any_pending(&self.workspace_id)
             && let Ok(Some(seen)) = fresh.files.handle().stat_hints(None).await
@@ -4337,17 +4048,6 @@ async fn apply_bound_run_with_handle(
         }
         ReconcileRun::Cancelled => return ApplyOutcome::CLEAN,
     };
-    if apply_probe
-        .as_ref()
-        .is_some_and(CaptureApplyProbe::fail_before_worker_if_armed)
-    {
-        if collection_reconcile_requested {
-            status.request_collection_reconcile();
-        }
-        status.mark_degraded();
-        ack_all_failed(files, plan, status).await;
-        return ApplyOutcome::FAILED;
-    }
     // The active version, precisely: only a genuinely uninitialized
     // workspace falls back to "main" (bootstrapped by ensure_main_version).
     // Storage errors and StateCorrupt must not be masked into a silent

@@ -1128,7 +1128,7 @@ mod tests {
         probe: &capture_driver::CaptureApplyProbe,
     ) {
         let driver = lock(&open.capture).take().unwrap();
-        probe.stop_task_for_test(false);
+        probe.stop_task_for_test();
         tokio::time::timeout(std::time::Duration::from_secs(20), async {
             while !driver.is_finished() {
                 tokio::task::yield_now().await;

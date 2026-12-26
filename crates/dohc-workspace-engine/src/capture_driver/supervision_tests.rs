@@ -41,7 +41,7 @@ fn degradation_is_not_cleared_by_a_start_that_has_not_proven_itself() {
     for _ in 0..MAX_RESTART_ATTEMPTS {
         restart.observe(TickObservation::WatchLost, &status);
     }
-    assert!(status.terminal());
+    assert!(status.snapshot().terminal);
     // This is the condition the loop consults before clearing `degraded`
     // on a successful start.
     assert!(
@@ -49,7 +49,7 @@ fn degradation_is_not_cleared_by_a_start_that_has_not_proven_itself() {
         "a driver mid-streak must not advertise a clean start"
     );
     restart.observe(TickObservation::Healthy { clean: true }, &status);
-    assert!(!status.terminal());
+    assert!(!status.snapshot().terminal);
     assert!(
         !status.degraded(),
         "a clean tick must clear degradation, or one blip latches it forever"
