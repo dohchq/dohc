@@ -67,14 +67,12 @@ afterEach(async () => {
   for (const stop of cleanup.splice(0)) await stop();
 });
 
-type RelayCall = { path: string; authorization: string | null; body: unknown; signal: AbortSignal };
+type RelayCall = { path: string; body: unknown };
 type Answer = (call: RelayCall) => Response | Promise<Response>;
 const structured = (result: unknown) =>
   (result as { structuredContent?: Record<string, unknown> }).structuredContent;
 
-async function fixture(
-  relay: { document?: Answer; ticket?: Answer; close?: () => [number, string] | undefined } = {},
-) {
+async function fixture(relay: { document?: Answer; ticket?: Answer } = {}) {
   const doc = markdownToYDoc("Hello **world**.\n");
   const server = new WebSocketServer({
     port: 0,
@@ -96,12 +94,6 @@ async function fixture(
       ["/sync/live/personal?workspaceId=trip", origin, resource],
     );
     sockets.push(request.headers.authorization);
-    // The relay accepted the socket, then refused it: a connection limit is full, or it can't check the sign-in.
-    const close = relay.close?.();
-    if (close) {
-      socket.close(...close);
-      return;
-    }
     const protocol = createLiveFrameSession("server", frames);
     socket.on("close", () => protocol.close());
     let chain = Promise.resolve();
@@ -213,9 +205,7 @@ async function fixture(
       ]).toEqual([resource, exchangeKey, origin]);
       const sent: RelayCall = {
         path: new URL(request.url).pathname,
-        authorization: request.headers.get("authorization"),
         body: await request.json(),
-        signal: request.signal,
       };
       calls.push(sent);
       if (sent.path === "/sync/live/personal-document") return (relay.document ?? ready)(sent);
@@ -225,7 +215,6 @@ async function fixture(
     },
   });
   // Each MCP request's live client carries the bearer that request sent, as server.ts builds it.
-  let token = TOKEN_A;
   async function serve(request: Request): Promise<Response> {
     const result = await servePersonalMcp(request, {
       admitLargeBody: () => () => {},
@@ -237,7 +226,7 @@ async function fixture(
             ? Response.json(REACH)
             : Response.json({ ok: false, error: "not found", code: "not_found" }, { status: 404 }),
       },
-      live: { client: live.agent({ accessToken: token, resource }), limits },
+      live: { client: live.agent({ accessToken: TOKEN_A, resource }), limits },
     });
     return result
       ? new Response(result.body, { status: result.status, headers: result.headers })
@@ -259,11 +248,7 @@ async function fixture(
     calls,
     sockets,
     contexts,
-    live,
     call,
-    refresh(next: string) {
-      token = next;
-    },
   };
 }
 

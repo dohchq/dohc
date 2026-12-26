@@ -35,7 +35,6 @@ let admin: Client;
 let schemaCreated = false;
 let auth: WorkspaceAuth;
 let relayAuth: WorkspaceAuth;
-const verificationLinks = new Map<string, string>();
 
 describe.skipIf(!available)("named browser production auth lifecycle", () => {
   beforeAll(async () => {
@@ -59,9 +58,7 @@ describe.skipIf(!available)("named browser production auth lifecycle", () => {
       baseURL: authOrigin,
       secret: "browser-auth-test-secret-at-least-32-characters",
       trustedOrigins: [origin],
-      sendEmail: async (message: { to: string; text: string }) => {
-        verificationLinks.set(message.to, message.text);
-      },
+      sendEmail: async () => {},
     };
     auth = createWorkspaceAuth(options);
     relayAuth = createWorkspaceAuth(options);

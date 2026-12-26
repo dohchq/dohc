@@ -13,13 +13,42 @@ const origin = "https://share.example.test";
 const exchangeKey = "named-attachments-exchange-key-32-chars";
 const cookieName = getCookies({ baseURL: origin }).sessionToken.name;
 
-function makeClient(fetchRelay: (request: Request) => Promise<Response>, maxPending = 2) {
+function uploadRequest(
+  meta: { name: string; contentType: string; byteLength: number; idempotencyKey: string },
+  body: BodyInit,
+  headers: Record<string, string> = {},
+) {
+  return new Request(`${origin}${NAMED_COLLECTION_ATTACHMENT_UPLOAD_API}`, {
+    method: "POST",
+    headers: {
+      host: "share.example.test",
+      origin,
+      cookie: `${cookieName}=session`,
+      [NAMED_COLLECTION_TARGET_HEADER]: JSON.stringify({ workspaceId: "ws-1" }),
+      "x-dohc-app-meta": encodeURIComponent(
+        JSON.stringify({
+          datasetId: "ds-1",
+          tableId: "t-1",
+          fieldId: "f-1",
+          revision: 1,
+          revisionSha256: "a".repeat(64),
+          ...meta,
+        }),
+      ),
+      ...(typeof body === "string" ? {} : { "content-type": "application/octet-stream" }),
+      ...headers,
+    },
+    body,
+  });
+}
+
+function makeClient(fetchRelay: (request: Request) => Promise<Response>) {
   return createNamedCollectionAttachmentsClient({
     relayUrl: "http://relay.internal",
     publicOrigin: origin,
     exchangeKey,
     limits: {
-      maxPendingRequests: maxPending,
+      maxPendingRequests: 2,
       maxRequestBytes: 4096,
       maxResponseBytes: 16384,
       timeoutMs: 2000,
@@ -65,32 +94,14 @@ it("streams large uploads directly to the relay and validates headers before rea
     });
   });
 
-  const meta = encodeURIComponent(
-    JSON.stringify({
-      datasetId: "ds-1",
-      tableId: "t-1",
-      fieldId: "f-1",
-      revision: 1,
-      revisionSha256: "a".repeat(64),
-      idempotencyKey: "k-1",
-      name: "report.pdf",
-      contentType: "application/pdf",
-      byteLength: payload.byteLength,
-    }),
-  );
+  const meta = {
+    idempotencyKey: "k-1",
+    name: "report.pdf",
+    contentType: "application/pdf",
+    byteLength: payload.byteLength,
+  };
   const res = await client.upload(
-    new Request(`${origin}${NAMED_COLLECTION_ATTACHMENT_UPLOAD_API}`, {
-      method: "POST",
-      headers: {
-        host: "share.example.test",
-        origin,
-        cookie: `${cookieName}=session; ignored=1`,
-        [NAMED_COLLECTION_TARGET_HEADER]: JSON.stringify({ workspaceId: "ws-1" }),
-        "x-dohc-app-meta": meta,
-        "content-type": "application/octet-stream",
-      },
-      body: payload,
-    }),
+    uploadRequest(meta, payload, { cookie: `${cookieName}=session; ignored=1` }),
   );
   expect(res.status).toBe(200);
   expect(await res.json()).toEqual({
@@ -99,20 +110,8 @@ it("streams large uploads directly to the relay and validates headers before rea
   });
   expect(receivedLen).toBe(payload.byteLength);
 
-  // Rejects cross-site, wrong origin, both target keys, and signed-out requests before calling relay.
   const crossSite = await client.upload(
-    new Request(`${origin}${NAMED_COLLECTION_ATTACHMENT_UPLOAD_API}`, {
-      method: "POST",
-      headers: {
-        host: "share.example.test",
-        origin,
-        "sec-fetch-site": "cross-site",
-        cookie: `${cookieName}=session`,
-        [NAMED_COLLECTION_TARGET_HEADER]: JSON.stringify({ workspaceId: "ws-1" }),
-        "x-dohc-app-meta": meta,
-      },
-      body: "hi",
-    }),
+    uploadRequest(meta, "hi", { "sec-fetch-site": "cross-site" }),
   );
   expect(crossSite.status).toBe(404);
 });
@@ -183,32 +182,16 @@ it("supports numeric recordIds, surrogate-pair Unicode filenames, 413 upload cap
   expect([...new Uint8Array(await download.arrayBuffer())]).toEqual([9, 8, 7]);
 
   // Over-cap byteLength returns 413 with limit, unit, and actual bytes without calling relay.
-  const tooBigMeta = encodeURIComponent(
-    JSON.stringify({
-      datasetId: "ds-1",
-      tableId: "t-1",
-      fieldId: "f-1",
-      revision: 1,
-      revisionSha256: "a".repeat(64),
-      idempotencyKey: "k-big",
-      name: "huge.bin",
-      contentType: "application/octet-stream",
-      byteLength: APP_BACKEND_UPLOAD_BYTES + 1,
-    }),
-  );
   const tooBig = await app.handle(
-    new Request(`${origin}${NAMED_COLLECTION_ATTACHMENT_UPLOAD_API}`, {
-      method: "POST",
-      headers: {
-        host: "share.example.test",
-        origin,
-        cookie: `${cookieName}=session`,
-        [NAMED_COLLECTION_TARGET_HEADER]: JSON.stringify({ workspaceId: "ws-1" }),
-        "x-dohc-app-meta": tooBigMeta,
-        "content-type": "application/octet-stream",
+    uploadRequest(
+      {
+        idempotencyKey: "k-big",
+        name: "huge.bin",
+        contentType: "application/octet-stream",
+        byteLength: APP_BACKEND_UPLOAD_BYTES + 1,
       },
-      body: new Uint8Array([1]),
-    }),
+      new Uint8Array([1]),
+    ),
   );
   expect(tooBig.status).toBe(413);
   const tooBigBody = (await tooBig.json()) as { ok: boolean; code: string; message: string };
@@ -217,32 +200,16 @@ it("supports numeric recordIds, surrogate-pair Unicode filenames, 413 upload cap
   expect(tooBigBody.message).toContain(String(APP_BACKEND_UPLOAD_BYTES));
 
   // Relay `{ ok: false, code, error }` is forwarded as `message`.
-  const badMeta = encodeURIComponent(
-    JSON.stringify({
-      datasetId: "ds-1",
-      tableId: "t-1",
-      fieldId: "f-1",
-      revision: 1,
-      revisionSha256: "a".repeat(64),
-      idempotencyKey: "k-err",
-      name: "bad.bin",
-      contentType: "application/octet-stream",
-      byteLength: 1,
-    }),
-  );
   const relayedErr = await app.handle(
-    new Request(`${origin}${NAMED_COLLECTION_ATTACHMENT_UPLOAD_API}`, {
-      method: "POST",
-      headers: {
-        host: "share.example.test",
-        origin,
-        cookie: `${cookieName}=session`,
-        [NAMED_COLLECTION_TARGET_HEADER]: JSON.stringify({ workspaceId: "ws-1" }),
-        "x-dohc-app-meta": badMeta,
-        "content-type": "application/octet-stream",
+    uploadRequest(
+      {
+        idempotencyKey: "k-err",
+        name: "bad.bin",
+        contentType: "application/octet-stream",
+        byteLength: 1,
       },
-      body: new Uint8Array([1]),
-    }),
+      new Uint8Array([1]),
+    ),
   );
   expect(relayedErr.status).toBe(400);
   expect(await relayedErr.json()).toEqual({

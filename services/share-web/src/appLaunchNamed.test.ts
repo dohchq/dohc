@@ -1,3 +1,4 @@
+import { bootstrapApp } from "./testing/appBootstrap";
 import { createHash } from "node:crypto";
 import { expect, it } from "vitest";
 import { createAppLaunchHandler } from "./appLaunch";
@@ -80,19 +81,11 @@ function fixture() {
       ...headers,
     });
   const open = async () => {
-    const issued = await issue();
-    expect(issued.status).toBe(200);
-    const handoff = await issued.json();
-    const bootstrap = await post(
-      handoff.action,
-      new URLSearchParams({ handoff: handoff.handoff }).toString(),
-      { origin: config.viewerOrigin, "content-type": "application/x-www-form-urlencoded" },
+    const { html, origin, proof, cookie } = await bootstrapApp(
+      handler,
+      config.viewerOrigin,
+      await issue(),
     );
-    expect(bootstrap.status).toBe(200);
-    const html = await bootstrap.text(),
-      origin = new URL(handoff.action).origin;
-    const proof = /const proof="([A-Za-z0-9_-]{43})"/.exec(html)![1]!;
-    const cookie = bootstrap.headers.get("set-cookie")!.split(";")[0]!;
     const call = (path: string, body: unknown = "", custom: Record<string, string> = {}) =>
       post(origin + path, body, { origin, cookie, "x-dohc-app-proof": proof, ...custom });
     return { html, call };

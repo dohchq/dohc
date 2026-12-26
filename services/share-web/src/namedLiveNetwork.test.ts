@@ -28,7 +28,6 @@ import {
 } from "../../sync-relay/src/liveTickets.test-helper.js";
 import { createShareWebApplication } from "./server.js";
 import { createLiveGateway, namedSessionCheckIntervalMs } from "./liveGateway.js";
-import { NAMED_SESSION_CHECK_HEADER } from "@dohc/live-session-contract/named-session-check";
 import { createNamedLiveRelayRoute, namedLiveGatewayRequest } from "./namedLiveRelayRoute.js";
 import { createNamedLiveProvider } from "@dohc/ydoc-projection/named-live-provider";
 
@@ -92,7 +91,6 @@ beforeEach(() => {
   vi.spyOn(Date, "now").mockReturnValue(1000);
 });
 afterEach(async () => {
-  vi.useRealTimers();
   try {
     for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
   } finally {
@@ -139,11 +137,7 @@ async function post(port: number, path: string, body: unknown, account = cookie)
 }
 
 /** Real public/relay HTTP and WS hops; native methods deliberately remain synthetic. */
-async function fixture(options: { idleTimeoutMs?: number; retentionMs?: number } = {}) {
-  // The relay's clock. Each gateway check moves it on by `step`, so a test can stand for minutes.
-  const clock = { now: 1000, step: 0 };
-  let checked = deferred<void>();
-  const checkStatuses: number[] = [];
+async function fixture() {
   const stored = await ticketFixture(),
     sharedChanges = createNamedFrameChanges(8),
     invalidated = new AbortController();
@@ -160,11 +154,8 @@ async function fixture(options: { idleTimeoutMs?: number; retentionMs?: number }
   };
   const doc = markdownToYDoc("native base"),
     text = doc.getText("sequence");
-  const opened = deferred<void>(),
-    waitingRead = deferred<void>(),
-    abortedSync = deferred<void>();
-  let blockSync = false,
-    queued: { bytes: Uint8Array; cursor: number } | undefined,
+  const waitingRead = deferred<void>();
+  let queued: { bytes: Uint8Array; cursor: number } | undefined,
     acceptedCursor = 0;
   const native: NamedFrameNativeHost = {
     workspace: "private-native-handle",
@@ -177,17 +168,7 @@ async function fixture(options: { idleTimeoutMs?: number; retentionMs?: number }
     nextRequestId: () => 1,
     drain: vi.fn(async () => undefined),
     client: {
-      openLiveAppliedSync: vi.fn(async (_request, vector, _bounds, signal) => {
-        opened.resolve();
-        if (blockSync)
-          await new Promise<void>((_resolve, reject) => {
-            const abort = () => {
-              abortedSync.resolve();
-              reject(signal?.reason);
-            };
-            signal!.addEventListener("abort", abort, { once: true });
-            if (signal!.aborted) abort();
-          });
+      openLiveAppliedSync: vi.fn(async (_request, vector) => {
         return {
           binding: { ...binding, selectorPaths: [binding.currentPath] },
           hostVector: Buffer.from(Y.encodeStateVector(doc)),
@@ -233,12 +214,12 @@ async function fixture(options: { idleTimeoutMs?: number; retentionMs?: number }
     resolveActor,
     shareWebOrigin: audience,
     relayExchangeKey: exchangeKey,
-    nowMs: () => clock.now,
-    elapsedMs: () => clock.now,
+    nowMs: () => 1000,
+    elapsedMs: () => 1000,
     namedBrowserSessionLimits: {
       ...browserLimits,
       maxSessions: 8,
-      retentionMs: options.retentionMs ?? 30000,
+      retentionMs: 30000,
     },
   });
   let routes!: ReturnType<typeof createNamedLiveRoutes>;
@@ -302,7 +283,7 @@ async function fixture(options: { idleTimeoutMs?: number; retentionMs?: number }
     maxFragments: 8,
     maxBufferedChunks: 16,
     upgradeTimeoutMs: 10_000,
-    idleTimeoutMs: options.idleTimeoutMs ?? 10000,
+    idleTimeoutMs: 10000,
     drainTimeoutMs: 100,
   };
   const application = createShareWebApplication({
@@ -314,17 +295,7 @@ async function fixture(options: { idleTimeoutMs?: number; retentionMs?: number }
     namedBrowserSessionLimits: browserLimits,
     namedSessionCheckIntervalMs: namedSessionCheckIntervalMs(gatewayLimits),
     namedLiveTickets: true,
-    fetchRelay: async (request) => {
-      const check = new URL(request.url).pathname === "/sync/live/named-sessions/resolve";
-      if (check) clock.now += clock.step;
-      const response = await fetch(request);
-      if (check) {
-        checkStatuses.push(response.status);
-        checked.resolve();
-        checked = deferred<void>();
-      }
-      return response;
-    },
+    fetchRelay: fetch,
   });
   const gateway = createLiveGateway({
     publicOrigin: audience,
@@ -443,38 +414,14 @@ async function fixture(options: { idleTimeoutMs?: number; retentionMs?: number }
   }
   return {
     ...stored,
-    port,
     native,
-    clock,
-    checkStatuses,
-    nextCheck: () => checked.promise,
-    async check() {
-      const response = await fetch(`${relayUrl}/sync/live/named-sessions/resolve`, {
-        method: "POST",
-        headers: {
-          origin: audience,
-          "content-type": "application/json",
-          "x-dohc-relay-exchange-key": exchangeKey,
-          [NAMED_SESSION_CHECK_HEADER]: String(namedSessionCheckIntervalMs(gatewayLimits)),
-          cookie,
-        },
-        body: JSON.stringify({ discriminator }),
-      });
-      await response.body?.cancel();
-      return response.status;
-    },
     changes,
     invalidated,
     doc,
     mint,
     connect,
-    opened,
     waitingRead,
-    abortedSync,
     noListeners,
-    blockSync() {
-      blockSync = true;
-    },
     publish(textToAppend: string) {
       const vector = Y.encodeStateVector(doc);
       text.insert(text.length, textToAppend);

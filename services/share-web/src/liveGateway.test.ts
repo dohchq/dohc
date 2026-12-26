@@ -50,9 +50,7 @@ const session = {
 };
 const cleanups: (() => Promise<void>)[] = [];
 afterEach(async () => {
-  vi.restoreAllMocks();
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
-  vi.useRealTimers();
 });
 
 async function fixture(overrides: Partial<LiveGatewayOptions> = {}) {
@@ -192,19 +190,17 @@ async function fixture(overrides: Partial<LiveGatewayOptions> = {}) {
   };
 }
 
-it.each([{ headers: ["Host: share.example.test", "Origin: https://evil.example.test"] }])(
-  "refuses raw Host/Origin ambiguity before authentication and redemption: $headers",
-  async ({ headers }) => {
-    const state = await fixture();
-    const response = await state.raw([
-      ...headers,
-      `Sec-WebSocket-Protocol: dohc-live-v1, dohc-live-ticket.${token}`,
-    ]);
-    expect(response).toContain("HTTP/1.1 404");
-    expect(state.resolve).not.toHaveBeenCalled();
-    expect(state.open).not.toHaveBeenCalled();
-  },
-);
+it("refuses a different Origin before authentication and redemption", async () => {
+  const state = await fixture();
+  const response = await state.raw([
+    "Host: share.example.test",
+    "Origin: https://evil.example.test",
+    `Sec-WebSocket-Protocol: dohc-live-v1, dohc-live-ticket.${token}`,
+  ]);
+  expect(response).toContain("HTTP/1.1 404");
+  expect(state.resolve).not.toHaveBeenCalled();
+  expect(state.open).not.toHaveBeenCalled();
+});
 
 it("bounds pending gateway handshakes before authentication", async () => {
   const state = await fixture({ limits: { ...limits, maxConnections: 1 } });
@@ -224,37 +220,34 @@ it("bounds pending gateway handshakes before authentication", async () => {
   state.gateway.close();
 });
 
-it.each(["principal"])(
-  "contains production gateway %s byte pressure and leaves another workspace connected",
-  async (scope) => {
-    const profile = selfHostLiveProfile(),
-      budget = createLiveBufferBudget(profile.gateway.maxBufferedBytes);
-    const state = await fixture({ limits: profile.gateway, bufferBudget: budget });
-    const browser = state.browser();
-    expect(await browser.status).toBe(101);
-    const size = profile.gateway.maxBufferedBytesPerPrincipal;
-    const key = JSON.stringify([scope, "named", session.userId]);
-    const release = budget.reserve(size, [[key, size]]);
-    try {
-      browser.socket.send(Buffer.alloc(1));
-      await vi.waitFor(() => expect(browser.socket.readyState).toBe(WebSocket.CLOSED), {
-        timeout: 2000,
-      });
-      expect(await browser.closed).toEqual([LIVE_CONNECTION_LIMIT_CLOSE_CODE, "live_buffer_limit"]);
-      state.resolve.mockResolvedValue({
-        ...session,
-        userId: "other-person",
-        workspaceId: "other-workspace",
-        shareId: "other-share",
-      });
-      const other = state.browser();
-      expect(await other.status).toBe(101);
-      const received = once(state.hosts.at(-1)!, "message");
-      other.socket.send(Buffer.from("other"));
-      expect((await received)[0]).toEqual(Buffer.from("other"));
-      expect(other.socket.readyState).toBe(WebSocket.OPEN);
-    } finally {
-      release();
-    }
-  },
-);
+it("contains production gateway principal byte pressure and leaves another workspace connected", async () => {
+  const profile = selfHostLiveProfile(),
+    budget = createLiveBufferBudget(profile.gateway.maxBufferedBytes);
+  const state = await fixture({ limits: profile.gateway, bufferBudget: budget });
+  const browser = state.browser();
+  expect(await browser.status).toBe(101);
+  const size = profile.gateway.maxBufferedBytesPerPrincipal;
+  const key = JSON.stringify(["principal", "named", session.userId]);
+  const release = budget.reserve(size, [[key, size]]);
+  try {
+    browser.socket.send(Buffer.alloc(1));
+    await vi.waitFor(() => expect(browser.socket.readyState).toBe(WebSocket.CLOSED), {
+      timeout: 2000,
+    });
+    expect(await browser.closed).toEqual([LIVE_CONNECTION_LIMIT_CLOSE_CODE, "live_buffer_limit"]);
+    state.resolve.mockResolvedValue({
+      ...session,
+      userId: "other-person",
+      workspaceId: "other-workspace",
+      shareId: "other-share",
+    });
+    const other = state.browser();
+    expect(await other.status).toBe(101);
+    const received = once(state.hosts.at(-1)!, "message");
+    other.socket.send(Buffer.from("other"));
+    expect((await received)[0]).toEqual(Buffer.from("other"));
+    expect(other.socket.readyState).toBe(WebSocket.OPEN);
+  } finally {
+    release();
+  }
+});
