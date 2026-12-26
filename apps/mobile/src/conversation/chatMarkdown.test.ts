@@ -119,6 +119,10 @@ describe("blocks", () => {
       ]);
     },
   );
+  it("does not end a list item's fence at deeply indented backticks", () => {
+    const blocks = parse("- ```md\n      ```\n  ```\n- next\nDone");
+    expect(blocks.at(-1)).toEqual({ kind: "paragraph", runs: [text("Done")] });
+  });
   it("draws a fenced code block as written, with its language", () => {
     expect(parse("Try:\n```ts\nconst a = **1**; // @Ice\n<b>\n```\nDone")).toEqual<ChatBlock[]>([
       { kind: "paragraph", runs: [text("Try:")] },
