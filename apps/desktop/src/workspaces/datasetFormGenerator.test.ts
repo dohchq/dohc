@@ -1,6 +1,10 @@
 import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { describeDatasetRevision } from "@dohc/security-contract/dataset-artifacts";
+import {
+  dohcDatasetOperations,
+  generateDatasetOperations,
+} from "@dohc/security-contract/dataset-operations";
 import { datasetColumnFields, type DatasetDefinition } from "@dohc/security-contract/dataset";
 import { generateDatasetFormSources, type DatasetFormInput } from "./datasetFormGenerator";
 import { compileClosedApp } from "./closedAppCompiler";
@@ -185,5 +189,21 @@ describe("dataset form generation", () => {
     value.definition.operations[1]!.access = "link";
     value.definition.operations[1]!.fieldIds.push(id(6));
     expect(() => generate({ approvedRevision: value, relationChoices })).toThrow(/key and label/);
+
+    const label = datasetColumnFields(value.definition.tables[0]!)[3]!;
+    label.type = "number";
+    const numeric = {
+      approvedRevision: value,
+      relationChoices: [{ ...relationChoices[0]!, labelFieldId: label.fieldId }],
+    };
+    const generatedOperations = dohcDatasetOperations({
+      definition: value.definition,
+      schemaSql: "PRIVATE_SQL",
+      operationSource: generateDatasetOperations(value.definition),
+    });
+    expect(generate({ ...numeric, generatedOperations }).files["frontend.js"]).toContain(
+      '"numericLabelFilter":true',
+    );
+    expect(generate(numeric).files["frontend.js"]).not.toContain('"numericLabelFilter":true');
   });
 });
