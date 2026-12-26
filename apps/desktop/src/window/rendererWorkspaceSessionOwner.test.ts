@@ -137,7 +137,7 @@ describe("RendererWorkspaceSessionOwner", () => {
     expect(oldSession.isCurrent()).toBe(false);
     expect(sessions.current(replacementRenderer.value)).toBeUndefined();
     senderDrain.resolve();
-    await vi.waitFor(() => expect(sessions.isWorkspaceOpen("workspace-a")).toBe(false));
+    await vi.waitFor(() => expect(sessions.isAttachmentOpen(oldSession.attachmentId)).toBe(false));
     workspaceDrain.resolve();
 
     const replacement = await replacementOpen;

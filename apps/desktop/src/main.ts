@@ -423,16 +423,13 @@ import {
   dialog,
   ipcMain,
   Menu,
-  nativeImage,
   nativeTheme,
-  Notification,
   powerMonitor,
   protocol,
   safeStorage,
   systemPreferences,
   session,
   shell,
-  Tray,
   utilityProcess,
   webContents,
   type IpcMainInvokeEvent,
@@ -1732,8 +1729,6 @@ const desktopWindows = createDesktopWindows({
   process,
   workspaceSummaries,
   currentUpdateState,
-  stateDir,
-  readCachedUserSettingsFile,
   createMainWindow,
   // Menu clicks arrive after startup, when the settings owner exists.
   stepWindowZoom: (step) => settingsIpc.stepWindowZoom(step),
@@ -1759,8 +1754,7 @@ const desktopWindows = createDesktopWindows({
 const {
   workspaceWindows,
   prioritizePreferredWorkspace,
-  trackWorkspaceWindow,
-  liveWorkspaceWindow,
+  createWorkspaceWindow,
   targetWindow,
   sendWorkspaceActivated,
   applyZoomLevelToWindows,
@@ -1770,7 +1764,6 @@ const {
   refreshApplicationMenuOffers,
   refreshNativeWorkspaceSurfaces,
   prepareForRendererReload,
-  prepareAfterRendererCrash,
   showOrCreateMainWindow,
 } = desktopWindows;
 // Synchronous mirror of the credential store for status derivation (the
@@ -2301,9 +2294,9 @@ app.on("browser-window-focus", () => void noticeStore().sync());
 // File's create items follow the focused window's workspace.
 app.on("browser-window-focus", () => refreshApplicationMenuOffers());
 
-// A link lands in liveWorkspaceWindow (showOrCreateMainWindow), so that window takes its handoff.
+// A link lands in the live workspace window (showOrCreateMainWindow), so that window takes its handoff.
 function takesShareHandoff(window: BrowserWindow | null): boolean {
-  return window !== null && window === liveWorkspaceWindow();
+  return window !== null && window === workspaceWindows.live();
 }
 
 let connectServerRequest: string | null = null;
@@ -3226,6 +3219,14 @@ async function removeWorkspaceSecrets(workspaceId: string): Promise<void> {
 }
 
 let cachedSetAsideDrafts: ReturnType<typeof setAsideDraftFiles> | null = null;
+function anotherWindowShowsWorkspace(workspaceId: string, except?: WebContents) {
+  return workspaceWindows.allLive().some(({ webContents }) => webContents !== except && windowShowsWorkspace(rendererWorkspaceSessions.current(webContents), workspaceId, workspaceAuthorities));
+}
+
+function liveDraftDirectory() {
+  return join(stateDir(), "live-draft-recovery");
+}
+
 function setAsideDrafts() {
   cachedSetAsideDrafts ??= setAsideDraftFiles(join(stateDir(), "set-aside-drafts"), (change) => {
     for (const window of BrowserWindow.getAllWindows())
@@ -3236,7 +3237,7 @@ function setAsideDrafts() {
 }
 
 const keptTypingRemoval = createKeptTypingRemoval({
-  liveDraftDirectory: () => join(stateDir(), "live-draft-recovery"),
+  liveDraftDirectory,
   setAsideDrafts,
   flushTyping: flushTypingCheckpoints,
   hasSecrets: (workspaceId) => localWorkspaceSecrets().hasSaved(workspaceId),
@@ -3334,7 +3335,7 @@ const endedCopies = createEndedCopies({
   unsentFiles: (workspace) => endedCopyUnsentFiles(workspace),
   hasTyping: async (workspaceId) => {
     await flushTypingCheckpoints(workspaceId);
-    return hasWorkspaceLiveDrafts(join(stateDir(), "live-draft-recovery"), workspaceId);
+    return hasWorkspaceLiveDrafts(liveDraftDirectory(), workspaceId);
   },
   hasSecrets: (workspaceId) => localWorkspaceSecrets().hasSaved(workspaceId),
   removeSecrets: removeWorkspaceSecrets,
@@ -4035,7 +4036,7 @@ function recoverOutageTyping(
     await testCaptureSeams().beforeTypingImport?.();
     let unread = false;
     await importTypingCheckpoints(
-      join(stateDir(), "live-draft-recovery"),
+      liveDraftDirectory(),
       workspace.workspaceId,
       async (input) => {
         if (!current()) throw new Error("Workspace changed before typing recovery.");
@@ -4177,7 +4178,7 @@ const workspaceActivity = createWorkspaceActivity(notifyRenderer, {
         // Notices shows the drafts main keeps as they change, and typing
         // recovery each checkpoint write that fails or lands.
         ...workspaceDraftStore(
-          join(stateDir(), "live-draft-recovery"),
+          liveDraftDirectory(),
           workspace.workspaceId,
           () => windowEmit.liveDraftRecoveryChanged({ workspaceId: workspace.workspaceId }),
           {
@@ -4705,6 +4706,11 @@ async function withEngineAdapter<T>(
       untilRecorded,
     );
   return await runEngineAdapter(sessions, workspace, work);
+}
+
+async function activeVersionIdFor(workspace: EngineWorkspace) {
+  const active = await withEngineAdapter(workspace, (adapter) => adapter.getActiveVersion({ workspaceId: workspace.workspaceId }));
+  return active?.id ?? null;
 }
 
 async function runEngineAdapter<T>(
@@ -8785,18 +8791,7 @@ const agentRunUndo = createAgentRunUndoActions<WebContents>({
   localPerson,
   localPersonId: localUserId,
   savedAgentName: (agentId) => cachedAgents.find(({ id }) => id === agentId)?.name,
-  windowShows: (workspaceId, except) =>
-    desktopWindows.workspaceWindows
-      .allLive()
-      .some(
-        (window) =>
-          window.webContents !== except &&
-          windowShowsWorkspace(
-            rendererWorkspaceSessions.current(window.webContents),
-            workspaceId,
-            workspaceAuthorities,
-          ),
-      ),
+  windowShows: anotherWindowShowsWorkspace,
   isCleanWindowSession: (sender, attachmentId, path) =>
     engineYDocSessionIpc.isCleanWindowSession(sender, attachmentId, path),
   queueCloudSync: (workspaceId) => activity.queueCloudSync(workspaceId),
@@ -9212,11 +9207,7 @@ const ownerPendingShare = createOwnerPendingShare({
     withPhysicalWorkspaceOperation(workspaceId, async (operation) => {
       if (sharedViewOf(workspaceId)) return [];
       const active =
-        (
-          await withEngineAdapter(operation.workspace, (adapter) =>
-            adapter.getActiveVersion({ workspaceId }),
-          )
-        )?.id ?? "main";
+        (await activeVersionIdFor(operation.workspace)) ?? "main";
       return requireEngineSessions().run(operation.workspace, async (session) => {
         const client = desktopEngine.daemon?.currentClient();
         if (!(client instanceof EngineClient))
@@ -9277,11 +9268,7 @@ const engineYDocSessionIpc = createEngineYDocSessionIpc({
         session.workspace,
         path,
         async () =>
-          (
-            await withEngineAdapter(workspace, (adapter) =>
-              adapter.getActiveVersion({ workspaceId: workspace.workspaceId }),
-            )
-          )?.id ?? "main",
+          (await activeVersionIdFor(workspace)) ?? "main",
       );
     }),
   onPendingShareMayChange: (workspaceId) => ownerPendingShare.refresh(workspaceId),
@@ -9361,7 +9348,7 @@ const engineYDocSessionIpc = createEngineYDocSessionIpc({
           .catch(() => null),
       preserveDraft: async (draft) => {
         await preserveLiveDraft(
-          join(stateDir(), "live-draft-recovery"),
+          liveDraftDirectory(),
           workspace.workspaceId,
           draft,
         );
@@ -9467,17 +9454,7 @@ function broadcastUpdateState(state: PublicUpdateState): void {
 }
 
 const { refreshDispatchTray, refreshTrayIcon, dispatchKeepsRunning, noticeRunningInBackground } =
-  createDesktopTray<
-    ReturnType<typeof nativeImage.createFromPath>,
-    ReturnType<typeof Menu.buildFromTemplate>
-  >({
-    app,
-    process,
-    Menu,
-    nativeImage,
-    nativeTheme,
-    Tray,
-    Notification,
+  createDesktopTray({
     linuxTrayShown,
     hasWindow: () => BrowserWindow.getAllWindows().length !== 0,
     moduleDirectory: import.meta.dirname,
@@ -10082,12 +10059,7 @@ const canvasFileMoves = createCanvasFileMoves<
       await describeFilesNow({ workspaceId, references }, { operation: { workspace, signal } })
     ).links;
   },
-  openVersion: async (workspace) =>
-    (
-      await withEngineAdapter(workspace, (adapter) =>
-        adapter.getActiveVersion({ workspaceId: workspace.workspaceId }),
-      )
-    )?.id ?? null,
+  openVersion: activeVersionIdFor,
   sharesNow: (workspaceId) => shareRosters.sharesNow(workspaceId),
   holdShares: shareChanges.hold,
   draftsSaved: editorDraftAsks.saved,
@@ -10291,7 +10263,7 @@ function offerMoveToApplicationsOn(window: BrowserWindow | undefined): void {
       move: moveDohcToApplications,
       // A toast and a Notices row in the window, with Try again.
       reportMoveFailure: (error) => {
-        const target = window.isDestroyed() ? liveWorkspaceWindow() : window;
+        const target = window.isDestroyed() ? workspaceWindows.live() : window;
         if (target) openPathFailures.reportMove(error, target.webContents);
       },
     }).catch((error: unknown) => console.error("[desktop] move to Applications:", error));
@@ -10320,16 +10292,7 @@ const appLifecycle = createAppLifecycle<BrowserWindow, WorkspaceSummary, Desktop
     connectServer,
     windows: {
       create: () => {
-        const window = trackWorkspaceWindow(
-          createMainWindow({
-            beforeRendererReload: prepareAfterRendererCrash,
-            currentRendererDocumentId: (sender) =>
-              rendererWorkspaceSessions.currentDocumentId(sender),
-            prepareForRendererReload,
-            afterRendererCrashLoop,
-            preloadArguments,
-          }),
-        );
+        const window = createWorkspaceWindow(null);
         if (listWorkspaces().length > 0)
           workspaceOpenTriggers.markStartupRestore(window.webContents);
         return window;
@@ -10496,7 +10459,7 @@ const appLifecycle = createAppLifecycle<BrowserWindow, WorkspaceSummary, Desktop
       markFirstWindow: () => {
         launchMarks.firstWindow();
         desktopMarks.markOnce("first-window");
-        offerMoveToApplicationsOn(liveWorkspaceWindow());
+        offerMoveToApplicationsOn(workspaceWindows.live());
       },
       reportFailure: (error) => {
         console.error("[desktop] Desktop startup failed:", error);
@@ -10660,7 +10623,7 @@ const workLinkActivations = createWorkLinkActivations<{
   workspace: WorkspaceSummary;
 }>({
   resolve: (link) => {
-    const shown = liveWorkspaceWindow();
+    const shown = workspaceWindows.live();
     return workLinks.resolve(
       link,
       shown ? rendererWorkspaceSessions.current(shown.webContents)?.workspaceId : undefined,
@@ -10670,7 +10633,7 @@ const workLinkActivations = createWorkLinkActivations<{
     const entry = findWorkspace(place.workspaceId);
     if (!entry) return null;
     const workspace = workspaceSummaryFor(entry);
-    const window = await sendWorkspaceActivated(liveWorkspaceWindow(), workspace, (target) =>
+    const window = await sendWorkspaceActivated(workspaceWindows.live(), workspace, (target) =>
       noteWorkspaceActivationTrigger(target, workspace.workspaceId, "deep_link"),
     );
     return { window, workspace };
@@ -10688,7 +10651,7 @@ const workLinkActivations = createWorkLinkActivations<{
   },
 });
 
-const oldWindows = createOldWindows<WebContents, BrowserWindow>({
+const oldWindows = createOldWindows({
   windows: () => desktopWindows.workspaceWindows.allLive(),
   sessionOf: (contents) => rendererWorkspaceSessions.current(contents),
   authorities: workspaceAuthorities,
@@ -10721,7 +10684,7 @@ const openPathOpener = createOpenPathOpener<WorkspaceSummary, BrowserWindow>({
   },
   confirm: async (folder, window) => {
     await privateCopies.refuseOpening(folder.rootPath);
-    const parent = window ?? liveWorkspaceWindow();
+    const parent = window ?? workspaceWindows.live();
     const cloudSync = await detectCloudSyncFolder(folder.rootPath).catch(() => null);
     const confirmed = await confirmOpenPathWorkspace(
       {
@@ -10887,10 +10850,6 @@ const senderWorkspaceAuthority = {
   },
 };
 
-// Injectable clock/id seams (oracle/tests) for renderer-initiated database
-// edits, whose nowMs becomes appliedAt (and createId the operationId) in the
-// persisted JSONL operation log. Omitted ⇒ the real wall clock / randomUUID,
-// identical to today's behavior.
 // Exit rounds: every WORKSPACE window answers before a quit or an update
 // install, never the manager or the PDF export's hidden preload-less window,
 // which would answer nothing while the user sees the unresponsive dialog
@@ -11375,11 +11334,12 @@ function registerIpcHandlers(): AgentDoors {
   windowIpc.registerReload();
 
   const { usableRoot } = workspaceRootApproval;
-  const confirmNewWorkspaceFolder = async (
+  const confirmWorkspaceFolder = async (
     rootPath: string,
-    event?: IpcMainInvokeEvent,
+    event: IpcMainInvokeEvent | undefined,
+    origin: "picked" | "new",
   ): Promise<boolean> => {
-    await privateCopies.refuseOpening(rootPath);
+    if (origin === "new") await privateCopies.refuseOpening(rootPath);
     if (
       await matchesRegisteredWorkspaceRoot(
         rootPath,
@@ -11388,11 +11348,11 @@ function registerIpcHandlers(): AgentDoors {
     ) {
       return true;
     }
-    if (await cloudSyncConfirmations.isConfirmed(rootPath)) return true;
+    if (origin === "new" && await cloudSyncConfirmations.isConfirmed(rootPath)) return true;
     const cloudSync = await detectCloudSyncFolder(rootPath).catch(() => null);
     if (!cloudSync) return true;
     const parent =
-      (event ? BrowserWindow.fromWebContents(event.sender) : null) ?? liveWorkspaceWindow();
+      (event ? BrowserWindow.fromWebContents(event.sender) : null) ?? workspaceWindows.live();
     const confirmed = await confirmCloudSyncFolder(
       { showMessageBox: (options) => showMessageBox(options, parent) },
       cloudSync,
@@ -11400,17 +11360,14 @@ function registerIpcHandlers(): AgentDoors {
     if (confirmed) await cloudSyncConfirmations.confirm(rootPath);
     return confirmed;
   };
+  const confirmNewWorkspaceFolder = (rootPath: string, event?: IpcMainInvokeEvent) => confirmWorkspaceFolder(rootPath, event, "new");
   const islandExampleRoot = app.isPackaged
     ? join(process.resourcesPath, "examples", ISLAND_APP_ROOT)
     : join(desktopPackageRootInDev(), "..", "..", "examples", ISLAND_APP_ROOT);
   const islandChecks = {
     appCompilerRefusal: thisComputerAppCompilerRefusal,
     activeVersion: async ({ workspace }: DesktopRendererWorkspaceOperation) =>
-      (
-        await withEngineAdapter(workspace, (adapter) =>
-          adapter.getActiveVersion({ workspaceId: workspace.workspaceId }),
-        )
-      )?.id ?? "main",
+      (await activeVersionIdFor(workspace)) ?? "main",
   };
   const islandUpdate = createIslandUpdate<DesktopRendererWorkspaceOperation>({
     exampleRoot: islandExampleRoot,
@@ -11467,25 +11424,7 @@ function registerIpcHandlers(): AgentDoors {
     assertTrustedSender,
     app,
     dialog,
-    confirmPickedFolder: async (picked, event) => {
-      if (
-        await matchesRegisteredWorkspaceRoot(
-          picked,
-          workspaceSummaries().map((entry) => entry.rootPath),
-        )
-      ) {
-        return true;
-      }
-      const cloudSync = await detectCloudSyncFolder(picked).catch(() => null);
-      if (!cloudSync) return true;
-      const parent = BrowserWindow.fromWebContents(event.sender) ?? liveWorkspaceWindow();
-      const confirmed = await confirmCloudSyncFolder(
-        { showMessageBox: (options) => showMessageBox(options, parent) },
-        cloudSync,
-      );
-      if (confirmed) await cloudSyncConfirmations.confirm(picked);
-      return confirmed;
-    },
+    confirmPickedFolder: (picked, event) => confirmWorkspaceFolder(picked, event, "picked"),
     confirmNewWorkspaceFolder,
     roots: workspaceRootApproval,
     effectiveHome,
@@ -11524,12 +11463,7 @@ function registerIpcHandlers(): AgentDoors {
     findWorkspace,
     readSyncHistory,
     hasAgentRun: (workspaceId) => activity.hasAgentRun(workspaceId) === true,
-    activeVersion: async (workspace) =>
-      (
-        await withEngineAdapter(workspace, (adapter) =>
-          adapter.getActiveVersion({ workspaceId: workspace.workspaceId }),
-        )
-      )?.id ?? null,
+    activeVersion: activeVersionIdFor,
     holdNotes: (workspace) => activity.holdNotesForCopy(workspace),
     resolveReference: (workspace, reference) =>
       withEngineAdapter(workspace, (adapter) =>
@@ -11595,10 +11529,8 @@ function registerIpcHandlers(): AgentDoors {
     atOneVersion(
       () =>
         withWorkspaceVersionLock(workspace, async (changes) => {
-          const active = await withEngineAdapter(workspace, (adapter) =>
-            adapter.getActiveVersion({ workspaceId: workspace.workspaceId }),
-          );
-          return { versionId: active?.id ?? null, changes };
+          const active = await activeVersionIdFor(workspace);
+          return { versionId: active ?? null, changes };
         }),
       work,
     );
@@ -12239,6 +12171,11 @@ function registerIpcHandlers(): AgentDoors {
     >
   >[0];
   const mainVersionLocks = new Map<string, WorkspaceEngineCapture>();
+  async function withDatasetAdapter<T>(workspace: EngineWorkspace, work: (adapter: VersionedLiveAdapter) => Promise<T>): Promise<T> {
+    const result = await withEngineAdapter(workspace, work);
+    if (result === null) throw new Error("The workspace engine is unavailable. Reopen the workspace.");
+    return result;
+  }
   const datasetDependencies = {
     hostForWorkspace: localDatasetHostFor,
     privateHome(workspace: DesktopRendererWorkspaceOperation["workspace"]): boolean {
@@ -12413,21 +12350,9 @@ function registerIpcHandlers(): AgentDoors {
       signal: AbortSignal,
     ) => {
       await openWorkspaceActivity(workspace);
-      const captured = await withEngineAdapter(workspace, async (adapter) => {
-        return flushDatasetSourceCapture(adapter, signal);
-      });
-      if (!captured) throw new Error("The workspace engine is unavailable. Reopen the workspace.");
-      return captured;
+      return withDatasetAdapter(workspace, (adapter) => flushDatasetSourceCapture(adapter, signal));
     },
-    withAdapter: async <T extends {}>(
-      workspace: DesktopRendererWorkspaceOperation["workspace"],
-      work: (adapter: import("@dohc/workspace-engine-client").VersionedLiveAdapter) => Promise<T>,
-    ) => {
-      const result = await withEngineAdapter(workspace, work);
-      if (result === null)
-        throw new Error("The workspace engine is unavailable. Reopen the workspace.");
-      return result;
-    },
+    withAdapter: withDatasetAdapter,
     withMainVersionLock: async <T>(
       workspace: DesktopRendererWorkspaceOperation["workspace"],
       work: () => Promise<T>,
@@ -12479,15 +12404,10 @@ function registerIpcHandlers(): AgentDoors {
             await openWorkspaceActivity(workspace);
           },
           capture: async () => {
-            const captured = await withEngineAdapter(workspace, async (adapter) => {
-              await flushDatasetSourceCapture(adapter, signal, Object.keys(files));
-              return true;
-            });
-            if (!captured)
-              throw new Error("The workspace engine is unavailable. Reopen the workspace.");
+            await withDatasetAdapter(workspace, (adapter) => flushDatasetSourceCapture(adapter, signal, Object.keys(files)));
           },
           verify: async () => {
-            const verified = await withEngineAdapter(workspace, async (adapter) => {
+            await withDatasetAdapter(workspace, async (adapter) => {
               const metadata = await adapter.captureSourceMetadata({
                 workspaceId: workspace.workspaceId,
                 versionId: "main",
@@ -12507,10 +12427,7 @@ function registerIpcHandlers(): AgentDoors {
                   "Saved source differs from this request. Keep it and choose another folder.",
                 );
               }
-              return true;
             });
-            if (!verified)
-              throw new Error("The workspace engine is unavailable. Reopen the workspace.");
           },
         },
         progress,
@@ -13253,10 +13170,8 @@ function registerIpcHandlers(): AgentDoors {
           signal.aborted
         )
           return false;
-        const active = await withEngineAdapter(workspace, (adapter) =>
-          adapter.getActiveVersion({ workspaceId }),
-        );
-        return active?.id === "main" && (await canOpenWithoutStore(rootPath, workspaceId));
+        const active = await activeVersionIdFor(workspace);
+        return active === "main" && (await canOpenWithoutStore(rootPath, workspaceId));
       };
       if (!(await eligible())) return null;
       operation.assertCurrent();
@@ -13565,26 +13480,21 @@ function registerIpcHandlers(): AgentDoors {
             ...dryRunRuntime(),
             // Read where the automations panel reads: never wait for, resume or retry a Collection's move or send.
             approvedArtifacts: async (datasetId: string) => {
-              const server = await serverCollectionOf(workspace, datasetId, signal);
-              if (server && "unfinished" in server) throw new Error(server.unfinished);
-              return (
-                server?.data ?? (await localDatasetHostFor(workspace, signal))
-              ).approvedArtifacts(datasetId);
+              const data = (await datasetDependencies.governanceForWorkspace(workspace, datasetId, signal)) ?? await localDatasetHostFor(workspace, signal);
+              return data.approvedArtifacts(datasetId);
             },
           };
           const rootPath = workspace.rootPath;
-          if (input.action === "openStaged" && !rootPath)
-            throw new Error("Staged app reviews are unavailable for this workspace.");
           const data =
             input.action === "openStaged"
-              ? await previewStagedApp({ ...deps, ...input, workspaceRoot: rootPath! })
+              ? await previewStagedApp({ ...deps, ...input, workspaceRoot: rootPath })
               : {
                   candidate: peeked!.candidate,
                   files: peeked!.files,
                   ...(await resolveDryRunData(peeked!.candidate, deps)),
                 };
           const dryRun = await createDryRunAppHost({ ...deps, ...data, exampleData });
-          const scrub = createDiagnosticScrubber(rootPath ?? []);
+          const scrub = createDiagnosticScrubber(rootPath);
           const allNotes = dryRun.seedDiagnostics.flatMap(
             ({ detail }) => scrub(detail ?? "") || [],
           );
@@ -13762,10 +13672,8 @@ function registerIpcHandlers(): AgentDoors {
       checkKeptRules(held, next, () => listRulesOf(workspace, signal)),
     admitted: async (workspace, credentials) => {
       if (credentials !== cachedCredentials || !(await sendsToPhones())) return false;
-      const active = await withEngineAdapter(workspace, (adapter) =>
-        adapter.getActiveVersion({ workspaceId: workspace.workspaceId }),
-      );
-      return (active?.id ?? "main") === "main";
+      const active = await activeVersionIdFor(workspace);
+      return (active ?? "main") === "main";
     },
     sync: async (workspace) => {
       await ownerPublicationDependencies.flushCapture(workspace);
@@ -14055,7 +13963,7 @@ function registerIpcHandlers(): AgentDoors {
         dismissedTypingCheckpoints.add(`${operation.workspace.workspaceId}:${input.checkpointId}`);
       } else if (input.action === "copy" || input.action === "discard") {
         result = await actOnTypingCopy({
-          directory: join(stateDir(), "live-draft-recovery"),
+          directory: liveDraftDirectory(),
           workspaceId: operation.workspace.workspaceId,
           checkpointId: input.checkpointId,
           action: input.action,
@@ -14090,28 +13998,16 @@ function registerIpcHandlers(): AgentDoors {
     },
     listLiveDraftRecovery: (input, { operation }) => {
       operation.assertCurrent();
-      return listLiveDraftRecovery(join(stateDir(), "live-draft-recovery"), input.workspaceId);
+      return listLiveDraftRecovery(liveDraftDirectory(), input.workspaceId);
     },
     discardLiveDraftRecovery: async (input, { event, operation }) => {
       operation.assertCurrent();
-      if (
-        desktopWindows.workspaceWindows
-          .allLive()
-          .some(
-            (window) =>
-              window.webContents !== event.sender &&
-              windowShowsWorkspace(
-                rendererWorkspaceSessions.current(window.webContents),
-                input.workspaceId,
-                workspaceAuthorities,
-              ),
-          )
-      )
+      if (anotherWindowShowsWorkspace(input.workspaceId, event.sender))
         throw new Error(
           "Close the other window for this workspace, then dismiss this draft again.",
         );
       return removeLiveDraftCopies(
-        join(stateDir(), "live-draft-recovery"),
+        liveDraftDirectory(),
         operation.workspace.workspaceId,
         input.objectId,
         input.snapshotSha256,
@@ -14129,18 +14025,7 @@ function registerIpcHandlers(): AgentDoors {
     DesktopRendererWorkspaceOperation,
     CloudSessionCredentials
   >({
-    hasOtherWorkspaceWindow: (sender, workspaceId) =>
-      desktopWindows.workspaceWindows
-        .allLive()
-        .some(
-          (window) =>
-            window.webContents !== sender &&
-            windowShowsWorkspace(
-              rendererWorkspaceSessions.current(window.webContents),
-              workspaceId,
-              workspaceAuthorities,
-            ),
-        ),
+    hasOtherWorkspaceWindow: (sender, workspaceId) => anotherWindowShowsWorkspace(workspaceId, sender),
     registerHandler: handleIpc,
     assertTrustedSender,
     withRendererWorkspaceOperation,
@@ -14307,7 +14192,7 @@ function registerIpcHandlers(): AgentDoors {
       if (selector?.wholeWorkspace !== true) throw new Error("this workspace's record is damaged");
       // The rebuild saves each draft a live page kept in the recovery folder.
       const liveDrafts = (
-        await listLiveDraftRecovery(join(stateDir(), "live-draft-recovery"), workspaceId)
+        await listLiveDraftRecovery(liveDraftDirectory(), workspaceId)
       ).map(({ recordId, path, text }) => ({ recordId, path, text }));
       return parseShareViewRebuildAnswer(
         await shareViewRebuildEngine("share.view.rebuild", {
@@ -14323,7 +14208,7 @@ function registerIpcHandlers(): AgentDoors {
       );
     },
     finish: (workspaceId, rebuildId, savedDrafts) =>
-      finishRebuildDrafts(join(stateDir(), "live-draft-recovery"), workspaceId, async () => {
+      finishRebuildDrafts(liveDraftDirectory(), workspaceId, async () => {
         await shareViewRebuildEngine("share.view.rebuildFinish", {
           rootDir: requireWorkspace(workspaceId).rootPath,
           rebuildId,
@@ -14429,7 +14314,7 @@ function registerIpcHandlers(): AgentDoors {
     // A retried finish has lost the rebuild's answer, so it takes the saved
     // drafts to delete from the engine's.
     finishShareViewRebuild: (workspaceId, rebuildId) =>
-      finishRebuildDrafts(join(stateDir(), "live-draft-recovery"), workspaceId, async () => {
+      finishRebuildDrafts(liveDraftDirectory(), workspaceId, async () => {
         const finished = await shareViewRebuildEngine("share.view.rebuildFinish", {
           rootDir: requireWorkspace(workspaceId).rootPath,
           rebuildId,
@@ -15144,7 +15029,7 @@ function registerIpcHandlers(): AgentDoors {
     {
       listKeptTyping: () =>
         listKeptTyping(
-          join(stateDir(), "live-draft-recovery"),
+          liveDraftDirectory(),
           (workspaceId) => findWorkspace(workspaceId) !== null,
         ),
       dismissKeptTyping: async (input) => {
@@ -15152,7 +15037,7 @@ function registerIpcHandlers(): AgentDoors {
         if (findWorkspace(input.workspaceId))
           throw new Error("This workspace is in your list again. Its typing comes back there.");
         await removeKeptTyping(
-          join(stateDir(), "live-draft-recovery"),
+          liveDraftDirectory(),
           input.workspaceId,
           input.recordId,
         );

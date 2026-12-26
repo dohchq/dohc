@@ -104,8 +104,7 @@ function fixture(
   platform: NodeJS.Platform = "win32",
   workspaceSummaries?: Dependencies["workspaceSummaries"],
 ) {
-  let stored = settings();
-  let read: Dependencies["readCachedUserSettingsFile"] = async () => structuredClone(stored);
+  const stored = settings();
   let ready = true;
   let canInstall = false;
   let focused: Window | undefined;
@@ -153,9 +152,7 @@ function fixture(
     focusedWindow: () => focused?.native ?? null,
     focusedWebContents: () => focusedContents?.native ?? null,
     createOffersFor: (workspaceId) =>
-      offers[workspaceId] ?? { write: true, folder: true, collection: true },
-    stateDir: () => "state",
-    readCachedUserSettingsFile: vi.fn((directory) => read(directory)),
+      offers[workspaceId] ?? { write: true },
     stepWindowZoom: vi.fn(async () => structuredClone(stored)),
     createMainWindow: vi.fn((options) => {
       createdOptions.push(options);
@@ -177,12 +174,6 @@ function fixture(
     all,
     templates,
     createdOptions,
-    setRead: (value: typeof read) => {
-      read = value;
-    },
-    setStored: (value: typeof stored) => {
-      stored = value;
-    },
     setRows: (value: typeof rows) => {
       rows = value;
     },
@@ -244,7 +235,9 @@ describe("desktop workspace windows", () => {
     expect(f.createdOptions[1]?.beforeRendererReload).toBe(f.windows.prepareAfterRendererCrash);
     expect(native.webContents.setZoomLevel).toHaveBeenCalledWith(2);
     expect(native.show).not.toHaveBeenCalled();
+    f.windows.applyZoomLevelToWindows(3);
     native.emit("ready-to-show");
+    expect(native.webContents.setZoomLevel).toHaveBeenLastCalledWith(3);
     expect(native.show).toHaveBeenCalledOnce();
     expect(native.focus).toHaveBeenCalledOnce();
   });

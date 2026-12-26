@@ -42,32 +42,25 @@ import {
 // next launch of either role paints the current theme.
 let chromeTheme: ChromeTheme | null = null;
 const WINDOW_ROLES = ["workspace", "manager"] as const;
-type StateFileIo = {
-  read(file: string): string | null;
-  write(file: string, contents: string): void;
-};
-let stateFileIo: StateFileIo = {
-  read(file) {
-    try {
-      return readFileSync(file, "utf8");
-    } catch {
-      return null;
-    }
-  },
-  write: writeFileSync,
-};
+function readWindowState(file: string): string | null {
+  try {
+    return readFileSync(file, "utf8");
+  } catch {
+    return null;
+  }
+}
 
 function writeThemeIntoStateFile(role: WindowRole, theme: ChromeTheme): void {
   const file = windowStateFile(role);
   const state = parseWindowState(
-    stateFileIo.read(file),
+    readWindowState(file),
     role === "manager" ? MANAGER_WINDOW_SIZE : MIN_WINDOW_SIZE,
   );
   // A role never opened has no geometry to keep; its first window writes
   // the running theme with its own bounds.
   if (!state) return;
   try {
-    stateFileIo.write(file, serializeWindowState({ ...state, theme }));
+    writeFileSync(file, serializeWindowState({ ...state, theme }));
   } catch {
     // Window state is a convenience; a read-only disk must not break the app.
   }
@@ -93,21 +86,6 @@ export function rememberChromeTheme(theme: ChromeTheme): void {
   const icon = appIcon(theme);
   if (process.platform === "darwin") app.dock?.setIcon(icon);
   else for (const window of BrowserWindow.getAllWindows()) window.setIcon(icon);
-}
-
-// Test seam: the module theme is app-run scoped, and the test replaces disk.
-export function resetChromeThemeForTests(io?: StateFileIo): void {
-  chromeTheme = null;
-  stateFileIo = io ?? {
-    read(file) {
-      try {
-        return readFileSync(file, "utf8");
-      } catch {
-        return null;
-      }
-    },
-    write: writeFileSync,
-  };
 }
 
 // The OS-drawn window controls (Windows/Linux overlay) re-tint with the app
@@ -142,7 +120,7 @@ export function navigationPolicy(): NavigationPolicy {
   return { httpOrigins: [], fileUrlPrefix: pathToFileURL(rendererDir).href };
 }
 
-function windowStateFile(role: WindowRole = "workspace"): string {
+function windowStateFile(role: WindowRole): string {
   return join(stateDir(), role === "manager" ? MANAGER_WINDOW_STATE_FILE : WINDOW_STATE_FILE);
 }
 
@@ -194,10 +172,10 @@ export function visualFrameCommand(
   return number === null ? null : CANVAS_NUMBER_COMMANDS[number - 1]!;
 }
 
-function loadPlacement(role: WindowRole = "workspace") {
+function loadPlacement(role: WindowRole) {
   // First launch / unreadable state: centered default.
   const state = parseWindowState(
-    stateFileIo.read(windowStateFile(role)),
+    readWindowState(windowStateFile(role)),
     role === "manager" ? MANAGER_WINDOW_SIZE : MIN_WINDOW_SIZE,
   );
   const displays = screen.getAllDisplays().map((display) => display.bounds);
@@ -207,20 +185,7 @@ function loadPlacement(role: WindowRole = "workspace") {
   };
 }
 
-interface TrackedWindow {
-  isDestroyed(): boolean;
-  getNormalBounds(): { x: number; y: number; width: number; height: number };
-  isMaximized(): boolean;
-  on(
-    event: "resize" | "move" | "maximize" | "unmaximize" | "close" | "closed",
-    listener: () => void,
-  ): unknown;
-}
-
-// Exported for the window-state test; production calls it through
-// createMainWindow. Each window writes only its own file, so two windows of
-// one role cannot overwrite each other's newer geometry on a theme flip.
-export function trackWindowState(window: TrackedWindow, role: WindowRole = "workspace"): void {
+function trackWindowState(window: BrowserWindow, role: WindowRole): void {
   const persist = () => {
     if (window.isDestroyed()) return;
     const state = {
@@ -229,7 +194,7 @@ export function trackWindowState(window: TrackedWindow, role: WindowRole = "work
       ...(chromeTheme ? { theme: chromeTheme } : {}),
     };
     try {
-      stateFileIo.write(windowStateFile(role), serializeWindowState(state));
+      writeFileSync(windowStateFile(role), serializeWindowState(state));
     } catch {
       // Window state is a convenience; a read-only disk must not break the app.
     }
@@ -240,18 +205,7 @@ export function trackWindowState(window: TrackedWindow, role: WindowRole = "work
   window.on("maximize", saver.schedule);
   window.on("unmaximize", saver.schedule);
   // Final geometry must be durable even mid-debounce.
-  window.on("close", () => {
-    saver.flush();
-    persist();
-  });
-}
-
-// Exported for the theme test: the same read a launch performs.
-export function persistedChromeTheme(role: WindowRole): ChromeTheme | undefined {
-  return parseWindowState(
-    stateFileIo.read(windowStateFile(role)),
-    role === "manager" ? MANAGER_WINDOW_SIZE : MIN_WINDOW_SIZE,
-  )?.theme;
+  window.on("close", saver.flush);
 }
 
 export type WindowRole = "workspace" | "manager";
@@ -267,10 +221,10 @@ function reportedGpuCompositing(): string | undefined {
   return gpuReported ? app.getGPUFeatureStatus().gpu_compositing : undefined;
 }
 
-export function createMainWindow(options?: {
-  beforeRendererReload?: (sender: WebContents) => void | Promise<void>;
-  currentRendererDocumentId?: (sender: WebContents) => string | undefined;
-  prepareForRendererReload?: (sender: WebContents, rendererDocumentId: string) => Promise<boolean>;
+export function createMainWindow(options: {
+  beforeRendererReload: (sender: WebContents) => void | Promise<void>;
+  currentRendererDocumentId: (sender: WebContents) => string | undefined;
+  prepareForRendererReload: (sender: WebContents, rendererDocumentId: string) => Promise<boolean>;
   // The renderer crashed too often to reload again.
   afterRendererCrashLoop?: () => void;
   // The manager is a smaller window that renders only the workspace
@@ -279,7 +233,7 @@ export function createMainWindow(options?: {
   // Main-derived facts the preload reads from process.argv.
   preloadArguments?: readonly string[];
 }): BrowserWindow {
-  const role: WindowRole = options?.role ?? "workspace";
+  const role: WindowRole = options.role ?? "workspace";
   const preloadPath = join(import.meta.dirname, "../preload/preload.cjs");
   const placement = loadPlacement(role);
   // Native chrome paints the launch theme (persisted user choice, else the OS
@@ -316,7 +270,7 @@ export function createMainWindow(options?: {
         }),
     webPreferences: {
       ...createMainWindowWebPreferences(preloadPath, [
-        ...(options?.preloadArguments ?? []),
+        ...(options.preloadArguments ?? []),
         ...machineProfilePreloadArguments(machineProfile),
       ]),
       webviewTag: role === "workspace",
@@ -350,10 +304,8 @@ export function createMainWindow(options?: {
   installRendererCrashRecovery(
     window.webContents,
     Date.now,
-    options?.beforeRendererReload
-      ? () => options.beforeRendererReload?.(window.webContents)
-      : undefined,
-    options?.afterRendererCrashLoop,
+    () => options.beforeRendererReload(window.webContents),
+    options.afterRendererCrashLoop,
   );
 
   // On commit, retire only the document current when navigation started.
@@ -361,22 +313,20 @@ export function createMainWindow(options?: {
   let navigatingDocumentId: string | undefined;
   window.webContents.on("did-start-navigation", (event) => {
     if (!event.isMainFrame || event.isSameDocument) return;
-    navigatingDocumentId = options?.currentRendererDocumentId?.(window.webContents);
+    navigatingDocumentId = options.currentRendererDocumentId(window.webContents);
   });
   window.webContents.on("did-navigate", async () => {
     const documentId = navigatingDocumentId;
     navigatingDocumentId = undefined;
     if (documentId === undefined) return;
     try {
-      await options?.prepareForRendererReload?.(window.webContents, documentId);
+      await options.prepareForRendererReload(window.webContents, documentId);
     } catch (error) {
       console.error("[desktop] renderer navigation cleanup failed:", error);
     }
   });
 
-  // window.open is a pure deny with NO side effects: renderer content (file
-  // views today, app iframes in 7b) must never reach the OS browser except
-  // through the explicit, audited openExternalUrl IPC.
+  // Only the explicit openExternalUrl IPC can send a link to the OS browser.
   window.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
 
   installTextContextMenu(window);

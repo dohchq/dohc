@@ -1,44 +1,10 @@
-export interface OpenPathFailureWindow {
-  isDestroyed(): boolean;
-  on(event: "closed", listener: () => void): unknown;
-  off(event: "closed", listener: () => void): unknown;
-  webContents: {
-    isDestroyed(): boolean;
-    isCrashed(): boolean;
-    isLoadingMainFrame(): boolean;
-    getURL(): string;
-    on(event: "did-finish-load" | "did-stop-loading", listener: () => void): unknown;
-    on(event: "destroyed" | "render-process-gone", listener: () => void): unknown;
-    on(
-      event: "did-fail-load",
-      listener: (
-        event: unknown,
-        code: number,
-        description: string,
-        url: string,
-        isMainFrame: boolean,
-      ) => void,
-    ): unknown;
-    off(event: "did-finish-load" | "did-stop-loading", listener: () => void): unknown;
-    off(event: "destroyed" | "render-process-gone", listener: () => void): unknown;
-    off(
-      event: "did-fail-load",
-      listener: (
-        event: unknown,
-        code: number,
-        description: string,
-        url: string,
-        isMainFrame: boolean,
-      ) => void,
-    ): unknown;
-  };
-}
+import type { BrowserWindow } from "electron";
 
 // Separate from startup's load handling: open-failure reports and menu
 // commands also reach an already-loaded renderer, and a window that closes
 // while loading. The main frame still counts as loading between
 // did-finish-load and did-stop-loading, so either event means ready.
-export function whenRendererReady(window: OpenPathFailureWindow): Promise<boolean> {
+export function whenRendererReady(window: BrowserWindow): Promise<boolean> {
   const contents = window.webContents;
   if (window.isDestroyed() || contents.isDestroyed() || contents.isCrashed())
     return Promise.resolve(false);
@@ -74,7 +40,7 @@ export function whenRendererReady(window: OpenPathFailureWindow): Promise<boolea
 }
 
 export function captureOpenPathFailureTarget<Session extends { workspaceId: string }>(
-  window: OpenPathFailureWindow,
+  window: BrowserWindow,
   context: { isLive(): boolean; currentSession(): Session | undefined; admittedCount(): number },
 ) {
   const session = context.currentSession();

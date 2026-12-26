@@ -4896,7 +4896,14 @@ describe("CLI socket server", () => {
   });
 
   it("applies author and time filters to the opening message of a title hit", async () => {
-    await post({ actor: "human", title: "Orchards", body: "A question" });
+    await invoke("groups", { cwd: workspaceRoot, actor: "human" });
+    const channels = await context.store.listChannels({ workspaceId: WORKSPACE_ID });
+    await context.store.startChannelThread({
+      workspaceId: WORKSPACE_ID,
+      channelId: channels.find((channel) => channel.slug === "general")!.id,
+      title: "Orchards", body: "A question", authorActorKey: null,
+      author: { kind: "human", displayName: "Sam" },
+    });
     const search = (filter: { from?: string; since?: string }) =>
       invoke("grep", {
         cwd: workspaceRoot,

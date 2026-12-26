@@ -1049,14 +1049,16 @@ function mcpFailure(error: unknown, fallback: string) {
 }
 
 function ownerSetup(context: CliWorkspaceContext, options: CliServerOptions) {
-  if (context.readOnly)
-    throw new CliCommandError(
-      "Only the owner's own agents can do this. Run it from your own workspace's folder.",
-    );
-  if (!options.agentSetup) throw new CliCommandError("Workspace setup is unavailable here.");
-  if (agentRunActive("ownerSetup", context, options))
-    throw new CliCommandError(AGENT_RUN_REFUSED.ownerSetup);
+  if (context.readOnly) return "Only the owner's own agents can do this. Run it from your own workspace's folder.";
+  if (!options.agentSetup) return "Workspace setup is unavailable here.";
+  if (agentRunActive("ownerSetup", context, options)) return AGENT_RUN_REFUSED.ownerSetup;
   return options.agentSetup;
+}
+
+function requireOwnerSetup(context: CliWorkspaceContext, options: CliServerOptions) {
+  const setup = ownerSetup(context, options);
+  if (typeof setup === "string") throw new CliCommandError(setup);
+  return setup;
 }
 
 function collectionsUnavailable() {
@@ -2691,6 +2693,7 @@ const DECLARED_WRITERS: {
   automationUseServer: async (request, context, options) => {
     try {
       const setup = ownerSetup(context, options);
+      if (typeof setup === "string") return { ok: false as const, reason: setup };
       const { generation } = request.args;
       const before = await setup.readHost(context.workspaceId);
       if (before.kind !== "relay")
@@ -2742,6 +2745,7 @@ const DECLARED_WRITERS: {
   webhookCreate: async (request, context, options) => {
     try {
       const setup = ownerSetup(context, options);
+      if (typeof setup === "string") return { ok: false as const, reason: setup };
       const { webhook, endpointUrl } = await setup.createWebhook(context.workspaceId, {
         name: request.args.name,
         collectionPath: request.args.collection,
@@ -2758,6 +2762,7 @@ const DECLARED_WRITERS: {
   webhookUpdate: async (request, context, options) => {
     try {
       const setup = ownerSetup(context, options);
+      if (typeof setup === "string") return { ok: false as const, reason: setup };
       const { webhookId, name, paused, signing, eventTypes } = request.args;
       const changes = { name, paused, signing, eventTypes };
       if (Object.values(changes).every((value) => value === undefined))
@@ -2783,6 +2788,7 @@ const DECLARED_WRITERS: {
   webhookRotate: async (request, context, options) => {
     try {
       const setup = ownerSetup(context, options);
+      if (typeof setup === "string") return { ok: false as const, reason: setup };
       const { webhook, endpointUrl } = await setup.rotateWebhook(
         context.workspaceId,
         request.args.webhookId,
@@ -2795,6 +2801,7 @@ const DECLARED_WRITERS: {
   webhookDelete: async (request, context, options) => {
     try {
       const setup = ownerSetup(context, options);
+      if (typeof setup === "string") return { ok: false as const, reason: setup };
       const { webhookId } = request.args;
       if (!(await setup.deleteWebhook(context.workspaceId, webhookId)))
         return {
@@ -4804,9 +4811,9 @@ const SOCKET_READERS: {
 } = {
   canvasList: (_request, context, options) => listCanvases(context, options),
   automationHost: (_request, context, options) =>
-    ownerSetup(context, options).readHost(context.workspaceId),
+    requireOwnerSetup(context, options).readHost(context.workspaceId),
   webhookList: (_request, context, options) =>
-    ownerSetup(context, options).listWebhooks(context.workspaceId),
+    requireOwnerSetup(context, options).listWebhooks(context.workspaceId),
   secretList: async (_request, context, options) => {
     if (context.readOnly) {
       throw new CliCommandError(

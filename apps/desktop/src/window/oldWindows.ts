@@ -2,28 +2,22 @@ import { CHANNELS } from "../ipc/channels";
 import type { OldWindowState } from "../ipc/bridgeContract";
 import { oldWindowState } from "./workspaceWindowReuse";
 
-interface WindowContents {
-  isDestroyed(): boolean;
-  send(channel: string): void;
-}
+import type { BrowserWindow, WebContents } from "electron";
 
 // Windows Forget left showing a workspace. Each answer comes from the asking
 // window's own session; the renderer names no workspace or window.
-export function createOldWindows<
-  Contents extends WindowContents,
-  Window extends { readonly webContents: Contents },
->(dependencies: {
-  windows(): readonly Window[];
+export function createOldWindows(dependencies: {
+  windows(): readonly BrowserWindow[];
   sessionOf(
-    contents: Contents,
+    contents: WebContents,
   ): { readonly workspaceId: string; readonly attachmentId: symbol } | undefined;
   authorities: { isCurrentAttachment(workspaceId: string, attachmentId: symbol): boolean };
   // Quitting closes every workspace, which leaves no window old.
   isQuitting(): boolean;
   // Brings a window to the front. Never opens one.
-  focus(window: Window): void;
+  focus(window: BrowserWindow): void;
 }) {
-  function oldWindowOf(contents: Contents) {
+  function oldWindowOf(contents: WebContents) {
     if (dependencies.isQuitting()) return null;
     return oldWindowState(
       dependencies.sessionOf(contents),
@@ -34,12 +28,12 @@ export function createOldWindows<
   }
 
   return {
-    read(contents: Contents): OldWindowState {
+    read(contents: WebContents): OldWindowState {
       const old = oldWindowOf(contents);
       return old && { workspaceId: old.workspaceId, openElsewhere: old.shownIn !== undefined };
     },
     // Does nothing unless another window shows this window's workspace.
-    goTo(contents: Contents): void {
+    goTo(contents: WebContents): void {
       const shownIn = oldWindowOf(contents)?.shownIn;
       if (shownIn) dependencies.focus(shownIn);
     },
