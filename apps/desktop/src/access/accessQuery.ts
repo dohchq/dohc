@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { sha256Hex } from "@dohc/workspace-core/hash";
 import { z } from "zod";
 import {
   sharedCollectionFolders,
@@ -21,7 +21,6 @@ const Cursor = z
     after: z.string().max(1024),
   })
   .strict();
-const digest = (value: string) => createHash("sha256").update(value).digest("hex");
 const key = (row: AccessShareRow) => `${row.shareId}\0${row.grantId}\0${row.via}`;
 const version = (id: string | null) => id ?? "main";
 
@@ -109,7 +108,7 @@ export function createAccessIndex(
 ) {
   const rows = [...input].sort(byKey);
   const memberRows = members.filter((row) => row.status === "active");
-  const fingerprint = digest(JSON.stringify([rows, memberRows]));
+  const fingerprint = sha256Hex(JSON.stringify([rows, memberRows]));
   const paths = new Map<string, AccessShareRow[]>(),
     whole = new Map<string, AccessShareRow[]>(),
     chats = new Map<string, AccessShareRow[]>();
@@ -333,7 +332,7 @@ export function createAccessQuery() {
               (membershipReaches && row.status === "active" && row.selector?.kind === "workspace")),
         );
       }
-      const query = digest(
+      const query = sha256Hex(
         JSON.stringify([
           index.fingerprint,
           input.cursorScope,

@@ -1,3 +1,4 @@
+import { sha256Hex } from "@dohc/workspace-core/hash";
 import { createHash } from "node:crypto";
 import {
   parseAppCollectionCapability,
@@ -118,7 +119,6 @@ type Create = {
   submitted: number;
 };
 
-const sha = (value: string | Uint8Array) => createHash("sha256").update(value).digest("hex");
 const contained = (path: string) => isShareablePath(path) && !isSharedWithMePath(path);
 const createBytes = (
   row: Pick<
@@ -243,7 +243,7 @@ export function createLocalCollectionApps(options: {
     if (
       text === null ||
       Buffer.byteLength(text) > APP_COLLECTION_MAX_SCHEMA_BYTES ||
-      sha(text) !== capability.schemaSha256
+      sha256Hex(text) !== capability.schemaSha256
     )
       throw new Error("The Collection schema changed. Prepare the app again.");
     const checked = validateAppCollectionSchema(text, capability, "dohc");
@@ -438,7 +438,7 @@ export function createLocalCollectionApps(options: {
     const { row: approval, capability } = current(publicationId, input.authorityRevision);
     const versionId = approval.candidate.versionId;
     if (versionId !== "main") throw new Error(PREVIEW_READ_ONLY);
-    const payload = sha(
+    const payload = sha256Hex(
       JSON.stringify([
         "dohc-local-collection-create-v1",
         publicationId,
@@ -664,7 +664,7 @@ export function createLocalCollectionApps(options: {
       const capability = parseAppCollectionCapability(declared);
       // Local response files have no share-grant disclosure, so write-only fields need no read approval.
       await schema(capability, candidate.versionId, signal);
-      const publicationId = sha(
+      const publicationId = sha256Hex(
         JSON.stringify(["dohc-local-collection-app-v1", options.workspaceId, candidate]),
       );
       return options.store.activate(

@@ -1,3 +1,4 @@
+import { sha256Hex } from "@dohc/workspace-core/hash";
 import { createHash, randomUUID } from "node:crypto";
 import { isUtf8 } from "node:buffer";
 import { createReadStream } from "node:fs";
@@ -59,7 +60,6 @@ type SourceAdapter = Pick<
   "captureSourceMetadata" | "hydrateCapturedSources" | "listTextFileMetadata" | "workspace"
 >;
 
-const sha256 = (bytes: Uint8Array | string) => createHash("sha256").update(bytes).digest("hex");
 const MAX_FILES = 512,
   MAX_BYTES = 128 * 1024 * 1024;
 
@@ -145,7 +145,7 @@ export function personalAppSource(
     }) as const;
   const entry = async (path: string) => {
     const bytes = await bytesOf(path);
-    return metadata(path, sha256(bytes), bytes.byteLength);
+    return metadata(path, sha256Hex(bytes), bytes.byteLength);
   };
   return {
     workspace,
@@ -175,7 +175,7 @@ export function personalAppSource(
       return {
         workspaceId,
         versionId: "main",
-        sourceDigest: sha256(JSON.stringify(files.map((f) => [f.path, f.sha256, f.byteLength]))),
+        sourceDigest: sha256Hex(JSON.stringify(files.map((f) => [f.path, f.sha256, f.byteLength]))),
         totalBytes,
         files,
       };
@@ -224,7 +224,7 @@ async function readOwnAppFile(folder: string, appRoot: string, path: string, sha
   if (pathCollisionKey(target) !== pathCollisionKey(path.slice(appRoot.length + 1)))
     throw new Error(`${path} is a link to another file. Put the file itself in the app's folder.`);
   const bytes = Uint8Array.from(await readFile(real));
-  if (sha256(bytes) !== sha)
+  if (sha256Hex(bytes) !== sha)
     throw new Error(`${path} changed while dohc was reading it. Try again.`);
   return { path, bytes, sha256: sha };
 }
@@ -806,7 +806,7 @@ export function createPersonalAppPublication<
       .map(({ path, bytes }) => ({
         path,
         bytes,
-        sha256: sha256(bytes),
+        sha256: sha256Hex(bytes),
         contentKind: isUtf8(bytes) && !bytes.includes(0) ? ("text" as const) : ("binary" as const),
       }))
       .sort((a, b) => (a.path < b.path ? -1 : 1));
@@ -819,7 +819,7 @@ export function createPersonalAppPublication<
     operation.signal.throwIfAborted();
     const sent = await deps.propose(operation, {
       // The same files under the same operation are one offer. Changed files are a new one.
-      submitId: sha256(
+      submitId: sha256Hex(
         JSON.stringify([operationId, ...files.map((file) => [file.path, file.sha256])]),
       ),
       files,
