@@ -37,7 +37,7 @@ async function serveApp(bundle: string) {
         : Response.json({ publicationId, authorityRevision: 1, files: [file] });
     },
   });
-  const { tls, spki } = testCertificate("dohc-app-test", [
+  const { tls, spki } = await testCertificate("dohc-app-test", [
     "viewer.example.com",
     "*.example.net",
     "external.example.org",
