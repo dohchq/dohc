@@ -199,9 +199,7 @@ pub fn format_two_note_for_test(markdown: &str) -> Ydoc {
     doc
 }
 
-/// Which offset mode a `Doc` is built with. `Utf16` is the only wire-safe mode;
-/// `Bytes` exists solely so the pinned divergence probe can demonstrate the
-/// failure the spike found.
+/// Only UTF-16 offsets are compatible with Yjs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OffsetMode {
     /// UTF-16 code units — matches Yjs; the only mode a durable doc may use.
@@ -670,9 +668,7 @@ impl Ydoc {
         Ydoc::with_offset_kind(yrs::OffsetKind::Utf16)
     }
 
-    /// Construct a doc in the requested offset mode. `Bytes` is wire-unsafe and
-    /// exists only for the pinned divergence probe (a `Bytes` doc fed the same
-    /// non-ASCII lineage diverges from / panics against a `Utf16` doc).
+    /// Use byte offsets only in tests. They can diverge from Yjs on non-ASCII text.
     pub fn with_mode(mode: OffsetMode) -> Self {
         let offset_kind = match mode {
             OffsetMode::Utf16 => yrs::OffsetKind::Utf16,

@@ -15,10 +15,18 @@
 import { createRequire, registerHooks } from "node:module";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { dirname, join, resolve } from "node:path";
-import { existsSync, mkdirSync, readFileSync, writeFileSync, readdirSync, unlinkSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  realpathSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
 
 const here = dirname(fileURLToPath(import.meta.url));
-const repoRoot = join(here, "../../../..");
+const repoRoot = realpathSync.native(join(here, "../../../.."));
 const outputDir = process.env.DOHC_FIXTURE_OUT
   ? resolve(process.env.DOHC_FIXTURE_OUT)
   : here;
@@ -52,7 +60,10 @@ function dependency(name, bases) {
   );
 }
 const projection = "packages/ydoc-projection";
-const installedRoot = roots.find((root) => existsSync(join(root, projection, "node_modules")));
+// Node resolves workspace links to physical URLs, including when the
+// override itself is a symlink. Compare both package roots in that form.
+const candidate = roots.find((root) => existsSync(join(root, projection, "node_modules")));
+const installedRoot = candidate && realpathSync.native(candidate);
 const yjsPath = dependency("yjs", [
   ...(override ? [override] : []),
   ...roots.flatMap((root) => [root, join(root, "crates/yrs-interop/scripts"), join(root, projection)]),
