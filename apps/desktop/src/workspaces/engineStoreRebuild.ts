@@ -426,28 +426,37 @@ async function rebuildEngineStore(
     }
   }
 
-  if (reopenError !== undefined && !(reopenError instanceof EngineStoreRecoveryFailedError)) {
+  let reopenFailed: string | undefined;
+  if (reopenError instanceof EngineStoreRecoveryFailedError) {
+    reopenFailed = reopenError.message;
+  } else if (reopenError !== undefined) {
     console.error("The engine store could not reopen after the rebuild.", reopenError);
+    reopenFailed = moveAttempted
+      ? "dohc could not finish rebuilding this workspace's data store."
+      : "dohc could not reopen this workspace.";
   }
-  const reopenFailed =
-    reopenError === undefined
-      ? undefined
-      : reopenError instanceof EngineStoreRecoveryFailedError
-        ? reopenError.message
-        : "dohc could not finish rebuilding this workspace's data store.";
 
   if (operationError !== undefined) {
+    const failures: unknown[] = [operationError];
+    if (reopenError !== undefined) failures.push(reopenError);
     const moveCompleted =
-      moveAttempted && (await exists(join(rootPath, ENGINE_STORE_BACKUP_DIR, MOVE_COMPLETE)));
+      moveAttempted &&
+      (await exists(join(rootPath, ENGINE_STORE_BACKUP_DIR, MOVE_COMPLETE)).catch((error) => {
+        failures.push(error);
+        return false;
+      }));
     if (!moveCompleted) {
-      if (!moveAttempted || !reopenFailed) throw operationError;
-      // Electron carries only the message. Keep the recovery instructions
-      // alongside the readable reason for the move failure.
-      throw new AggregateError(
-        [operationError, reopenError],
-        withErrorWords(reopenFailed, operationError),
-        { cause: operationError },
-      );
+      if (failures.length === 1) throw operationError;
+      // Electron carries only the message. On a retry the probe may have
+      // hit the rebuild gate, whose retry advice would contradict recovery.
+      const message =
+        !moveAttempted && reopenError instanceof EngineStoreRecoveryFailedError
+          ? reopenError.message
+          : withErrorWords(
+              reopenFailed ?? "dohc could not check whether this workspace's data store moved.",
+              operationError,
+            );
+      throw new AggregateError(failures, message, { cause: operationError });
     }
     console.error(
       "The engine store move reported an error, but reopening completed the move.",
