@@ -172,12 +172,10 @@ test("keeps shared content from creating viewer-origin browser storage", async (
 }) => {
   const hostileShare = await seedShare({
     relayUrl: stack.relayUrl,
-    paths: ["docs"],
     files: [{ path: "docs/storage.md", content: hostileStorageFixture() }],
   });
   const observerShare = await seedShare({
     relayUrl: stack.relayUrl,
-    paths: ["docs"],
     files: [
       {
         path: "docs/observer.md",

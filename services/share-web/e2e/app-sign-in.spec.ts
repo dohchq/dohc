@@ -1,5 +1,4 @@
 import { chromium, expect, test, type Browser, type Page } from "@playwright/test";
-import { createHash } from "node:crypto";
 import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import https from "node:https";
 import { tmpdir } from "node:os";
@@ -19,7 +18,7 @@ import {
   prepareOwnerAppPublication,
 } from "../../../apps/desktop/src/workspaces/ownerAppPublication";
 import { compileDatasetOperations } from "../../sync-relay/src/datasetCompiler";
-import { hashLinkBearer } from "../../sync-relay/src/linkSecurity";
+import { seedAppFile, seedAppLink } from "./appFixtureStorage";
 import { createSyncRelayHandler } from "../../sync-relay/src/server";
 import { openSyncRelayStorage } from "../../sync-relay/src/storage";
 import { createShareWebApplication } from "../src/server";
@@ -188,67 +187,21 @@ async function fixture(pool: Pool) {
     secret = "S".repeat(43);
   storage.workspaces.claim({ workspaceId: "w", ownerUserId: "owner", createdAtMs: 1 });
   // The relay serves a Collection's apps only while the owner's synced files hold its dataset.json.
-  const datasetSha = createHash("sha256").update(datasetFile).digest("hex"),
-    datasetPath = `${datasetBaseFolder(definition)}/dataset.json`;
-  storage.putBlob({ workspaceId: "w", sha256: datasetSha, content: datasetFile, createdAtMs: 1 });
-  storage.appendLogBatch({
+  seedAppFile(storage, {
     workspaceId: "w",
     originId: "owner-desktop",
-    ops: [
-      {
-        originSeq: 0,
-        opKind: "moment.append",
-        recordedAtMs: 1,
-        payloadJson: JSON.stringify({
-          momentId: "dataset-file",
-          versionId: "main",
-          objectId: "dataset-file",
-          path: datasetPath,
-          recordedAtMs: 1,
-          operation: "write",
-          beforePresent: "null",
-          payloadBeforeBlobSha256: null,
-          payloadBeforePath: null,
-          payloadAfterBlobSha256: datasetSha,
-          payloadAfterPath: datasetPath,
-          payloadAfterContentKind: "text",
-          payloadAfterByteLength: datasetFile.byteLength,
-          metadata: { origin: "api" },
-        }),
-      },
-    ],
+    momentId: "dataset-file",
+    objectId: "dataset-file",
+    path: `${datasetBaseFolder(definition)}/dataset.json`,
+    content: datasetFile,
   });
-  storage.createFileLinkShare({
-    share: {
-      shareId: "s",
-      workspaceId: "w",
-      granterUserId: "owner",
-      selectorJson: JSON.stringify({ paths: ["orders"], versionId: null }),
-      createdAtMs: 1,
-    },
-    grant: {
-      grantId: "g",
-      shareId: "s",
-      principalKind: "link",
-      principalUserId: null,
-      principalEmail: null,
-      access: "view",
-      generation: 1,
-      status: "active",
-      createdAtMs: 1,
-      revokedAtMs: null,
-      parentGrantId: null,
-    },
-    credential: {
-      credentialId: "credential",
-      grantId: "g",
-      secretSealed: null,
-      secretHash: hashLinkBearer(secret, linkKey),
-      generation: 1,
-      mintedAtMs: 1,
-      retiredAtMs: null,
-    },
-    guard() {},
+  seedAppLink(storage, {
+    shareId: "s",
+    grantId: "g",
+    credentialId: "credential",
+    paths: ["orders"],
+    secret,
+    linkKey,
   });
   const sent: EmailMessage[] = [];
   const relay = createSyncRelayHandler({
@@ -332,7 +285,7 @@ test("a link visitor signs in on the link's page, and row rules keep each visito
     .sort())
     await pool.query(readFileSync(new URL(file, migrations), "utf8"));
   const f = await fixture(pool);
-  const { tls, spki } = testCertificate("dohc-app-sign-in", [
+  const { tls, spki } = await testCertificate("dohc-app-sign-in", [
     "viewer.example.com",
     "*.example.net",
   ]);

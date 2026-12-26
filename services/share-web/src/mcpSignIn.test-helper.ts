@@ -124,6 +124,18 @@ export async function signInAgent(
   if (decided.status !== 303 || !code || location.searchParams.get("state") !== "sign-in") {
     throw new Error(`No code: ${decided.status} ${location.href}`);
   }
+  return exchangeAgentCode(send, { clientId, resource, code, verifier });
+}
+
+export async function exchangeAgentCode(
+  send: ShareWebSend,
+  {
+    clientId,
+    resource,
+    code,
+    verifier,
+  }: { clientId: string; resource: string; code: string; verifier: string },
+): Promise<SignedInAgent> {
   const tokens = await tokenRequest(send, {
     grant_type: "authorization_code",
     client_id: clientId,

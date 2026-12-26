@@ -1,12 +1,8 @@
+import { once } from "node:events";
 import { spawn, type ChildProcess } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { access, mkdtemp, readFile, rm } from "node:fs/promises";
-import {
-  createServer,
-  request as httpRequest,
-  type IncomingHttpHeaders,
-  type Server,
-} from "node:http";
+import { createServer, request as httpRequest, type Server } from "node:http";
 import { createServer as createHttpsServer, type Server as HttpsServer } from "node:https";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -36,8 +32,6 @@ export interface RunningStack {
   httpsUrl: string | null;
   relayDbPath: string;
   relayUrl: string;
-  /** Stops share-web and starts a new process on the same address, as an upgrade does. */
-  restartShareWeb: () => Promise<void>;
   shareWebUrl: string;
   stop: () => Promise<void>;
 }
@@ -51,12 +45,7 @@ export interface SeedFile {
 export interface SeedShareOptions {
   access?: "view" | "comment";
   files: readonly SeedFile[];
-  ownerUserId?: string;
-  paths?: readonly string[];
-  recipientUserId?: string;
   relayUrl: string;
-  versionId?: string;
-  workspaceId?: string;
 }
 
 export interface SeededFile {
@@ -67,41 +56,18 @@ export interface SeededFile {
 }
 
 export interface SeededShare {
-  access: "view" | "comment";
   files: SeededFile[];
-  grantId: string;
   ownerUserId: string;
-  recipientUserId: string;
   secret: string;
   shareId: string;
-  versionId: string | null;
   workspaceId: string;
 }
 
-export interface SeededLink {
-  grantId: string;
-  secret: string;
-}
-
-export interface ProbeRequest {
-  headers: Record<string, string>;
-  method: string;
-  origin: "cross-site" | "same-hostname";
-  path: string;
-}
-
 export interface RunningProbe {
-  requests: ProbeRequest[];
+  requests: string[];
   sameHostnameUrl: string;
   stop: () => Promise<void>;
   url: string;
-}
-
-function packageRoots(): { relay: string; shareWeb: string } {
-  return {
-    relay: fileURLToPath(new URL("../../sync-relay/", import.meta.url)),
-    shareWeb: fileURLToPath(new URL("../", import.meta.url)),
-  };
 }
 
 function serviceArguments(mainUrl: URL): string[] {
@@ -247,22 +213,20 @@ async function stopService(service: ServiceProcess): Promise<void> {
   }
 }
 
-async function allocatePort(): Promise<number> {
-  const server = createServer();
-  await new Promise<void>((resolve, reject) => {
-    const onError = (error: Error): void => reject(error);
-    server.once("error", onError);
-    server.listen(0, LOOPBACK_HOST, () => {
-      server.off("error", onError);
-      resolve();
-    });
-  });
+async function listen(server: Server | HttpsServer, host: string): Promise<number> {
+  server.listen(0, host);
+  await once(server, "listening");
   const address = server.address();
   if (!address || typeof address === "string") {
     server.close();
-    throw new Error("port allocator did not bind a loopback TCP port");
+    throw new Error("Failed to bind a loopback TCP port");
   }
-  const { port } = address;
+  return address.port;
+}
+
+async function allocatePort(): Promise<number> {
+  const server = createServer();
+  const port = await listen(server, LOOPBACK_HOST);
   await new Promise<void>((resolve, reject) => {
     server.close((error) => (error ? reject(error) : resolve()));
   });
@@ -296,20 +260,8 @@ async function startHttpsFront(
       incoming.pipe(forwarded);
     },
   );
-  await new Promise<void>((resolve, reject) => {
-    const onError = (error: Error): void => reject(error);
-    server.once("error", onError);
-    server.listen(0, LOOPBACK_HOST, () => {
-      server.off("error", onError);
-      resolve();
-    });
-  });
-  const address = server.address();
-  if (!address || typeof address === "string") {
-    server.close();
-    throw new Error("HTTPS front did not bind a loopback TCP port");
-  }
-  return { server, url: `https://${LOOPBACK_HOST}:${String(address.port)}` };
+  const port = await listen(server, LOOPBACK_HOST);
+  return { server, url: `https://${LOOPBACK_HOST}:${String(port)}` };
 }
 
 // The relay and share-web each need the other's address before they start, so share-web's port is picked first and
@@ -333,8 +285,8 @@ function lostShareWebPort(error: unknown): boolean {
 }
 
 async function startStackOnce(options: { httpsFront: boolean }): Promise<RunningStack> {
-  const roots = packageRoots();
-  const viewerIndex = join(roots.shareWeb, "viewer", "dist", "index.html");
+  const shareWebRoot = fileURLToPath(new URL("../", import.meta.url));
+  const viewerIndex = join(shareWebRoot, "viewer", "dist", "index.html");
   try {
     await access(viewerIndex);
   } catch {
@@ -411,7 +363,7 @@ async function startStackOnce(options: { httpsFront: boolean }): Promise<Running
     const relay = spawnService(
       "sync relay",
       new URL("../../sync-relay/src/main.ts", import.meta.url),
-      roots.relay,
+      fileURLToPath(new URL("../../sync-relay/", import.meta.url)),
       relayEnv,
     );
     services.push(relay);
@@ -424,37 +376,28 @@ async function startStackOnce(options: { httpsFront: boolean }): Promise<Running
     shareWebEnv.DOHC_SHARE_WEB_RELAY_URL = relayUrl;
     shareWebEnv.DOHC_SHARE_WEB_PUBLIC_RELAY_URL = relayUrl;
 
-    const startShareWeb = async (): Promise<ServiceProcess> => {
-      const shareWeb = spawnService(
-        "share-web",
-        new URL("../src/main.ts", import.meta.url),
-        roots.shareWeb,
-        shareWebEnv,
+    const shareWeb = spawnService(
+      "share-web",
+      new URL("../src/main.ts", import.meta.url),
+      shareWebRoot,
+      shareWebEnv,
+    );
+    services.push(shareWeb);
+    const shareWebMatch = await waitForListening(
+      shareWeb,
+      /SHARE_WEB_LISTENING host=([^\s]+) port=(\d+)/u,
+      SHARE_WEB_STARTUP_TIMEOUT_MS,
+    );
+    if (Number(shareWebMatch[2]) !== shareWebPort) {
+      throw new Error(
+        `share-web listened on ${shareWebMatch[2]} instead of pre-allocated port ${String(shareWebPort)}`,
       );
-      services.push(shareWeb);
-      const shareWebMatch = await waitForListening(
-        shareWeb,
-        /SHARE_WEB_LISTENING host=([^\s]+) port=(\d+)/u,
-        SHARE_WEB_STARTUP_TIMEOUT_MS,
-      );
-      if (Number(shareWebMatch[2]) !== shareWebPort) {
-        throw new Error(
-          `share-web listened on ${shareWebMatch[2]} instead of pre-allocated port ${String(shareWebPort)}`,
-        );
-      }
-      return shareWeb;
-    };
-    let shareWeb = await startShareWeb();
+    }
 
     return {
       httpsUrl: httpsFront?.url ?? null,
       relayDbPath,
       relayUrl,
-      restartShareWeb: async () => {
-        await stopService(shareWeb);
-        services.splice(services.indexOf(shareWeb), 1);
-        shareWeb = await startShareWeb();
-      },
       shareWebUrl,
       stop,
     };
@@ -466,10 +409,6 @@ async function startStackOnce(options: { httpsFront: boolean }): Promise<Running
     }
     throw error;
   }
-}
-
-function encodedSegment(value: string): string {
-  return encodeURIComponent(value);
 }
 
 function randomId(prefix: string): string {
@@ -507,10 +446,10 @@ function requiredString(value: unknown, field: string, operation: string): strin
 
 export async function seedShare(options: SeedShareOptions): Promise<SeededShare> {
   if (options.files.length === 0) throw new Error("seedShare requires at least one file");
-  const workspaceId = options.workspaceId ?? randomId("workspace-browser");
-  const ownerUserId = options.ownerUserId ?? randomId("owner-browser");
-  const recipientUserId = options.recipientUserId ?? randomId("recipient-browser");
-  const workspacePath = `/sync/${encodedSegment(workspaceId)}`;
+  const workspaceId = randomId("workspace-browser");
+  const ownerUserId = randomId("owner-browser");
+  const recipientUserId = randomId("recipient-browser");
+  const workspacePath = `/sync/${encodeURIComponent(workspaceId)}`;
   const relayUrl = options.relayUrl.replace(/\/+$/u, "");
   const shareAccess = options.access ?? "view";
 
@@ -558,7 +497,7 @@ export async function seedShare(options: SeedShareOptions): Promise<SeededShare>
             recordedAtMs: recordedAtMs + index,
             payload: {
               momentId: seededFile.momentId,
-              versionId: options.versionId ?? "main",
+              versionId: "main",
               objectId: seededFile.objectId,
               path: seededFile.path,
               recordedAtMs: recordedAtMs + index,
@@ -584,126 +523,49 @@ export async function seedShare(options: SeedShareOptions): Promise<SeededShare>
       headers: ownerHeaders(ownerUserId, true),
       body: JSON.stringify({
         recipientUserId,
-        paths: [...(options.paths ?? (options.versionId === undefined ? ["docs"] : []))],
-        ...(options.versionId === undefined ? {} : { versionId: options.versionId }),
+        paths: ["docs"],
         access: shareAccess,
       }),
     }),
     "create path share",
   );
   const shareId = requiredString(share.shareId, "shareId", "create path share");
-  const link = await responseObject(
-    await fetch(`${relayUrl}${workspacePath}/shares/${encodedSegment(shareId)}/links`, {
-      method: "POST",
-      headers: ownerHeaders(ownerUserId, true),
-      body: JSON.stringify({ access: shareAccess }),
-    }),
-    "create link grant",
-  );
-  const publicUrl = new URL(requiredString(link.url, "url", "create link grant"));
-  const secret = publicUrl.hash.slice(1);
-  if (!/^[A-Za-z0-9_-]{43}$/u.test(secret)) {
-    throw new Error(
-      `create link grant returned an invalid fragment value (length=${String(secret.length)})`,
-    );
-  }
-
-  return {
-    access: shareAccess,
-    files: seededFiles,
-    grantId: requiredString(link.grantId, "grantId", "create link grant"),
-    ownerUserId,
-    recipientUserId,
-    secret,
-    shareId,
-    versionId: options.versionId ?? null,
-    workspaceId,
-  };
+  const seeded = { files: seededFiles, workspaceId, ownerUserId, shareId };
+  return { ...seeded, secret: await createSeededLink(relayUrl, seeded, shareAccess) };
 }
 
 export async function createSeededLink(
   relayUrl: string,
-  seeded: SeededShare,
-  access: "view" | "comment" = "view",
-): Promise<SeededLink> {
+  seeded: Pick<SeededShare, "workspaceId" | "ownerUserId" | "shareId">,
+  access: "view" | "comment",
+): Promise<string> {
   const link = await responseObject(
     await fetch(
-      `${relayUrl}/sync/${encodedSegment(seeded.workspaceId)}/shares/${encodedSegment(seeded.shareId)}/links`,
+      `${relayUrl}/sync/${encodeURIComponent(seeded.workspaceId)}/shares/${encodeURIComponent(seeded.shareId)}/links`,
       {
         method: "POST",
         headers: ownerHeaders(seeded.ownerUserId, true),
         body: JSON.stringify({ access }),
       },
     ),
-    "create another link grant",
+    "create link grant",
   );
-  const publicUrl = new URL(requiredString(link.url, "url", "create another link grant"));
-  return {
-    grantId: requiredString(link.grantId, "grantId", "create another link grant"),
-    secret: publicUrl.hash.slice(1),
-  };
-}
-
-export async function rotateSeededLink(
-  relayUrl: string,
-  seeded: SeededShare,
-  grantId: string,
-): Promise<void> {
-  await expectHttpOk(
-    await fetch(
-      `${relayUrl}/sync/shares/${encodedSegment(seeded.shareId)}/links/${encodedSegment(grantId)}/rotate`,
-      {
-        method: "POST",
-        headers: ownerHeaders(seeded.ownerUserId, true),
-        body: JSON.stringify({
-          workspaceId: seeded.workspaceId,
-          expectedDependentGrantIds: [],
-        }),
-      },
-    ),
-    "rotate seeded link",
-  );
-}
-
-export async function revokeSeededLink(
-  relayUrl: string,
-  seeded: SeededShare,
-  grantId: string,
-): Promise<void> {
-  await expectHttpOk(
-    await fetch(`${relayUrl}/sync/shares/${encodedSegment(seeded.shareId)}/revoke`, {
-      method: "POST",
-      headers: ownerHeaders(seeded.ownerUserId, true),
-      body: JSON.stringify({
-        workspaceId: seeded.workspaceId,
-        grantId,
-        expectedDependentGrantIds: [],
-      }),
-    }),
-    "revoke seeded link",
-  );
-}
-
-function recordedHeaders(headers: IncomingHttpHeaders): Record<string, string> {
-  const recorded: Record<string, string> = {};
-  for (const [name, value] of Object.entries(headers)) {
-    if (value !== undefined) recorded[name] = Array.isArray(value) ? value.join(", ") : value;
+  requiredString(link.grantId, "grantId", "create link grant");
+  const secret = new URL(requiredString(link.url, "url", "create link grant")).hash.slice(1);
+  if (!/^[A-Za-z0-9_-]{43}$/u.test(secret)) {
+    throw new Error(
+      `create link grant returned an invalid fragment value (length=${String(secret.length)})`,
+    );
   }
-  return recorded;
+  return secret;
 }
 
 async function listenProbe(
-  origin: ProbeRequest["origin"],
-  requests: ProbeRequest[],
+  requests: string[],
   host: string,
 ): Promise<{ port: number; server: Server }> {
   const server = createServer((request, response) => {
-    requests.push({
-      headers: recordedHeaders(request.headers),
-      method: request.method ?? "GET",
-      origin,
-      path: request.url ?? "/",
-    });
+    requests.push(request.url ?? "/");
     request.resume();
     response.writeHead(200, {
       "content-type": "text/html; charset=utf-8",
@@ -711,20 +573,7 @@ async function listenProbe(
     });
     response.end("<!doctype html><title>Browser isolation probe</title>");
   });
-  await new Promise<void>((resolve, reject) => {
-    const onError = (error: Error): void => reject(error);
-    server.once("error", onError);
-    server.listen(0, host, () => {
-      server.off("error", onError);
-      resolve();
-    });
-  });
-  const address = server.address();
-  if (!address || typeof address === "string") {
-    server.close();
-    throw new Error("probe server did not bind a loopback TCP port");
-  }
-  return { port: address.port, server };
+  return { port: await listen(server, host), server };
 }
 
 export async function stopServer(server: Server | HttpsServer): Promise<void> {
@@ -736,10 +585,10 @@ export async function stopServer(server: Server | HttpsServer): Promise<void> {
 }
 
 async function startProbe(): Promise<RunningProbe> {
-  const requests: ProbeRequest[] = [];
-  const crossSite = await listenProbe("cross-site", requests, CROSS_SITE_HOST);
+  const requests: string[] = [];
+  const crossSite = await listenProbe(requests, CROSS_SITE_HOST);
   try {
-    const sameHostname = await listenProbe("same-hostname", requests, LOOPBACK_HOST);
+    const sameHostname = await listenProbe(requests, LOOPBACK_HOST);
     let stopped = false;
     return {
       requests,

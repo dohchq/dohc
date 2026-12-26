@@ -1,13 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { type BrowserContext, type Page } from "@playwright/test";
-import {
-  createSeededLink,
-  expect,
-  ownerHeaders,
-  seedShare,
-  test,
-  type SeededLink,
-} from "./harness";
+import { createSeededLink, expect, ownerHeaders, seedShare, test } from "./harness";
 
 // The viewer posts only from share-web's own https://<Host> origin, so the browser
 // reaches it through the harness's HTTPS front and its self-signed certificate.
@@ -81,10 +74,10 @@ async function openComments(page: Page): Promise<void> {
 async function openLink(
   context: BrowserContext,
   shareWebUrl: string,
-  link: SeededLink,
+  secret: string,
 ): Promise<Page> {
   const page = await context.newPage();
-  await page.goto(`${shareWebUrl}/s/#${link.secret}`);
+  await page.goto(`${shareWebUrl}/s/#${secret}`);
   await openComments(page);
   return page;
 }
@@ -109,10 +102,7 @@ test("keeps mixed View and Comment links isolated over one committed discussion"
   });
   const context = await browser.newContext();
   try {
-    const commentPage = await openLink(context, frontUrl(stack), {
-      grantId: seeded.grantId,
-      secret: seeded.secret,
-    });
+    const commentPage = await openLink(context, frontUrl(stack), seeded.secret);
     await expect(commentPage.locator(".badge")).toHaveText("Can comment");
     await expect(commentPage.getByText(namedBody, { exact: true })).toBeVisible();
     await commentPage.getByLabel("Name (optional)").fill("Link Reader");

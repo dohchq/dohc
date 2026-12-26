@@ -116,9 +116,7 @@ export async function openWorkspaceFixture(
       read: async () => new Map(),
     },
     lookupUserDisplayName: (userId) =>
-      userId === "owner"
-        ? "Ana"
-        : (Object.values(accounts).find((account) => account.id === userId)?.name ?? null),
+      Object.values(accounts).find((account) => account.id === userId)?.name ?? null,
     resolveUserIdByEmail: (email) => (email in accounts ? accounts[email as Email].id : null),
     lookupUserEmail: (userId) => `${userId}@example.test`,
     lookupVerifiedUserEmail: (userId) => `${userId}@example.test`,
@@ -200,32 +198,6 @@ export async function openWorkspaceFixture(
     ]);
     written.set(path, { sha, momentId });
   };
-  const group = (wireId: string, name: string) => [
-    {
-      opKind: "chat.channel.create",
-      payload: {
-        channelId: `channel-${wireId}`,
-        name,
-        slug: name,
-        kind: "channel",
-        createdAtMs: 1,
-        wireId,
-        type: "both",
-        purpose: "",
-        folderPath: name,
-      },
-    },
-    {
-      opKind: "chat.thread.create",
-      payload: {
-        threadId: `thread-${wireId}`,
-        title: "",
-        createdAtMs: 2,
-        channelSlug: name,
-        channelWireId: wireId,
-      },
-    },
-  ];
   const message = (wireId: string, id: string, body: string) => ({
     opKind: "chat.message.append",
     payload: {
@@ -366,12 +338,10 @@ export async function openWorkspaceFixture(
     relay,
     devices,
     storage,
-    datasetHost,
     failures,
     owner,
     append,
     write,
-    group,
     message,
     newPage,
     signIn,

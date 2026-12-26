@@ -130,7 +130,7 @@ test("a teammate invited by name edits a Collection's records in the browser, an
       return new Response(null, { status: 404 });
     },
   });
-  const { tls, spki } = testCertificate("dohc-named-collection-test", ["viewer.example.com"]);
+  const { tls, spki } = await testCertificate("dohc-named-collection-test", ["viewer.example.com"]);
   const server = https.createServer(tls, async (req, res) => {
     const chunks: Buffer[] = [];
     for await (const chunk of req) chunks.push(Buffer.from(chunk));

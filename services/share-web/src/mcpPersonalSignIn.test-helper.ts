@@ -13,7 +13,7 @@ import {
   LOOPBACK_REDIRECT,
   pkce,
   registeredClient,
-  tokenRequest,
+  exchangeAgentCode,
   type ShareWebSend,
   type SignedInAgent,
 } from "./mcpSignIn.test-helper";
@@ -287,21 +287,5 @@ export async function signInPersonalAgent(input: {
   if (decided.status !== 303 || !code || location.searchParams.get("state") !== "personal") {
     throw new Error(`No code: ${decided.status} ${location.href} ${await decided.text()}`);
   }
-  const tokens = await tokenRequest(send, {
-    grant_type: "authorization_code",
-    client_id: clientId,
-    code,
-    code_verifier: verifier,
-    redirect_uri: LOOPBACK_REDIRECT,
-    resource,
-  });
-  const value = (await tokens.json()) as { access_token?: unknown; refresh_token?: unknown };
-  if (
-    tokens.status !== 200 ||
-    typeof value.access_token !== "string" ||
-    typeof value.refresh_token !== "string"
-  ) {
-    throw new Error(`No tokens: ${tokens.status} ${JSON.stringify(value)}`);
-  }
-  return { clientId, resource, accessToken: value.access_token, refreshToken: value.refresh_token };
+  return exchangeAgentCode(send, { clientId, resource, code, verifier });
 }

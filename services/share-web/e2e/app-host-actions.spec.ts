@@ -232,7 +232,7 @@ test("share-web app copyText and multi-page print work over HTTPS without weaken
       return Response.json({ publicationId, authorityRevision: 1, files });
     },
   });
-  const { tls, spki } = testCertificate("dohc-host-actions-share", [
+  const { tls, spki } = await testCertificate("dohc-host-actions-share", [
     "viewer.example.com",
     "*.example.net",
   ]);
