@@ -63,13 +63,12 @@ export function createNamedDesktopLive(options: {
   // A desktop session only opens its socket, and the desktop asks again before every connect,
   // so it lasts as long as its ticket and ends once the socket opens. It has no per-account
   // limit: a note that keeps failing to connect would push out another note's slow connect.
-  const ownSessions = createNamedLiveBrowserSessions({
+  const sessions = createNamedLiveBrowserSessions({
     ...options,
     ...limits,
     retentionMs: LIVE_TICKET_LIFETIME_MS,
     authentication: "bearer",
   });
-  const sessions = ownSessions;
   const refuse = () =>
     Response.json(
       { ok: false },
@@ -396,8 +395,8 @@ export function createNamedDesktopLive(options: {
   return {
     handle,
     async resolve(request: Request, discriminator: string) {
-      const context = await ownSessions.resolve(request, discriminator);
-      if (context) ownSessions.remove(discriminator);
+      const context = await sessions.resolve(request, discriminator);
+      if (context) sessions.remove(discriminator);
       return context;
     },
   };

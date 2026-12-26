@@ -12,7 +12,7 @@ import {
   PERSONAL_THREAD_ID_PREFIX,
 } from "../relayLogInputs";
 import { CanvasFolder } from "@dohc/workspace-contracts/canvas";
-import { pathCollisionKey } from "../pathCollisionKey";
+import { pathCollisionKey } from "@dohc/workspace-contracts/path-floor";
 import { MAIN_VERSION_ID, parseStoredAnyShareSelectorJson, pathLevel } from "../shareFilter";
 import { workspaceFileReach } from "../workspaceReach";
 import type { AgentAccessCheck } from "./agentConnections";

@@ -7,9 +7,10 @@ import { validateUserWritePath } from "@dohc/workspace-core";
 import { hiddenFile } from "./accountFeed";
 import { openLivePage } from "./accountFileWrites";
 import { badRequest, notFound, RelayError } from "./errors";
+import { untilAborted } from "./namedLiveFrameHost";
 import type { createLiveTickets } from "./liveTickets";
 import { serviceHostReadiness, type ServiceHostReadinessHost } from "./serviceHostEnrollmentRoutes";
-import { MAX_SHARE_PATH_CHARS } from "./shareFilter";
+import { MAX_SHARE_PATH_CHARS } from "@dohc/security-contract/share-selector";
 import type { SyncRelayStorage } from "./storage";
 import type { LiveJournalHistoryAuthority } from "./storage/liveJournalHistory";
 import { hostedSeedSource } from "./storage/objectIndex";
@@ -67,10 +68,8 @@ export function createPhonePages(options: {
   sessions: Pick<AccountSessions, "read">;
   nowMs(): number;
   editorLimits: NamedLiveBrowserLimits;
-  waitMs?: number;
 }): PhonePages {
   const { storage, host } = options;
-  const waitMs = options.waitMs ?? PHONE_PAGE_WAIT_MS;
   const { diverged, state } = serviceHostReadiness({
     storage,
     history: options.history,
@@ -187,9 +186,9 @@ export function createPhonePages(options: {
     if (hiddenFile(binding.currentPath)) return refused("missing");
     if (binding.objectId !== row.objectId || binding.currentPath !== row.path)
       return refused("document-unavailable");
-    const bounded = AbortSignal.any([signal, AbortSignal.timeout(waitMs)]);
+    const bounded = AbortSignal.any([signal, AbortSignal.timeout(PHONE_PAGE_WAIT_MS)]);
     // The sign-in as its table holds it now, which also gives the ticket its end.
-    const stored = (await within(options.sessions.read([caller.sessionId]), bounded)).get(
+    const stored = (await within(() => options.sessions.read([caller.sessionId]), bounded)).get(
       caller.sessionId,
     );
     if (
@@ -244,17 +243,13 @@ export function createPhonePages(options: {
 }
 
 /** The work's answer, or a busy refusal once `signal` ends first. The work itself is left to finish on its own. */
-async function within<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
+async function within<T>(work: () => Promise<T>, signal: AbortSignal): Promise<T> {
   signal.throwIfAborted();
-  let stop!: () => void;
-  const ended = new Promise<never>((_, reject) => {
-    stop = () =>
-      reject(new RelayError("server_busy", "Your server is slow to answer. Try again shortly."));
-    signal.addEventListener("abort", stop, { once: true });
-  });
   try {
-    return await Promise.race([work, ended]);
-  } finally {
-    signal.removeEventListener("abort", stop);
+    return await untilAborted(work(), signal);
+  } catch (error) {
+    if (signal.aborted && error === signal.reason)
+      throw new RelayError("server_busy", "Your server is slow to answer. Try again shortly.");
+    throw error;
   }
 }

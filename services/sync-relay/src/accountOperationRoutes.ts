@@ -27,11 +27,7 @@ import {
   runAccountRetryWake,
   runAccountWrite,
 } from "./accountChatWrites";
-import {
-  accountDisplayName,
-  type LookupUserDisplayName,
-  type RefreshMentionAccountNames,
-} from "./accountDisplayName";
+import { accountDisplayName, type LookupUserDisplayName } from "./accountDisplayName";
 import { pathShown, readAccountFeed, type AccountFeedWaits } from "./accountFeed";
 import {
   isAccountOperation,
@@ -51,7 +47,14 @@ import {
 import { bearerAccountSession } from "./accountWorkspaceRoutes";
 import type { ActiveRuns } from "./activeRuns";
 import type { ChatWakeWaits } from "./chatWakeRoutes";
-import { badRequest, isServerBusy, notFound, RelayError, relayError } from "./errors";
+import {
+  badRequest,
+  isServerBusy,
+  notFound,
+  sessionRateLimited,
+  RelayError,
+  relayError,
+} from "./errors";
 import type { PhonePages } from "./phonePages";
 import { runDeletedFiles } from "./deletedFiles";
 import { runPhoneSearch, SearchNeedsTextError } from "./phoneSearch";
@@ -71,7 +74,7 @@ import { PHONE_PAGE_PEOPLE, runPhonePagePeople, type PeopleOnPage } from "./phon
 import { PHONE_WORK_REFERENCES, runPhoneWorkReferences } from "./phoneWorkReferences";
 import { listRosterGrants, type RosterListing } from "@dohc/automation-executor/roster-listing";
 import { accountIsFenced } from "./storage/accountDeletion";
-import { parseWorkspaceId } from "./requestInputs";
+import { workspaceIdOrNotFound } from "./requestInputs";
 import type { CopyVisitor, ServerCopies } from "./serverCopies";
 import { fileSideOf } from "./shareFilter";
 import { type SyncRelayStorage } from "./storage";
@@ -211,16 +214,11 @@ export function isCompressibleRelayRead(url: URL, request: Request, response?: R
 
 /** Parses `/sync/:workspaceId/ops/:operation`, already split into segments. */
 export function parseAccountOperationRoute(parts: readonly string[]): AccountOperationRoute {
-  // An ID that cannot be a workspace answers as one this account does not own.
-  try {
-    return {
-      route: "account-operation",
-      workspaceId: parseWorkspaceId(parts[1]),
-      operation: parts[3]!,
-    };
-  } catch {
-    throw notFound();
-  }
+  return {
+    route: "account-operation",
+    workspaceId: workspaceIdOrNotFound(parts[1]),
+    operation: parts[3]!,
+  };
 }
 
 /**
@@ -257,7 +255,6 @@ export function createAccountOperationRoute(options: {
   runs: Pick<ActiveRuns, "read">;
   /** The account's name, which a write's author takes. */
   lookupUserDisplayName?: LookupUserDisplayName;
-  refreshMentionAccountNames?: RefreshMentionAccountNames;
   /** This server's public origin, which issues its accounts' actor keys. Writes need it. */
   serverUrl?: string;
   /** The workspace's published apps, their review and approval, and launch grants. */
@@ -371,10 +368,7 @@ export function createAccountOperationRoute(options: {
       // An open can enroll a page, so the account's sign-ins also share one pace for it.
       (page && !limiter.allow(`account:${caller.userId}`, options.nowMs()))
     ) {
-      throw new RelayError(
-        "server_busy",
-        "This sign-in is asking faster than your server answers. Try again shortly.",
-      );
+      throw sessionRateLimited();
     }
     const app = options.phoneApps !== undefined && isPhoneAppOperation(route.operation);
     const collection =

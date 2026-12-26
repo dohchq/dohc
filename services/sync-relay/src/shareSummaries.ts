@@ -24,13 +24,8 @@ function storedSelectorKind(
   selectorJson: string,
 ): { selectorKind: "chat" | "group" | "workspace" } | Record<string, never> {
   try {
-    const parsed: unknown = JSON.parse(selectorJson);
-    const kind = (parsed as { kind?: unknown } | null)?.kind;
-    if (
-      typeof parsed === "object" &&
-      parsed !== null &&
-      (kind === "chat" || kind === "group" || kind === "workspace")
-    ) {
+    const kind = (JSON.parse(selectorJson) as { kind?: unknown } | null)?.kind;
+    if (kind === "chat" || kind === "group" || kind === "workspace") {
       return { selectorKind: kind };
     }
   } catch {
@@ -146,7 +141,6 @@ export function createShareSummaries(
       ...groupFileScope(share.workspaceId, selector, grant.access),
       access: grant.access,
       grantId: grant.grantId,
-      principalKind: grant.principalKind,
       generation: grant.generation,
       // The KIND survives the damage when it can be read at all. It is what
       // routes a row to the right manager, and losing it made a damaged
@@ -174,6 +168,7 @@ export function createShareSummaries(
     const base = shareSummaryBase(row, "owner", selector);
     return {
       ...base,
+      principalKind: grant.principalKind,
       ...(roster
         ? {
             granterUserId: share.granterUserId,
@@ -218,6 +213,7 @@ export function createShareSummaries(
     const roomShareId = storage.canvasRoomShareId(row.share.shareId);
     return {
       ...base,
+      principalKind: row.grant.principalKind,
       ...retiredWorkspaceShare(base.selector),
       ...(roomShareId ? { roomShareId } : {}),
       granterUserId: row.share.granterUserId,
@@ -229,17 +225,7 @@ export function createShareSummaries(
     };
   };
 
-  const linkGrantBody = (grant: {
-    grantId: string;
-    shareId: string;
-    principalKind: string;
-    access: string;
-    generation: number;
-    status: string;
-    createdAtMs: number;
-    revokedAtMs: number | null;
-    parentGrantId: string | null;
-  }) => ({
+  const linkGrantBody = (grant: SyncRelayShareGrantRow) => ({
     shareId: grant.shareId,
     grantId: grant.grantId,
     principalKind: grant.principalKind,
@@ -251,14 +237,7 @@ export function createShareSummaries(
     parentGrantId: grant.parentGrantId,
   });
 
-  const namedGrantTransitionBody = (grant: {
-    grantId: string;
-    access: string;
-    generation: number;
-    status: string;
-    revokedAtMs: number | null;
-    parentGrantId: string | null;
-  }) => ({
+  const namedGrantTransitionBody = (grant: SyncRelayShareGrantRow) => ({
     grantId: grant.grantId,
     access: grant.access,
     generation: grant.generation,
@@ -267,14 +246,7 @@ export function createShareSummaries(
     parentGrantId: grant.parentGrantId,
   });
 
-  type DependentGrant = {
-    grantId: string;
-    principalUserId: string | null;
-    access: string;
-    generation: number;
-    createdAtMs: number;
-  };
-  const dependentGrantSummary = async (grant: DependentGrant) => {
+  const dependentGrantSummary = async (grant: SyncRelayShareGrantRow) => {
     let recipientEmail: string | null = null;
     if (lookupUserEmail && grant.principalUserId) {
       try {
@@ -285,7 +257,7 @@ export function createShareSummaries(
     }
     return dependentSummary(grant, recipientEmail);
   };
-  const dependentSummary = (grant: DependentGrant, recipientEmail: string | null) => ({
+  const dependentSummary = (grant: SyncRelayShareGrantRow, recipientEmail: string | null) => ({
     grantId: grant.grantId,
     recipientUserId: grant.principalUserId,
     recipientEmail,
@@ -315,21 +287,8 @@ export function createShareSummaries(
     emails: ReadonlyMap<string, string>,
   ) => {
     const { share, grant } = row;
-    const storedSelector = parseStoredAnyShareSelectorJson(share.selectorJson);
-    const selector =
-      storedSelector && storedSelectorReadable(storedSelector, grant.access)
-        ? storedSelector
-        : null;
     return {
-      shareId: share.shareId,
-      grantId: grant.grantId,
-      ...labels(share.shareId, "owner"),
-      sharerName: null,
-      selector,
-      ...groupFileScope(share.workspaceId, selector, grant.access),
-      ...(selector ? {} : { damaged: true as const, ...storedSelectorKind(share.selectorJson) }),
-      access: grant.access,
-      generation: grant.generation,
+      ...shareSummaryBase(row, "owner"),
       status: grant.status,
       createdAtMs: grant.createdAtMs,
       revokedAtMs: grant.revokedAtMs,

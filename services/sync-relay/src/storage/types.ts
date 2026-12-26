@@ -1852,7 +1852,7 @@ export interface SyncRelayStorage {
     selectorPaths: readonly string[];
     limit: number;
     /** Lists only files this passes, paging past the rest. */
-    visible?: (path: string, blobSha256: string) => boolean;
+    visible?: (path: string, blobSha256: string, contentKind: "binary" | "text") => boolean;
   }): CurrentFileStateSnapshot;
   currentFileBlobByteLength(input: {
     workspaceId: string;

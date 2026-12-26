@@ -504,9 +504,8 @@ export function createShareReadQueries(
             (payload as Record<string, unknown>).authors = sharedMomentAuthors(
               row.admittedAuthorSnapshot,
             );
-            const mark = original.attributionUnavailable;
-            if (mark && typeof mark === "object" && !Array.isArray(mark)) {
-              const unavailable = mark as Record<string, unknown>;
+            const unavailable = asRecord(original.attributionUnavailable);
+            if (unavailable) {
               if (
                 typeof unavailable.settlementId === "string" &&
                 unavailable.settlementId.length > 0 &&
@@ -914,14 +913,8 @@ function revisionObjectIds(
   source: BlobSource,
 ): string[] {
   const versionId = targetVersionId(selector);
-  let payload: unknown;
-  try {
-    payload = JSON.parse(row.payloadJson);
-  } catch {
-    return [];
-  }
-  if (!payload || typeof payload !== "object" || Array.isArray(payload)) return [];
-  const record = payload as Record<string, unknown>;
+  const record = asRecord(JSON.parse(row.payloadJson));
+  if (!record) return [];
   const objectId = (value: unknown): value is string =>
     typeof value === "string" && value.length > 0;
 
@@ -939,8 +932,8 @@ function revisionObjectIds(
       : [];
   if (row.opKind !== "version.create" || !Array.isArray(record.forkSnapshots)) return [];
   return record.forkSnapshots.flatMap((raw: unknown) => {
-    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return [];
-    const snapshot = raw as Record<string, unknown>;
+    const snapshot = asRecord(raw);
+    if (!snapshot) return [];
     return snapshot.blobSha256 === sha256 &&
       matchesSource(storage, workspaceId, versionId, sha256, snapshot.path, source, row.relaySeq) &&
       objectId(snapshot.objectId) &&

@@ -112,7 +112,7 @@ export function createAutomationHostRoutes(
             releasedThroughMs: nonNegativeInteger(body.releasedThroughMs, "releasedThroughMs"),
             groups: groupHandover(body.groups),
             reach: reachHandover(body.reach),
-            groupsWatched: generation(body.groupsWatched),
+            groupsWatched: nonNegativeInteger(body.groupsWatched, "groupsWatched"),
           });
         case "take-over":
           return storage.takeOverAutomationHost({

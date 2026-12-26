@@ -13,6 +13,7 @@ import {
   type SafeOutboundRequest,
   type SafeOutboundResponse,
 } from "@dohc/service-http";
+import { DATASET_METADATA_MAX_BYTES } from "@dohc/security-contract/dataset";
 import { AUTOMATION_LIMITS } from "@dohc/app-backend-runtime/automation";
 import {
   AUTOMATION_HTTP_USER_AGENT,
@@ -42,7 +43,10 @@ import {
   workspaceSecretApprovalBinding,
   type OutboundWebhookDispatchResponse,
 } from "@dohc/workspace-contracts/http-step-approvals";
-import { sharedCollectionLevel } from "@dohc/security-contract/share-selector";
+import {
+  SHARED_COLLECTION_DEFINITION,
+  sharedCollectionLevel,
+} from "@dohc/security-contract/share-selector";
 import { isNormalizedRelativePath } from "@dohc/workspace-contracts/collection-values";
 import { isSharedWithMePath, stripWindowsAliasSuffix } from "@dohc/workspace-core";
 import {
@@ -54,7 +58,6 @@ import { checkAutomationReach } from "@dohc/automation-executor/automation-reach
 import { listRosterGrants, ownerRoster } from "@dohc/automation-executor/roster-listing";
 import { badRequest, notFound, relayError } from "./errors";
 import {
-  COLLECTION_SCHEMA_FILE,
   effectiveShareSelector,
   fileSideOf,
   leavesOutBelow,
@@ -74,7 +77,6 @@ const OUTBOUND_TIMEOUT_MS = 10_000;
 const OUTBOUND_MAX_HEADER_SIZE = 8_192;
 const OUTBOUND_MAX_RESPONSE_BYTES = 64 * 1024;
 const DATASET_DESCRIPTOR_FILENAME = "dataset.json";
-const MAX_DATASET_DESCRIPTOR_BYTES = 64 * 1024;
 
 function compareCodeUnits(left: string, right: string): number {
   return left < right ? -1 : left > right ? 1 : 0;
@@ -99,7 +101,7 @@ function readCommittedCollectionId(
   workspaceId: string,
   collectionPath: string,
 ): string | null {
-  const schemaPath = `${collectionPath}/${COLLECTION_SCHEMA_FILE}`;
+  const schemaPath = `${collectionPath}/${SHARED_COLLECTION_DEFINITION}`;
   const objectId = storage.currentFileObjectId({
     workspaceId,
     versionId: MAIN_VERSION_ID,
@@ -110,7 +112,7 @@ function readCommittedCollectionId(
     workspaceId,
     MAIN_VERSION_ID,
     `${collectionPath}/${DATASET_DESCRIPTOR_FILENAME}`,
-    MAX_DATASET_DESCRIPTOR_BYTES,
+    DATASET_METADATA_MAX_BYTES,
   );
   if (descriptorText === null) return null;
   try {

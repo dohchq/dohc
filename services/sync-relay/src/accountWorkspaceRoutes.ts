@@ -2,8 +2,8 @@ import { jsonResponse, type TokenBucketLimiter } from "@dohc/service-http";
 import type { AccountSession, ResolveAccountSession } from "@dohc/workspace-auth/session";
 import { parseWorkspaceLastSeenCursor } from "@dohc/workspace-contracts/last-seen";
 import { conditionalJsonResponse } from "./conditionalJson";
-import { badRequest, notFound, RelayError, relayError } from "./errors";
-import { parseWorkspaceId, readJsonObject } from "./requestInputs";
+import { badRequest, notFound, sessionRateLimited, relayError } from "./errors";
+import { workspaceIdOrNotFound, readJsonObject } from "./requestInputs";
 import { accountIsFenced } from "./storage/accountDeletion";
 import type { SyncRelayStorage } from "./storage";
 import type { OwnerLiveSockets } from "./namedLiveRoutes";
@@ -24,19 +24,10 @@ export function parseAccountRoute(parts: readonly string[]): AccountWorkspaceRou
   if (parts[2] !== "workspaces") throw notFound();
   if (parts.length === 3) return { route: "account-workspaces" };
   if (parts.length === 4) {
-    // An ID that cannot be a workspace answers as one this account does not own.
-    try {
-      return { route: "account-workspace", workspaceId: parseWorkspaceId(parts[3]) };
-    } catch {
-      throw notFound();
-    }
+    return { route: "account-workspace", workspaceId: workspaceIdOrNotFound(parts[3]) };
   }
   if (parts.length === 5 && parts[4] === "last-seen") {
-    try {
-      return { route: "account-workspace-last-seen", workspaceId: parseWorkspaceId(parts[3]) };
-    } catch {
-      throw notFound();
-    }
+    return { route: "account-workspace-last-seen", workspaceId: workspaceIdOrNotFound(parts[3]) };
   }
   throw notFound();
 }
@@ -96,10 +87,7 @@ export function createAccountWorkspaceRoutes(options: {
       const caller = await sessionOf(request);
       if (caller.clientKind !== "phone") throw notFound();
       if (options.limiter && !options.limiter.allow(caller.sessionId, nowMs())) {
-        throw new RelayError(
-          "server_busy",
-          "This sign-in is asking faster than your server answers. Try again shortly.",
-        );
+        throw sessionRateLimited();
       }
       // Nothing is awaited between the sign-in's check and the answer.
       return jsonResponse({ ok: true, ...storage.listOpenQuestions(caller.userId) }, 200, {
@@ -112,10 +100,7 @@ export function createAccountWorkspaceRoutes(options: {
       }
       const caller = await sessionOf(request);
       if (options.limiter && !options.limiter.allow(caller.sessionId, nowMs())) {
-        throw new RelayError(
-          "server_busy",
-          "This sign-in is asking faster than your server answers. Try again shortly.",
-        );
+        throw sessionRateLimited();
       }
       if (request.method === "GET") {
         const result = storage.getWorkspaceLastSeen({

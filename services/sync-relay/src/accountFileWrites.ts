@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import { rm } from "node:fs/promises";
 import { join } from "node:path";
 import { isFolderMarkerPath } from "@dohc/security-contract/access-rules";
@@ -31,8 +30,8 @@ import {
   type WriteAuthor,
 } from "@dohc/workspace-engine-client";
 import { currentAccountFeedCursor, hiddenFile } from "./accountFeed";
-import { pathCollisionKey } from "./pathCollisionKey";
-import { badRequest, RelayError, relayError } from "./errors";
+import { pathCollisionKey } from "@dohc/workspace-contracts/path-floor";
+import { badRequest, RelayError, relayError, unconfirmed } from "./errors";
 import { liveEditors } from "./liveEditors";
 import { LiveRoomUnsavedError, type LiveRooms } from "./liveRoom";
 import { untilAborted } from "./namedLiveFrameHost";
@@ -125,7 +124,7 @@ const UNSETTLED_CODES = new Set([
 const UNSETTLED_MSG =
   "Recent live edits have not finished saving yet. Wait a moment, then try again.";
 const ACTIVE_MSG = "Someone is editing this page right now. Close it everywhere, then try again.";
-const parentDir = (path: string) =>
+export const parentDir = (path: string) =>
   path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "";
 const refuse = (refusal: AccountFileWriteRefusal, reason: string): AccountFileWriteResult => ({
   ok: false,
@@ -372,15 +371,9 @@ export function parseBase64Bytes(value: unknown, maxBytes: number, what: string)
       "payload_too_large",
       `${what} can be up to ${maxBytes / (1024 * 1024)} MiB (${maxBytes} bytes). This one is ${byteLength} bytes.`,
     );
-  if (value.length % 4 !== 0 || !/^[A-Za-z0-9+/]*={0,2}$/.test(value))
-    throw badRequest("Invalid file content encoding.");
-  if (byteLength < 1) throw badRequest("File content cannot be empty.");
-  const last = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/".indexOf(
-    value[value.length - pad - 1]!,
-  );
-  if (last < 0 || (pad === 2 && (last & 15) !== 0) || (pad === 1 && (last & 3) !== 0))
-    throw badRequest("Invalid file content encoding.");
-  return Buffer.from(value, "base64");
+  const bytes = Buffer.from(value, "base64");
+  if (bytes.toString("base64") !== value) throw badRequest("Invalid file content encoding.");
+  return bytes;
 }
 
 export function parseAccountFileWrite(operation: AccountFileWriteOperation, args: unknown) {
@@ -467,6 +460,58 @@ export function parseAccountFileWrite(operation: AccountFileWriteOperation, args
     expectedObjectId: parseObjectId(body.expectedObjectId),
     requestId: parseRequestId(body.requestId),
   } as const;
+}
+
+/** Reuse an earlier create only when its correlation ID matches this request. */
+export async function createIdempotentFile(
+  files: VersionedLiveAdapter,
+  input: {
+    readonly workspaceId: string;
+    readonly path: string;
+    readonly text: string;
+    readonly requestId: string;
+    readonly correlationId: string;
+    readonly author: WriteAuthor;
+  },
+): Promise<{ readonly ok: true; readonly objectId: string } | { readonly ok: false }> {
+  try {
+    const written = await files.writeTextFile({
+      workspaceId: input.workspaceId,
+      versionId: "main",
+      path: input.path,
+      text: input.text,
+      publish: true,
+      createOnly: true,
+      requestId: input.requestId,
+      metadata: { origin: "api", correlationId: input.correlationId },
+      author: input.author,
+    });
+    return { ok: true, objectId: written.object.id };
+  } catch (error) {
+    if (!(error instanceof DaemonRefusalError)) throw error;
+    const existing = await files.readTextFile({
+      workspaceId: input.workspaceId,
+      versionId: "main",
+      path: input.path,
+    });
+    if (existing)
+      return existing.metadataCorrelationId === input.correlationId
+        ? { ok: true, objectId: existing.objectId }
+        : { ok: false };
+    if (
+      error.message === "target-path-exists" ||
+      error.message === "invalid-input" ||
+      (
+        await files.listTextFileMetadata({
+          workspaceId: input.workspaceId,
+          versionId: "main",
+          under: input.path,
+        })
+      ).length > 0
+    )
+      return { ok: false };
+    throw error;
+  }
 }
 
 /** Writes a new file, or finds the one an earlier try wrote. Null when another file holds its path. */
@@ -720,8 +765,6 @@ export async function runAccountFileWrite(
   // Whether the server's own copy sent its change, also when Main then refused it.
   const objectAt = (path: string) =>
     deps.storage.objectIdAtPathInVersion({ workspaceId, versionId: "main", path, orRefused: true });
-  const unconfirmed = (what: string) =>
-    new RelayError("server_busy", `Your server could not confirm ${what} yet. Try again.`, 503);
   const complete = async (answer: AccountFileWriteResult) => {
     await authorize();
     deps.copies.hold(visitor.userId, workspaceId);
@@ -762,33 +805,16 @@ export async function runAccountFileWrite(
         await files.ensureMainVersion({ workspaceId });
         await assertOutsideCollection(files, workspaceId, parsed.path);
         const correlationId = `phone-create:${parsed.requestId}`;
-        let objectId: string;
-        try {
-          objectId = (
-            await files.writeTextFile({
-              workspaceId,
-              versionId: "main",
-              path: parsed.path,
-              text: "",
-              publish: true,
-              createOnly: true,
-              requestId: parsed.requestId,
-              metadata: { origin: "api", correlationId },
-              author,
-            })
-          ).object.id;
-        } catch (error) {
-          if (!(error instanceof DaemonRefusalError)) throw error;
-          const existing = await files.readTextFile({
-            workspaceId,
-            versionId: "main",
-            path: parsed.path,
-          });
-          if (!existing) throw error;
-          if (existing.metadataCorrelationId !== correlationId)
-            return refuse("path-exists", "A file with this name already exists.");
-          objectId = existing.objectId;
-        }
+        const created = await createIdempotentFile(files, {
+          workspaceId,
+          path: parsed.path,
+          text: "",
+          requestId: parsed.requestId,
+          correlationId,
+          author,
+        });
+        if (!created.ok) return refuse("path-exists", "A file with this name already exists.");
+        const { objectId } = created;
         await seedRichDocLineage(deps.storage, replica, {
           workspaceId,
           path: parsed.path,
@@ -823,8 +849,7 @@ export async function runAccountFileWrite(
             versionId: "main",
             path: parsed.path,
           });
-          const sha256 = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
-          if (!existing || sha256(existing) !== sha256(parsed.bytes))
+          if (!existing || Buffer.compare(existing, parsed.bytes) !== 0)
             throw relayError(
               "conflict",
               "This requestId was already used for different file content.",

@@ -1,3 +1,4 @@
+import { isFolderMarkerPath } from "@dohc/security-contract/access-rules";
 import { classifyEngineFilePathForRead } from "@dohc/security-contract/engine-path-floor";
 import { liveDocumentKindForPath } from "@dohc/workspace-contracts/live-documents";
 import {
@@ -22,6 +23,10 @@ export function hiddenFile(path: string | undefined): boolean {
 /** Whether a read shows this path: never a secret or ignored file. */
 export const pathShown = (path: string | undefined): boolean =>
   path === undefined || !hiddenFile(path);
+
+/** A path a phone read shows: never a secret, ignored or folder-marker file. */
+export const fileShown = (path: string | null): path is string =>
+  path !== null && !isFolderMarkerPath(path) && pathShown(path);
 
 const isPage = (path: string) => liveDocumentKindForPath(path) === "richdoc";
 

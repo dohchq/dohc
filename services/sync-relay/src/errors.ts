@@ -260,6 +260,17 @@ export function badRequest(message: string): RelayError {
   return new RelayError("bad_request", message);
 }
 
+export function unconfirmed(what: string): RelayError {
+  return relayError("server_busy", `Your server could not confirm ${what} yet. Try again.`);
+}
+
+export function sessionRateLimited(): RelayError {
+  return relayError(
+    "server_busy",
+    "This sign-in is asking faster than your server answers. Try again shortly.",
+  );
+}
+
 export function notFound(): RelayError {
   return new RelayError("not_found");
 }

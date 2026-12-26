@@ -14,7 +14,7 @@ import type { PersonalAgents } from "./personalAgents";
 import { observeRelayWrites } from "./relayWriteChanges";
 import { parseString, parseWorkspaceId } from "./requestInputs";
 import { serviceHostReadiness, type ServiceHostReadinessHost } from "./serviceHostEnrollmentRoutes";
-import { MAX_SHARE_PATH_CHARS } from "./shareFilter";
+import { MAX_SHARE_PATH_CHARS } from "@dohc/security-contract/share-selector";
 import type { SyncRelayStorage } from "./storage";
 import type { LiveJournalHistoryAuthority } from "./storage/liveJournalHistory";
 import type { PersonalCredential } from "./storage/personalAgentChat";

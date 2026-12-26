@@ -14,7 +14,13 @@ import {
   recoverPublicLinkUrl,
   sealLinkBearer,
 } from "./linkSecurity";
-import { parseShareId, parseString, parseWorkspaceId, readJsonObject } from "./requestInputs";
+import {
+  isShareId,
+  parseShareId,
+  parseString,
+  parseWorkspaceId,
+  readJsonObject,
+} from "./requestInputs";
 import {
   namedInvitationReply,
   namedShareRows,
@@ -41,7 +47,6 @@ import type {
   SyncRelayStorage,
 } from "./storage";
 import type { WorkspaceOwnerCheck, Workspaces } from "./storage/workspaces";
-import { MAX_SHARE_ID_CHARS } from "./wireLimits";
 
 // A response that carries a link URL is a bearer secret: never cached.
 const NO_STORE = { "cache-control": "private, no-store" };
@@ -125,8 +130,6 @@ export function createShareGrantRoutes(
     | "retuneShareGrant"
     | "retuneNamedShareGrant"
     | "promoteShareGrant"
-    | "revokeShareGrant"
-    | "revokeShare"
     | "removeShareAccess"
     | "serviceHostEnrollmentsCoveredByShare"
     | "undoShareRemoval"
@@ -228,6 +231,43 @@ export function createShareGrantRoutes(
     requireEditableSelector(access, selectorJson);
     return access;
   };
+  function linkCredential(grantId: string, secret: string) {
+    const credentialId = newId();
+    return {
+      credentialId,
+      secretSealed: sealLinkBearer(secret, linkKey!, credentialId, grantId),
+      secretHash: hashLinkBearer(secret, linkKey!),
+    };
+  }
+  function linkGrant(
+    shareId: string,
+    grantId: string,
+    access: string,
+    createdAtMs: number,
+    secret: string,
+  ) {
+    const grant: SyncRelayShareGrantRow = {
+      grantId,
+      shareId,
+      principalKind: "link",
+      principalUserId: null,
+      principalEmail: null,
+      access,
+      generation: 1,
+      status: "active",
+      createdAtMs,
+      revokedAtMs: null,
+      parentGrantId: null,
+    };
+    const credential = {
+      ...linkCredential(grantId, secret),
+      grantId,
+      generation: grant.generation,
+      mintedAtMs: createdAtMs,
+      retiredAtMs: null,
+    };
+    return { grant, credential };
+  }
   const requireOwnedGrant = (
     kind: "link" | "user" | "person",
     shareId: string,
@@ -346,12 +386,7 @@ export function createShareGrantRoutes(
         },
         mintCredential: () => {
           secret = newLinkBearer();
-          const credentialId = newId();
-          return {
-            credentialId,
-            secretSealed: sealLinkBearer(secret, linkKey!, credentialId, grant.grantId),
-            secretHash: hashLinkBearer(secret, linkKey!),
-          };
+          return linkCredential(grant.grantId, secret);
         },
       });
       if (!result.ok) {
@@ -374,7 +409,6 @@ export function createShareGrantRoutes(
         NO_STORE,
       );
     }
-    if (route.route === "share-link-rotate") throw relayError("method_not_allowed");
 
     if (route.route === "share-link-retune" && request.method === "POST") {
       const input = await readJsonObject(request);
@@ -414,12 +448,7 @@ export function createShareGrantRoutes(
             ? {
                 mintCredential: () => {
                   secret = newLinkBearer();
-                  const credentialId = newId();
-                  return {
-                    credentialId,
-                    secretSealed: sealLinkBearer(secret, linkKey!, credentialId, grant.grantId),
-                    secretHash: hashLinkBearer(secret, linkKey!),
-                  };
+                  return linkCredential(grant.grantId, secret);
                 },
               }
             : {}),
@@ -449,7 +478,6 @@ export function createShareGrantRoutes(
         NO_STORE,
       );
     }
-    if (route.route === "share-link-retune") throw relayError("method_not_allowed");
 
     if (route.route === "share-grant-promote" && request.method === "POST") {
       const input = await readJsonObject(request);
@@ -475,7 +503,6 @@ export function createShareGrantRoutes(
         ...namedGrantTransitionBody(result.grant),
       });
     }
-    if (route.route === "share-grant-promote") throw relayError("method_not_allowed");
 
     if (route.route === "share-grant-retune" && request.method === "POST") {
       const input = await readJsonObject(request);
@@ -486,20 +513,7 @@ export function createShareGrantRoutes(
       const accessValidation = passed(validateFileShareAccess(input.access));
       const access = accessValidation.access;
       const owned = () => {
-        const share = storage.getShare(route.shareId);
-        const grant = storage.getShareGrant(route.grantId);
-        if (
-          !share ||
-          share.granterUserId !== actor.userId ||
-          !storage.workspaces.isOwnedBy(share.workspaceId, actor.userId) ||
-          !grant ||
-          grant.shareId !== share.shareId ||
-          grant.principalKind === "link" ||
-          grant.status !== "active" ||
-          grant.revokedAtMs !== null
-        ) {
-          throw notFound();
-        }
+        const { share, grant } = requireOwnedGrant("person", route.shareId, route.grantId, actor);
         requireShareWorkspace(share, workspaceId);
         return { share, grant };
       };
@@ -524,7 +538,6 @@ export function createShareGrantRoutes(
         ...namedGrantTransitionBody(result.grant),
       });
     }
-    if (route.route === "share-grant-retune") throw relayError("method_not_allowed");
 
     if (route.route === "share-grant-revoke" && request.method === "POST") {
       const input = await readJsonObject(request);
@@ -563,7 +576,6 @@ export function createShareGrantRoutes(
         undo: result.undo,
       });
     }
-    if (route.route === "share-grant-revoke") throw relayError("method_not_allowed");
 
     if (route.route === "share-grant-invitation-email" && request.method === "POST") {
       const input = await readJsonObject(request);
@@ -612,7 +624,6 @@ export function createShareGrantRoutes(
         })),
       });
     }
-    if (route.route === "share-grant-invitation-email") throw relayError("method_not_allowed");
 
     if (route.route === "share-revoke" && request.method === "POST") {
       const share = storage.getShare(route.shareId);
@@ -787,33 +798,12 @@ export function createShareGrantRoutes(
         labels: { subjectName: normalizeShareLabel(input.subjectName) },
         createdAtMs,
       };
-      const grant = {
-        grantId,
-        shareId,
-        principalKind: "link" as const,
-        principalUserId: null,
-        principalEmail: null,
-        access,
-        generation: 1,
-        status: "active" as const,
-        createdAtMs,
-        revokedAtMs: null,
-        parentGrantId: null,
-      };
-      const credentialId = newId();
+      const { grant, credential } = linkGrant(shareId, grantId, access, createdAtMs, secret);
       const created = storage.createFileLinkShare({
         ...(operationId ? { operation: { operationId, requestJson } } : {}),
         share,
         grant,
-        credential: {
-          credentialId,
-          secretSealed: sealLinkBearer(secret, linkKey!, credentialId, grantId),
-          grantId,
-          secretHash: hashLinkBearer(secret, linkKey!),
-          generation: 1,
-          mintedAtMs: createdAtMs,
-          retiredAtMs: null,
-        },
+        credential,
         guard: () => {
           if (!storage.workspaces.isOwnedBy(route.workspaceId, actor.userId)) throw notFound();
           if (intake && storage.listLinkGrantsByWorkspace(route.workspaceId).links.length)
@@ -833,7 +823,6 @@ export function createShareGrantRoutes(
         NO_STORE,
       );
     }
-    if (route.route === "share-link-create-atomic") throw relayError("method_not_allowed");
 
     if (route.route === "share-link-create" && request.method === "POST") {
       const input = await readJsonObject(request);
@@ -862,31 +851,10 @@ export function createShareGrantRoutes(
       const secret = newLinkBearer();
       const grantId = newGrantId();
       const createdAtMs = nowMs();
-      const grant = {
-        grantId,
-        shareId: share.shareId,
-        principalKind: "link" as const,
-        principalUserId: null,
-        principalEmail: null,
-        access,
-        generation: 1,
-        status: "active" as const,
-        createdAtMs,
-        revokedAtMs: null,
-        parentGrantId: null,
-      };
-      const credentialId = newId();
+      const { grant, credential } = linkGrant(share.shareId, grantId, access, createdAtMs, secret);
       const created = storage.createLinkGrant({
         grant,
-        credential: {
-          credentialId,
-          secretSealed: sealLinkBearer(secret, linkKey!, credentialId, grantId),
-          grantId,
-          secretHash: hashLinkBearer(secret, linkKey!),
-          generation: 1,
-          mintedAtMs: createdAtMs,
-          retiredAtMs: null,
-        },
+        credential,
       });
       if (!created) throw notFound();
       return jsonResponse(
@@ -899,15 +867,11 @@ export function createShareGrantRoutes(
         NO_STORE,
       );
     }
-    if (route.route === "share-link-create") throw relayError("method_not_allowed");
 
     if (route.route === "shares-create" && request.method === "POST") {
       const input = await readJsonObject(request);
       if ("sharerName" in input) throw badRequest("The relay supplies the sender.");
-      // Two grant kinds share one create surface: a chat grant (addressed by
-      // channelWireId + optional access) or the path/version grant. The
-      // recipient addressing, pending-invite, and anti-enumeration behavior
-      // below is identical for both.
+      // File, chat and Group invitations share the same recipient handling.
       const { selector, access } = (() => {
         if (input.channelWireId !== undefined && input.paths !== undefined) {
           // One share for a group: the channel and its folder together.
@@ -928,11 +892,7 @@ export function createShareGrantRoutes(
             ),
           );
           const accessValidation = passed(validateChatShareAccess(input.access));
-          const selector = groupValidation.selector;
-          if (selectorTargetsBlockedChannel(storage, route.workspaceId, selector)) {
-            throw relayError("invalid_chat", "chat is not shareable");
-          }
-          return { selector, access: accessValidation.access };
+          return { selector: groupValidation.selector, access: accessValidation.access };
         }
         if (input.channelWireId !== undefined) {
           // Fail closed on an ambiguous body: a chat selector must not
@@ -983,9 +943,6 @@ export function createShareGrantRoutes(
       // there is no account existence to leak — echo it back.
       if (input.recipientUserId !== undefined) {
         const recipientUserId = parseRecipientUserId(input.recipientUserId, actor.userId);
-        if (selectorTargetsBlockedChannel(storage, route.workspaceId, selector)) {
-          throw relayError("invalid_chat", "chat is not shareable");
-        }
         const created = storage.createShare(namedShareRows(named, recipientUserId, null));
         // The recipient's or the granter's account is being deleted.
         if (!created) throw notFound();
@@ -1052,12 +1009,7 @@ function parseExpectedDependentGrantIds(
   }
   const normalized = new Set<string>();
   for (const grantId of value) {
-    if (
-      typeof grantId !== "string" ||
-      grantId.length === 0 ||
-      grantId.length > MAX_SHARE_ID_CHARS ||
-      !/^[a-z0-9][a-z0-9-]*$/u.test(grantId)
-    ) {
+    if (!isShareId(grantId)) {
       throw badRequest("expectedDependentGrantIds must be an array of grant ids");
     }
     normalized.add(grantId);

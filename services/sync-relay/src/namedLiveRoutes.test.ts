@@ -16,7 +16,6 @@ import {
   frames,
   limits,
   cleanups,
-  phoneState,
   phoneScope,
   phoneHeaders,
   browserHeaders,
@@ -410,24 +409,7 @@ it.each<Record<string, string>>([
 
 describe("an owner's phone", () => {
   type Fixture = Awaited<ReturnType<typeof fixture>>;
-  const phoneFixture = (rooms?: LiveRooms, production = false) => {
-    phoneState.expiresAt = 8e12;
-    return fixture(
-      production ? selfHostLiveProfile().namedLive.transport : limits,
-      false,
-      undefined,
-      true,
-      false,
-      production ? createLiveConnectionAdmission() : undefined,
-      production ? 1 : 0,
-      production ? 1 : 0,
-      production,
-      undefined,
-      undefined,
-      undefined,
-      rooms,
-    );
-  };
+  const phoneFixture = () => fixture(limits, false, undefined, true);
   const mintPhone = async (f: Fixture, changed: Partial<typeof phoneScope> = {}) =>
     (await f.tickets.mint({ objectId: f.binding.objectId }, { ...phoneScope, ...changed }))!;
 
@@ -567,11 +549,7 @@ describe("desktop account session standing", () => {
       false,
       true,
       undefined,
-      0,
-      0,
       false,
-      undefined,
-      undefined,
       undefined,
       undefined,
       true,
@@ -681,11 +659,7 @@ describe("who has a page open", () => {
       false,
       false,
       undefined,
-      0,
-      0,
       false,
-      undefined,
-      undefined,
       undefined,
       rooms,
     );
@@ -739,11 +713,7 @@ it("rechecks no live connection for a Group's posts, and still closes a named pe
     false,
     false,
     admission,
-    0,
-    0,
     true,
-    scope.workspaceId,
-    scope.shareId,
     { people: 4, documents: 2 },
   );
   f.captureNative.mockImplementation(async (current?: LiveObjectBinding) => {

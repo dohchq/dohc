@@ -59,7 +59,6 @@ const SHARE_WEB = "https://share.test",
  */
 async function phone(
   options: {
-    waitMs?: number;
     blocked?: (doc: {
       workspaceId: string;
       objectId: string;
@@ -122,7 +121,6 @@ async function phone(
     sessions,
     nowMs: () => now,
     editorLimits,
-    ...(options.waitMs === undefined ? {} : { waitMs: options.waitMs }),
   });
   const hub = new DiscussionActivityHub();
   const route = createAccountOperationRoute({

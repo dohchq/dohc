@@ -1,5 +1,4 @@
 import { MAX_NAMED_CHAT_FOLLOW_REQUESTS } from "@dohc/security-contract/share-discussion";
-import { CHAT_FILE_LINK_WITHHELD } from "@dohc/workspace-contracts/chat-mentions";
 import { jsonResponse, readBoundedJson } from "@dohc/service-http";
 import { parseLiveUpdateIdentifier } from "@dohc/live-session-contract/live-update-admission";
 import type { ResolveActor } from "@dohc/workspace-auth/session";
@@ -20,7 +19,7 @@ import {
   DiscussionActivityCapacityError,
   type DiscussionActivityHub,
 } from "./discussionActivity";
-import type { NamedLiveBrowserHttpLimits } from "./namedLiveBrowserHttp";
+import { runNamedRequest, type NamedLiveBrowserHttpLimits } from "./namedLiveBrowserHttp";
 import {
   accountDisplayName,
   chatMentionBodies,
@@ -56,7 +55,6 @@ import {
   withheldLinkText,
   type AnyShareSelector,
   type ChatShareThreadResolver,
-  type ShareSelector,
   type ThreadFileBinding,
 } from "./shareFilter";
 import type { createShareReadQueries } from "./shareReadQueries";
@@ -68,7 +66,6 @@ import { MAX_DISCUSSION_ACTIVITY_HOLD_MS } from "./wireLimits";
 import { workspaceChatAccess, workspaceFileReach, workspaceGroupReachable } from "./workspaceReach";
 
 const MAX_MESSAGE_BODY_BYTES = 64 * 1024;
-const MAX_THREAD_TITLE_UNITS = 200;
 // About 100 people with two tabs each, and room to spare.
 export const MAX_BROWSER_CHAT_FOLLOWS_PER_WORKSPACE = 512;
 /**
@@ -184,11 +181,10 @@ function linkProvenanceHolds(p: Record<string, unknown>, originId: string): bool
  * profile name "You". An agent's or automation's message names the account it
  * ran for the same way. Each account is looked up once per page.
  */
-export async function namedByAccount<Message extends NamedChatMessage>(
+async function namedByAccount<Message extends NamedChatMessage>(
   messages: Message[],
-  lookup: LogAuthorNameLookup | undefined,
+  nameOf: (userId: string) => Promise<string>,
 ): Promise<Message[]> {
-  const nameOf = accountNames(lookup);
   return Promise.all(
     messages.map(async (message) => {
       if (message.authorUserId === null) return message;
@@ -308,14 +304,11 @@ export interface AppendNamedChatMessageInput {
   userId: string;
   owned?: boolean;
   humanOnly?: boolean;
-  allowPostParent?: boolean;
-  redactFileLinks?: boolean;
   bindRequest?: boolean;
   channelWireId: string | null;
   file?: CommentFile | null;
   id: unknown;
   body: unknown;
-  title?: unknown;
   threadId?: unknown;
   lane?: unknown;
   parentMessageId?: unknown;
@@ -331,45 +324,9 @@ export interface AppendNamedChatMessageInput {
   authorizeAppend(): Pick<AuthorizedShareAction, "effectiveSelector"> & {
     share: { shareId: string; workspaceId: string };
   };
-  requireParentMessage?: (threadId: string, parentMessageId: string) => void;
   afterNameLookup?: () => Promise<void>;
   recheckRead?: () => void;
   checkDraft?: (draft: ThreadedChatMessage | null) => void;
-}
-
-const fileReachOf = (selector: AnyShareSelector) =>
-  isWorkspaceSelector(selector) ? workspaceFileReach(selector) : null;
-
-function redactWithPlaceholder(
-  raw: string,
-  files: ShareSelector | null,
-  placeholder: string,
-): string {
-  if (!raw.includes("@[")) return raw;
-  let out = "";
-  let at = 0;
-  for (let start = raw.indexOf("@[", at); start >= 0; start = raw.indexOf("@[", at)) {
-    let stop = start + 2;
-    while (stop < raw.length && raw[stop] !== "]" && raw[stop] !== "\n" && raw[stop] !== "\r")
-      stop++;
-    const end = raw[stop] === "]" ? stop + 1 : stop;
-    const span = raw.slice(start, end);
-    const replaced = withheldLinkText(span, files);
-    out += raw.slice(at, start) + (replaced === CHAT_FILE_LINK_WITHHELD ? placeholder : replaced);
-    at = end;
-  }
-  return out + raw.slice(at);
-}
-
-function redactBounded(
-  raw: string,
-  files: ShareSelector | null,
-  fits: (text: string) => boolean,
-): string {
-  const redacted = withheldLinkText(raw, files);
-  if (fits(redacted)) return redacted;
-  const shorter = redactWithPlaceholder(raw, files, "(hidden)");
-  return fits(shorter) ? shorter : redactWithPlaceholder(raw, files, "--");
 }
 
 export type ShareAppendStorage = Pick<
@@ -464,16 +421,8 @@ export async function appendNamedChatMessage(input: AppendNamedChatMessageInput)
   const agentName = authorKind === "agent" ? displayName(input.authorDisplayName) : undefined;
   if (typeof input.body !== "string" || !input.body.isWellFormed())
     throw badRequest("invalid body");
-  const rawBody = input.body.replace(/\r\n?/gu, "\n").trimEnd();
-  if (!rawBody || Buffer.byteLength(rawBody) > MAX_MESSAGE_BODY_BYTES)
-    throw badRequest("invalid body");
-  let rawTitle = "";
-  if (input.title !== undefined) {
-    if (typeof input.title !== "string" || !input.title.isWellFormed())
-      throw badRequest("invalid title");
-    rawTitle = input.title.trim();
-    if (rawTitle.length > MAX_THREAD_TITLE_UNITS) throw badRequest("invalid title");
-  }
+  const body = input.body.replace(/\r\n?/gu, "\n").trimEnd();
+  if (!body || Buffer.byteLength(body) > MAX_MESSAGE_BODY_BYTES) throw badRequest("invalid body");
   const originId = "browser-chat";
   const storedOrigin = owned
     ? ownerBrowserOrigin(userId)
@@ -481,8 +430,7 @@ export async function appendNamedChatMessage(input: AppendNamedChatMessageInput)
   const messageId = `browser-message:${sha256Hex(JSON.stringify([shareId, userId, id]))}`;
   const replying = input.threadId !== undefined;
   if ((file || replying) && input.lane !== undefined) throw badRequest("invalid thread");
-  if (file && !input.allowPostParent && input.parentMessageId !== undefined)
-    throw badRequest("invalid parent");
+  if (file && input.parentMessageId !== undefined) throw badRequest("invalid parent");
   const parentMessageId =
     input.parentMessageId === undefined
       ? undefined
@@ -500,8 +448,8 @@ export async function appendNamedChatMessage(input: AppendNamedChatMessageInput)
           ...(file ? (replying ? [file.objectId] : [file.objectId, file.filePath]) : []),
           requestedThreadId ?? "",
           parentMessageId ?? null,
-          rawTitle,
-          rawBody,
+          "", // Keep the empty title slot in existing phone retry hashes.
+          body,
         ]),
       )
     : undefined;
@@ -537,7 +485,8 @@ export async function appendNamedChatMessage(input: AppendNamedChatMessageInput)
         : storage.findChannelChatThread(workspaceId, channelWireId!)
       : null;
   const createThread = !replying && (stored ? storedThread === ownThread : chatThread === null);
-  const threadId = chatThread ?? (createThread ? ownThread : requestedThreadId!);
+  const threadId = chatThread ?? (createThread ? ownThread : requestedThreadId);
+  if (threadId === undefined) throw relayError("conflict");
   if (!threadId.isWellFormed()) throw badRequest("invalid thread id");
   if (file && replying && commentFileOf(storage, workspaceId, threadId)?.objectId !== file.objectId)
     throw notFound();
@@ -550,14 +499,8 @@ export async function appendNamedChatMessage(input: AppendNamedChatMessageInput)
   const threadLane = file
     ? "posts"
     : (lane ?? storage.findThreadCreateLane(workspaceId, threadId) ?? "posts");
-  if (
-    parentMessageId !== undefined &&
-    (!replying ||
-      (!input.allowPostParent && threadLane !== "chat") ||
-      !parentMessageId.isWellFormed())
-  )
+  if (parentMessageId !== undefined && (!replying || threadLane !== "chat"))
     throw badRequest("invalid parent");
-  if (parentMessageId !== undefined) input.requireParentMessage?.(threadId, parentMessageId);
   const rawAccountName = await accountDisplayName(input.lookupUserDisplayName, userId);
   input.signal?.throwIfAborted();
   await input.afterNameLookup?.();
@@ -566,24 +509,6 @@ export async function appendNamedChatMessage(input: AppendNamedChatMessageInput)
   const accountName = rawAccountName ?? "Unnamed";
   const authorDisplayName = agentName ?? accountName;
   const authorOwnerDisplayName = authorKind === "agent" ? accountName : undefined;
-  let body = rawBody;
-  let threadTitle = createThread && !file && threadLane === "posts" ? rawTitle : "";
-  const redactFiles =
-    input.redactFileLinks && !owned ? fileReachOf(authorized.effectiveSelector) : undefined;
-  if (redactFiles !== undefined) {
-    body = redactBounded(
-      body,
-      redactFiles,
-      (text) => Buffer.byteLength(text) <= MAX_MESSAGE_BODY_BYTES,
-    );
-    if (threadTitle) {
-      threadTitle = redactBounded(
-        threadTitle,
-        redactFiles,
-        (text) => text.length <= MAX_THREAD_TITLE_UNITS,
-      );
-    }
-  }
   let wakes: BrowserPostWakes | undefined;
   if (owned && !stored) {
     const nowMs = input.nowMs();
@@ -618,7 +543,7 @@ export async function appendNamedChatMessage(input: AppendNamedChatMessageInput)
                   linkedAtMs: createdAtMs,
                   createdAtMs,
                 }
-              : { threadId, title: threadTitle, channelWireId, lane: threadLane, createdAtMs },
+              : { threadId, title: "", channelWireId, lane: threadLane, createdAtMs },
           },
         ]
       : []),
@@ -669,19 +594,6 @@ export async function appendNamedChatMessage(input: AppendNamedChatMessageInput)
     guard: () => {
       const fresh = input.authorizeAppend();
       if (fresh.share.workspaceId !== workspaceId) throw notFound();
-      if (parentMessageId !== undefined) input.requireParentMessage?.(threadId, parentMessageId);
-      if (input.redactFileLinks && !owned) {
-        const freshFiles = fileReachOf(fresh.effectiveSelector);
-        if (
-          withheldLinkText(body, freshFiles) !== body ||
-          (threadTitle && withheldLinkText(threadTitle, freshFiles) !== threadTitle)
-        )
-          throw new RelayError(
-            "server_busy",
-            "Your access to this workspace changed. Try again.",
-            503,
-          );
-      }
       if (file && createThread) {
         const createOp = ops.find((op) => op.opKind === "chat.thread.create");
         const boundObjectId = createOp
@@ -709,9 +621,7 @@ export async function appendNamedChatMessage(input: AppendNamedChatMessageInput)
   const message =
     parsedMessage &&
     threaded(
-      redactFiles !== undefined && parsedMessage.body !== null
-        ? { ...parsedMessage, body: withheldLinkText(parsedMessage.body, redactFiles) }
-        : parsedMessage,
+      parsedMessage,
       payload,
       threadLane,
       storage.findThreadFirstMessageId(workspaceId, parsedMessage.threadId) ===
@@ -788,26 +698,15 @@ export function createNamedRecipientChat(options: {
     if (following) pendingFollows++;
     else pending++;
     let followUser: string | undefined, followWorkspace: string | undefined;
-    const controller = new AbortController(),
-      abort = () => controller.abort();
-    const cancelled = new Promise<Response>((resolve) =>
-      controller.signal.addEventListener("abort", () => resolve(cancelledResponse(request)), {
-        once: true,
-      }),
+    const timeoutMs = Math.min(
+      2_147_483_647,
+      limits.timeoutMs +
+        (request.method === "GET" && url.searchParams.has("since")
+          ? MAX_DISCUSSION_ACTIVITY_HOLD_MS
+          : 0),
     );
-    request.signal.addEventListener("abort", abort, { once: true });
-    if (request.signal.aborted) abort();
-    const timer = setTimeout(
-      abort,
-      Math.min(
-        2_147_483_647,
-        limits.timeoutMs +
-          (request.method === "GET" && url.searchParams.has("since")
-            ? MAX_DISCUSSION_ACTIVITY_HOLD_MS
-            : 0),
-      ),
-    );
-    const work = (async () => {
+    const cancel = () => cancelledResponse(request);
+    return runNamedRequest(request, timeoutMs, cancel, async (signal) => {
       try {
         let input: Record<string, unknown> = {};
         // The owner names their workspace, never a share or grant. Their page's chat key is `owner:<workspace>`.
@@ -822,9 +721,9 @@ export function createNamedRecipientChat(options: {
             throw badRequest("invalid request");
           let value: unknown;
           try {
-            value = await readBoundedJson(request, limits.maxRequestBytes, controller.signal);
+            value = await readBoundedJson(request, limits.maxRequestBytes, signal);
           } catch (error) {
-            if (controller.signal.aborted) throw error;
+            if (signal.aborted) throw error;
             throw error instanceof RangeError
               ? relayError("payload_too_large")
               : badRequest("invalid request");
@@ -885,13 +784,13 @@ export function createNamedRecipientChat(options: {
         const actor = await options.resolveActor(
           new Request(request.url, {
             headers: { cookie: request.headers.get("cookie") ?? "" },
-            signal: controller.signal,
+            signal,
           }),
           share ? share.workspaceId : "",
         );
-        controller.signal.throwIfAborted();
+        signal.throwIfAborted();
         // The owner holds the workspace, not an invite.
-        if (channels && !owned) await options.claimPendingShares(actor.userId, controller.signal);
+        if (channels && !owned) await options.claimPendingShares(actor.userId, signal);
         if (!share || !shareId || actor.workspaceId !== share.workspaceId) throw notFound();
         if (following) {
           const count = followsByUser.get(actor.userId) ?? 0;
@@ -965,7 +864,7 @@ export function createNamedRecipientChat(options: {
                 file.filePath)
           )
             throw notFound();
-          controller.signal.throwIfAborted();
+          signal.throwIfAborted();
           return fresh;
         };
         if (channels) {
@@ -1104,7 +1003,7 @@ export function createNamedRecipientChat(options: {
               hasAuthorDisplayName: Object.hasOwn(input, "authorDisplayName"),
               authorDisplayName: input.authorDisplayName,
               nowMs: options.nowMs,
-              signal: controller.signal,
+              signal,
               lookupUserDisplayName: options.lookupUserDisplayName,
               refreshMentionAccountNames: options.refreshMentionAccountNames,
               authorizeAppend: () => action("append"),
@@ -1140,18 +1039,15 @@ export function createNamedRecipientChat(options: {
           authorize: () => recheck().effectiveSelector,
           activity: options.activity,
           waiter: `named:${actor.userId}`,
-          signal: controller.signal,
+          signal,
           maxResponseBytes: limits.maxResponseBytes,
           busyCode: "share_access_rate_limited",
           personOf: accountNames(options.lookupUserDisplayName),
           project: (message) => message,
         });
-        return json({
-          ...page,
-          messages: await namedByAccount(page.messages, options.lookupUserDisplayName),
-        });
+        return json(page);
       } catch (error) {
-        return controller.signal.aborted ? cancelledResponse(request) : errorResponse(error);
+        return signal.aborted ? cancelledResponse(request) : errorResponse(error);
       } finally {
         if (following) pendingFollows--;
         else pending--;
@@ -1165,22 +1061,19 @@ export function createNamedRecipientChat(options: {
           if (count === 0) followsByWorkspace.delete(followWorkspace);
           else followsByWorkspace.set(followWorkspace, count);
         }
-        clearTimeout(timer);
-        request.signal.removeEventListener("abort", abort);
       }
-    })();
-    return Promise.race([work, cancelled]);
+    });
   };
   return handle;
 }
 
-/** Each account's name, looked up once: "Unnamed" for one with none, as a post names it. */
-export function accountNames(lookup: LogAuthorNameLookup | undefined) {
+/** Resolve each account once per page, including missing names. */
+export function accountNames(lookup: LogAuthorNameLookup | undefined, fallback = "Unnamed") {
   const names = new Map<string, Promise<string>>();
   return (userId: string) => {
     let name = names.get(userId);
     if (!name) {
-      name = accountDisplayName(lookup, userId).then((found) => found ?? "Unnamed");
+      name = accountDisplayName(lookup, userId).then((found) => found ?? fallback);
       names.set(userId, name);
     }
     return name;
@@ -1246,7 +1139,7 @@ export async function readSharedChannelPage<Message extends { relaySeq: number }
   signal: AbortSignal;
   maxResponseBytes: number;
   busyCode: Extract<RelayErrorCode, "share_access_rate_limited" | "link_read_rate_limited">;
-  /** Names the person on a personal agent's post written while the relay found no name. */
+  /** Named readers see current account names. Link readers use their own projection. */
   personOf?(userId: string): Promise<string>;
   project(message: PagedChatMessage): Message;
 }) {
@@ -1421,13 +1314,8 @@ export async function readSharedChannelPage<Message extends { relaySeq: number }
       if (!quiet()) break;
     }
   }
-  // A personal agent's post written while the relay found no name for its
-  // person names only its account, so an agent's name alone could pass for
-  // anyone's: the page names the account's person.
-  // A rule can change while the names are looked up, so the page is read again
-  // from the same cursor under the reader's current reach, with no wait
-  // between that read and the answer. Each pass names at least one more
-  // account, so a page of at most `limit` posts ends the loop.
+  // An older agent message may lack its owner's name. Reread from the
+  // same cursor after filling those gaps, since the reader's reach can change.
   const { personOf } = input;
   if (personOf) {
     const names = new Map<string, string>();
@@ -1458,6 +1346,9 @@ export async function readSharedChannelPage<Message extends { relaySeq: number }
           : message,
       ),
     };
+    // Resolve the displayed names before the final access and deletion checks
+    // so the byte budget includes the names the reader will actually see.
+    page.messages = await namedByAccount(page.messages, personOf);
   }
   authorize();
   // A delete can commit while the page waits. Read deletion again in the turn
@@ -1517,6 +1408,12 @@ export async function readSharedChannelPage<Message extends { relaySeq: number }
     const projected = project(message);
     const projectedBytes = jsonBytes(projected);
     const fits = prefix + projectedBytes <= available(projected);
+    // Leave a message that fits by itself for the next page. A placeholder
+    // advances the cursor past its body and is only for oversized messages.
+    if (!fits && projectedBytes <= available(projected)) {
+      truncated = true;
+      break;
+    }
     messages.push(fits ? projected : omitted);
     used = prefix + (fits ? projectedBytes : omittedBytes);
   }

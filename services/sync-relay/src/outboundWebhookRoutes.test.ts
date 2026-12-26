@@ -1293,14 +1293,16 @@ automations:
           title: '=record.Title'
 `;
 
-  async function canvasListWebhook() {
+  async function canvasListWebhook(dataset = false) {
     const { storage, handler, sent } = await setup();
     await commitFiles(handler, [
       { objectId: "obj-layout", path: `${CANVAS}/canvas.dohc.json`, text: '{"widgets":[]}' },
       {
         objectId: "obj-schema",
-        path: `${LIST}/collection.yaml`,
-        text: COLLECTION_SCHEMA,
+        path: `${LIST}/${dataset ? "dataset.json" : "collection.yaml"}`,
+        text: dataset
+          ? JSON.stringify({ datasetId: "obj-schema" }).padEnd(70 * 1024)
+          : COLLECTION_SCHEMA,
       },
       { objectId: "obj-auto", path: `${LIST}/automations.yaml`, text: PING_YAML },
     ]);
@@ -1357,6 +1359,11 @@ automations:
       reason: "This Collection is not private.",
     }),
   };
+
+  it("dispatches for a dataset descriptor larger than 64 KiB", async () => {
+    const { sent } = await canvasListWebhook(true);
+    expect(sent).toHaveLength(1);
+  });
 
   it("sends when the owner shares the canvas at Edit", async () => {
     const { handler, sent, dispatch } = await canvasListWebhook();

@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { type RelayAutomationPress } from "@dohc/workspace-contracts/relay";
 
+import { maxRequestBodyBytes } from "./relayRoutes";
 import type { SyncRelayHandler } from "./server";
 import type { SyncRelayStorage } from "./storage";
 
@@ -199,6 +200,25 @@ describe("relayed Button presses", () => {
     expect(() => r.storage.resolveAutomationPress(scope)).toThrow();
   });
 
+  it("inspects all 50 Buttons in a Collection in one request", async () => {
+    const r = await relay();
+    const targets = Array.from({ length: 50 }, (_, index) => ({
+      automationId: `mark-packed-item-${index}`,
+      collectionPath: "trip/packing",
+      definitionHash: HASH,
+    }));
+    const path = `/sync/shares/${r.shareId}/automation-presses`;
+    const inspection = `${path}?inspect=true`;
+    const bytes = Buffer.byteLength(JSON.stringify({ targets }));
+    expect(maxRequestBodyBytes(new URL(path, "https://relay.test"))).toBeLessThan(bytes);
+    expect(maxRequestBodyBytes(new URL(inspection, "https://relay.test"))).toBeGreaterThanOrEqual(
+      bytes,
+    );
+    const response = await r.h(request(RECIPIENT, inspection, jsonBody({ targets })));
+    expect(response.status).toBe(200);
+    expect((await response.json()).inspections).toHaveLength(targets.length);
+  });
+
   it("forwards authorized inspections, keeps unknown separate, and rechecks access before the answer", async () => {
     const r = await relay();
     await host(r);
@@ -314,6 +334,7 @@ describe("relayed Button presses", () => {
     await host(r);
     const response = await press(r, { pressedBy: "someone-else" });
     expect(response.status).toBe(400);
+    expect(await response.text()).toContain("confirmed");
     const accepted = await press(r);
     expect(accepted.status, await accepted.clone().text()).toBe(200);
     expect(await accepted.json()).toEqual({

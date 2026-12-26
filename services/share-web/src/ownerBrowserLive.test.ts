@@ -149,11 +149,7 @@ async function owner() {
     true,
     false,
     createLiveConnectionAdmission(),
-    0,
-    0,
     true,
-    undefined,
-    undefined,
     undefined,
     {
       join: (captured: NamedFrameRoomHost, options?: { owner?: boolean }) =>

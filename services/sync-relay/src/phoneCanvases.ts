@@ -28,8 +28,13 @@ import {
   type VersionedLiveAdapter,
 } from "@dohc/workspace-engine-client";
 import type { AutomationReplica } from "./automationReplicas";
-import { RelayError } from "./errors";
-import { EMPTY_SKETCH_DOCUMENT, isFileExistsError, saveSketchInCopy } from "./phoneSketches";
+import { unconfirmed } from "./errors";
+import {
+  EMPTY_SKETCH_DOCUMENT,
+  hasOpenTextConflict,
+  isFileExistsError,
+  saveSketchInCopy,
+} from "./phoneSketches";
 import { canvasReferences, type CanvasLibrary } from "./phoneWorkReferences";
 import type { SyncRelayStorage } from "./storage";
 import type { StorageContext } from "./storage/context";
@@ -41,21 +46,6 @@ function readLayout(text: string) {
   } catch {
     return null;
   }
-}
-
-async function hasConflict(files: VersionedLiveAdapter, workspaceId: string, path: string) {
-  let afterConflictId: string | undefined;
-  do {
-    const page = await files.listTextConflicts({
-      workspaceId,
-      status: "open",
-      bodies: "withheld",
-      afterConflictId,
-    });
-    if (page.conflicts.some((c) => c.targetVersionId === "main" && c.path === path)) return true;
-    afterConflictId = page.nextAfterConflictId ?? undefined;
-  } while (afterConflictId);
-  return false;
 }
 
 // A locally created channel's wire ID is its channel ID. Reserve the folder with
@@ -169,13 +159,9 @@ export async function createPhoneCanvas(
   if (
     storage.objectIdAtPathInVersion(target) !== objectId ||
     storage.findChannelCreateFolderPath(workspaceId, roomId) !== folderPath ||
-    (await hasConflict(files, workspaceId, path))
+    (await hasOpenTextConflict(files, workspaceId, "main", path))
   )
-    throw new RelayError(
-      "server_busy",
-      "Your server could not confirm the new canvas yet. Try again.",
-      503,
-    );
+    throw unconfirmed("the new canvas");
   return { ok: true, path, objectId } as const;
 }
 
@@ -194,7 +180,7 @@ async function drawOnCanvas(
   const requestId = "canvas-ink-" + input.requestId;
   const current = () => storage.objectIdAtPathInVersion(target);
   let objectId = input.drawingId;
-  if (await hasConflict(files, workspaceId, path)) return null;
+  if (await hasOpenTextConflict(files, workspaceId, "main", path)) return null;
   if (!objectId) {
     const momentId = "moment-phone-" + requestId;
     const receipt = await files.getMoment({ workspaceId, momentId });
@@ -267,7 +253,7 @@ async function drawOnCanvas(
     !result.ok ||
     result.lostElementIds.length ||
     current() !== objectId ||
-    (await hasConflict(files, workspaceId, path))
+    (await hasOpenTextConflict(files, workspaceId, "main", path))
   )
     return null;
   const visible = new Set(result.elements.map((e) => e.id));
@@ -298,7 +284,7 @@ export async function editPhoneCanvas(
     const [file, channels, conflict, version] = await Promise.all([
       files.readTextFile({ ...target, maxBytes: LIVE_MARKDOWN_MAX_BYTES }),
       chats.listChannels({ workspaceId }),
-      hasConflict(files, workspaceId, path),
+      hasOpenTextConflict(files, workspaceId, "main", path),
       files.getActiveVersion({ workspaceId }),
     ]);
     if (
@@ -370,10 +356,13 @@ export async function editPhoneCanvas(
       };
       await check();
       const result = await drawOnCanvas(replica, files, storage, input, check, signal);
-      return current(hash) && !(await hasConflict(files, workspaceId, path)) ? result : null;
+      return current(hash) && !(await hasOpenTextConflict(files, workspaceId, "main", path))
+        ? result
+        : null;
     }
     await replica.sync(signal);
-    if ((await hasConflict(files, workspaceId, path)) || !current(hash)) return null;
+    if ((await hasOpenTextConflict(files, workspaceId, "main", path)) || !current(hash))
+      return null;
     return { ok: true, path, objectId, ...(insertedCard && { insertedCard }) } as const;
   } catch (error) {
     if (

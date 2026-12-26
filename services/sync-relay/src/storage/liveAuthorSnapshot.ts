@@ -36,27 +36,43 @@ export function ensureLiveLinkPublicPrincipal(
     !share
   )
     throw new TypeError("The enrolled link principal is unavailable.");
+  return ensurePublicPrincipal(
+    storage,
+    share.workspaceId,
+    authority.grantId,
+    authority.principalId,
+    assertWorkspaceQuota,
+  );
+}
+
+// The caller has authenticated the principal and holds the write transaction.
+// Each write path charges its own quota only when it creates the mapping.
+export function ensurePublicPrincipal(
+  storage: StorageContext,
+  workspaceId: string,
+  grantId: string,
+  principalId: string,
+  assertQuota: (storage: StorageContext, workspaceId: string, addedBytes: number) => void,
+): string {
   const mapping = storage.db
     .prepare(
       "SELECT workspace_id,public_principal_id FROM sync_relay_app_public_principals WHERE grant_id=? AND principal_id=?",
     )
-    .get(authority.grantId, authority.principalId);
+    .get(grantId, principalId);
   if (mapping) {
-    if (mapping.workspace_id !== share.workspaceId)
+    if (mapping.workspace_id !== workspaceId)
       throw new Error("The public link principal mapping is damaged.");
     return parseLiveUpdateIdentifier(mapping.public_principal_id);
   }
   const publicId = `public_${randomUUID()}`;
   const storageBytes =
-    Buffer.byteLength(
-      JSON.stringify([share.workspaceId, authority.grantId, authority.principalId, publicId]),
-    ) + 128;
-  assertWorkspaceQuota(storage, share.workspaceId, storageBytes);
+    Buffer.byteLength(JSON.stringify([workspaceId, grantId, principalId, publicId])) + 128;
+  assertQuota(storage, workspaceId, storageBytes);
   storage.db
     .prepare(
       "INSERT INTO sync_relay_app_public_principals(workspace_id,grant_id,principal_id,public_principal_id,storage_bytes) VALUES(?,?,?,?,?)",
     )
-    .run(share.workspaceId, authority.grantId, authority.principalId, publicId, storageBytes);
+    .run(workspaceId, grantId, principalId, publicId, storageBytes);
   return publicId;
 }
 

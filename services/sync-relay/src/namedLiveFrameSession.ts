@@ -166,20 +166,15 @@ export function createNamedLiveFrameSession(options: {
       throw new Error("Frame credit exhausted.");
     credit = { kind: "credit", grantedBytes, grantedFrames };
   }
+  type OutgoingBegin<P extends LiveFrameBegin["purpose"]> = Omit<
+    Extract<LiveFrameBegin, { purpose: P }>,
+    "kind" | "transferId" | "totalBytes" | "digest"
+  >;
   function outgoing(
     begin:
-      | Omit<
-          Extract<LiveFrameBegin, { purpose: "initial-sync" }>,
-          "kind" | "transferId" | "totalBytes" | "digest"
-        >
-      | Omit<
-          Extract<LiveFrameBegin, { purpose: "applied-update" }>,
-          "kind" | "transferId" | "totalBytes" | "digest"
-        >
-      | Omit<
-          Extract<LiveFrameBegin, { purpose: "room-row" }>,
-          "kind" | "transferId" | "totalBytes" | "digest"
-        >,
+      | OutgoingBegin<"initial-sync">
+      | OutgoingBegin<"applied-update">
+      | OutgoingBegin<"room-row">,
     bytes: Uint8Array,
     release: () => void,
   ) {

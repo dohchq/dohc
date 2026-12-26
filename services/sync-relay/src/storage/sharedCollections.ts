@@ -6,7 +6,7 @@ import { classifyEngineFilePath } from "@dohc/security-contract/engine-path-floo
 import { validateUserWritePath } from "@dohc/workspace-core";
 import { CanvasFolder } from "@dohc/workspace-contracts/canvas";
 import { badRequest } from "../errors";
-import { pathCollisionKey } from "../pathCollisionKey";
+import { pathCollisionKey } from "@dohc/workspace-contracts/path-floor";
 import type { StorageContext } from "./context";
 import { currentFileObjectId, notRefusedSql } from "./currentFiles";
 import type { SqliteDb } from "./types";

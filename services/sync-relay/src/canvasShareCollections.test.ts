@@ -605,8 +605,10 @@ describe("a Document Collection in a canvas share", () => {
     const { storage, h } = await setup();
     const { grantId } = await shared(h, "edit");
     // Nor does a file kept in parts, which no share carries.
-    const film = `${PLAN[0].slice(0, PLAN[0].lastIndexOf("/"))}/film.md`;
-    await add(h, [[film, "in parts", "film"]]);
+    await add(h, [
+      [`${CANVAS}/film.md`, "in parts", "film"],
+      [`${CANVAS}/notes.txt`, "plain text", "notes"],
+    ]);
     vi.spyOn(storage.largeFiles, "holds").mockImplementation(
       (_, digest) => digest === sha256("in parts"),
     );

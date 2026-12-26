@@ -1,3 +1,4 @@
+import { SHARED_COLLECTION_DEFINITION } from "@dohc/security-contract/share-selector";
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { classifyEngineFilePath } from "@dohc/security-contract/engine-path-floor";
 import { INBOX_COLLECTION_PATH } from "@dohc/workspace-contracts/inbox";
@@ -26,7 +27,6 @@ import {
   validateUserWritePath,
 } from "@dohc/workspace-core";
 import {
-  COLLECTION_SCHEMA_FILE,
   effectiveShareSelector,
   fileSideOf,
   leavesOutBelow,
@@ -429,7 +429,7 @@ export function normalizeIncomingWebhookCollectionPath(rawPath: string): string 
   const checked = validateUserWritePath(trimmed);
   if (!checked.ok || checked.normalized !== trimmed) return null;
   if (isSharedWithMePath(trimmed)) return null;
-  if (classifyEngineFilePath(`${trimmed}/${COLLECTION_SCHEMA_FILE}`).kind !== "tracked") {
+  if (classifyEngineFilePath(`${trimmed}/${SHARED_COLLECTION_DEFINITION}`).kind !== "tracked") {
     return null;
   }
   return trimmed;
@@ -637,7 +637,7 @@ function readCommittedDocumentCollectionId(
   workspaceId: string,
   collectionPath: string,
 ): string | null {
-  const schemaPath = `${collectionPath}/${COLLECTION_SCHEMA_FILE}`;
+  const schemaPath = `${collectionPath}/${SHARED_COLLECTION_DEFINITION}`;
   return (
     currentFileObjectId(storage, { workspaceId, versionId: MAIN_VERSION_ID, path: schemaPath }) ??
     null
