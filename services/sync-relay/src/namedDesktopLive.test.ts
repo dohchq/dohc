@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { LIVE_FRAME_DECLARED_SUBMIT_MAX_BYTES } from "@dohc/live-session-contract/live-frame";
+import { frames, relayHost } from "./namedLiveRoutes.test-helper";
 import { createNamedDesktopLive } from "./namedDesktopLive";
 import { createNamedFrameChanges } from "./namedLiveFrameHost";
 import { fixture as ticketFixture, binding, scope } from "./liveTickets.test-helper";
@@ -9,8 +9,7 @@ import { moment, sha256 } from "./testing";
 // server that hosts such records. The open asks for hosting once, before any
 // wait, and a refusal answers at once.
 
-const relayHost = "relay.example.test",
-  origin = "https://share.example.test";
+const origin = "https://share.example.test";
 const CANVAS = "canvas-11111111-2222-4333-8444-555555555555";
 const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => {
@@ -89,19 +88,7 @@ async function fixture(options: { level?: "comment" | "edit"; diverged?: boolean
     },
     editorLimits: {
       provider: {
-        frames: {
-          receive: {
-            maxFrameBytes: LIVE_FRAME_DECLARED_SUBMIT_MAX_BYTES,
-            maxStateVectorBytes: 1024,
-            maxUpdateBytes: 4096,
-            maxSyncBytes: 4096,
-          },
-          maxQueuedBytes: 4096,
-          maxQueuedFrames: 32,
-          maxControlBytes: 4096,
-          maxControlFrames: 8,
-          maxAssemblyBytes: 4096,
-        },
+        frames,
         maxPendingUpdateBytes: 8192,
         maxPendingUpdates: 4,
         maxDeliveryAttempts: 3,
@@ -114,25 +101,16 @@ async function fixture(options: { level?: "comment" | "edit"; diverged?: boolean
     },
   });
   const enroll = vi.spyOn(f.storage, "ensureOwnedLiveDocument");
-  function post(
-    route: "open" | "ready",
-    body: { shareId: string; path: string } = {
-      shareId: "canvas-share",
-      path: binding.currentPath,
-    },
-    who = "recipient",
-    signal?: AbortSignal,
-  ) {
+  function post(route: "open" | "ready") {
     return live.handle(
       new Request(`https://${relayHost}/sync/live/desktop-${route}`, {
         method: "POST",
         headers: {
           host: relayHost,
-          authorization: `Bearer ${who}`,
+          authorization: "Bearer recipient",
           "content-type": "application/json",
         },
-        body: JSON.stringify(body),
-        signal,
+        body: JSON.stringify({ shareId: "canvas-share", path: binding.currentPath }),
       }),
     );
   }

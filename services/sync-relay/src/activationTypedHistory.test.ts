@@ -4,7 +4,6 @@
 import { createHash } from "node:crypto";
 import { afterEach, expect, it } from "vitest";
 import * as Y from "yjs";
-import { createLiveValidationExecutor } from "./liveValidation.js";
 import type { StorageContext } from "./storage/context.js";
 import { SERVICE_ACTIVATIONS } from "./storage/serviceActivationSchema.js";
 import { ServiceActivationRefused } from "./storage/serviceActivation.js";
@@ -13,6 +12,9 @@ import { createLiveMarkdownRegistrationValidator } from "../../../packages/ydoc-
 import { markdownToYDoc } from "../../../packages/ydoc-projection/src/import-export.js";
 import {
   ACTIVATION,
+  activationValidator,
+  prepareTypedNote,
+  liveDocumentRows,
   typedRelayNote as seedTypedRelayNote,
   type TypedRelayNote,
 } from "./testing/typedNotes.js";
@@ -25,34 +27,7 @@ const typedRelayNote = (keystrokes: number) =>
   seedTypedRelayNote(keystrokes, (close) => {
     cleanup.push(close);
   });
-/** The relay's validation as it runs in production: in its own child process, with the profile's policy. */
-function validation() {
-  const pool = createLiveValidationExecutor();
-  cleanup.push(() => pool.close());
-  return pool.ordinaryActivation(ACTIVATION.validation);
-}
-
-/** One activation with the self-hosted profile's settings. */
-async function activate(note: TypedRelayNote, validate = validation(), capture = note.capture) {
-  const store = note.deployment.storage.createServiceActivationStore(note.deployment.history);
-  const outcome = await store
-    .prepare({
-      capture,
-      host: note.host,
-      registeredAtMs: 3,
-      guard() {},
-      validate,
-      bounds: {
-        maxCaptureBytes: ACTIVATION.maxCaptureBytes,
-        maxBytesPerDrain: ACTIVATION.maxBytesPerDrain,
-      },
-    })
-    .then(
-      (value) => value,
-      (error: unknown) => error,
-    );
-  return { outcome };
-}
+const validation = () => activationValidator((close) => cleanup.push(close));
 
 const activated = (note: TypedRelayNote) => ({
   document: note.document,
@@ -65,7 +40,7 @@ it("a typed note whose typed rows the relay can no longer read activates from it
     .prepare("DELETE FROM sync_relay_blobs WHERE sha256<>?")
     .run(note.document.lineageClaimId).changes;
   expect(forgotten).toBe(20);
-  expect((await activate(note)).outcome).toEqual(activated(note));
+  expect(await prepareTypedNote(note, validation())).toEqual(activated(note));
 });
 
 it("a capture whose full state does not contain its baseline is refused", async () => {
@@ -73,9 +48,11 @@ it("a capture whose full state does not contain its baseline is refused", async 
   const other = markdownToYDoc("Notes\n", { clientID: 9 }),
     unrelated = Y.encodeStateAsUpdate(other);
   other.destroy();
-  const { outcome } = await activate(note, validation(), note.captureAt(unrelated));
-  expect(outcome).toBeInstanceOf(ServiceActivationRefused);
-  expect(outcome).toMatchObject({ message: "Native activation does not contain its baseline." });
+  const outcome = prepareTypedNote(note, validation(), note.captureAt(unrelated));
+  await expect(outcome).rejects.toBeInstanceOf(ServiceActivationRefused);
+  await expect(outcome).rejects.toMatchObject({
+    message: "Native activation does not contain its baseline.",
+  });
 });
 
 function replacedLineage(note: TypedRelayNote) {
@@ -112,13 +89,6 @@ function replacedLineage(note: TypedRelayNote) {
     },
   };
 }
-const liveDocumentRows = (note: TypedRelayNote) =>
-  note.raw
-    .prepare(
-      "SELECT lineage_claim_id,lineage_state,admission_state,replaces_lineage_claim_id FROM sync_relay_live_documents ORDER BY lineage_state DESC",
-    )
-    .all();
-
 function retire(note: Awaited<ReturnType<typeof typedRelayNote>>) {
   const storage = note.deployment.storage as StorageContext;
   storage.tx(() => {
@@ -135,10 +105,10 @@ function retire(note: Awaited<ReturnType<typeof typedRelayNote>>) {
 it("a note whose text was replaced while it was off goes live on its new lineage", async () => {
   const note = await typedRelayNote(20);
   const validate = validation();
-  expect((await activate(note, validate)).outcome).toMatchObject({ replayed: false });
+  expect(await prepareTypedNote(note, validate)).toMatchObject({ replayed: false });
   retire(note);
   const replaced = replacedLineage(note);
-  expect((await activate(note, validate, replaced.capture)).outcome).toEqual({
+  expect(await prepareTypedNote(note, validate, replaced.capture)).toEqual({
     document: replaced.document,
     replayed: false,
     completed: false,

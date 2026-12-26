@@ -28,7 +28,6 @@ import {
   type NamedFrameNativeHost,
 } from "./namedLiveFrameHost.js";
 import { createPersonalLiveRoutes } from "./namedLiveRoutes.js";
-import type { SessionHostBlock } from "./linkRefusal";
 import {
   audience,
   binding,
@@ -149,8 +148,7 @@ async function fixture() {
 
   // The handler's clock is the one a fresh read checks a token's expiry with.
   let clock = 2000,
-    supported = true,
-    block: SessionHostBlock | undefined;
+    supported = true;
   const fence = new Fence();
   const h = testHandler(storage, {
     credentialFence: fence,
@@ -186,7 +184,6 @@ async function fixture() {
     personalAgents: h.personalAgents,
     limiter: h.personalLimiter,
     supported: () => supported,
-    sessionHostBlocked: () => block,
   });
   const http = serveFetchHandler({
     handler: (incoming) => routes.handle(incoming),
@@ -282,26 +279,6 @@ async function fixture() {
     );
     return { ws, status, received, closed };
   }
-  function applied(updateBytes = Buffer.from([1, 2, 3]), held?: Promise<void>) {
-    vi.mocked(native.client.readNextLiveApplied).mockImplementation(async (_request, after) => {
-      if (after.eventCount) return null;
-      await held;
-      return {
-        position: { eventCount: 1, journalCursor: 1, evidenceDigest: "cd".repeat(32) },
-        updateBytes,
-        ack: {
-          deliveryId: "owner-edit",
-          updateDigest: sha(updateBytes),
-          journalCursor: 1,
-          acceptingHostEpoch: service.hostEpoch,
-          localYDocSequence: 1,
-          applicationReplayed: false,
-        },
-      };
-    });
-    changes.notify(binding);
-    return updateBytes;
-  }
   function admitting() {
     vi.spyOn(storage, "readLiveUpdateJournalCut").mockReturnValue({
       kind: "cut",
@@ -343,14 +320,6 @@ async function fixture() {
         )
         .get()!.count,
     );
-  const demandAtMs = () =>
-    Number(
-      state.raw
-        .prepare(
-          `SELECT demand_at_ms FROM ${SERVICE_HOST_ENROLLMENTS} WHERE workspace_id=? AND object_id=?`,
-        )
-        .get(scope.workspaceId, binding.objectId)!.demand_at_ms,
-    );
   return {
     ...state,
     h,
@@ -366,19 +335,14 @@ async function fixture() {
     ticketRequest,
     mint,
     connect,
-    applied,
     admitting,
     reach,
     unredeemed,
-    demandAtMs,
     setClock: (value: number) => {
       clock = value;
     },
     setSupported: (value: boolean) => {
       supported = value;
-    },
-    setBlock: (value: SessionHostBlock | undefined) => {
-      block = value;
     },
   };
 }

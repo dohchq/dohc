@@ -9,6 +9,7 @@ import * as Y from "yjs";
 import type { NativeOwnerActivation } from "@dohc/workspace-engine-client/daemon";
 import { openEmptyRelayTestDeployment } from "./emptyRelayDeployment.js";
 import { openRelayDeployment } from "../relayDeployment.js";
+import { createLiveValidationExecutor } from "../liveValidation.js";
 import { selfHostLiveProfile } from "../selfHostLiveProfile.js";
 import { markdownToYDoc } from "../../../../packages/ydoc-projection/src/import-export.js";
 import { createLiveMarkdownRegistrationValidator } from "../../../../packages/ydoc-projection/src/liveDocumentValidation.js";
@@ -329,3 +330,34 @@ export async function typedRelayNote(
   };
 }
 export type TypedRelayNote = Awaited<ReturnType<typeof typedRelayNote>>;
+
+export function activationValidator(cleanup: (close: () => Promise<void>) => void) {
+  const pool = createLiveValidationExecutor();
+  cleanup(() => pool.close());
+  return pool.ordinaryActivation(ACTIVATION.validation);
+}
+
+export function prepareTypedNote(
+  note: TypedRelayNote,
+  validate: ReturnType<typeof activationValidator>,
+  capture: NativeOwnerActivation = note.capture,
+) {
+  return note.deployment.storage.createServiceActivationStore(note.deployment.history).prepare({
+    capture,
+    host: note.host,
+    registeredAtMs: 3,
+    guard() {},
+    validate,
+    bounds: {
+      maxCaptureBytes: ACTIVATION.maxCaptureBytes,
+      maxBytesPerDrain: ACTIVATION.maxBytesPerDrain,
+    },
+  });
+}
+
+export const liveDocumentRows = (note: TypedRelayNote) =>
+  note.raw
+    .prepare(
+      "SELECT lineage_claim_id,lineage_state,admission_state,replaces_lineage_claim_id FROM sync_relay_live_documents ORDER BY lineage_state DESC",
+    )
+    .all();
