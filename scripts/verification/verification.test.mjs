@@ -1289,6 +1289,9 @@ test("iOS classes run again when the simulator never started their test runner",
   assert.deepEqual(iosRun({ log, results: { ...runner, AlphaTests: passedTwice } }).lost, [
     "BetaTests",
   ]);
+  // An unreadable bundle must not hide an assertion printed before the runner failed.
+  const mixed = [iosError("AlphaTests", "XCTAssertTrue failed"), ...log];
+  assert.deepEqual(iosRun({ log: mixed }).lost, ["BetaTests"]);
 });
 
 test("an iOS run selects every class and leaves out the tests that need the Mac", () => {

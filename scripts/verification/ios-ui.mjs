@@ -118,12 +118,10 @@ const unfinished = ({ expected, rows }) =>
 
 /** Whether a failed class failed only because of the simulator. `outside` holds the lines of no class. */
 export function lostApp({ expected, rows, own, outside }) {
+  if (own.some((line) => /error: -\[/u.test(line) && !LOST_APP.test(line))) return false;
   if (!rows.length && outside.some((line) => NO_RUNNER.test(line))) return true;
-  const errors = own.filter((line) => /error: -\[/u.test(line));
-  return (
-    [...own, ...(unfinished({ expected, rows }) ? outside : [])].some((line) =>
-      LOST_APP.test(line),
-    ) && errors.every((line) => LOST_APP.test(line))
+  return [...own, ...(unfinished({ expected, rows }) ? outside : [])].some((line) =>
+    LOST_APP.test(line),
   );
 }
 
