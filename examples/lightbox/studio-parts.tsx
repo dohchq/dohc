@@ -52,9 +52,7 @@ export const FIT: Zoom = { level: "fit", x: 0.5, y: 0.5 };
 const WIDE = "(min-width: 961px)";
 
 export function wideScreen() {
-  try {
-    return window.matchMedia(WIDE).matches;
-  } catch {
+  return window.matchMedia(WIDE).matches; catch {
     return true;
   }
 }
@@ -74,18 +72,12 @@ export function names(list: readonly StudioAsset[]) {
   return list.length === 1 ? list[0]!.title : plural(list.length, "photo");
 }
 
-export function plural(count: number, one: string, many = `${one}s`) {
-  return `${count} ${count === 1 ? one : many}`;
+export function plural(count: number, one: string) {
+  return `${count} ${count === 1 ? one : one + "s"}`;
 }
 
 export function formatCode(code: string) {
   return code.match(/.{1,4}/g)?.join("-") ?? code;
-}
-
-export function fileName(asset: StudioAsset) {
-  const kind =
-    asset.mimeType === "image/png" ? "png" : asset.mimeType === "image/webp" ? "webp" : "jpg";
-  return `${asset.title}.${kind}`;
 }
 
 export function aspect(photo: PhotoSource) {
@@ -100,12 +92,12 @@ export function StatusMark({ status }: { status: Shoot["status"] }) {
   return <span className={`st-status st-status-${status}`} aria-hidden="true" />;
 }
 
-export function LabelMark({ label, size = 10 }: { label: ColorLabel; size?: number }) {
+export function LabelMark({ label }: { label: ColorLabel }) {
   if (label === "none") return null;
   return (
     <span
       className={`st-label st-label-${label}`}
-      style={{ width: size, height: size }}
+      style={{ width: 10, height: 10 }}
       title={`${LABEL_TITLES[label]} label`}
     />
   );
@@ -128,15 +120,13 @@ export function StarInput({
   value,
   onChange,
   label = "Rating",
-  id,
 }: {
   value: number | null;
   onChange(value: number): void;
   label?: string;
-  id?: string;
 }) {
   return (
-    <div className="st-stars" role="radiogroup" aria-label={label} id={id}>
+    <div className="st-stars" role="radiogroup" aria-label={label}>
       {[1, 2, 3, 4, 5].map((star) => (
         <button
           key={star}

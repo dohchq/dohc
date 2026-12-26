@@ -20,13 +20,16 @@ export function useUploads(shootId: string, assets: Loaded<StudioAsset[]>, onSav
   const toast = useToast();
   const [uploads, setUploads] = useState(0);
   const addFiles = async (files: readonly File[]) => {
-    for (const file of files) {
+    const pending = files.filter(file => {
       const problem = checkPhoto(file);
       if (problem) {
         toast(problem, { tone: "danger" });
-        continue;
+        return false;
       }
-      setUploads((count) => count + 1);
+      return true;
+    });
+    setUploads((count) => count + pending.length);
+    for (const file of pending) {
       const job = uploadJobs.get(file) ?? { key: crypto.randomUUID() };
       uploadJobs.set(file, job);
       try {

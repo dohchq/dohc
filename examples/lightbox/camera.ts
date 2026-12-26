@@ -119,13 +119,14 @@ export function describeExposure(settings: {
   focalMm: number | null;
 }): string[] {
   const { iso, fNumber, exposureS, focalMm } = settings;
+  const reciprocal = exposureS && Math.round(1 / exposureS);
   return [
     iso ? `ISO ${iso}` : "",
     fNumber ? `f/${Math.round(fNumber * 10) / 10}` : "",
     exposureS
-      ? exposureS <= 0.5
-        ? `1/${Math.round(1 / exposureS)} s`
-        : `${Math.round(exposureS * 10) / 10} s`
+      ? reciprocal && reciprocal >= 2 && Math.abs(exposureS * reciprocal - 1) < 0.000001
+        ? "1/" + reciprocal + " s"
+        : Number(exposureS.toPrecision(5)) + " s"
       : "",
     focalMm ? `${Math.round(focalMm)} mm` : "",
   ].filter(Boolean);

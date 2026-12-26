@@ -1,5 +1,5 @@
 import { useRef, useState, type CSSProperties, type PointerEvent } from "react";
-import {
+import { X,
   Copy,
   Download,
   Heart,
@@ -17,10 +17,10 @@ import {
   type ColorLabel,
   type Shoot,
   type StudioAsset,
+  fileName,
 } from "./portal/api";
-import { CloseGlyph } from "./portal/glyphs";
 import { NoteRail, type NotesState } from "./portal/notes";
-import { Photo, useSize } from "./portal/photo";
+import { Photo, fit, useSize } from "./portal/photo";
 import { useToast } from "./portal/toast";
 import {
   Histogram,
@@ -32,7 +32,6 @@ import {
   StarInput,
   StatusMark,
   aspect,
-  fileName,
   formatCode,
   plural,
   wideScreen,
@@ -54,7 +53,7 @@ function SheetHead({ title, onClose }: { title: string; onClose?: () => void }) 
         title="Close"
         onClick={onClose}
       >
-        <CloseGlyph size={14} />
+        <X size={14} strokeWidth={1.75} aria-hidden="true" />
       </button>
     </div>
   );
@@ -74,11 +73,7 @@ function Navigator({
   const box = useRef<HTMLDivElement | null>(null);
   const size = useSize(box);
   if (!photo || !size.width || !size.height) return <div className="st-navigator" ref={box} />;
-  const ratio = photo.width / photo.height;
-  const frame =
-    size.width / size.height > ratio
-      ? { width: size.height * ratio, height: size.height }
-      : { width: size.width, height: size.width / ratio };
+  const frame = fit(photo, size);
   const fitScale =
     viewport.width && viewport.height
       ? Math.min(viewport.width / photo.width, viewport.height / photo.height)

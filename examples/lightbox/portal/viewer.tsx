@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { useApp } from "dohc/app";
-import { ChevronLeft, ChevronRight, Download, Heart, MessageSquare } from "dohc/icons";
+import { X, Columns2, ArrowLeftRight, ChevronLeft, ChevronRight, Download, Heart, MessageSquare } from "dohc/icons";
 import {
   acquirePhotoFileUrl,
   errorMessage,
@@ -8,25 +8,15 @@ import {
   refusalCode,
   type ClientAsset,
   type PhotoFileLease,
+  fileName,
 } from "./api";
-import { CloseGlyph, CompareGlyph, SwapGlyph } from "./glyphs";
 import { NoteRail, Pins, pointOn, useNotes, type NoteRules, type NotesState } from "./notes";
 import { Photo, fit, useSize, type FileAccess } from "./photo";
 import { sceneUrl } from "./scenes";
 import { ToastStack, useToast } from "./toast";
 
-const EXTENSIONS: Record<string, string> = {
-  "image/jpeg": "jpg",
-  "image/png": "png",
-  "image/webp": "webp",
-};
-
 function wideScreen() {
-  try {
-    return window.matchMedia("(min-width: 960px)").matches;
-  } catch {
-    return true;
-  }
+  return window.matchMedia("(min-width: 960px)").matches;
 }
 
 function Canvas({
@@ -56,7 +46,7 @@ function Canvas({
           if (point) notes.setDraft(point);
         }}
       >
-        <Photo photo={photo} access={access} size="full" className="pt-canvas-photo" />
+        <Photo photo={photo} access={access} size="full" />
         {notes ? <Pins notes={notes} /> : null}
       </div>
     </div>
@@ -65,12 +55,10 @@ function Canvas({
 
 function HeartToggle({
   asset,
-  closed,
   onPick,
   id,
 }: {
   asset: ClientAsset;
-  closed: boolean;
   onPick(asset: ClientAsset): void;
   id?: string;
 }) {
@@ -84,13 +72,10 @@ function HeartToggle({
         asset.picked ? `Remove ${asset.title} from favorites` : `Add ${asset.title} to favorites`
       }
       title={
-        closed
-          ? "Favorites are closed"
-          : asset.picked
+        asset.picked
             ? "Remove from favorites (Space)"
             : "Add to favorites (Space)"
       }
-      disabled={closed}
       onClick={() => onPick(asset)}
     >
       <Heart size={16} fill={asset.picked ? "currentColor" : "none"} />
@@ -158,7 +143,7 @@ export function Viewer({
           );
       const link = document.createElement("a");
       link.href = url;
-      link.download = `${asset.title}.${asset.fileId ? (EXTENSIONS[asset.mimeType] ?? "jpg") : "jpg"}`;
+      link.download = fileName(asset, asset.fileId ? asset.mimeType : "image/jpeg");
       link.click();
     } catch (error) {
       const refused = refusalCode(error);
@@ -304,7 +289,7 @@ export function Viewer({
             </span>
           )}
           {candidate || closed ? null : (
-            <HeartToggle asset={photo} closed={closed} onPick={onPick} id="pick-toggle" />
+            <HeartToggle asset={photo} onPick={onPick} id="pick-toggle" />
           )}
           {closed && !candidate ? (
             <button
@@ -328,7 +313,7 @@ export function Viewer({
               title="Swap sides (X)"
               onClick={swap}
             >
-              <SwapGlyph size={18} />
+              <ArrowLeftRight size={18} strokeWidth={1.75} aria-hidden="true" />
             </button>
           ) : null}
           <button
@@ -341,7 +326,7 @@ export function Viewer({
             disabled={items.length < 2}
             onClick={toggleCompare}
           >
-            <CompareGlyph size={18} />
+            <Columns2 size={18} strokeWidth={1.75} aria-hidden="true" />
           </button>
           {candidate ? null : (
             <button
@@ -366,7 +351,7 @@ export function Viewer({
             title="Close (Esc)"
             onClick={onClose}
           >
-            <CloseGlyph size={18} />
+            <X size={18} strokeWidth={1.75} aria-hidden="true" />
           </button>
         </div>
       </header>
@@ -378,7 +363,7 @@ export function Viewer({
                 <Canvas photo={asset} access={access} notes={null} />
                 <figcaption>
                   <span>{asset.title}</span>
-                  {closed ? null : <HeartToggle asset={asset} closed={closed} onPick={onPick} />}
+                  {closed ? null : <HeartToggle asset={asset} onPick={onPick} />}
                 </figcaption>
               </figure>
             ))}

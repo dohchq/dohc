@@ -12,7 +12,6 @@
     "studio-writes.ts",
     "studio.css",
     "portal/api.ts",
-    "portal/glyphs.tsx",
     "portal/notes.tsx",
     "portal/photo.tsx",
     "portal/scenes.ts",

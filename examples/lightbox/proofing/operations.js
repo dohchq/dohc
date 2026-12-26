@@ -54,16 +54,7 @@ function measure(ctx, value, label, min, max) {
   return value;
 }
 
-function captureSettings(ctx, value) {
-  if (value === undefined)
-    return {
-      camera: null,
-      lens: null,
-      iso: null,
-      f_number: null,
-      exposure_s: null,
-      focal_mm: null,
-    };
+function captureSettings(ctx, value = {}) {
   shape(ctx, value, [], ["camera", "lens", "iso", "fNumber", "exposureS", "focalMm"]);
   return {
     camera: value.camera === undefined ? null : text(ctx, value.camera, "The camera", 80),
@@ -98,53 +89,34 @@ function percent(ctx, value, label) {
   return Math.round(value * 100) / 100;
 }
 
-function page(ctx, input, maxLimit = PAGE_SIZE) {
+function page(ctx, input, maxLimit = PAGE_SIZE, key = "order") {
   const limit =
     input.limit === undefined ? maxLimit : integer(ctx, input.limit, "Page size", 1, maxLimit);
   const after = input.after ?? null;
   if (after !== null) {
-    shape(ctx, after, ["order", "id"]);
-    integer(ctx, after.order, "Page position", -1e15, 1e15);
+    shape(ctx, after, [key, "id"]);
+    integer(ctx, after[key], "Page position", -1e15, 1e15);
     id(ctx, after.id, "page position");
   }
   return { limit, after };
 }
 
-function notePage(ctx, input) {
-  const limit =
-    input.limit === undefined
-      ? NOTE_PAGE_SIZE
-      : integer(ctx, input.limit, "Page size", 1, NOTE_PAGE_SIZE);
-  const after = input.after ?? null;
-  if (after !== null) {
-    shape(ctx, after, ["createdAtMs", "id"]);
-    integer(ctx, after.createdAtMs, "Page position", -1e15, 1e15);
-    id(ctx, after.id, "page position");
-  }
-  return { limit, after };
-}
-
-function seek(columns, position, after) {
+function seek(columns, after) {
   return after
-    ? { sql: `(${columns}) > (?, ?)`, args: [position(after), after.id] }
+    ? { sql: `(${columns}) > (?, ?)`, args: [after.order ?? after.createdAtMs, after.id] }
     : { sql: "1", args: [] };
 }
 
 function readNotesPage(ctx, assetId, input) {
-  const { limit, after } = notePage(ctx, input);
-  const from = seek("created_at_ms, id", (cursor) => cursor.createdAtMs, after);
+  const { limit, after } = page(ctx, input, NOTE_PAGE_SIZE, "createdAtMs");
+  const from = seek("created_at_ms, id", after);
   const rows = ctx.db.query(
     `SELECT ${NOTE_COLUMNS} FROM annotations
     WHERE asset_id = ? AND ${from.sql}
     ORDER BY created_at_ms, id LIMIT ?`,
     [assetId, ...from.args, limit + 1],
   );
-  let cursor = null;
-  if (rows.length > limit) {
-    rows.pop();
-    const last = rows[rows.length - 1];
-    cursor = { createdAtMs: last.created_at_ms, id: last.id };
-  }
+  const cursor = nextCursor(rows, limit, "createdAtMs", "created_at_ms");
   const viewer = viewerKey(ctx);
   return { annotations: rows.map((row) => note(row, viewer)), nextCursor: cursor };
 }
@@ -217,10 +189,7 @@ function picksUsed(ctx, shootId, reviewer, column = "selected") {
 
 function pickColumn(ctx, shoot, reviewer) {
   if (shoot.status === "proofing") return "selected";
-  return ctx.db.query("SELECT 1 AS sent FROM submissions WHERE shoot_id = ? AND reviewer_key = ?", [
-    shoot.id,
-    reviewer,
-  ]).length
+  return sentState(ctx, shoot.id, reviewer).sentAtMs !== null
     ? "sent"
     : "selected";
 }
@@ -249,11 +218,11 @@ function gallerySummary(ctx, shoot, reviewer, column = pickColumn(ctx, shoot, re
   };
 }
 
-function nextCursor(rows, limit) {
+function nextCursor(rows, limit, key = "order", column = "sort_order") {
   if (rows.length <= limit) return null;
   rows.pop();
   const last = rows[rows.length - 1];
-  return { order: last.sort_order, id: last.id };
+  return { [key]: last[column], id: last.id };
 }
 
 function note(row, viewer) {
@@ -279,7 +248,7 @@ function listPublishedAssets(ctx, input) {
   const reviewer = reviewerKey(ctx);
   const column = pickColumn(ctx, shoot, reviewer);
   const { limit, after } = page(ctx, input);
-  const from = seek("a.sort_order, a.id", (cursor) => cursor.order, after);
+  const from = seek("a.sort_order, a.id", after);
   const rows = ctx.db.query(
     `SELECT a.id, a.title, a.file_id, a.preview_file_id, a.demo_scene, a.mime_type, a.width, a.height, a.sort_order,
       EXISTS (SELECT 1 FROM selections s WHERE s.asset_id = a.id AND s.reviewer_key = ? AND s.${column} = 1) AS picked,
@@ -412,11 +381,7 @@ function submitSelection(ctx, input) {
       "Your saved favorites don't match the ones shown here. Check them, then send again.",
     );
   const picks = stored.length;
-  const sentBefore =
-    ctx.db.query("SELECT 1 AS sent FROM submissions WHERE shoot_id = ? AND reviewer_key = ?", [
-      shoot.id,
-      reviewer,
-    ]).length > 0;
+  const sentBefore = sentState(ctx, shoot.id, reviewer).sentAtMs !== null;
   if (!picks && !sentBefore)
     ctx.refuse("no_picks", "Choose at least 1 favorite before you send them.");
   ctx.db.execute(
@@ -511,7 +476,7 @@ function listShoots(ctx, input) {
   owner(ctx);
   shape(ctx, input, [], ["after", "limit"]);
   const { limit, after } = page(ctx, input);
-  const from = seek("-s.created_at_ms, s.id", (cursor) => cursor.order, after);
+  const from = seek("-s.created_at_ms, s.id", after);
   const rows = ctx.db.query(
     `SELECT s.*, -s.created_at_ms AS sort_order,
       (SELECT COUNT(*) FROM assets a WHERE a.shoot_id = s.id) AS asset_count,
@@ -563,7 +528,7 @@ function studioAssets(ctx, input) {
   shape(ctx, input, ["shootId"], ["after", "limit"]);
   const shoot = studioShoot(ctx, input.shootId);
   const { limit, after } = page(ctx, input);
-  const from = seek("a.sort_order, a.id", (cursor) => cursor.order, after);
+  const from = seek("a.sort_order, a.id", after);
   const rows = ctx.db.query(
     `SELECT a.*,
       (SELECT COUNT(*) FROM selections s WHERE s.asset_id = a.id AND s.selected = 1) AS picks,
@@ -626,7 +591,7 @@ function exportFinalPicksList(ctx, input) {
   shape(ctx, input, ["shootId"], ["after", "limit"]);
   const shoot = studioShoot(ctx, input.shootId);
   const { limit, after } = page(ctx, input, EXPORT_PAGE_SIZE);
-  const from = seek("a.sort_order, a.id", (cursor) => cursor.order, after);
+  const from = seek("a.sort_order, a.id", after);
   const rows = ctx.db.query(
     `SELECT a.id, a.sort_order, a.title, COUNT(*) AS picks FROM selections s JOIN assets a ON a.id = s.asset_id
     WHERE a.shoot_id = ? AND a.is_published = 1 AND s.sent = 1
