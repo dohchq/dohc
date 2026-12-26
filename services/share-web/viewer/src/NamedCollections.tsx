@@ -139,6 +139,7 @@ type Deleting = {
 };
 type Creating = {
   drafts: Record<string, DraftValue>;
+  createLabels?: ListChange["createLabels"];
   /** The history of the list the form opened under, or last asked about. */
   history: string | undefined;
   /** The unsent record this form opened, which stays kept until another replaces it. */
@@ -322,7 +323,7 @@ function shown(
 
 /** A refreshed row may use a different name. Keep each selected name until deselection. */
 function selectedNames(
-  field: Field,
+  field: Pick<Field, "type" | "fieldId">,
   draft: DraftValue,
   relations: Record<string, Record<string, string>>,
   previous?: Editing["relationLabels"],
@@ -1085,6 +1086,7 @@ export function CollectionTable(props: {
       clearTable();
       return setCreating({
         drafts: change.drafts as Creating["drafts"],
+        createLabels: change.createLabels,
         history: change.request.history,
         from: change,
       });
@@ -1552,6 +1554,7 @@ export function CollectionTable(props: {
     }
     setTableNotice(null);
     setCreating({ ...form, saving: true, notice: undefined });
+    const labels = { ...relations, ...form.createLabels };
     const result = await kept.lists.submit(
       {
         kind: "create",
@@ -1559,11 +1562,12 @@ export function CollectionTable(props: {
         workspaceId: target.workspaceId,
         list: collection.name,
         text: supportedCreateFields
-          .map((field) => [field.name, shown(values[field.fieldId], field, files, relations)])
+          .map((field) => [field.name, shown(values[field.fieldId], field, files, labels)])
           .filter(([, value]) => value)
           .map(([name, value]) => `${name}: ${value}`)
           .join("\n"),
         drafts: form.drafts,
+        createLabels: form.createLabels,
         request: createRequest(values),
       },
       form.from,
@@ -2057,22 +2061,32 @@ export function CollectionTable(props: {
           label={label}
           disabled={options?.disabled}
           selected={Array.isArray(draft) ? (draft as Array<string | number>) : []}
-          onChange={(next, picked) => {
-            // A create form uses the table maps for its summary. Restore only a missing label.
-            if (creating && picked) {
-              const key = JSON.stringify(picked.value);
-              setRelations((current) => ({
-                ...current,
-                [field.fieldId]: { [key]: picked.label, ...current[field.fieldId] },
-              }));
-            }
-            onChange(next, picked);
-          }}
-          onOptionLabels={(incoming) =>
-            setRelations((current) => ({
-              ...current,
-              [field.fieldId]: { ...current[field.fieldId], ...incoming },
-            }))
+          onChange={onChange}
+          onOptionLabels={
+            creating
+              ? (incoming) => {
+                  // Only a default selection can need a label before the person picks one.
+                  setCreating((current) => {
+                    const draft = current?.drafts[field.fieldId];
+                    if (!current || current.saving || !Array.isArray(draft) || !draft.length)
+                      return current;
+                    const names = selectedNames(
+                      field,
+                      draft,
+                      {
+                        [field.fieldId]: { ...latestRelations.current[field.fieldId], ...incoming },
+                      },
+                      current.createLabels?.[field.fieldId],
+                    );
+                    return names
+                      ? {
+                          ...current,
+                          createLabels: { ...current.createLabels, [field.fieldId]: names },
+                        }
+                      : current;
+                  });
+                }
+              : undefined
           }
         />
       );
@@ -2297,16 +2311,25 @@ export function CollectionTable(props: {
                 field,
                 creating.drafts[field.fieldId] ?? "",
                 field.name,
-                (next) =>
-                  setCreating((current) =>
-                    current && !current.saving && !current.uncertain
-                      ? {
-                          ...current,
-                          notice: undefined,
-                          drafts: { ...current.drafts, [field.fieldId]: next },
-                        }
-                      : current,
-                  ),
+                (next, picked) =>
+                  setCreating((current) => {
+                    if (!current || current.saving || current.uncertain) return current;
+                    const names = selectedNames(
+                      field,
+                      next,
+                      latestRelations.current,
+                      current.createLabels?.[field.fieldId],
+                      picked,
+                    );
+                    return {
+                      ...current,
+                      notice: undefined,
+                      drafts: { ...current.drafts, [field.fieldId]: next },
+                      createLabels: names
+                        ? { ...current.createLabels, [field.fieldId]: names }
+                        : current.createLabels,
+                    };
+                  }),
                 { autoFocus: index === 0, disabled: creating.saving || creating.uncertain },
               )}
             </div>

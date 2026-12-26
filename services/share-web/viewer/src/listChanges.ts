@@ -38,6 +38,8 @@ export type NewListChange = Request & {
   text: string;
   /** Display names for the selected IDs when a kept relation edit is reopened. */
   relationLabels?: Readonly<Record<string, string>>;
+  /** A new record may have several relation fields, each with its own labels. */
+  createLabels?: Readonly<Record<string, Readonly<Record<string, string>>>>;
   /** What the form or editor held, to open it again as it was. */
   drafts: unknown;
 };

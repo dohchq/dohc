@@ -309,6 +309,16 @@ async function answer(input: RequestInfo | URL, init?: RequestInit): Promise<Res
                     createFields: [
                       { fieldId: "item", name: "Item", type: "text" },
                       { fieldId: "amount", name: "Amount", type: "number" },
+                      ...(labelField === "relation"
+                        ? [
+                            {
+                              fieldId: "detail",
+                              name: "Detail",
+                              type: "relation",
+                              relation: { many: manyRelations },
+                            },
+                          ]
+                        : []),
                     ],
                   },
                   ...(twoTables ? [PLANS] : []),
@@ -1744,6 +1754,65 @@ describe("record actions across a refresh", () => {
       }
       if (outcome !== "lost") expect(button(`Edit Detail: ${label ?? "Maya"}, Ana`)).toBeDefined();
       expect(writes[1]?.value).toEqual(["person-id", "other-id"]);
+    },
+  );
+
+  it.each(["before", "after"])(
+    "keeps Add's selected name separate when the picker answers %s the table refresh",
+    async (order) => {
+      labelField = "relation";
+      manyRelations = true;
+      rows[1]!.values.detail = ["person-id"];
+      refreshedLabel = "Maya";
+      const finish = await delayedAdd();
+      heldPath = "collection";
+      await act(async () => finish());
+      await settle(() => !!letGo);
+      const refresh = letGo!;
+      letGo = null;
+      heldPath = "collectionRelationOptions";
+      await press("New record");
+      await settle(() => !!letGo);
+      const toggle = () =>
+        host.querySelector<HTMLInputElement>('.named-create-form input[type="checkbox"]')!;
+      if (order === "before") {
+        await act(async () => letGo!());
+        await act(async () => toggle().click());
+      }
+      refreshedLabel = "Mia";
+      await act(async () => refresh());
+      expect(button("Edit Detail: Mia")).toBeDefined();
+      if (order === "after") {
+        await act(async () => letGo!());
+        expect(button("Edit Detail: Mia")).toBeDefined();
+        await act(async () => toggle().click());
+      }
+      await act(async () => toggle().click());
+      expect(toggle().checked).toBe(false);
+      await act(async () => toggle().click());
+      expect(button("Edit Detail: Mia")).toBeDefined();
+      fates = ["lost-answer", { refused: { code: "invalid", message: "No." } }];
+      await fill("Bus");
+      await shows(LOST);
+      const summary = "Item: Bus\nDetail: Maya";
+      expect(host.querySelector(".named-kept-value")?.textContent).toBe(summary);
+      const writeText = vi.fn().mockResolvedValue(undefined);
+      vi.stubGlobal("navigator", { clipboard: { writeText } });
+      await press("Copy unsent change");
+      expect(writeText).toHaveBeenCalledWith(summary);
+      const request = writes.at(-1)!;
+      expect(request.values?.detail).toEqual(["person-id"]);
+      await press("Try again");
+      await press("Add again");
+      expect(writes.at(-1)).toEqual(request);
+      await settle(() => !!toggle());
+      expect(toggle().checked).toBe(true);
+      fates = ["lost-request"];
+      await press("Save record");
+      await shows(LOST);
+      expect(host.querySelector(".named-kept-value")?.textContent).toBe(summary);
+      expect(writes.at(-1)!.values).toEqual(request.values);
+      expect(writes.at(-1)!.idempotencyKey).not.toBe(request.idempotencyKey);
     },
   );
 
