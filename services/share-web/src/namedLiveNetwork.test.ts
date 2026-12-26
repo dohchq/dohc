@@ -27,8 +27,8 @@ import {
   scope,
 } from "../../sync-relay/src/liveTickets.test-helper.js";
 import { createShareWebApplication } from "./server.js";
-import { createLiveGateway, namedSessionCheckIntervalMs } from "./liveGateway.js";
-import { createNamedLiveRelayRoute, namedLiveGatewayRequest } from "./namedLiveRelayRoute.js";
+import { namedSessionCheckIntervalMs } from "./liveGateway.js";
+import { namedTestGateway } from "./testing/namedTestGateway.js";
 import { createNamedLiveProvider } from "@dohc/ydoc-projection/named-live-provider";
 
 const exchangeKey = "network-test-key-".repeat(3),
@@ -297,22 +297,12 @@ async function fixture() {
     namedLiveTickets: true,
     fetchRelay: fetch,
   });
-  const gateway = createLiveGateway({
+  const gateway = namedTestGateway(application, {
     publicOrigin: audience,
-    publicHosts: new Set([new URL(audience).host]),
+    relayUrl,
+    exchangeKey,
+    handshakeTimeoutMs: 10_000,
     limits: gatewayLimits,
-    resolveSession: async (request, discriminator, signal) => {
-      const authenticated = namedLiveGatewayRequest(request, audience, signal);
-      return authenticated
-        ? application.resolveNamedBrowserSession(authenticated, discriminator)
-        : null;
-    },
-    openHostRoute: createNamedLiveRelayRoute({
-      relayUrl,
-      publicOrigin: audience,
-      exchangeKey,
-      handshakeTimeoutMs: 10_000,
-    }),
   });
   const publicHttp = serveFetchHandler({
     handler: application.handle,

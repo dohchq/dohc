@@ -1,6 +1,5 @@
-import { once } from "node:events";
-import { request as httpRequest } from "node:http";
-import { createHash } from "node:crypto";
+import { listenLoopback, loopbackRequest } from "./testing/nativeLoopback.js";
+import { sha256Hex as hash } from "@dohc/workspace-core/hash";
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -37,7 +36,6 @@ import {
 } from "./mcpPersonalSignIn.test-helper.js";
 import { createShareWebApplication } from "./server.js";
 
-const hash = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
 // Small test bounds, not a production capacity or release admission.
 const validationPolicy = {
   maxStructVisits: 1_000_000,
@@ -99,33 +97,11 @@ function behindPublicHost(listener: () => string): typeof fetch {
       url = new URL(request.url);
     request.headers.set("host", new URL(audience).host);
     const body = request.body ? Buffer.from(await request.arrayBuffer()) : undefined;
-    return new Promise((resolve, reject) => {
-      const outgoing = httpRequest(
-        listener() + url.pathname + url.search,
-        {
-          method: request.method,
-          headers: Object.fromEntries(request.headers),
-          signal: request.signal,
-        },
-        (response) => {
-          const chunks: Buffer[] = [];
-          response.on("data", (chunk) => chunks.push(Buffer.from(chunk)));
-          response.once("error", reject);
-          response.once("end", () => {
-            const headers = new Headers();
-            for (let i = 0; i < response.rawHeaders.length; i += 2)
-              headers.append(response.rawHeaders[i]!, response.rawHeaders[i + 1]!);
-            resolve(
-              new Response(
-                [204, 205, 304].includes(response.statusCode!) ? null : Buffer.concat(chunks),
-                { status: response.statusCode, headers },
-              ),
-            );
-          });
-        },
-      );
-      outgoing.once("error", reject);
-      outgoing.end(body);
+    return loopbackRequest(listener() + url.pathname + url.search, {
+      method: request.method,
+      headers: request.headers,
+      signal: request.signal,
+      body,
     });
   };
 }
@@ -370,10 +346,9 @@ it("uses shared links over MCP with native durable edits, View restrictions, rev
       oversized: () => new Response(null, { status: 413 }),
       failure: () => new Response(null, { status: 500 }),
     });
-    publicHttp.listen(0, "127.0.0.1");
-    await once(publicHttp, "listening");
+    const publicHttpPort = await listenLoopback(publicHttp);
     closes.push(() => closeServer(publicHttp, 0));
-    const publicUrl = `http://127.0.0.1:${(publicHttp.address() as { port: number }).port}`;
+    const publicUrl = `http://127.0.0.1:${publicHttpPort}`;
     const publicFetch = behindPublicHost(() => publicUrl);
     async function ownerRequest(path: string, body: unknown) {
       const response = await fetch(relayUrl + path, {
@@ -594,10 +569,9 @@ it("signs a personal agent in over HTTP, and it posts, waits and refreshes acros
       oversized: () => new Response(null, { status: 413 }),
       failure: () => new Response(null, { status: 500 }),
     });
-    relayHttp.listen(0, "127.0.0.1");
-    await once(relayHttp, "listening");
+    const relayHttpPort = await listenLoopback(relayHttp);
     closes.push(() => closeServer(relayHttp, 0));
-    const relayUrl = `http://127.0.0.1:${(relayHttp.address() as { port: number }).port}`;
+    const relayUrl = `http://127.0.0.1:${relayHttpPort}`;
 
     // Each share-web start is a new process's state; the relay holds every credential.
     let publicUrl = "";
@@ -617,9 +591,8 @@ it("signs a personal agent in over HTTP, and it posts, waits and refreshes acros
         oversized: () => new Response(null, { status: 413 }),
         failure: () => new Response(null, { status: 500 }),
       });
-      publicHttp.listen(0, "127.0.0.1");
-      await once(publicHttp, "listening");
-      publicUrl = `http://127.0.0.1:${(publicHttp.address() as { port: number }).port}`;
+      const publicHttpPort = await listenLoopback(publicHttp);
+      publicUrl = `http://127.0.0.1:${publicHttpPort}`;
       stopShareWeb = () => closeServer(publicHttp, 0);
     }
     await startShareWeb();
