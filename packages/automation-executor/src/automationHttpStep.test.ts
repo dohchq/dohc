@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { readFile, writeFile } from "node:fs/promises";
 import { describe, expect, it, vi } from "vitest";
-import { parseAutomationsFile } from "@dohc/workspace-contracts/automations";
+import { parseAutomationsFile, type Automation } from "@dohc/workspace-contracts/automations";
 import { createAutomationFormulaEvaluator } from "./automationEvaluatorHost";
 import { type ReachRoster } from "./automationReach";
 import { createAutomationRunStore } from "./automationRunStore";
@@ -15,6 +15,7 @@ import {
   CollectionAutomations,
   HttpStepSecretProblemError,
   type CollectionAutomationEngine,
+  type CollectionAutomationsOptions,
   type CollectionHttpApprovalGate,
 } from "./collectionAutomations";
 import { AutomationRunWait } from "./automationRunWait";
@@ -91,6 +92,150 @@ function makeMockEngine() {
   } as unknown as CollectionAutomationEngine;
 }
 
+function hookExecutor(
+  engine: CollectionAutomationEngine,
+  files: ReadonlyMap<string, string>,
+  store: CollectionAutomationsOptions["store"],
+  evaluator: CollectionAutomationsOptions["evaluator"],
+  roster: () => Promise<ReachRoster>,
+  httpApprovals: CollectionHttpApprovalGate,
+) {
+  return new CollectionAutomations({
+    withEngine: async (work) => work(engine),
+    withRecordWrites: async () => {
+      throw Error("unexpected write");
+    },
+    withUndoWrites: async () => {
+      throw Error("unexpected undo");
+    },
+    readText: async (path) => {
+      const text = files.get(path);
+      return text === undefined ? null : { text, truncated: false, contentHash: sha256(text) };
+    },
+    writeText: async () => ({ status: "conflict" }),
+    pathExists: async (path) => files.has(path),
+    roster,
+    cachedRoster: roster,
+    evaluator,
+    store,
+    personName: (id) => id,
+    withDatasetHost: async () => null,
+    groupHost: async () => null,
+    groupRelayRecord: async () => ({ generation: 0, handover: null }),
+    reachRelayRecord: async () => ({ generation: 0, reach: null, everShared: false }),
+    groupMessagesSkipped: async () => {},
+    requestHost: async () => {},
+    readMessageBody: async () => null,
+    chat: { hasMessage: async () => false, directory: async () => null, write: async () => {} },
+    postNotice: async () => {},
+    mayRetryPress: async () => false,
+    onPressSettled: () => {},
+    onPressWaiting: () => {},
+    onRunsChanged: () => {},
+    reportFailure: async () => {},
+    withdrawFailure: async () => {},
+    onSwitchedOff: () => {},
+    onHoldsChanged: () => {},
+    onAutomationsChanged: () => {},
+    onError: (_where, error) => {
+      throw error;
+    },
+    httpApprovals,
+    nowMs: () => 1_000,
+  });
+}
+
+function hookDependencies(
+  store: CollectionAutomationRunDependencies["store"],
+  evaluator: CollectionAutomationRunDependencies["evaluator"],
+  httpWebhook: NonNullable<CollectionAutomationRunDependencies["httpWebhook"]>,
+  field: { field: string; value: string | null } = { field: "Title", value: "Launch" },
+): CollectionAutomationRunDependencies {
+  return {
+    makeDurable: async () => {},
+    isButtonField: async () => false,
+    withReads: async (work) =>
+      work({
+        getCollectionRecord: async () =>
+          ({
+            record: {
+              id: "rec-1",
+              path: "Tasks/one.md",
+              values: [field],
+            },
+          }) as never,
+        queryCollectionRecords: async () => ({ records: [] }) as never,
+      }),
+    withRecordWrites: async (_signal, work) =>
+      work({
+        setFields: async () => ({ replaced: {}, kept: {} }),
+        create: async () => ({ path: "Tasks/x.md", recordId: "x" }),
+      }),
+    collectionIdOf: (path) => (path === "Tasks" ? "Tasks" : null),
+    collectionPathOf: (id) => (id === "Tasks" ? "Tasks" : null),
+    targets: createAutomationTargets({
+      revisionOf: () => 0,
+      isCollection: (path) => path === "Tasks",
+      readText: async () => null,
+      readSchemaFields: async () => new Set([field.field]),
+      withHost: async () => null,
+    }),
+    readCode: async () => null,
+    personName: (id) => id,
+    evaluator,
+    store,
+    nowMs: () => 1_000,
+    chat: { hasMessage: async () => false, directory: async () => null, write: async () => {} },
+    postNotice: async () => {},
+    readMessageBody: async () => null,
+    recipientVerdicts: async () => [],
+    readHttpApprovals: async () => ({ approved: everyDigest, secrets: HOOK_SECRETS }),
+    httpWebhook,
+  };
+}
+
+function hookClaim(claimId: string, automationId = "collection:Tasks#send-hook"): AutomationClaim {
+  return {
+    claimId,
+    automationId,
+    trigger: { historyId: 1 },
+    recordId: "rec-1",
+    collectionPath: "Tasks",
+    depth: 0,
+    change: {
+      kind: "added",
+      authorOriginId: null,
+      onBehalfOf: null,
+      actorKind: "human",
+      sharedAuthor: null,
+      liveCursor: null,
+      fields: [],
+      fieldsOmitted: 0,
+    },
+    state: "running",
+    attempts: 1,
+    run: 1,
+    createdAtMs: 1_000,
+    updatedAtMs: 1_000,
+  };
+}
+
+function runHook(
+  deps: CollectionAutomationRunDependencies,
+  claim: AutomationClaim,
+  automation: Automation,
+  roster: Exclude<ReachRoster, { kind: "unknown" }>,
+) {
+  return runCollectionAutomation(deps, {
+    claim,
+    automation,
+    collection: { path: "Tasks", name: "Tasks" },
+    roster,
+    signal: new AbortController().signal,
+    stopped: new AbortController().signal,
+  });
+}
+
 describe("automation http steps", () => {
   it("holds new http steps behind external approval even if reachVerdicts.json is tampered, preserves approval on rotation and helper script edits, and re-holds when a secret is recreated or removed", async () => {
     const dir = await createTestScratch("dohc-http-hold-");
@@ -112,49 +257,14 @@ describe("automation http steps", () => {
     const engine = makeMockEngine();
 
     const makeExecutor = () =>
-      new CollectionAutomations({
-        withEngine: async (work) => work(engine),
-        withRecordWrites: async () => {
-          throw Error("unexpected write");
-        },
-        withUndoWrites: async () => {
-          throw Error("unexpected undo");
-        },
-        readText: async (path) => {
-          const text = files.get(path);
-          return text === undefined ? null : { text, truncated: false, contentHash: sha256(text) };
-        },
-        writeText: async () => ({ status: "conflict" }),
-        pathExists: async (path) => files.has(path),
-        roster: async () => roster,
-        cachedRoster: async () => roster,
-        evaluator: evaluator.forWorkspace("ws-1"),
+      hookExecutor(
+        engine,
+        files,
         store,
-        personName: (id) => id,
-        withDatasetHost: async () => null,
-        groupHost: async () => null,
-        groupRelayRecord: async () => ({ generation: 0, handover: null }),
-        reachRelayRecord: async () => ({ generation: 0, reach: null, everShared: false }),
-        groupMessagesSkipped: async () => {},
-        requestHost: async () => {},
-        readMessageBody: async () => null,
-        chat: { hasMessage: async () => false, directory: async () => null, write: async () => {} },
-        postNotice: async () => {},
-        mayRetryPress: async () => false,
-        onPressSettled: () => {},
-        onPressWaiting: () => {},
-        onRunsChanged: () => {},
-        reportFailure: async () => {},
-        withdrawFailure: async () => {},
-        onSwitchedOff: () => {},
-        onHoldsChanged: () => {},
-        onAutomationsChanged: () => {},
-        onError: (_where, error) => {
-          throw error;
-        },
+        evaluator.forWorkspace("ws-1"),
+        async () => roster,
         httpApprovals,
-        nowMs: () => 1_000,
-      });
+      );
 
     try {
       const first = makeExecutor();
@@ -345,81 +455,12 @@ automations:
       ownerUserId: "owner",
       grants: [],
     };
-    const deps: CollectionAutomationRunDependencies = {
-      makeDurable: async () => {},
-      isButtonField: async () => false,
-      withReads: async (work) =>
-        work({
-          getCollectionRecord: async () =>
-            ({
-              record: {
-                id: "rec-1",
-                path: "Tasks/one.md",
-                values: [{ field: "Title", value: "Launch" }],
-              },
-            }) as never,
-          queryCollectionRecords: async () => ({ records: [] }) as never,
-        }),
-      withRecordWrites: async (_signal, work) =>
-        work({
-          setFields: async () => ({ replaced: {}, kept: {} }),
-          create: async () => ({ path: "Tasks/x.md", recordId: "x" }),
-        }),
-      collectionIdOf: (path) => (path === "Tasks" ? "Tasks" : null),
-      collectionPathOf: (id) => (id === "Tasks" ? "Tasks" : null),
-      targets: createAutomationTargets({
-        revisionOf: () => 0,
-        isCollection: (path) => path === "Tasks",
-        readText: async () => null,
-        readSchemaFields: async () => new Set(["Title"]),
-        withHost: async () => null,
-      }),
-      readCode: async () => null,
-      personName: (id) => id,
-      evaluator: evaluator.forWorkspace("ws-1"),
-      store,
-      nowMs: () => 1_000,
-      chat: { hasMessage: async () => false, directory: async () => null, write: async () => {} },
-      postNotice: async () => {},
-      readMessageBody: async () => null,
-      recipientVerdicts: async () => [],
-      readHttpApprovals: async () => ({ approved: everyDigest, secrets: HOOK_SECRETS }),
-      httpWebhook: { execute: executeMock },
-    };
+    const deps = hookDependencies(store, evaluator.forWorkspace("ws-1"), { execute: executeMock });
 
-    const claim: AutomationClaim = {
-      claimId: "claim-http-1",
-      automationId: "collection:Tasks#send-hook",
-      trigger: { historyId: 1 },
-      recordId: "rec-1",
-      collectionPath: "Tasks",
-      depth: 0,
-      change: {
-        kind: "added",
-        authorOriginId: null,
-        onBehalfOf: null,
-        actorKind: "human",
-        sharedAuthor: null,
-        liveCursor: null,
-        fields: [],
-        fieldsOmitted: 0,
-      },
-      state: "running",
-      attempts: 1,
-      run: 1,
-      createdAtMs: 1_000,
-      updatedAtMs: 1_000,
-    };
+    const claim = hookClaim("claim-http-1");
 
     try {
-      const outcome = await runCollectionAutomation(deps, {
-        claim,
-        automation,
-        collection: { path: "Tasks", name: "Tasks" },
-        roster,
-        signal: new AbortController().signal,
-        stopped: new AbortController().signal,
-      });
+      const outcome = await runHook(deps, claim, automation, roster);
 
       expect(outcome).toEqual({ kind: "done" });
       expect(executeMock).toHaveBeenCalledTimes(1);
@@ -451,14 +492,12 @@ automations:
       );
       expect(undone.webhooksSent).toBe(1);
 
-      const deepOutcome = await runCollectionAutomation(deps, {
-        claim: { ...claim, claimId: "claim-http-deep", depth: 4 },
+      const deepOutcome = await runHook(
+        deps,
+        { ...claim, claimId: "claim-http-deep", depth: 4 },
         automation,
-        collection: { path: "Tasks", name: "Tasks" },
         roster,
-        signal: new AbortController().signal,
-        stopped: new AbortController().signal,
-      });
+      );
       expect(deepOutcome.kind).toBe("failed");
       expect(executeMock).toHaveBeenCalledTimes(1);
 
@@ -485,25 +524,16 @@ automations:
         attempts: 1,
         run: 1,
       };
-      const firstRefusal = await runCollectionAutomation(retryDeps, {
-        claim: retryClaim,
-        automation,
-        collection: { path: "Tasks", name: "Tasks" },
-        roster,
-        signal: new AbortController().signal,
-        stopped: new AbortController().signal,
-      });
+      const firstRefusal = await runHook(retryDeps, retryClaim, automation, roster);
       expect(firstRefusal).toMatchObject({ kind: "failed", error: "Sync this workspace first." });
       expect(retryExecuteMock).toHaveBeenCalledTimes(1);
 
-      const retriedSuccess = await runCollectionAutomation(retryDeps, {
-        claim: { ...retryClaim, attempts: 2, run: 2 },
+      const retriedSuccess = await runHook(
+        retryDeps,
+        { ...retryClaim, attempts: 2, run: 2 },
         automation,
-        collection: { path: "Tasks", name: "Tasks" },
         roster,
-        signal: new AbortController().signal,
-        stopped: new AbortController().signal,
-      });
+      );
       expect(retriedSuccess).toEqual({ kind: "done" });
       expect(retryExecuteMock).toHaveBeenCalledTimes(2);
 
@@ -531,23 +561,14 @@ automations:
           attempts: 1,
           run: 1,
         };
-        const waiting = await runCollectionAutomation(sessionDeps, {
-          claim: sessionClaim,
-          automation,
-          collection: { path: "Tasks", name: "Tasks" },
-          roster,
-          signal: new AbortController().signal,
-          stopped: new AbortController().signal,
-        });
+        const waiting = await runHook(sessionDeps, sessionClaim, automation, roster);
         expect(waiting).toEqual({ kind: "wait", reason: "session" });
-        const resumed = await runCollectionAutomation(sessionDeps, {
-          claim: { ...sessionClaim, attempts: 2 },
+        const resumed = await runHook(
+          sessionDeps,
+          { ...sessionClaim, attempts: 2 },
           automation,
-          collection: { path: "Tasks", name: "Tasks" },
           roster,
-          signal: new AbortController().signal,
-          stopped: new AbortController().signal,
-        });
+        );
         if (beforeSend) {
           expect(resumed).toEqual({ kind: "done" });
           expect(sessionExecuteMock).toHaveBeenCalledTimes(2);
@@ -674,14 +695,7 @@ automations:
         finishedAtMs: null,
         durableEffects: 0,
       });
-      const resumeOutcome = await runCollectionAutomation(deps, {
-        claim: crashClaim,
-        automation,
-        collection: { path: "Tasks", name: "Tasks" },
-        roster,
-        signal: new AbortController().signal,
-        stopped: new AbortController().signal,
-      });
+      const resumeOutcome = await runHook(deps, crashClaim, automation, roster);
       expect(resumeOutcome.kind).toBe("failed");
       if (resumeOutcome.kind === "failed") {
         expect(resumeOutcome.error).toContain("did not send it again");
@@ -729,20 +743,12 @@ automations:
       response: { results: [{ count: 42 }] },
     }));
     const deps: CollectionAutomationRunDependencies = {
-      makeDurable: async () => {},
-      isButtonField: async () => false,
-      withReads: async (work) =>
-        work({
-          getCollectionRecord: async () =>
-            ({
-              record: {
-                id: "rec-1",
-                path: "Tasks/one.md",
-                values: [{ field: "Count", value: null }],
-              },
-            }) as never,
-          queryCollectionRecords: async () => ({ records: [] }) as never,
-        }),
+      ...hookDependencies(
+        store,
+        evaluator.forWorkspace("ws-1"),
+        { execute },
+        { field: "Count", value: null },
+      ),
       withRecordWrites: async (_signal, work) =>
         work({
           setFields: async ({ fields }) => {
@@ -759,50 +765,8 @@ automations:
           },
           create: async () => ({ path: "Tasks/x.md", recordId: "x" }),
         }),
-      collectionIdOf: (path) => (path === "Tasks" ? "Tasks" : null),
-      collectionPathOf: (id) => (id === "Tasks" ? "Tasks" : null),
-      targets: createAutomationTargets({
-        revisionOf: () => 0,
-        isCollection: (path) => path === "Tasks",
-        readText: async () => null,
-        readSchemaFields: async () => new Set(["Count"]),
-        withHost: async () => null,
-      }),
-      readCode: async () => null,
-      personName: (id) => id,
-      evaluator: evaluator.forWorkspace("ws-1"),
-      store,
-      nowMs: () => 1_000,
-      chat: { hasMessage: async () => false, directory: async () => null, write: async () => {} },
-      postNotice: async () => {},
-      readMessageBody: async () => null,
-      recipientVerdicts: async () => [],
-      readHttpApprovals: async () => ({ approved: everyDigest, secrets: HOOK_SECRETS }),
-      httpWebhook: { execute },
     };
-    const claim: AutomationClaim = {
-      claimId: "claim-fetch-1",
-      automationId: "collection:Tasks#pull-stats",
-      trigger: { historyId: 1 },
-      recordId: "rec-1",
-      collectionPath: "Tasks",
-      depth: 0,
-      change: {
-        kind: "added",
-        authorOriginId: null,
-        onBehalfOf: null,
-        actorKind: "human",
-        sharedAuthor: null,
-        liveCursor: null,
-        fields: [],
-        fieldsOmitted: 0,
-      },
-      state: "running",
-      attempts: 1,
-      run: 1,
-      createdAtMs: 1_000,
-      updatedAtMs: 1_000,
-    };
+    const claim = hookClaim("claim-fetch-1", "collection:Tasks#pull-stats");
     const run = (
       overrides: Partial<AutomationClaim>,
       runDeps = deps,
@@ -982,49 +946,14 @@ automations:
       files: Map<string, string>,
       httpApprovals: CollectionHttpApprovalGate,
     ) =>
-      new CollectionAutomations({
-        withEngine: async (work) => work(engine),
-        withRecordWrites: async () => {
-          throw Error("unexpected write");
-        },
-        withUndoWrites: async () => {
-          throw Error("unexpected undo");
-        },
-        readText: async (path) => {
-          const text = files.get(path);
-          return text === undefined ? null : { text, truncated: false, contentHash: sha256(text) };
-        },
-        writeText: async () => ({ status: "conflict" }),
-        pathExists: async (path) => files.has(path),
-        roster: async () => roster,
-        cachedRoster: async () => roster,
-        evaluator: evaluator.forWorkspace("ws-1"),
-        store: createAutomationRunStore(testStoreFolder(storeDir)),
-        personName: (id) => id,
-        withDatasetHost: async () => null,
-        groupHost: async () => null,
-        groupRelayRecord: async () => ({ generation: 0, handover: null }),
-        reachRelayRecord: async () => ({ generation: 0, reach: null, everShared: false }),
-        groupMessagesSkipped: async () => {},
-        requestHost: async () => {},
-        readMessageBody: async () => null,
-        chat: { hasMessage: async () => false, directory: async () => null, write: async () => {} },
-        postNotice: async () => {},
-        mayRetryPress: async () => false,
-        onPressSettled: () => {},
-        onPressWaiting: () => {},
-        onRunsChanged: () => {},
-        reportFailure: async () => {},
-        withdrawFailure: async () => {},
-        onSwitchedOff: () => {},
-        onHoldsChanged: () => {},
-        onAutomationsChanged: () => {},
-        onError: (_where, error) => {
-          throw error;
-        },
+      hookExecutor(
+        engine,
+        files,
+        createAutomationRunStore(testStoreFolder(storeDir)),
+        evaluator.forWorkspace("ws-1"),
+        async () => roster,
         httpApprovals,
-        nowMs: () => 1_000,
-      });
+      );
 
     try {
       const approved = new Set<string>();
@@ -1048,39 +977,20 @@ automations:
 
         // If approvals/secrets become unreadable before Allow, fail closed ("changed") and write NO approval.
         currentSecrets = null;
-        expect(
-          await executor.confirmReach({
-            automationId: initialHold!.automationId,
-            definitionHash: initialHold!.definitionHash,
-            step: initialHold!.step,
-            seq: initialHold!.seq,
-          }),
-        ).toBe("changed");
+        expect(await executor.confirmReach(initialHold!)).toBe("changed");
         expect(approveSpy).not.toHaveBeenCalled();
         expect(executor.holds()).toHaveLength(1);
 
         // Recreate secret (new createdAtMs) before submitting the stale Allow (old seq/digest).
         currentSecrets = HOOK_SECRETS.map((s) => ({ ...s, createdAtMs: s.createdAtMs + 50 }));
-        const staleResult = await executor.confirmReach({
-          automationId: initialHold!.automationId,
-          definitionHash: initialHold!.definitionHash,
-          step: initialHold!.step,
-          seq: initialHold!.seq,
-        });
+        const staleResult = await executor.confirmReach(initialHold!);
         expect(staleResult).toBe("changed");
         expect(approveSpy).not.toHaveBeenCalled();
         expect(approved.size).toBe(0);
 
         // Restore original secret identity and confirm legitimately.
         currentSecrets = HOOK_SECRETS;
-        expect(
-          await executor.confirmReach({
-            automationId: initialHold!.automationId,
-            definitionHash: initialHold!.definitionHash,
-            step: initialHold!.step,
-            seq: initialHold!.seq,
-          }),
-        ).toBe("confirmed");
+        expect(await executor.confirmReach(initialHold!)).toBe("confirmed");
         expect(approved.size).toBe(1);
       } finally {
         await executor.dispose();
@@ -1119,28 +1029,13 @@ automations:
         expect(serverHold).toBeDefined();
 
         // Without per-call desktop approval authority, server confirmReach refuses.
-        expect(
-          await serverExecutor.confirmReach({
-            automationId: serverHold!.automationId,
-            definitionHash: serverHold!.definitionHash,
-            step: serverHold!.step,
-            seq: serverHold!.seq,
-          }),
-        ).toBe("changed");
+        expect(await serverExecutor.confirmReach(serverHold!)).toBe("changed");
         expect(serverApproveSpy).not.toHaveBeenCalled();
 
         // If a secret is recreated before clicking Allow, atomic server confirmReach refuses and writes NO approval.
         serverSecrets = HOOK_SECRETS.map((s) => ({ ...s, createdAtMs: s.createdAtMs + 99 }));
         expect(
-          await serverExecutor.confirmReach(
-            {
-              automationId: serverHold!.automationId,
-              definitionHash: serverHold!.definitionHash,
-              step: serverHold!.step,
-              seq: serverHold!.seq,
-            },
-            { approveHttpStep: serverApproveSpy },
-          ),
+          await serverExecutor.confirmReach(serverHold!, { approveHttpStep: serverApproveSpy }),
         ).toBe("changed");
         expect(serverApproveSpy).not.toHaveBeenCalled();
         expect(serverApproved.size).toBe(0);
@@ -1148,15 +1043,7 @@ automations:
         // With matching secret identity and desktop approval authority, server confirmReach atomically saves and clears hold.
         serverSecrets = HOOK_SECRETS;
         expect(
-          await serverExecutor.confirmReach(
-            {
-              automationId: serverHold!.automationId,
-              definitionHash: serverHold!.definitionHash,
-              step: serverHold!.step,
-              seq: serverHold!.seq,
-            },
-            { approveHttpStep: serverApproveSpy },
-          ),
+          await serverExecutor.confirmReach(serverHold!, { approveHttpStep: serverApproveSpy }),
         ).toBe("confirmed");
         expect(serverApproveSpy).toHaveBeenCalledTimes(1);
         expect(serverExecutor.holds()).toHaveLength(0);
@@ -1201,83 +1088,17 @@ automations:
       grants: [],
     };
     const deps: CollectionAutomationRunDependencies = {
-      makeDurable: async () => {},
-      isButtonField: async () => false,
-      withReads: async (work) =>
-        work({
-          getCollectionRecord: async () =>
-            ({
-              record: {
-                id: "rec-1",
-                path: "Tasks/one.md",
-                values: [{ field: "Title", value: "Launch" }],
-              },
-            }) as never,
-          queryCollectionRecords: async () => ({ records: [] }) as never,
-        }),
-      withRecordWrites: async (_signal, work) =>
-        work({
-          setFields: async () => ({ replaced: {}, kept: {} }),
-          create: async () => ({ path: "Tasks/x.md", recordId: "x" }),
-        }),
-      collectionIdOf: (path) => (path === "Tasks" ? "Tasks" : null),
-      collectionPathOf: (id) => (id === "Tasks" ? "Tasks" : null),
-      targets: createAutomationTargets({
-        revisionOf: () => 0,
-        isCollection: (path) => path === "Tasks",
-        readText: async () => null,
-        readSchemaFields: async () => new Set(["Title"]),
-        withHost: async () => null,
-      }),
-      readCode: async () => null,
-      personName: (id) => id,
-      evaluator: evaluator.forWorkspace("ws-1"),
-      store,
-      nowMs: () => 1_000,
-      chat: { hasMessage: async () => false, directory: async () => null, write: async () => {} },
-      postNotice: async () => {},
-      readMessageBody: async () => null,
-      recipientVerdicts: async () => [],
+      ...hookDependencies(store, evaluator.forWorkspace("ws-1"), { execute: executeMock }),
       readHttpApprovals: async () => ({
         approved: approved ? everyDigest : new Set<string>(),
         secrets: HOOK_SECRETS,
       }),
-      httpWebhook: { execute: executeMock },
     };
 
-    const claim: AutomationClaim = {
-      claimId: "claim-http-tamper",
-      automationId: "collection:Tasks#send-hook",
-      trigger: { historyId: 1 },
-      recordId: "rec-1",
-      collectionPath: "Tasks",
-      depth: 0,
-      change: {
-        kind: "added",
-        authorOriginId: null,
-        onBehalfOf: null,
-        actorKind: "human",
-        sharedAuthor: null,
-        liveCursor: null,
-        fields: [],
-        fieldsOmitted: 0,
-      },
-      state: "running",
-      attempts: 1,
-      run: 1,
-      createdAtMs: 1_000,
-      updatedAtMs: 1_000,
-    };
+    const claim = hookClaim("claim-http-tamper");
 
     try {
-      const held = await runCollectionAutomation(deps, {
-        claim,
-        automation,
-        collection: { path: "Tasks", name: "Tasks" },
-        roster,
-        signal: new AbortController().signal,
-        stopped: new AbortController().signal,
-      });
+      const held = await runHook(deps, claim, automation, roster);
       expect(held).toEqual({ kind: "wait", reason: "held" });
       expect(executeMock).not.toHaveBeenCalled();
 
@@ -1294,14 +1115,7 @@ automations:
       await store.save(run);
 
       approved = true;
-      const resumed = await runCollectionAutomation(deps, {
-        claim,
-        automation,
-        collection: { path: "Tasks", name: "Tasks" },
-        roster,
-        signal: new AbortController().signal,
-        stopped: new AbortController().signal,
-      });
+      const resumed = await runHook(deps, claim, automation, roster);
       expect(resumed.kind).toBe("failed");
       if (resumed.kind === "failed") {
         expect(resumed.error).toContain("no longer matches the approved automation definition");
@@ -1341,49 +1155,14 @@ automations:
     };
     const roster: ReachRoster = { kind: "owner", ownerUserId: "owner", grants: [] };
     const engine = makeMockEngine();
-    const executor = new CollectionAutomations({
-      withEngine: async (work) => work(engine),
-      withRecordWrites: async () => {
-        throw new Error("unused");
-      },
-      withUndoWrites: async () => {
-        throw new Error("unused");
-      },
-      readText: async (path) => {
-        const text = files.get(path);
-        return text === undefined ? null : { text, truncated: false, contentHash: sha256(text) };
-      },
-      writeText: async () => ({ status: "conflict" }),
-      pathExists: async (path) => files.has(path),
+    const executor = hookExecutor(
+      engine,
+      files,
       store,
-      evaluator: evaluator.forWorkspace("ws-1"),
-      roster: async () => roster,
-      cachedRoster: async () => roster,
-      personName: (id) => id,
-      withDatasetHost: async () => null,
-      groupHost: async () => null,
-      groupRelayRecord: async () => ({ generation: 0, handover: null }),
-      reachRelayRecord: async () => ({ generation: 0, reach: null, everShared: false }),
-      groupMessagesSkipped: async () => {},
-      requestHost: async () => {},
-      readMessageBody: async () => null,
-      chat: { hasMessage: async () => false, directory: async () => null, write: async () => {} },
-      postNotice: async () => {},
-      mayRetryPress: async () => false,
-      onPressSettled: () => {},
-      onPressWaiting: () => {},
-      onRunsChanged: () => {},
-      reportFailure: async () => {},
-      withdrawFailure: async () => {},
-      onSwitchedOff: () => {},
-      onHoldsChanged: () => {},
-      onAutomationsChanged: () => {},
-      onError: (_where, error) => {
-        throw error;
-      },
+      evaluator.forWorkspace("ws-1"),
+      async () => roster,
       httpApprovals,
-      nowMs: () => 1_000,
-    });
+    );
     try {
       expect(executor.secretUses()).toBeNull();
       await executor.open();
@@ -1400,14 +1179,7 @@ automations:
       );
       const initialHold = executor.holds()[0];
       expect(initialHold).toBeDefined();
-      expect(
-        await executor.confirmReach({
-          automationId: initialHold!.automationId,
-          definitionHash: initialHold!.definitionHash,
-          step: initialHold!.step,
-          seq: initialHold!.seq,
-        }),
-      ).toBe("confirmed");
+      expect(await executor.confirmReach(initialHold!)).toBe("confirmed");
       expect(executor.holds()).toHaveLength(0);
 
       // Transient outage: roster check hits unavailable lookup; must NOT turn allowed into a persisted hold.

@@ -231,15 +231,11 @@ describe("dohc_search_files", () => {
       }
     }, 60_000);
 
-    it.each([["stop", { fail: true }]])(
-      "reads the files itself when other threads %s",
-      async (_, trouble) => {
-        Object.assign(threads, trouble);
-        const result = await found({ query: "needle", mode: "content", maxResults: 1000 });
-        expect(threads.started.length).toBeGreaterThan(0);
-        expect(result.matchCount).toBe(folders.length * perFolder);
-      },
-      60_000,
-    );
+    it("reads the files itself when other threads stop", async () => {
+      threads.fail = true;
+      const result = await found({ query: "needle", mode: "content", maxResults: 1000 });
+      expect(threads.started.length).toBeGreaterThan(0);
+      expect(result.matchCount).toBe(folders.length * perFolder);
+    }, 60_000);
   });
 });

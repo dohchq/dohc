@@ -87,9 +87,6 @@ function valid(automation: Partial<Automation>): AutomationEntry {
   };
 }
 
-// Rebuilds every object with its keys in reverse order, so the writer is
-// checked against models built in any property order.
-
 const EVERY_KIND = `version: 1
 automations:
   - id: stamp-finish-date

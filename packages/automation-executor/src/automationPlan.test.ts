@@ -4,7 +4,8 @@ import {
   type AutomationOutcome,
   type JsonValue,
 } from "@dohc/app-backend-runtime/automation";
-import { parseAutomationsFile, type Automation } from "@dohc/workspace-contracts/automations";
+import type { Automation } from "@dohc/workspace-contracts/automations";
+import { automation } from "./testAutomation";
 import type { AutomationClaim } from "@dohc/workspace-engine-client";
 import { createAutomationFormulaEvaluator } from "./automationEvaluatorHost";
 import {
@@ -20,7 +21,6 @@ import {
   orderSteps,
   planStep,
   stepRequest,
-  type Bound,
   type EvaluationRequest,
   type OrderedStep,
   type RunContext,
@@ -30,16 +30,6 @@ import {
 import { chatDirectoryOf } from "./automationChat";
 
 type RecordChange = Exclude<AutomationClaim["change"], { kind: "message" }>;
-
-function automation(yaml: string): Automation {
-  const [first, ...rest] = yaml.split("\n");
-  const item = [`  - ${first}`, ...rest.map((line) => `    ${line}`)].join("\n");
-  const parsed = parseAutomationsFile(`version: 1\nautomations:\n${item}\n`);
-  if (parsed.status !== "read" || parsed.entries[0]?.status !== "valid") {
-    throw new Error(`Not a valid automation: ${JSON.stringify(parsed)}`);
-  }
-  return parsed.entries[0].automation;
-}
 
 const formulasOf = (request: EvaluationRequest) =>
   request.items.filter((item): item is AutomationFormula => item.kind !== "code");
@@ -159,23 +149,14 @@ function context(definition: Automation, overrides: Partial<RunContext> = {}): R
   };
 }
 
-const inputsOf = (
-  record: RunRecord | null = task,
-  bound: ReadonlyMap<string, Bound> = new Map(),
-): StepInputs => ({ record, bound, unavailable: {} });
+const inputsOf = (record: RunRecord | null = task): StepInputs => ({
+  record,
+  bound: new Map(),
+  unavailable: {},
+});
 
 function entryAt(definition: Automation, ordinal: number): OrderedStep {
-  const walk = (entries: readonly OrderedStep[]): OrderedStep | undefined => {
-    for (const entry of entries) {
-      if (entry.ordinal === ordinal) return entry;
-      const inner = "then" in entry ? walk([...entry.then, ...entry.otherwise]) : undefined;
-      if (inner) return inner;
-    }
-    return undefined;
-  };
-  const found = walk(orderSteps(definition.do));
-  if (!found) throw new Error(`No step ${ordinal}.`);
-  return found;
+  return orderSteps(definition.do)[ordinal]!;
 }
 
 const ok = (...values: JsonValue[]): AutomationOutcome<JsonValue>[] =>
@@ -186,7 +167,6 @@ function planAt(
   ordinal: number,
   inputs: StepInputs,
   results: readonly AutomationOutcome<JsonValue>[],
-  extra: { codeRecords?: ReadonlyMap<string, RunRecord> } = {},
 ) {
   const entry = entryAt(ctx.automation, ordinal);
   const request = stepRequest(ctx, entry, inputs);
@@ -197,7 +177,7 @@ function planAt(
   return planStep(ctx, entry, inputs, answers, {
     chat: ctx.chat,
     codeChanges,
-    codeRecords: extra.codeRecords ?? new Map(),
+    codeRecords: new Map(),
   });
 }
 

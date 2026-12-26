@@ -273,28 +273,28 @@ describe("reach check", () => {
   });
 });
 
-describe("Groups a workspace membership reaches", () => {
-  // A membership covers every file on main and every Group. View reads a
-  // Group; Comment and Edit also post.
-  function member(
-    who: { userId: string; email: string },
-    access: "view" | "comment" | "edit",
-    groups: [string, "view" | "comment" | "edit" | null][] = [],
-  ): RosterGrant {
-    return {
-      grantId: `m-${who.userId}`,
-      recipientUserId: who.userId,
-      recipientEmail: who.email,
-      files: {
-        paths: [],
-        versionId: null,
-        memberReach: { role: "member", level: access, rules: [] },
-        access,
-      },
-      chat: { kind: "groups", level: access, groups },
-    };
-  }
+// A membership covers every file on main and every Group. View reads a
+// Group; Comment and Edit also post.
+function member(
+  who: { userId: string; email: string },
+  access: "view" | "comment" | "edit",
+  groups: [string, "view" | "comment" | "edit" | null][] = [],
+): RosterGrant {
+  return {
+    grantId: `m-${who.userId}`,
+    recipientUserId: who.userId,
+    recipientEmail: who.email,
+    files: {
+      paths: [],
+      versionId: null,
+      memberReach: { role: "member", level: access, rules: [] },
+      access,
+    },
+    chat: { kind: "groups", level: access, groups },
+  };
+}
 
+describe("Groups a workspace membership reaches", () => {
   it("stops a post in a Group whose rule is View only, and any step in one it hides", () => {
     // Ben edits Trip through a file grant, and is a member at Comment.
     const ben_ = (groups: [string, "view" | "comment" | "edit" | null][]) =>
@@ -530,27 +530,19 @@ it("combines pending grants for the same email when previewing a new share", () 
 });
 
 it("sends a webhook while workspace members can only view or comment, and holds it for one who can edit", () => {
-  const member = (level: "view" | "comment" | "edit"): RosterGrant => ({
-    grantId: "membership",
-    recipientUserId: ana.userId,
-    recipientEmail: ana.email,
-    files: {
-      paths: [],
-      versionId: null,
-      access: level,
-      memberReach: { role: "member", level, rules: [] },
-    },
+  const membership = (level: "view" | "comment" | "edit") => ({
+    ...member(ana, level),
     chat: null,
   });
   const http: ReachStep = { kind: "http", target: "hooks.example.com", stepOrdinal: 0 };
-  expect(check(owner(member("view")), http)).toEqual(allowed);
-  expect(check(owner(member("comment")), http)).toEqual(allowed);
-  expect(check(owner(member("edit")), http)).toMatchObject({ allowed: false });
+  expect(check(owner(membership("view")), http)).toEqual(allowed);
+  expect(check(owner(membership("comment")), http)).toEqual(allowed);
+  expect(check(owner(membership("edit")), http)).toMatchObject({ allowed: false });
 
   // Unclaimed pending Edit invite does not stop an HTTP step, while former named editors
   // still trigger formerStops and shareImpactOf still warns before inviting.
   const pendingEdit: RosterGrant = {
-    ...member("edit"),
+    ...membership("edit"),
     grantId: "pending-invite",
     recipientUserId: null,
     recipientEmail: "pending@dohc.test",
