@@ -1,9 +1,10 @@
+import { IconButton } from "./hud";
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { Button, Callout, Input } from "dohc/ui";
 import { ArrowRight, ChevronDown, CircleX, Eye, Lock, Plus, RotateCcw, Users } from "dohc/icons";
 import { FactionCrest, HexLogo, LobbyHero } from "./board-art";
 import { playerName } from "./rules";
-import { lobbyMatches } from "./sessions";
+import { lobbyMatches, type StoredMatchSession } from "./sessions";
 import type { GameSummary } from "./types";
 
 export type LobbyPanel = "create" | "join" | "resume" | null;
@@ -36,7 +37,7 @@ export interface LobbyProps {
   readonly gamesLoading: boolean;
   readonly gamesError: string | null;
   readonly reloadGames: () => void;
-  readonly seatedGameIds: ReadonlySet<string>;
+  readonly sessions: Readonly<Record<string, StoredMatchSession>>;
   readonly activeGameId: string | null;
   readonly onOpenGame: (gameId: string) => void;
   readonly onWatchGame: (gameId: string) => void;
@@ -124,7 +125,8 @@ function matchMeta(game: GameSummary): string {
 export function Lobby(props: LobbyProps) {
   const { panel, onPanel, demo, create, join, resume } = props;
   const toggle = (next: Exclude<LobbyPanel, null>) => onPanel(panel === next ? null : next);
-  const recent = lobbyMatches(props.games, props.seatedGameIds, 8);
+  const recent = lobbyMatches(props.games, new Set(Object.keys(props.sessions)), 8);
+  const older = Object.values(props.sessions).filter(session => !props.games.some(game => game.id === session.gameId));
   const cardRef = useRef<HTMLDivElement>(null);
   const overlay = props.overlay;
   const [createName, setCreateName] = useState("Crimson");
@@ -167,15 +169,14 @@ export function Lobby(props: LobbyProps) {
             <p className="hc-lobby-tag">Two-player hex strategy with fog of war</p>
           </div>
           {props.overlay ? (
-            <button
-              type="button"
-              className="hc-icon-btn hc-lobby-close"
-              aria-label="Close menu"
+            <IconButton
+              className="hc-lobby-close"
+              label="Close menu"
               title="Close (Esc)"
               onClick={props.onClose}
             >
               <CircleX size={18} aria-hidden="true" />
-            </button>
+            </IconButton>
           ) : null}
         </header>
 
@@ -353,12 +354,12 @@ export function Lobby(props: LobbyProps) {
               <i />
               <i />
             </div>
-          ) : recent.length === 0 ? (
+          ) : recent.length === 0 && older.length === 0 ? (
             <p className="hc-empty-line">No matches yet.</p>
           ) : (
             <ul className="hc-match-list">
               {recent.map((game) => {
-                const seated = props.seatedGameIds.has(game.id);
+                const seated = Boolean(props.sessions[game.id]);
                 return (
                   <li
                     key={game.id}
@@ -413,6 +414,19 @@ export function Lobby(props: LobbyProps) {
                   </li>
                 );
               })}
+              {older.map(({gameId,seats}) => (
+                <li key={gameId} className="hc-match">
+                  <span className="hc-match-main">
+                    <span className="hc-match-title">{seats.map(seat => seat.name).join(" / ")}</span>
+                    <span className="hc-match-meta" title={gameId}>{gameId}</span>
+                  </span>
+                  <span className="hc-match-actions">
+                    <Button size="sm" variant="secondary" onClick={() => props.onOpenGame(gameId)}>
+                      {props.activeGameId === gameId ? "Back to match" : "Open"}
+                    </Button>
+                  </span>
+                </li>
+              ))}
             </ul>
           )}
         </section>

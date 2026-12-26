@@ -108,6 +108,13 @@
     return value;
   }
 
+  function expectHex(ctx, q, r, message) {
+    return [
+      expectSafeInt(ctx, q, "invalid_hex", message),
+      expectSafeInt(ctx, r, "invalid_hex", message),
+    ];
+  }
+
   function cleanDemoSeed(ctx, value) {
     if (value === undefined || value === null || value === "") {
       return deriveSeed(ctx, ctx.requestId);
@@ -195,12 +202,10 @@
 
     const p1Vanguard = tileMap.get(hexKey(-radius + 1, 0));
     const p2Vanguard = tileMap.get(hexKey(radius - 1, 0));
-    p1Vanguard.terrain = "plains";
     p1Vanguard.ownerSeat = 1;
     p1Vanguard.ownerPlayerId = p1Id;
     p1Vanguard.units = VANGUARD_START_UNITS;
 
-    p2Vanguard.terrain = "plains";
     p2Vanguard.ownerSeat = 2;
     p2Vanguard.ownerPlayerId = p2Id;
     p2Vanguard.units = VANGUARD_START_UNITS;
@@ -226,8 +231,7 @@
     for (const tile of tiles) {
       const k = hexKey(tile.q, tile.r);
       const mk = hexKey(-tile.q, -tile.r);
-      if (protectedKeys.has(k) || protectedKeys.has(mk) || seen.has(k) || seen.has(mk)) continue;
-      seen.add(k);
+      if (protectedKeys.has(k) || seen.has(k)) continue;
       seen.add(mk);
       halfPairs.push([tile, tileMap.get(mk)]);
     }
@@ -371,6 +375,24 @@
     return publicOutcome;
   }
 
+  function gameSummary(game, seatByPlayerId, showSeed) {
+    return {
+        id: game.id,
+        title: game.title,
+        seed: showSeed ? game.seed : null,
+        radius: game.radius,
+        status: game.status,
+        turnNumber: game.turn_number,
+        activeSeat: game.active_seat,
+        winnerSeat: game.winner_player_id
+          ? (seatByPlayerId.get(game.winner_player_id) ?? null)
+          : null,
+        winReason: game.win_reason,
+        createdAtMs: game.created_at_ms,
+        updatedAtMs: game.updated_at_ms,
+      };
+  }
+
   function buildVisibleState(ctx, game, viewerPlayer, fullVisibility) {
     const players = ctx.db.query(
       "SELECT id,seat,name,color,gold FROM players WHERE game_id = ? ORDER BY seat ASC",
@@ -390,7 +412,7 @@
 
     const visibleKeys = fullVisibility
       ? null
-      : computeVisibleSet(tiles, viewerPlayer ? viewerPlayer.id : null);
+      : computeVisibleSet(tiles, viewerPlayer.id);
 
     let visibleCount = 0;
     let foggedCount = 0;
@@ -454,11 +476,7 @@
       }
       if (fromVisible || toVisible) {
         let safeSummary;
-        if (row.action_type === "fortify" && fromVisible) {
-          safeSummary = parsed.summary;
-        } else if (row.action_type === "reinforce" && fromVisible) {
-          safeSummary = parsed.summary;
-        } else if (fromVisible && toVisible) {
+        if (fromVisible && (toVisible || !row.to_hex)) {
           safeSummary = parsed.summary;
         } else if (toVisible) {
           const place = placeName(terrainByKey.get(row.to_hex));
@@ -511,24 +529,10 @@
       };
     });
 
-    const winnerSeat = game.winner_player_id
-      ? (seatByPlayerId.get(game.winner_player_id) ?? null)
-      : null;
-
     return {
       game: {
-        id: game.id,
+        ...gameSummary(game, seatByPlayerId, fullVisibility),
         joinCode: viewerPlayer !== null ? game.join_code : null,
-        title: game.title,
-        seed: fullVisibility ? game.seed : null,
-        radius: game.radius,
-        status: game.status,
-        turnNumber: game.turn_number,
-        activeSeat: game.active_seat,
-        winnerSeat,
-        winReason: game.win_reason,
-        createdAtMs: game.created_at_ms,
-        updatedAtMs: game.updated_at_ms,
       },
       viewer: {
         seat: viewerSeat,
@@ -578,19 +582,9 @@
       games: games.map((g) => {
         const list = byGame.get(g.id) ?? [];
         return {
-          id: g.id,
-          title: g.title,
-          seed: g.status === "finished" ? g.seed : null,
-          radius: g.radius,
-          status: g.status,
-          turnNumber: g.turn_number,
-          activeSeat: g.active_seat,
+          ...gameSummary(g, seatByPlayerId, g.status === "finished"),
           playerCount: list.length,
           players: list,
-          winnerSeat: g.winner_player_id ? (seatByPlayerId.get(g.winner_player_id) ?? null) : null,
-          winReason: g.win_reason,
-          createdAtMs: g.created_at_ms,
-          updatedAtMs: g.updated_at_ms,
         };
       }),
     };
@@ -683,7 +677,7 @@
     const p2Name = cleanName(ctx, payload.player2Name, "Cobalt");
     const rawFallbackTitle = p1Name + " vs " + p2Name;
     const fallbackTitle =
-      rawFallbackTitle.length <= 64 ? rawFallbackTitle : rawFallbackTitle.slice(0, 64).trimEnd();
+      rawFallbackTitle.slice(0, 64).trimEnd();
     const title = cleanTitle(ctx, payload.title, fallbackTitle);
     const seed = cleanDemoSeed(ctx, payload.seed);
     const gameId = "g_" + ctx.requestId;
@@ -874,8 +868,7 @@
         summary: player.name + " held position.",
       };
     } else if (actionType === "fortify") {
-      const fq = expectSafeInt(ctx, payload.fromQ, "invalid_hex", "Choose a valid hex to fortify.");
-      const fr = expectSafeInt(ctx, payload.fromR, "invalid_hex", "Choose a valid hex to fortify.");
+      const [fq, fr] = expectHex(ctx, payload.fromQ, payload.fromR, "Choose a valid hex to fortify.");
       const tile = tileAt(ctx, game.id, fq, fr);
       if (!tile) ctx.refuse("invalid_hex", "That hex is outside the board.");
       if (tile.owner_player_id !== player.id) {
@@ -899,18 +892,7 @@
         summary: player.name + " fortified " + placeName(tile.terrain) + ".",
       };
     } else if (actionType === "reinforce") {
-      const fq = expectSafeInt(
-        ctx,
-        payload.fromQ,
-        "invalid_hex",
-        "Choose a valid hex to reinforce.",
-      );
-      const fr = expectSafeInt(
-        ctx,
-        payload.fromR,
-        "invalid_hex",
-        "Choose a valid hex to reinforce.",
-      );
+      const [fq, fr] = expectHex(ctx, payload.fromQ, payload.fromR, "Choose a valid hex to reinforce.");
       const count = expectSafeInt(
         ctx,
         payload.units,
@@ -958,30 +940,8 @@
           ".",
       };
     } else if (actionType === "march") {
-      const fq = expectSafeInt(
-        ctx,
-        payload.fromQ,
-        "invalid_hex",
-        "Select valid origin and destination hexes.",
-      );
-      const fr = expectSafeInt(
-        ctx,
-        payload.fromR,
-        "invalid_hex",
-        "Select valid origin and destination hexes.",
-      );
-      const tq = expectSafeInt(
-        ctx,
-        payload.toQ,
-        "invalid_hex",
-        "Select valid origin and destination hexes.",
-      );
-      const tr = expectSafeInt(
-        ctx,
-        payload.toR,
-        "invalid_hex",
-        "Select valid origin and destination hexes.",
-      );
+      const [fq, fr] = expectHex(ctx, payload.fromQ, payload.fromR, "Select valid origin and destination hexes.");
+      const [tq, tr] = expectHex(ctx, payload.toQ, payload.toR, "Select valid origin and destination hexes.");
       const units = expectSafeInt(
         ctx,
         payload.units,
@@ -1007,7 +967,7 @@
       if (units < 1) {
         ctx.refuse("insufficient_units", "Move at least 1 unit.");
       }
-      if (fromTile.units <= 1 || units > fromTile.units - 1) {
+      if (units > fromTile.units - 1) {
         ctx.refuse(
           "insufficient_units",
           "Leave at least 1 unit behind to hold the hex you are leaving.",
@@ -1059,7 +1019,7 @@
 
         if (units > defensePower) {
           const attackerLosses =
-            defenderUnits === 0 ? 0 : Math.min(units - 1, Math.ceil(defensePower * 0.6));
+            Math.min(units - 1, Math.ceil(defensePower * 0.6));
           const survivors = units - attackerLosses;
           ctx.db.execute(
             "UPDATE hex_tiles SET owner_player_id = ?, units = ?, fortified = 0 WHERE id = ?",
@@ -1099,7 +1059,7 @@
             units - Math.floor((terrainBonus + fortifyBonus) / 2),
           );
           const defenderLosses = Math.min(defenderUnits, Math.floor(effectiveDamage * 0.6));
-          const remainingDefender = Math.max(0, defenderUnits - defenderLosses);
+          const remainingDefender = defenderUnits - defenderLosses;
           const nextFortified = toTile.fortified === 1 && defenderLosses === 0 ? 1 : 0;
           ctx.db.execute("UPDATE hex_tiles SET units = ?, fortified = ? WHERE id = ?", [
             remainingDefender,
@@ -1172,7 +1132,7 @@
     const state = buildVisibleState(ctx, updatedGame, player, updatedGame.status === "finished");
     return {
       turnExecuted: game.turn_number,
-      outcome: stripLiveOutcome(outcome, updatedGame.status === "finished"),
+      outcome,
       state,
     };
   }
@@ -1226,21 +1186,7 @@
     const nextAfterTurn = hasMore ? pageRows[pageRows.length - 1].turn_number : null;
 
     return {
-      game: {
-        id: game.id,
-        title: game.title,
-        seed: game.seed,
-        radius: game.radius,
-        status: game.status,
-        turnNumber: game.turn_number,
-        activeSeat: game.active_seat,
-        winnerSeat: game.winner_player_id
-          ? (seatByPlayerId.get(game.winner_player_id) ?? null)
-          : null,
-        winReason: game.win_reason,
-        createdAtMs: game.created_at_ms,
-        updatedAtMs: game.updated_at_ms,
-      },
+      game: gameSummary(game, seatByPlayerId, true),
       startingGold: STARTING_GOLD,
       players: players.map((p) => ({
         seat: p.seat,

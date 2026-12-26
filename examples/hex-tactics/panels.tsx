@@ -1,3 +1,4 @@
+import { IconButton } from "./hud";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Button } from "dohc/ui";
 import { ChevronLeft, ChevronRight, CircleX, EyeOff, Lock, Minus, Plus } from "dohc/icons";
@@ -37,14 +38,12 @@ export function Stepper({
   max,
   onChange,
   label,
-  id,
 }: {
   readonly value: number;
   readonly min: number;
   readonly max: number;
   readonly onChange: (next: number) => void;
   readonly label: string;
-  readonly id?: string;
 }) {
   return (
     <div className="hc-stepper" role="group" aria-label={label}>
@@ -57,7 +56,7 @@ export function Stepper({
       >
         <Minus size={13} aria-hidden="true" />
       </button>
-      <output id={id} className="hc-step-value" aria-live="polite">
+      <output className="hc-step-value" aria-live="polite">
         {value}
       </output>
       <button
@@ -111,7 +110,6 @@ export function CombatPreview({
     <div
       className={`hc-preview hc-preview-${isClaim(target) ? "claim" : forecast.kind}`}
       role="status"
-      data-testid="combat-preview"
     >
       <div className="hc-preview-head">
         <span className="hc-preview-verdict">{verdict}</span>
@@ -123,14 +121,13 @@ export function CombatPreview({
           </span>
         ) : null}
         {onClose ? (
-          <button
-            type="button"
-            className="hc-icon-btn hc-card-close"
-            aria-label="Deselect hex"
+          <IconButton
+            className="hc-card-close"
+            label="Deselect hex"
             onClick={onClose}
           >
             <CircleX size={16} aria-hidden="true" />
-          </button>
+          </IconButton>
         ) : null}
       </div>
       {forecast.kind === "transfer" || isClaim(target) ? (
@@ -292,7 +289,7 @@ export function TacticalCard({
   const bonus = info && units > 0 ? info.defense + (tile.fortified ? 2 : 0) : 0;
   const recruits = Math.min(reinforceUnits, Math.max(1, maxReinforce));
   return (
-    <section className="hc-card" aria-label="Selected hex" data-testid="tactical-card">
+    <section className="hc-card" aria-label="Selected hex">
       <header className="hc-card-head">
         <TerrainSwatch terrain={tile.visible ? tile.terrain : null} size={34} />
         <div className="hc-card-title">
@@ -312,15 +309,14 @@ export function TacticalCard({
           </span>
         </div>
         {onClose ? (
-          <button
-            type="button"
-            className="hc-icon-btn hc-card-close"
-            aria-label="Deselect hex"
+          <IconButton
+            className="hc-card-close"
+            label="Deselect hex"
             title="Deselect (Esc)"
             onClick={onClose}
           >
             <CircleX size={16} aria-hidden="true" />
-          </button>
+          </IconButton>
         ) : null}
       </header>
 
@@ -356,7 +352,7 @@ export function TacticalCard({
 
       {canOrder && own ? (
         target && forecast ? (
-          <div className="hc-card-orders" data-testid="march-orders">
+          <div className="hc-card-orders">
             <div className="hc-order-row">
               <span className="hc-order-label">
                 {forecast.kind === "transfer"
@@ -370,7 +366,7 @@ export function TacticalCard({
                 label="Units"
                 value={marchUnits}
                 min={1}
-                max={Math.max(1, maxMovable)}
+                max={maxMovable}
                 onChange={onMarchUnits}
               />
             </div>
@@ -379,7 +375,7 @@ export function TacticalCard({
               variant={forecast.kind === "repelled" ? "danger" : "primary"}
               className="hc-order-main"
               loading={pending}
-              disabled={blocked || maxMovable < 1}
+              disabled={blocked}
               onClick={onMarch}
             >
               {forecast.kind === "transfer"
@@ -592,15 +588,13 @@ export function LogDrawer({
             {movesOpen ? "Hide moves" : "Show moves"}
           </Button>
         ) : null}
-        <button
-          type="button"
-          className="hc-icon-btn"
-          aria-label="Close battle log"
+        <IconButton
+          label="Close battle log"
           title="Close (R)"
           onClick={onClose}
         >
           <ChevronRight size={16} aria-hidden="true" />
-        </button>
+        </IconButton>
       </header>
       {replay && frame ? (
         <div className="hc-drawer-section">
@@ -723,36 +717,31 @@ export function ReplayDock({
   return (
     <div className="hc-replay" data-testid="replay-controls">
       <div className="hc-replay-buttons">
-        <button
-          type="button"
-          className="hc-icon-btn"
-          aria-label="Previous turn"
+        <IconButton
+          label="Previous turn"
           title="Previous turn (Left arrow)"
           disabled={step <= 0}
           onClick={() => onStep(Math.max(0, step - 1))}
         >
           <ChevronLeft size={16} aria-hidden="true" />
-        </button>
-        <button
-          type="button"
+        </IconButton>
+        <IconButton
           id="replay-play-btn"
-          className="hc-icon-btn hc-icon-btn-strong"
-          aria-label={playing ? "Pause replay" : "Play replay"}
+          className="hc-icon-btn-strong"
+          label={playing ? "Pause replay" : "Play replay"}
           title={playing ? "Pause (Space)" : "Play (Space)"}
           onClick={onTogglePlay}
         >
           <PlayGlyph playing={playing} />
-        </button>
-        <button
-          type="button"
-          className="hc-icon-btn"
-          aria-label="Next turn"
+        </IconButton>
+        <IconButton
+          label="Next turn"
           title="Next turn (Right arrow)"
           disabled={step >= last}
           onClick={() => onStep(Math.min(last, step + 1))}
         >
           <ChevronRight size={16} aria-hidden="true" />
-        </button>
+        </IconButton>
       </div>
       <div className="hc-replay-track">
         <div className="hc-replay-meta">

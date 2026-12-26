@@ -18,7 +18,7 @@ import { InviteDialog, Notices, ResignDialog, type Notice } from "./dialogs";
 import { EndTurnButton, VictoryCard } from "./dock";
 import { hexKeyOf } from "./geometry";
 import { HexBoard, type BoardFlash } from "./hex-board";
-import { Hud } from "./hud";
+import { Hud, IconButton } from "./hud";
 import { Lobby, type LobbyPanel } from "./lobby";
 import {
   CombatPreview,
@@ -63,22 +63,11 @@ type Settled<T> = { readonly result: T } | null;
 
 const REMOTE_POLL_MS = 4000;
 const SECOND_TAP_GUARD_MS = 400;
-const COMPACT_QUERY = "(max-width: 899px), (max-height: 520px)";
+const compactQuery = window.matchMedia("(max-width: 899px), (max-height: 520px)");
 
-function useMediaQuery(query: string): boolean {
-  const subscribe = useCallback(
-    (onChange: () => void) => {
-      const list = window.matchMedia(query);
-      list.addEventListener("change", onChange);
-      return () => list.removeEventListener("change", onChange);
-    },
-    [query],
-  );
-  return useSyncExternalStore(
-    subscribe,
-    () => window.matchMedia(query).matches,
-    () => false,
-  );
+function subscribeCompact(onChange: () => void) {
+  compactQuery.addEventListener("change", onChange);
+  return () => compactQuery.removeEventListener("change", onChange);
 }
 
 function useBoardQuery(gameId: string | null, playerToken: string | undefined, spectator: boolean) {
@@ -116,6 +105,7 @@ function parseSeatKey(raw: string): { gameId: string; playerToken: string } | nu
 
 function isTypingTarget(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
+  if (target instanceof HTMLInputElement && target.type === "range") return false;
   return target.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName);
 }
 
@@ -145,7 +135,7 @@ async function copyOrSelect(text: string, fieldId: string): Promise<boolean> {
 
 export function HexClashApp() {
   const client = useApp();
-  const compact = useMediaQuery(COMPACT_QUERY);
+  const compact = useSyncExternalStore(subscribeCompact, () => compactQuery.matches);
   const gamesQuery = useDatasetQuery<{ games: GameSummary[] }>("listGames", {});
   const startDemo = useDatasetMutation<
     { player1Name?: string; player2Name?: string; seed?: number },
@@ -170,7 +160,7 @@ export function HexClashApp() {
   const [settledPhase, setSettledPhase] = useState("loading");
 
   const [selection, dispatchSelection] = useReducer(selectionReducer, NO_SELECTION);
-  const { selectedHex, hoverHex, cursorHex, marchUnits, reinforceUnits } = selection;
+  const { selectedHex, hoverHex, cursorHex, reinforceUnits } = selection;
   const lockedAt = useRef(0);
   const [toast, setToast] = useState<{ readonly id: number; readonly text: string } | null>(null);
   const toastSeq = useRef(0);
@@ -217,10 +207,10 @@ export function HexClashApp() {
 
   useEffect(() => client.subscribe?.(() => setLiveEvents(true)), [client]);
 
-  const showToast = useCallback((text: string) => {
+  const showToast = (text: string) => {
     toastSeq.current += 1;
     setToast({ id: toastSeq.current, text });
-  }, []);
+  };
 
   useEffect(() => {
     if (!toast) return;
@@ -231,20 +221,13 @@ export function HexClashApp() {
     return () => window.clearTimeout(timer);
   }, [toast]);
 
-  const cancelPendingResume = useCallback(() => {
+  const cancelPendingResume = () => {
     resumeRequestSeq.current += 1;
     setResumePending(false);
-  }, []);
+  };
 
   const activeSession = activeGameId ? (sessions[activeGameId] ?? null) : null;
-  const activeSeatCredential = useMemo(() => {
-    if (!activeSession) return null;
-    return (
-      activeSession.seats.find((s) => s.seat === activeSession.activeSeat) ??
-      activeSession.seats[0] ??
-      null
-    );
-  }, [activeSession]);
+  const activeSeatCredential = activeSession?.seats.find((s) => s.seat === activeSession.activeSeat) ?? activeSession?.seats[0] ?? null;
   const isPassAndPlay = (activeSession?.seats.length ?? 0) === 2;
 
   const seatToken = (seat: 1 | 2) =>
@@ -279,20 +262,19 @@ export function HexClashApp() {
   }, [reloadSeatOne, reloadSeatTwo, reloadSpectator]);
   const reloadGames = gamesQuery.reload;
 
-  const resetBoardView = useCallback(() => {
+  const resetBoardView = () => {
     dispatchSelection({ type: "reset" });
     setFlash(null);
     setLogPinnedTurn(null);
     setLogPreviewTurn(null);
     setResignOpen(false);
-  }, []);
+  };
 
-  const updateSession = useCallback((session: StoredMatchSession) => {
+  const updateSession = (session: StoredMatchSession) => {
     setSessions((prev) => ({ ...prev, [session.gameId]: session }));
-  }, []);
+  };
 
-  const enterGame = useCallback(
-    (gameId: string, spectator: boolean) => {
+  const enterGame = (gameId: string, spectator: boolean) => {
       navigationSeq.current += 1;
       if (gameId !== activeGameIdRef.current) {
         discardPendingOrder();
@@ -306,9 +288,7 @@ export function HexClashApp() {
       setSpectatorMode(spectator);
       setLobbyOpen(false);
       setLobbyPanel(null);
-    },
-    [cancelPendingResume, discardPendingOrder, resetBoardView, resetReplay],
-  );
+    };
 
   const clearRefusal = () => {
     if (submitMove.error && !submitMove.pending && !submitMove.uncertain) discardPendingOrder();
@@ -403,16 +383,14 @@ export function HexClashApp() {
   const inspectTile = inspectHex ? (tileByKey.get(inspectHex) ?? null) : null;
 
   const latestMove = board?.recentMoves[0] ?? null;
-  const lastMoveForBoard = useMemo(() => {
-    const move = activeReplayFrame
+  const boardMove = activeReplayFrame
       ? activeReplayFrame.move
       : latestMove?.hidden
         ? null
         : latestMove;
-    return move
-      ? { fromHex: move.fromHex, toHex: move.toHex, seat: move.actorSeat, token: move.turnNumber }
+  const lastMoveForBoard = boardMove
+      ? { fromHex: boardMove.fromHex, toHex: boardMove.toHex, seat: boardMove.actorSeat, token: boardMove.turnNumber }
       : null;
-  }, [activeReplayFrame, latestMove]);
 
   const onTurnChanged = useEffectEvent(clearRefusal);
   useEffect(() => {
@@ -483,7 +461,7 @@ export function HexClashApp() {
     activeGameId && activeSeatCredential
       ? formatSeatKey(activeGameId, activeSeatCredential.playerToken)
       : null;
-  const visibleJoinCode = board?.game.joinCode ?? activeSession?.joinCode ?? null;
+  const visibleJoinCode = board?.game.joinCode ?? null;
 
   const settle = async <T,>(
     run: () => Promise<Settled<T>>,
@@ -501,7 +479,6 @@ export function HexClashApp() {
   const applyDemoResult = (data: StartDemoReply, navigation: number) => {
     updateSession({
       gameId: data.gameId,
-      joinCode: data.joinCode,
       seats: data.seats,
       activeSeat: 1,
     });
@@ -513,7 +490,6 @@ export function HexClashApp() {
   const applyCreateResult = (data: CreateGameReply, navigation: number) => {
     updateSession({
       gameId: data.gameId,
-      joinCode: data.joinCode,
       seats: [{ seat: 1, name: data.playerName, color: "crimson", playerToken: data.playerToken }],
       activeSeat: 1,
     });
@@ -601,7 +577,6 @@ export function HexClashApp() {
         [parsed.gameId]: withSeat(
           prev[parsed.gameId],
           parsed.gameId,
-          state.game.joinCode ?? null,
           restored,
           true,
         ),
@@ -697,7 +672,7 @@ export function HexClashApp() {
     dispatchSelection(
       selectedHex === key
         ? { type: "deselect" }
-        : { type: "select", hex: key, units: tile.units ?? 1 },
+        : { type: "select", hex: key },
     );
   };
 
@@ -726,7 +701,7 @@ export function HexClashApp() {
     if (modalOpen || lobbyVisible || handoffActive || isTypingTarget(event.target)) return;
     const onControl =
       event.target instanceof HTMLElement &&
-      event.target.closest("button, [role='button'], input, a");
+      event.target.closest("button, [role='button'], a");
     const key = event.key;
     if (event.repeat && key !== "ArrowLeft" && key !== "ArrowRight") return;
     if (key === "Escape") {
@@ -975,16 +950,13 @@ export function HexClashApp() {
                     aria-label="Join code"
                     onFocus={(event) => event.currentTarget.select()}
                   />
-                  <button
-                    type="button"
-                    className="hc-icon-btn"
+                  <IconButton
                     id="waiting-code-btn"
-                    aria-label="Copy join code"
-                    title="Copy join code"
+                    label="Copy join code"
                     onClick={() => void handleCopyJoinCode(visibleJoinCode, "waiting-code-value")}
                   >
                     <Copy size={15} aria-hidden="true" />
-                  </button>
+                  </IconButton>
                 </span>
                 <span className="hc-waiting-sub">
                   {codeCopied
@@ -1025,7 +997,7 @@ export function HexClashApp() {
                     blocked={blocked}
                     target={targetTile}
                     forecast={targetForecast}
-                    marchUnits={Math.min(marchUnits, Math.max(1, maxMovable))}
+                    marchUnits={lockedUnits}
                     maxMovable={maxMovable}
                     reinforceUnits={reinforceUnits}
                     maxReinforce={maxReinforce}
@@ -1168,7 +1140,7 @@ export function HexClashApp() {
           gamesLoading={gamesQuery.loading}
           gamesError={gamesQuery.error?.message ?? null}
           reloadGames={reloadGames}
-          seatedGameIds={new Set(Object.keys(sessions))}
+          sessions={sessions}
           activeGameId={activeGameId}
           onOpenGame={(gameId) => enterGame(gameId, false)}
           onWatchGame={(gameId) => {

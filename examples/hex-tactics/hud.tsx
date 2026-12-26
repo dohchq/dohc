@@ -1,7 +1,12 @@
+import type { ComponentProps } from "react";
 import { CircleHelp, Flag, List, LoaderCircle, Menu, Share2 } from "dohc/icons";
 import { CoinGlyph, FactionCrest, HexGlyph, HexLogo, SwapGlyph, UnitGlyph } from "./board-art";
 import { FORTIFY_COST, REINFORCE_UNIT_COST, factionName, playerName } from "./rules";
 import type { SeatCredential, VisibleBoardState } from "./types";
+
+export function IconButton({label,title = label,className = "",...props}: ComponentProps<"button"> & {label: string}) {
+  return <button type="button" className={"hc-icon-btn " + className} aria-label={label} title={title} {...props} />;
+}
 
 export interface HudProps {
   readonly board: VisibleBoardState | null;
@@ -48,16 +53,13 @@ export function Hud({
   return (
     <header className="hc-hud">
       <div className="hc-hud-group hc-hud-left">
-        <button
-          type="button"
+        <IconButton
           id="open-lobby-btn"
-          className="hc-icon-btn"
-          aria-label="Game menu"
-          title="Game menu"
+          label="Game menu"
           onClick={onMenu}
         >
           <Menu size={17} aria-hidden="true" />
-        </button>
+        </IconButton>
         <HexLogo size={24} />
         <span className="hc-hud-title" title={board?.game.title}>
           {board?.game.title ?? "Loading match"}
@@ -79,17 +81,17 @@ export function Hud({
               <span className="hc-num" id="hud-gold">
                 {viewer.gold ?? 0}
               </span>
-              <span className="hc-sr">gold</span>
+              <span className="kit-sr-only">gold</span>
             </span>
             <span className="hc-stat" title="Units you command">
-              <UnitGlyph seat={viewerSeat} size={15} />
+              <UnitGlyph seat={viewerSeat} />
               <span className="hc-num">{viewer.unitCount ?? 0}</span>
-              <span className="hc-sr">units</span>
+              <span className="kit-sr-only">units</span>
             </span>
             <span className="hc-stat" title="Hexes you hold">
-              <HexGlyph seat={viewerSeat} size={15} />
+              <HexGlyph seat={viewerSeat} />
               <span className="hc-num">{viewer.tileCount ?? 0}</span>
-              <span className="hc-sr">hexes</span>
+              <span className="kit-sr-only">hexes</span>
             </span>
           </span>
         ) : null}
@@ -114,50 +116,40 @@ export function Hud({
           </div>
         ) : null}
         {canInvite ? (
-          <button
-            type="button"
+          <IconButton
             id="open-seat-key-btn"
-            className="hc-icon-btn"
-            aria-label="Invite and seat key"
-            title="Invite and seat key"
+            label="Invite and seat key"
             onClick={onInvite}
           >
             <Share2 size={16} aria-hidden="true" />
-          </button>
+          </IconButton>
         ) : null}
-        <button
-          type="button"
+        <IconButton
           id="log-toggle-btn"
-          className="hc-icon-btn"
-          aria-label="Battle log"
+          label="Battle log"
           aria-expanded={logOpen}
           title="Battle log (R)"
           onClick={onToggleLog}
         >
           <List size={16} aria-hidden="true" />
-        </button>
-        <button
-          type="button"
+        </IconButton>
+        <IconButton
           id="rules-btn"
-          className="hc-icon-btn"
-          aria-label="Rules and keys"
+          label="Rules and keys"
           title="Rules and keys (?)"
           onClick={onRules}
         >
           <CircleHelp size={16} aria-hidden="true" />
-        </button>
+        </IconButton>
         {canResign ? (
-          <button
-            type="button"
+          <IconButton
             id="order-resign-btn"
-            className="hc-icon-btn"
-            aria-label="Resign match"
-            title="Resign match"
+            label="Resign match"
             disabled={resignDisabled}
             onClick={onResign}
           >
             <Flag size={16} aria-hidden="true" />
-          </button>
+          </IconButton>
         ) : null}
       </div>
     </header>

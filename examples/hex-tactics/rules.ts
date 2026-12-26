@@ -82,14 +82,7 @@ export function forecastMarch(
       capitalCaptured: false,
     };
   }
-  const terrainBonus =
-    defenderUnits > 0
-      ? target.terrain === "capital"
-        ? 2
-        : target.terrain === "forest"
-          ? 1
-          : 0
-      : 0;
+  const terrainBonus = defenderUnits > 0 && target.terrain ? TERRAIN_INFO[target.terrain].defense : 0;
   const fortifyBonus = defenderUnits > 0 && target.fortified ? 2 : 0;
   const defensePower = defenderUnits + terrainBonus + fortifyBonus;
   if (attackerUnits > defensePower) {

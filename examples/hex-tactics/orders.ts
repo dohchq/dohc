@@ -61,10 +61,6 @@ export function deriveOrders({
   const targetTile = targetHex ? (tileByKey.get(targetHex) ?? null) : null;
   const maxMovable = selectedTile ? Math.max(0, (selectedTile.units ?? 0) - 1) : 0;
   const lockedUnits = Math.min(marchUnits, maxMovable);
-  const targetForecast =
-    targetTile && viewerSeat !== null && maxMovable > 0
-      ? forecastMarch(lockedUnits, targetTile, viewerSeat)
-      : null;
 
   const previewHex =
     targetHex ?? [hoverHex, cursorHex].find((hex) => hex !== null && targets.has(hex)) ?? null;
@@ -102,7 +98,7 @@ export function deriveOrders({
     targetTile,
     maxMovable,
     lockedUnits,
-    targetForecast,
+    targetForecast: targetTile ? previewForecast : null,
     preview,
     boardForecast,
   };
