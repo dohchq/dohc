@@ -1070,11 +1070,8 @@ it.each(["0050-05-06", "0202-05-06", "0001-01-01"])(
   async (date) => {
     const { props } = setup(
       async ({ input }): Promise<{ result: AppBackendJson }> => {
-        const { range, group } = input as {
-          range?: { fieldId: string; start: string; end: string };
-          group: AppBackendJson;
-        };
-        if (!range) return { result: { ...empty, group } };
+        const { range } = input as { range?: { fieldId: string; start: string; end: string } };
+        if (!range) throw Error("This host supports only ranges");
         const { start, end } = range;
         if (start.length !== 10 || end.length !== 10 || start >= end)
           throw Error("Invalid calendar range");

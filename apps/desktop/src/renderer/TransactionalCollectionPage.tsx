@@ -895,6 +895,22 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
       : null;
   }, []);
   const openRecordRead = useRef<AbortController | null>(null);
+  const latestLookup = useRef<{ row?: TransactionalRow }>({});
+  // Keep the grid and the panel's edit base on the same version, whichever
+  // answer arrives first. A lookup never adds a row to a filtered page.
+  function reconcile(loaded: TransactionalPage, row?: TransactionalRow) {
+    if (!row || !loaded.rows.some((r) => r.id === row.id && r.version < row.version)) return loaded;
+    return { ...loaded, rows: loaded.rows.map((r) => (r.id === row.id ? row : r)) };
+  }
+  function beginLookup() {
+    const lookup: { row?: TransactionalRow } = {};
+    latestLookup.current = lookup;
+    return (row: TransactionalRow) => {
+      if (latestLookup.current !== lookup) return;
+      lookup.row = row;
+      setPage((current) => current && reconcile(current, row));
+    };
+  }
   const draftPanel = useRef<HTMLElement | null>(null);
   // What the person gave the new record in the panel, by field id. A field they have not touched shows a new
   // record's default, under the field's definition now.
@@ -1423,7 +1439,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
     const abort = new AbortController();
     readActive.current = abort;
     const mine = ++sequence.current,
-      recordAtStart = openRecordRead.current,
+      recordAtStart = latestLookup.current,
       { query: next, previous: history } = currentQuery.current,
       shows = view.readStarted(),
       since = keptRows?.start() ?? 0;
@@ -1431,7 +1447,11 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
       const asked = request(read, pageInput(next), crypto.randomUUID());
       const response = await invoke(asked, abort.signal);
       if (sequence.current !== mine) return;
-      const loaded = readRows(response, read.fieldIds, mine);
+      const current = recordAtStart === latestLookup.current;
+      const loaded = reconcile(
+        readRows(response, read.fieldIds, mine),
+        current ? undefined : latestLookup.current.row,
+      );
       nowShows(asked, response, JSON.stringify(asked.input));
       setPage(loaded);
       underOldRules.current = false;
@@ -1440,7 +1460,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
       settle();
       // A lookup started later owns the panel, even if this page also
       // contains an older copy of that record.
-      if (recordAtStart === openRecordRead.current) showOpenRecord(loaded.rows);
+      if (current) showOpenRecord(loaded.rows);
       showRead(response.copy?.offline ? -1 : shows, loaded.rows);
     } catch (cause) {
       // Otherwise nothing to say: the change happened elsewhere, and the page still shows its last read.
@@ -1586,6 +1606,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
     }
     const abort = new AbortController();
     openRecordRead.current = abort;
+    const remember = beginLookup();
     readingOpenKey.current = key;
     // A lookup and a background read can both finish. A successful page
     // refresh reconciles the open record in showOpenRecord.
@@ -1609,6 +1630,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
         setDetailsUnavailable({ id: key, text: "This record is no longer in this Collection." });
         return;
       }
+      remember(found);
       if (resolvingField) {
         const realKey = JSON.stringify(found.id);
         rememberFieldLookup(
@@ -2875,12 +2897,14 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
   const editAsked = useRef(0),
     [editShown, showEdit] = useState(0);
   async function openToEdit(key: string): Promise<void> {
-    const mine = ++editAsked.current,
+    const mine = editAsked.current,
       before = openKeyRef.current,
       fieldId = table?.primaryKeyFieldId,
       byKey = findReadWith(fieldId);
     let row = (live.current?.rows ?? rows).get(key);
-    if (!row && byKey && fieldId) {
+    if (!row) {
+      if (!byKey || !fieldId) return;
+      const remember = beginLookup();
       try {
         const filters = [{ fieldId, value: JSON.parse(key) as string | number }];
         const reply = await invoke(
@@ -2890,16 +2914,28 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
         row = parsePage(reply.result, byKey.fieldIds).rows.find(
           (r) => JSON.stringify(r.id) === key,
         );
-      } catch {}
+      } catch {
+        return;
+      }
+      if (!row || !alive.current || editAsked.current !== mine) return;
+      if (openKeyRef.current !== before || editorRef.current !== null) return;
+      remember(row);
     }
-    if (!row || !alive.current || editAsked.current !== mine) return;
-    if (openKeyRef.current !== before || editorRef.current !== null) return;
     openPanel(row, null, () => showEdit((shown) => shown + 1));
   }
+  const waitingEdit = useRef<string | null>(null);
   applyFocusRef.current = ({ lookup, edit }) => {
+    waitingEdit.current = null;
+    editAsked.current++;
     if (!table || !read || editorRef.current !== null) return;
     if (lookup.kind === "history") return props.history?.onOpen();
-    if (edit && lookup.kind === "key") return void openToEdit(lookup.recordKey);
+    if (edit && lookup.kind === "key") {
+      // Claim the request immediately. The primary field can be hidden,
+      // so first give the visible page a chance to supply the record id.
+      if (!visual && !page) waitingEdit.current = lookup.recordKey;
+      else void openToEdit(lookup.recordKey);
+      return;
+    }
     const candidateRows = live.current?.rows ?? rows;
     const found =
       lookup.kind === "key"
@@ -2917,11 +2953,15 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
       setDetailsUnavailable(null);
     });
   };
-  // A read can omit the primary field. Wait for its rows before trying
-  // to find an app's record by the id the page always receives.
-  const canFocus = visual || page !== null;
   useEffect(() => {
-    if (!props.datasetPath || !canFocus) return;
+    const key = waitingEdit.current;
+    if (key !== null && page) {
+      waitingEdit.current = null;
+      if (editorRef.current === null) void openToEdit(key);
+    }
+  }, [page]);
+  useEffect(() => {
+    if (!props.datasetPath) return;
     const focusScope = {
       workspaceId,
       datasetPath: props.datasetPath,
@@ -2943,7 +2983,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
       tryConsume,
       groupId,
     });
-  }, [workspaceId, props.datasetPath, tableId, dataset.datasetId, canFocus]);
+  }, [workspaceId, props.datasetPath, tableId, dataset.datasetId]);
   useEffect(() => {
     if (
       pendingLookup !== null &&

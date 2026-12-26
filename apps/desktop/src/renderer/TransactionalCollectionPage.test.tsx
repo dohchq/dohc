@@ -877,81 +877,101 @@ it.each([true, false])(
     await screen.findByText("Alice");
   },
 );
-it.each(["failed refresh", "different rows", "older page first", "older page last"])(
-  "keeps an open record lookup independent of a background refresh (%s)",
-  async (scenario) => {
-    const lookupFirst = scenario === "failed refresh";
-    const answer = deferred<{ result: AppBackendJson }>(),
-      refresh = deferred<{ result: AppBackendJson }>();
-    const data = dataset();
-    data.tables[0]!.primaryKeyFieldId = amount;
-    Object.assign(data.tables[0]!.fields[1]!, { required: true, unique: true });
-    const path = "people/dataset.json";
-    let initial = true;
-    const invoke = vi.fn(async ({ input }: TransactionalInvoke) => {
-      if (initial) {
-        initial = false;
-        return {
-          result: {
-            rows: [{ id: 1, version: 2, values: { [name]: "Alice", [amount]: 1 } }],
-            nextCursor: null,
-          } as AppBackendJson,
-        };
-      }
-      if ((input as { limit?: number }).limit === 1) return answer.promise;
-      return refresh.promise;
-    });
-    const view = setup({ dataset: data, datasetPath: path, invoke });
-    await screen.findByText("Alice");
-    const open = () =>
-      act(() =>
-        requestTransactionalRecordFocus({
-          workspaceId: view.props.workspaceId,
-          datasetPath: path,
-          tableId: id(2),
-          lookup: { kind: "key", recordKey: "2" },
-        }),
-      );
-    const reload = () =>
-      view.rerender(<TransactionalCollectionPage {...view.props} recordsChanged={1} />);
-    if (lookupFirst) {
-      open();
-      reload();
-    } else {
-      reload();
-      open();
-    }
-    await waitFor(() => expect(invoke).toHaveBeenCalledTimes(3));
-    const completePage = () =>
-      act(async () => {
-        if (lookupFirst) refresh.reject(Error("Offline"));
-        else
-          refresh.resolve({
-            result: {
-              rows: [
-                { id: 1, version: 3, values: { [name]: "Alicia", [amount]: 1 } },
-                ...(scenario === "different rows"
-                  ? []
-                  : [{ id: 2, version: 2, values: { [name]: "Older", [amount]: 2 } }]),
-              ],
-              nextCursor: null,
-            },
-          });
-      });
-    if (scenario === "older page first" || lookupFirst) await completePage();
-    await act(async () =>
-      answer.resolve({
+it.each([
+  "failed refresh",
+  "different rows",
+  "older page first",
+  "older page last",
+  "older page after app edit",
+])("keeps an open record lookup independent of a background refresh (%s)", async (scenario) => {
+  const lookupFirst = scenario === "failed refresh";
+  const answer = deferred<{ result: AppBackendJson }>(),
+    refresh = deferred<{ result: AppBackendJson }>();
+  const data = dataset();
+  data.tables[0]!.primaryKeyFieldId = amount;
+  Object.assign(data.tables[0]!.fields[1]!, { required: true, unique: true });
+  const path = "people/dataset.json";
+  let initial = true;
+  const invoke = vi.fn(async ({ input, operationId }: TransactionalInvoke) => {
+    if (operationId === edit) return { result: receipt(4, 2) };
+    if (initial) {
+      initial = false;
+      return {
         result: {
-          rows: [{ id: 2, version: 3, values: { [name]: "Bea", [amount]: 2, [status]: "New" } }],
+          rows: [{ id: 1, version: 2, values: { [name]: "Alice", [amount]: 1 } }],
           nextCursor: null,
-        },
+        } as AppBackendJson,
+      };
+    }
+    if ((input as { limit?: number }).limit === 1) return answer.promise;
+    return refresh.promise;
+  });
+  const view = setup({ dataset: data, datasetPath: path, invoke });
+  await screen.findByText("Alice");
+  const open = () =>
+    act(() =>
+      requestTransactionalRecordFocus({
+        workspaceId: view.props.workspaceId,
+        datasetPath: path,
+        tableId: id(2),
+        lookup: { kind: "key", recordKey: "2" },
+        edit: scenario === "older page after app edit",
       }),
     );
-    if (scenario === "older page last" || scenario === "different rows") await completePage();
-    if (!lookupFirst) await screen.findByText("Alicia");
-    await screen.findByRole("complementary", { name: "Bea" });
-  },
-);
+  const reload = () =>
+    view.rerender(<TransactionalCollectionPage {...view.props} recordsChanged={1} />);
+  if (lookupFirst) {
+    open();
+    reload();
+  } else {
+    reload();
+    open();
+  }
+  await waitFor(() => expect(invoke).toHaveBeenCalledTimes(3));
+  const completePage = () =>
+    act(async () => {
+      if (lookupFirst) refresh.reject(Error("Offline"));
+      else
+        refresh.resolve({
+          result: {
+            rows: [
+              { id: 1, version: 3, values: { [name]: "Alicia", [amount]: 1 } },
+              ...(scenario === "different rows"
+                ? []
+                : [{ id: 2, version: 2, values: { [name]: "Older", [amount]: 2 } }]),
+            ],
+            nextCursor: null,
+          },
+        });
+    });
+  if (scenario === "older page first" || lookupFirst) await completePage();
+  await act(async () =>
+    answer.resolve({
+      result: {
+        rows: [{ id: 2, version: 3, values: { [name]: "Bea", [amount]: 2, [status]: "New" } }],
+        nextCursor: null,
+      },
+    }),
+  );
+  if (!lookupFirst && scenario !== "older page first") await completePage();
+  if (!lookupFirst) await screen.findByText("Alicia");
+  await screen.findByRole("complementary", { name: "Bea" });
+  if (scenario.startsWith("older page")) {
+    fireEvent.click(within(within(panel()).getByRole("heading")).getByRole("button"));
+    const input = within(panel()).getByRole("textbox", { name: "Name" });
+    fireEvent.change(input, { target: { value: "Older" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    await waitFor(
+      () =>
+        expect(sent(invoke, edit)[0]?.input).toEqual({
+          id: 2,
+          expectedVersion: 3,
+          values: { [name]: "Older" },
+        }),
+      { timeout: 1200 },
+    );
+  }
+});
 function linkedTable(
   resolveRelation: NonNullable<
     React.ComponentProps<typeof TransactionalCollectionPage>["resolveRelation"]
@@ -1070,6 +1090,9 @@ it("resolves a linked name beyond the initial page of choices by its exact key",
 });
 it("opens an app edit waiting for the first page when the primary field is hidden", async () => {
   const path = "people/dataset.json";
+  const now = Date.now();
+  const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+  onTestFinished(() => clock.mockRestore());
   const first = deferred<{ result: AppBackendJson }>();
   const data = dataset();
   data.tables[0]!.primaryKeyFieldId = secret;
@@ -1092,6 +1115,7 @@ it("opens an app edit waiting for the first page when the primary field is hidde
       edit: true,
     }),
   );
+  clock.mockReturnValue(now + 15_000);
   await act(async () =>
     first.resolve({
       result: { rows: [{ id: 1, version: 1, values: { [name]: "Alice" } }], nextCursor: null },
@@ -1105,10 +1129,10 @@ it("opens History for the requested table in the file dialog", async () => {
   const { props, container } = setup({
     owner: true,
     datasetPath: path,
+    invoke: () => new Promise(() => {}),
     history: { open: false, onOpen, close: vi.fn() },
   });
   container.dataset.editorGroupId = "file-table";
-  await screen.findByText("Alice");
   act(() =>
     requestTransactionalRecordFocus({
       workspaceId: props.workspaceId,

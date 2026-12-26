@@ -301,24 +301,27 @@ function PagedView(props: Props & { navigation: ReturnType<typeof useCalendarNav
             sides,
           ),
         );
-        if (typeof value === "string") return [value];
-        if (direction === "desc") return [];
-        // A forward exclusive range omits the final possible date.
-        const final = await readPage(
-          { ...base, limit: 1, group },
-          (raw) => ({ nearest: parseFinalDay(raw, 1).rows.length ? lastDay : null }),
-          sides,
-        );
-        return parseFinalDay(final, 1).rows.length ? [lastDay] : [];
+        return typeof value === "string" ? [value] : [];
       };
       if (!calendar.rows.length && !calendarPosition.after) {
         try {
-          nearby = (
-            await Promise.all([
-              nearest(firstDay, range.start, "desc"),
-              nearest(range.end, lastDay, "asc"),
-            ])
-          ).flat();
+          const [before, after] = await Promise.all([
+            nearest(firstDay, range.start, "desc"),
+            nearest(range.end, lastDay, "asc"),
+          ]);
+          // Only a final day that could win needs a group read. Older hosts
+          // with range reads alone can still offer a closer earlier date.
+          const candidate =
+            includesLastDay || after.length ? null : nearestRecordDay(month, [...before, lastDay]);
+          if (candidate && formatIsoDate(candidate) === lastDay) {
+            const final = await readPage(
+              { ...base, limit: 1, group },
+              (raw) => ({ nearest: parseFinalDay(raw, 1).rows.length ? lastDay : null }),
+              sides,
+            );
+            if (parseFinalDay(final, 1).rows.length) after.push(lastDay);
+          }
+          nearby = [...before, ...after];
           answers.push(...sides);
         } catch {
           signal.throwIfAborted();
