@@ -1,36 +1,25 @@
-import { mkdir, readFile, writeFile } from "node:fs/promises";
-import { join } from "node:path";
 import { expect, it } from "vitest";
-import { parseAutomationsFile } from "@dohc/workspace-contracts/automations";
-import { definitionHash } from "@dohc/automation-executor/automation-plan";
 import { SHARED_BUTTON_DENIED } from "@dohc/automation-executor/button-presser";
 import { datasetAutomationFixture } from "./collectionAutomationDatasetTestSupport";
 
-const { id, BUDGET, LIST, CREATE, STATUS_ONLY, ACTION_DESCRIPTOR, ACTION_OPERATIONS, world } =
-  datasetAutomationFixture();
+const {
+  id,
+  BUDGET,
+  LIST,
+  CREATE,
+  STATUS_ONLY,
+  ACTION_DESCRIPTOR,
+  ACTION_OPERATIONS,
+  sharedButtonWorld,
+} = datasetAutomationFixture();
 
 it("checks document buttons against the caller's destination grant and refuses an unconfirmed action before claiming", async () => {
-  const f = await world({
-    documents: true,
-    descriptor: ACTION_DESCRIPTOR,
-    operations: ACTION_OPERATIONS,
-  });
-  await mkdir(join(f.root, "Log"), { recursive: true });
-  await writeFile(join(f.root, "Log/collection.yaml"), "fields:\n  Send:\n    type: button\n");
-  await writeFile(
-    join(f.root, "Log/automations.yaml"),
-    `version: 1
-automations:
-  - id: send
-    name: Send
-    when: {button: Send}
-    do:
-      - invoke: invoices.settle
-        collection: Budget
-        input: {id: destination}
-`,
+  const f = await sharedButtonWorld(
+    "      - invoke: invoices.settle\n        collection: Budget\n        input: {id: destination}",
+    { descriptor: ACTION_DESCRIPTOR, operations: ACTION_OPERATIONS },
   );
-  await f.executor.open();
+  // Missing confirmation must win even when the source record is gone.
+  f.documents.delete(f.input.recordId);
   const input = {
     collectionPath: "Log",
     field: "Send",
@@ -61,25 +50,7 @@ automations:
       describe,
     ),
   ).rejects.toThrow("changed after it was pressed");
-  const automationFile = parseAutomationsFile(
-    await readFile(join(f.root, "Log/automations.yaml"), "utf8"),
-  );
-  const automation =
-    automationFile?.status === "read"
-      ? automationFile.entries.find((entry) => entry.status === "valid")
-      : undefined;
-  if (automation?.status !== "valid") throw new Error("Expected the document button automation");
-  const relayed = {
-    automationId: "collection:Log#send",
-    collectionPath: "Log",
-    definitionHash: definitionHash(automation.automation),
-    recordId: "source",
-    confirmed: [],
-    pressId: id(207),
-    pressedBy: "user-recipient",
-  };
-  f.registerPress(relayed);
-  await expect(f.executor.pressRelayed(relayed, () => undefined)).rejects.toThrow(
+  await expect(f.executor.pressRelayed(f.input, () => undefined)).rejects.toThrow(
     SHARED_BUTTON_DENIED,
   );
   expect(f.engineClaims).toEqual([]);
@@ -89,36 +60,8 @@ automations:
 it("checks the named presser for Find before claiming", async () => {
   const steps =
     "      - find: 'true'\n        collection: Budget\n        operation: invoices.list\n        as: matches";
-  const f = await world({ documents: true });
-  await mkdir(join(f.root, "Log"), { recursive: true });
-  await writeFile(
-    join(f.root, "Log/collection.yaml"),
-    "fields:\n  Send:\n    type: button\n  Status:\n    type: text\n",
-  );
-  await writeFile(
-    join(f.root, "Log/automations.yaml"),
-    `version: 1\nautomations:\n  - id: send\n    name: Send\n    when: {button: Send}\n    do:\n${steps}\n`,
-  );
-  await f.executor.open();
-  const automationFile = parseAutomationsFile(
-    await readFile(join(f.root, "Log/automations.yaml"), "utf8"),
-  );
-  const automation =
-    automationFile?.status === "read"
-      ? automationFile.entries.find((entry) => entry.status === "valid")
-      : undefined;
-  if (automation?.status !== "valid") throw new Error("Expected the document button automation");
-  const input = {
-    automationId: "collection:Log#send",
-    collectionPath: "Log",
-    definitionHash: definitionHash(automation.automation),
-    recordId: "source",
-    confirmed: [],
-    pressId: id(208),
-    pressedBy: "user-recipient",
-  };
-  f.registerPress(input);
-  f.documents.set("source", { id: "source", path: "Log/source.md", status: "Source" });
+  const f = await sharedButtonWorld(steps);
+  const { input } = f;
   f.grant("g-recipient", "user-recipient", [LIST, CREATE, STATUS_ONLY]);
   f.executor.datasetsChanged();
   await f.executor.idle();

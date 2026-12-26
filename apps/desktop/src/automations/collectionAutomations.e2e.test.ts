@@ -56,7 +56,6 @@ async function harness(
     person: LocalPersonAuthor;
     recordContext: (person: LocalPersonAuthor, signal: AbortSignal) => CollectionRecordEditContext;
     capture: ReturnType<typeof createWorkspaceEngineCapture>;
-    workspace: { workspaceId: string; rootPath: string; attachmentId: symbol };
   }) => Promise<void>,
 ) {
   const root = await createTestScratch("dohc-collection-automation-e2e-");
@@ -210,7 +209,6 @@ async function harness(
       person,
       recordContext,
       capture,
-      workspace,
     });
     expect(errors).toEqual([]);
   } finally {

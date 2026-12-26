@@ -4,10 +4,11 @@ import { dirname, join, relative } from "node:path";
 import { afterAll, describe, expect, it, onTestFinished } from "vitest";
 import * as Y from "yjs";
 import { parseAutomationsFile } from "@dohc/workspace-contracts/automations";
-import type { CollectionQueryFilter, CollectionRecord } from "@dohc/workspace-contracts/collection";
+import type { CollectionRecord } from "@dohc/workspace-contracts/collection";
 import type { AutomationClaim, ChangeAttributionWire } from "@dohc/workspace-engine-client";
 import { DaemonRefusalError } from "@dohc/workspace-engine-client";
 import { collectionRecordWrites } from "@dohc/automation-executor/collection-record-edits";
+import { createWaiters } from "../testing/createWaiters";
 import {
   desktopRecordEditContext,
   type DesktopRecordEditHost,
@@ -70,7 +71,6 @@ interface FakeRecord {
   path: string;
   collection: string;
   doc: Y.Doc;
-  conflicted?: boolean;
 }
 
 // Every field these tests name. A field a Collection lacks keeps its
@@ -137,37 +137,22 @@ async function world(options: {
   }> = [];
   const claims = new Map<string, AutomationClaim>();
   const pending: AutomationClaim[] = [];
-  const presses = new Map<string, string>();
   const pressEvents: unknown[] = [];
   const settleListeners = new Set<(paths: readonly string[] | null) => void>();
-  const waiters = new Set<() => void>();
+  const { wake, until } = createWaiters();
   const events: string[] = [];
   // Messages the automations wrote, once per effect as the engine keeps them.
   const messages: AutomationChatMessage[] = [];
   // Each count fails that many of the next calls.
   const failures = { authoredWrite: 0, openSession: 0 };
   let automationsChanged = 0;
-  const wake = () => {
-    for (const waiter of [...waiters]) waiter();
-  };
-  const until = (condition: () => boolean) =>
-    new Promise<void>((resolve) => {
-      const check = () => {
-        if (condition()) {
-          waiters.delete(check);
-          resolve();
-        }
-      };
-      waiters.add(check);
-      check();
-    });
 
   const fieldsOf = (record: FakeRecord) =>
     record.doc.getMap("frontmatter").toJSON() as Record<string, unknown>;
   const collectionRecord = (record: FakeRecord): CollectionRecord => ({
     id: record.id,
     path: record.path,
-    conflicted: record.conflicted ?? false,
+    conflicted: false,
     values: Object.entries(fieldsOf(record)).map(([field, value]) => ({
       field,
       value: value as CollectionRecord["values"][number]["value"],
@@ -175,15 +160,6 @@ async function world(options: {
       resolvedRelations: [],
     })),
   });
-  const matches = (record: FakeRecord, filter: CollectionQueryFilter | undefined) => {
-    if (!filter) return true;
-    const value = fieldsOf(record)[filter.field];
-    return filter.operator === "equals"
-      ? JSON.stringify(value) === JSON.stringify(filter.value)
-      : Array.isArray(value)
-        ? value.includes(filter.value)
-        : String(value ?? "").includes(String(filter.value));
-  };
   const addRecord = (collection: string, name: string, fields: Record<string, unknown>) => {
     const id = `rec_${createHash("sha256")
       .update(`${collection}/${name}`)
@@ -237,21 +213,8 @@ async function world(options: {
         nextBeforeHistoryId: null,
       };
     },
-    queryCollectionRecords: async ({ collectionPath, filter, limit }) => {
-      const matching = [...records.values()].filter(
-        (record) => record.collection === collectionPath && matches(record, filter),
-      );
-      const page = matching.slice(0, limit);
-      const last = page.at(-1);
-      return {
-        collection: summaryOf(collectionPath),
-        records: page.map(collectionRecord),
-        groups: null,
-        nextCursor:
-          matching.length > page.length && last
-            ? { sortValues: [], recordPath: last.path, recordId: last.id }
-            : null,
-      };
+    queryCollectionRecords: async () => {
+      throw new Error("Unexpected collection query");
     },
     subscribeAutomation: async () => ({ subscribed: true }),
     unsubscribeAutomation: async () => ({ unsubscribed: true }),
@@ -360,56 +323,35 @@ async function world(options: {
     runAutomationNow: async () => {
       throw new Error("unused");
     },
-    // The engine's press rules: a remembered press id answers its claim; the
-    // same person's press joins a pending or running claim; anyone else's is busy.
     pressAutomation: async ({ pressId, automationId, recordId, pressedBy, by }) => {
-      const summary = (claim: AutomationClaim) => {
-        const { fields: _fields, fieldsOmitted: _omitted, ...change } = claim.change;
-        return { ...claim, change };
+      claimCount += 1;
+      const created: AutomationClaim = {
+        claimId: `atc_claim${claimCount}`,
+        automationId,
+        trigger: { key: `press:${pressId}` },
+        recordId,
+        collectionPath: null,
+        depth: by.kind === "agent" ? by.depth : 0,
+        change: {
+          kind: "button",
+          authorOriginId: by.kind === "agent" ? by.originId : null,
+          actorKind: by.kind,
+          onBehalfOf: pressedBy,
+          sharedAuthor: null,
+          liveCursor: null,
+          fields: [],
+          fieldsOmitted: 0,
+        },
+        state: "pending",
+        attempts: 0,
+        run: 1,
+        createdAtMs: Date.UTC(2026, 8, 25, 2, 0),
+        updatedAtMs: 0,
       };
-      const remembered = presses.get(pressId);
-      if (remembered) return { busy: false, claim: summary(claims.get(remembered)!) };
-      const active = [...claims.values()].find(
-        (claim) =>
-          claim.automationId === automationId &&
-          claim.recordId === recordId &&
-          claim.change.kind === "button" &&
-          (claim.state === "pending" || claim.state === "running"),
-      );
-      if (active && active.change.onBehalfOf !== pressedBy) return { busy: true, claim: null };
-      const claim =
-        active ??
-        (() => {
-          claimCount += 1;
-          const created: AutomationClaim = {
-            claimId: `atc_claim${claimCount}`,
-            automationId,
-            trigger: { key: `press:${pressId}` },
-            recordId,
-            collectionPath: null,
-            depth: by.kind === "agent" ? by.depth : 0,
-            change: {
-              kind: "button",
-              authorOriginId: by.kind === "agent" ? by.originId : null,
-              actorKind: by.kind,
-              onBehalfOf: pressedBy,
-              sharedAuthor: null,
-              liveCursor: null,
-              fields: [],
-              fieldsOmitted: 0,
-            },
-            state: "pending",
-            attempts: 0,
-            run: 1,
-            createdAtMs: Date.UTC(2026, 8, 25, 2, 0),
-            updatedAtMs: 0,
-          };
-          claims.set(created.claimId, created);
-          pending.push(created);
-          return created;
-        })();
-      presses.set(pressId, claim.claimId);
-      return { busy: false, claim: summary(claim) };
+      claims.set(created.claimId, created);
+      pending.push(created);
+      const { fields: _fields, fieldsOmitted: _omitted, ...change } = created.change;
+      return { busy: false, claim: { ...created, change } };
     },
     releaseAutomationClaim: async ({ claimId }) => {
       const claim = claims.get(claimId)!;
