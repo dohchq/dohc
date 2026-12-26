@@ -1,7 +1,16 @@
 import { sha256Hex } from "@dohc/workspace-core/hash";
 import { createHash, randomUUID } from "node:crypto";
 import { createReadStream, type BigIntStats } from "node:fs";
-import { lstat, open, readFile, readdir, rename, unlink, type FileHandle } from "node:fs/promises";
+import {
+  lstat,
+  open,
+  readFile,
+  readdir,
+  realpath,
+  rename,
+  unlink,
+  type FileHandle,
+} from "node:fs/promises";
 import { dirname, join, posix, relative, sep } from "node:path";
 import { z } from "zod";
 import type { StoredContent } from "@dohc/workspace-engine-client";
@@ -205,18 +214,35 @@ export function outsideWriteCopies(workspace: LocalStateWorkspace) {
       return;
     const { rows, errors } = await records();
     if (errors.length) throw errors[0];
+    let moved: SavedCopy | undefined;
     for (const row of rows) {
       if (!row.name.startsWith("moved-")) continue;
       const saved = await checked(row.copy);
-      // Another hard link elsewhere isn't the name the engine will move.
+      if (saved === source.absolute) {
+        moved = row;
+        break;
+      }
       if (dirname(saved) !== dirname(source.absolute)) continue;
       const entry = await lstat(saved, { bigint: true }).catch((error: NodeJS.ErrnoException) => {
         if (error.code === "ENOENT") return null;
         throw error;
       });
-      if (entry?.isFile() && entry.dev === source.entry.dev && entry.ino === source.entry.ino)
-        return row;
+      if (!entry?.isFile() || entry.dev !== source.entry.dev || entry.ino !== source.entry.ino)
+        continue;
+      // One entry can have several spellings. Two hard links can also
+      // share a file number, but only the entry being moved loses its name.
+      if (
+        (entry.nlink === 1n && entry.ino !== 0n) ||
+        (await realpath(saved)) === (await realpath(source.absolute))
+      )
+        moved = row;
     }
+    // An editor can save identical bytes through a rename while we hash
+    // or look up the notice. Never downgrade that race to an ordinary write.
+    const current = await lstat(source.absolute, { bigint: true });
+    if (!current.isFile() || current.dev !== source.entry.dev || current.ino !== source.entry.ino)
+      throw new Error(`${path} changed while dohc checked its kept copy.`);
+    return moved;
   }
   async function list(onReadError: (error: unknown) => void): Promise<[string, string, string][]> {
     const rows: [string, string, string][] = [];

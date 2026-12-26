@@ -1,6 +1,8 @@
 import { createHash } from "node:crypto";
+import type { PathLike, StatOptions } from "node:fs";
 import {
   appendFile,
+  link,
   lstat,
   open,
   readFile,
@@ -16,6 +18,7 @@ import { createTestScratch } from "./testTemp";
 import { outsideWriteCopies, OutsideWriteCopyError } from "./outsideWriteCopies";
 import * as durableFiles from "../atomicReplaceFile";
 
+vi.mock("node:fs/promises", { spy: true });
 vi.mock("../atomicReplaceFile", { spy: true });
 afterEach(() => {
   vi.resetAllMocks();
@@ -193,6 +196,88 @@ describe("materialization keeps outside bytes before replacement", () => {
       "Move the kept copy",
     );
     expect(await readFile(join(rootPath, second), "utf8")).toBe("local");
+  });
+
+  it("keeps each hard link's notice with its own directory entry", async () => {
+    const { rootPath, workspace, copies, isRecorded } = await setup();
+    const file = (name: string) => join(rootPath, name);
+    await writeFile(file("a.mov"), "local");
+    await link(file("a.mov"), file("b.mov"));
+    const arrive = (path: string, incoming: Uint8Array | { sha256: string }) =>
+      copies.beforeWrite(
+        path,
+        incoming,
+        () => true,
+        isRecorded,
+        async (_, name) => {
+          await rename(file(path), file(name));
+          await writeFile(file(path), "incoming");
+        },
+      );
+    for (const path of ["a.mov", "b.mov"]) await arrive(path, { sha256: hash("incoming") });
+    const before = await copies.list();
+    // An unrelated third link has no notice even when it looks like a kept name.
+    const third = "c (kept copy).mov";
+    await link(file("b (kept copy).mov"), file(third));
+    await expect(
+      copies.beforeWrite(
+        third,
+        null,
+        () => true,
+        async () => true,
+      ),
+    ).resolves.toMatchObject({ kept: false, useHead: true });
+    const second = "b (kept copy).mov";
+    await arrive(
+      process.platform === "win32" ? second.toUpperCase() : second,
+      Buffer.from("incoming"),
+    );
+    const after = await outsideWriteCopies(workspace).list();
+    expect(after).toHaveLength(2);
+    expect(after).toEqual(
+      expect.arrayContaining([
+        ["a.mov", "a (kept copy).mov", before.find(([path]) => path === "a.mov")![2]],
+        ["b.mov", "b (kept copy 2).mov", before.find(([path]) => path === "b.mov")![2]],
+      ]),
+    );
+    for (const [, name] of after) expect(await readFile(file(name), "utf8")).toBe("local");
+  });
+
+  it("never falls back to an ordinary replacement after a save while reading a kept file", async () => {
+    const { rootPath, copies, isRecorded } = await setup();
+    const film = join(rootPath, "film.mov");
+    const copy = "film (kept copy).mov";
+    const kept = join(rootPath, copy);
+    await writeFile(film, "local");
+    await copies.beforeWrite(
+      "film.mov",
+      { sha256: hash("incoming") },
+      () => true,
+      isRecorded,
+      async (_, name) => rename(film, join(rootPath, name)),
+    );
+    await writeFile(film, "local");
+    const editor = await open(film, "a");
+    try {
+      const actual = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
+      let swapped = false;
+      vi.mocked(lstat).mockImplementation((async (path: PathLike, options?: StatOptions) => {
+        const entry = await actual.lstat(path, options);
+        if (!swapped && path === kept && options?.bigint) {
+          swapped = true;
+          await rename(film, kept);
+        }
+        return entry;
+      }) as typeof lstat);
+      const arrive = () => copies.beforeWrite(copy, Buffer.from("local"), () => true, isRecorded);
+      await expect(arrive()).rejects.toThrow("changed");
+      expect(swapped).toBe(true);
+      await expect(arrive()).resolves.toMatchObject({ unchanged: true });
+      await editor.write(" edit");
+      expect(await readFile(kept, "utf8")).toBe("local edit");
+    } finally {
+      await editor.close();
+    }
   });
 
   it("does not replace the original if the durable receipt fails", async () => {
