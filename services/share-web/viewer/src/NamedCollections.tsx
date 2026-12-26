@@ -1,4 +1,8 @@
 import { collectionWords } from "@dohc/interface-words/collections";
+import {
+  readDeleteAnswer,
+  supportsDeleteHistory,
+} from "@dohc/workspace-contracts/collection-delete";
 import { sharingWords } from "@dohc/interface-words/sharing";
 import { parseTypedNumber, typedNumberText } from "@dohc/workspace-contracts/typed-number";
 import {
@@ -26,6 +30,7 @@ import {
 import { Icon } from "./icons";
 import { ACCOUNT_UNCHECKED, KeptChange, useKeptLists, useListChanges } from "./KeptListChanges";
 import {
+  ListChanges,
   sameRecord,
   type CreateRequest,
   type ListAnswer,
@@ -82,16 +87,17 @@ type Described = {
   history?: string;
   tables: DescribedTable[];
 };
-type Row = { id: string; version: number; values: Record<string, unknown> };
+type Row = { id: string | number; version: number; values: Record<string, unknown> };
 type Context = { rules: Described; tableId: string; session: object | undefined };
 type Saved = {
   context: Context;
-  rowId: string;
+  rowId: string | number;
   field: Field;
   version: number;
   undo?: { value: unknown };
 };
 type DraftValue = string | boolean | string[] | Array<string | number>;
+type DraftCopy = { text: string; reason: "denied" | "rules" };
 type Editing = {
   id: object;
   /** A fast restore can reopen the editor without ever rendering the temporary copy. */
@@ -102,10 +108,10 @@ type Editing = {
   context: Context;
   field: Field;
   undo?: boolean;
-  copy?: string;
+  copy?: DraftCopy;
   /** The row as last read, so the editor stays when a reload no longer lists it. */
   row: Row;
-  rowId: string;
+  rowId: string | number;
   fieldId: string;
   version: number;
   draft: DraftValue;
@@ -123,9 +129,10 @@ type Editing = {
   now?: string;
 };
 type DeleteAttempt = {
+  history: string;
   datasetId: string;
   tableId: string;
-  recordId: string;
+  recordId: string | number;
   expectedVersion: number;
   revision: number;
   revisionSha256: string;
@@ -133,16 +140,17 @@ type DeleteAttempt = {
 };
 type Deleting = {
   context: Context;
-  rowId: string;
+  rowId: string | number;
   version: number;
   saving?: boolean;
   uncertain?: boolean;
+  dispatched?: boolean;
   notice?: string;
   attempt?: DeleteAttempt;
 };
 type Creating = {
   id: object;
-  copy?: string;
+  copy?: DraftCopy;
   drafts: Record<string, DraftValue>;
   createLabels?: ListChange["createLabels"];
   createFiles?: ListChange["createFiles"];
@@ -639,6 +647,9 @@ export function CollectionList(props: {
 /** One Collection's records: read 50 at a time, edit fields, and add/delete records where allowed. */
 export function CollectionTable(props: {
   target: CollectionTarget;
+  grantAccount?: string;
+  onGrantSession?: ListChanges["onUser"];
+  signedOut?: boolean;
   collection: Collection;
   /** Opens only this table, as the widget saved it. */
   widget?: CollectionWidget;
@@ -650,6 +661,38 @@ export function CollectionTable(props: {
 }) {
   const { target, collection, widget, onScreen = true } = props;
   const keptLists = useKeptLists();
+  // Standalone invitations have no workspace store. Use an isolated account check there.
+  const [invitation] = useState(() => (props.grantAccount ? new ListChanges() : null));
+  const identity = keptLists?.lists ?? invitation;
+  const identityState = useListChanges(identity);
+  useLayoutEffect(() => {
+    if (!invitation || !props.grantAccount) return;
+    if (!props.signedOut) invitation.setAccount(props.grantAccount);
+  }, [invitation, props.grantAccount, props.signedOut]);
+  useLayoutEffect(() => {
+    if (!invitation) return;
+    const back = () => invitation.back();
+    const hide = () => invitation.hide();
+    const change = () => (document.visibilityState === "hidden" ? hide() : back());
+    window.addEventListener("focus", back);
+    window.addEventListener("pagehide", hide);
+    window.addEventListener("pageshow", back);
+    document.addEventListener("visibilitychange", change);
+    return () => {
+      window.removeEventListener("focus", back);
+      window.removeEventListener("pagehide", hide);
+      window.removeEventListener("pageshow", back);
+      document.removeEventListener("visibilitychange", change);
+      invitation.hide();
+    };
+  }, [invitation]);
+  useLayoutEffect(() => {
+    if (!invitation) return;
+    invitation.onUser = props.signedOut ? null : (props.onGrantSession ?? null);
+    return () => {
+      invitation.onUser = null;
+    };
+  }, [invitation, props.signedOut, props.onGrantSession]);
   // Only the account's own home keeps a change. Access to a received list can end while one waits.
   const kept = "workspaceId" in target ? keptLists : null,
     lists = kept?.lists ?? null;
@@ -678,12 +721,15 @@ export function CollectionTable(props: {
     [creating, setCreating, openCreate] = useCurrent<Creating | null>(null),
     [addContext, setAddContext, adding] = useCurrent<Context | null>(null),
     [deleting, setDeleting, question] = useCurrent<Deleting | null>(null),
+    [deleteNotice, setDeleteNotice] = useState<string | null>(null),
     [tableNotice, setTableNotice] = useState<string | null>(null),
     [uploadingField, setUploadingField] = useState<string | null>(null),
     [uploadError, setUploadError] = useState<Record<string, string>>({}),
     [downloadingCell, setDownloadingCell] = useState<string | null>(null),
     [saved, setSaved, lastSave] = useCurrent<Saved | null>(null);
   const [context, setContext, usable] = useCurrent<Context | null>(null);
+  // Delete support can change without invalidating an editor on the same page.
+  const [deleteRules, setDeleteRules, allowedDelete] = useCurrent<Described | null>(null);
   const current = (stamp: Context | null): stamp is Context =>
     !!stamp && usable.current === stamp && stamp.session === lists?.session;
   const readingRow = useRef<AbortController | null>(null);
@@ -718,12 +764,12 @@ export function CollectionTable(props: {
       request.datasetId === collection.datasetId &&
       request.tableId === tableId,
   );
-  const changeOf = (recordId: string) =>
+  const changeOf = (recordId: string | number) =>
     changes.find((change) => sameRecord(change, { ...change.request, recordId }));
 
   function copyText(edit: Editing) {
     return (
-      edit.copy ??
+      edit.copy?.text ??
       edit.draftText ??
       shown(
         edit.draft,
@@ -768,13 +814,36 @@ export function CollectionTable(props: {
         : JSON.stringify(form.drafts) === JSON.stringify(initialCreateDrafts(fields))
     )
       return setCreating(null);
-    setCreating(copy ? { ...form, copy, saving: false } : null);
+    setCreating(
+      copy
+        ? {
+            ...form,
+            copy: { text: copy, reason: "deniedRead" in event ? "denied" : "rules" },
+            saving: false,
+          }
+        : null,
+    );
   }
 
-  function invalidate(reason: "rules" | "history", keepRow = false) {
+  function retireDelete(reason: "rules" | "history" | "row" | "denied") {
+    const item = question.current;
+    if (!item) return;
+    setDeleting(null);
+    const notices = [];
+    if (item.dispatched || item.uncertain) notices.push(collectionWords.notConfirmed);
+    if (reason === "history") notices.push(collectionWords.historyChanged);
+    if (reason === "row")
+      notices.push(
+        "This row changed since it loaded. Review the refreshed row and choose Delete again.",
+      );
+    if (notices.length) setDeleteNotice(notices.join(" "));
+  }
+
+  function invalidate(reason: "rules" | "history" | "denied", keepRow = false) {
+    retireDelete(reason);
+    setDeleteRules(null);
     setContext(null);
     setSaved(null);
-    setDeleting(null);
     refocus.current = null;
     setRows(null);
     setNext(null);
@@ -784,11 +853,11 @@ export function CollectionTable(props: {
     cancelUploads();
     if (edit.undo || (!changed(edit) && !edit.from && !edit.attempt && !edit.saving))
       return setEditing(null);
-    if (reason === "rules") {
+    if (reason !== "history") {
       const text = copyText(edit);
       setEditing(
         changed(edit) || !edit.from
-          ? { ...edit, copy: text, saving: false, attempt: undefined }
+          ? { ...edit, copy: { text, reason }, saving: false, attempt: undefined }
           : null,
       );
     } else
@@ -804,22 +873,32 @@ export function CollectionTable(props: {
       });
   }
 
+  function observeDeleteSupport(event: Observation) {
+    if (!("description" in event) || supportsDeleteHistory(event.description)) return;
+    const active = usable.current;
+    if (active) retireDelete(difference(active.rules, active.tableId, event) ?? "rules");
+    setDeleteRules(null);
+  }
   function receive(event: Observation) {
+    observeDeleteSupport(event);
     observeCreate(event);
     for (const events of observations.current.values()) events.push(event);
     const active = usable.current;
     if (active && !compatible(active.rules, active.tableId, event)) {
-      invalidate(difference(active.rules, active.tableId, event) ?? "rules");
+      const denied = "deniedRead" in event || ("rejected" in event && event.unreadableTable);
+      invalidate(denied ? "denied" : (difference(active.rules, active.tableId, event) ?? "rules"));
       if ("rejected" in event && event.unreadableTable) {
         setState("no-read");
         return;
       }
       setState("failed");
-      if (!reading.current) void load(undefined, active.tableId, false, false);
+      if (!("deniedRead" in event) && !reading.current)
+        void load(undefined, active.tableId, false, false);
     }
   }
   function publish(event: Observation, source?: AbortController) {
-    if (lists) observeCreate(event);
+    observeDeleteSupport(event);
+    if (lists || "deniedRead" in event) observeCreate(event);
     for (const [controller, events] of observations.current)
       if (controller !== source) events.push(event);
     if (lists && "workspaceId" in target) {
@@ -866,6 +945,18 @@ export function CollectionTable(props: {
     }
   }
 
+  function readDenied(controller: AbortController) {
+    const protecting = identity?.protectsDelete(collection.datasetId);
+    publish({ deniedRead: true }, controller);
+    invalidate("denied");
+    setState("failed");
+    if (protecting && identity && identity !== lists) {
+      identity.refused();
+      if (invitation) return;
+    }
+    props.onRefused?.();
+  }
+
   /** A quiet read leaves compatible controls alone. Only a complete coherent page grants new ones. */
   const load = async (
     after?: unknown,
@@ -892,7 +983,7 @@ export function CollectionTable(props: {
         "collection",
         { datasetId: collection.datasetId },
         controller.signal,
-        props.onRefused,
+        () => pending() && readDenied(controller),
       )) as unknown as Described;
       if (!pending()) return null;
       if (!validDescription(rules, collection.datasetId)) throw Error("Unavailable");
@@ -956,7 +1047,7 @@ export function CollectionTable(props: {
             ...(after ? { after } : {}),
           },
           controller.signal,
-          props.onRefused,
+          () => pending() && readDenied(controller),
         );
       const [search, filters, sort] = JSON.parse(savedView) as unknown[];
       const query = {
@@ -992,12 +1083,19 @@ export function CollectionTable(props: {
           : null,
       );
       if (refusal === "no-read" || page.status !== "ready") {
-        invalidate("rules");
+        invalidate("denied");
         setState("no-read");
         return null;
       }
       const nextContext = matches ? prior : { rules, tableId: picked.tableId, session };
       setContext(nextContext);
+      if (
+        !after &&
+        !observationsDuringRead.some(
+          (event) => "description" in event && !supportsDeleteHistory(event.description),
+        )
+      )
+        setDeleteRules(picked.canDelete && supportsDeleteHistory(rules) ? rules : null);
       const edit = openEdit.current;
       if (edit && edit.context !== nextContext && edit.copy === undefined) {
         setEditing({
@@ -1011,7 +1109,18 @@ export function CollectionTable(props: {
           checkFirst: true,
         });
       }
-      setRows((current) => [...(after ? (current ?? []) : []), ...(page.rows as Row[])]);
+      const incoming = page.rows as Row[];
+      const pendingDelete = question.current;
+      if (pendingDelete) {
+        const row = incoming.find((row) => row.id === pendingDelete.rowId);
+        if (
+          row
+            ? row.version !== pendingDelete.version
+            : !after && !pendingDelete.uncertain && !pendingDelete.dispatched
+        )
+          retireDelete("row");
+      }
+      setRows((current) => [...(after ? (current ?? []) : []), ...incoming]);
       const incomingFiles = (page.files as Record<string, string> | undefined) ?? {};
       setFiles((current) => (after ? { ...current, ...incomingFiles } : incomingFiles));
       const incomingRelations =
@@ -1054,6 +1163,7 @@ export function CollectionTable(props: {
     setEditing(null);
     setCreating(null);
     setDeleting(null);
+    setDeleteNotice(null);
     setTableNotice(null);
     setSaved(null);
   };
@@ -1065,6 +1175,7 @@ export function CollectionTable(props: {
     clearTable();
     setDownloadingCell(null);
     setAddContext(null);
+    setDeleteRules(null);
     setContext(null);
     setRows(null);
     setNext(null);
@@ -1093,15 +1204,30 @@ export function CollectionTable(props: {
       !creating.from ||
       creating.saving === true ||
       !matchesKept(creating));
-  const deleteDirty =
-    deleting?.saving === true ||
-    (deleting?.uncertain === true && !!rows?.some((row) => row.id === deleting.rowId));
+  const deleteDirty = deleting?.saving === true || deleting?.uncertain === true;
+  const pendingDelete = !!(deleting || deleteNotice);
+  // Finishing a delete cannot release the rows during an outstanding account check.
+  const [checkingDelete, setCheckingDelete] = useState(false);
+  useLayoutEffect(() => {
+    if (!identityState?.hidden) setCheckingDelete(pendingDelete);
+  }, [pendingDelete, identityState?.hidden]);
+  const privateDelete = pendingDelete || (identityState?.hidden && checkingDelete);
+  // A grant can outlive a sign-in. Its old confirmation cannot.
+  const grantSession = useRef(identity?.session);
+  useLayoutEffect(() => {
+    if (!lists && grantSession.current !== identity?.session) {
+      grantSession.current = identity?.session;
+      retireDelete("rules");
+    }
+  }, [identity?.session, lists]);
+  useLayoutEffect(() => {
+    if (privateDelete) return identity?.protectCopy(collection.datasetId);
+  }, [identity, privateDelete, collection.datasetId]);
   const dirty = editDirty || createDirty || deleteDirty || uploadingField !== null;
+  const draftCopy = creating?.copy ?? editing?.copy;
   const copyValue =
-    creating?.copy ??
-    (editing && (editing.copy !== undefined || (state !== "ready" && changed(editing)))
-      ? copyText(editing)
-      : undefined);
+    draftCopy?.text ??
+    (editing && state !== "ready" && changed(editing) ? copyText(editing) : undefined);
   // A restored row can turn a copy back into an editor while the account check is pending.
   // Keep the same protection and recovery control for the lifetime of that draft.
   const [copiedEdit, setCopiedEdit] = useState<object | null>(null);
@@ -1133,7 +1259,7 @@ export function CollectionTable(props: {
     refocus.current = null;
   }, [editing, snapshot, saved]);
 
-  const editingCell = (rowId: string, fieldId: string) =>
+  const editingCell = (rowId: string | number, fieldId: string) =>
     editing?.rowId === rowId &&
     editing.fieldId === fieldId &&
     editing.copy === undefined &&
@@ -1203,7 +1329,7 @@ export function CollectionTable(props: {
   };
 
   function applySavedValue(
-    recordId: string,
+    recordId: string | number,
     fieldId: string,
     value: unknown,
     version: number,
@@ -1283,7 +1409,7 @@ export function CollectionTable(props: {
     readingRow.current?.abort();
     cancelUploads();
     if (editing && current(editing.context))
-      refocus.current = `${editing.rowId}:${editing.fieldId}`;
+      refocus.current = `${JSON.stringify(editing.rowId)}:${editing.fieldId}`;
     setEditing(null);
   };
 
@@ -1351,7 +1477,7 @@ export function CollectionTable(props: {
     if (!wanted()) return;
     if (typeof result === "object") {
       submitted.current.add(result.sent);
-      refocus.current = `${edit.rowId}:${field.fieldId}`;
+      refocus.current = `${JSON.stringify(edit.rowId)}:${field.fieldId}`;
     }
     setEditing((open) => {
       if (open !== sending) return open;
@@ -1425,7 +1551,7 @@ export function CollectionTable(props: {
           ? { undo: { value: priorValue ?? null } }
           : {}),
       });
-      refocus.current = `${edit.rowId}:${field.fieldId}`;
+      refocus.current = `${JSON.stringify(edit.rowId)}:${field.fieldId}`;
       setEditing(null);
       return;
     }
@@ -1463,7 +1589,7 @@ export function CollectionTable(props: {
         "collection",
         { datasetId: collection.datasetId },
         controller.signal,
-        props.onRefused,
+        () => pending() && readDenied(controller),
       )) as unknown as Described;
       if (!validDescription(rules, collection.datasetId)) throw Error("Unavailable");
       const crossed = () => events.some((event) => !compatible(rules, tableId, event));
@@ -1501,13 +1627,13 @@ export function CollectionTable(props: {
           recordId: edit.rowId,
         },
         controller.signal,
-        props.onRefused,
+        () => pending() && readDenied(controller),
       );
       if (!pending()) return;
       const refusal = observeRecords(page, rules, tableId, controller);
       if (crossed()) throw Error("Unavailable");
       if (refusal === "no-read") {
-        invalidate("rules");
+        invalidate("denied");
         setState("no-read");
         return;
       }
@@ -1855,20 +1981,32 @@ export function CollectionTable(props: {
   };
 
   const confirmDelete = async (item: Deleting) => {
-    if (!described || !table || item.saving || !current(item.context) || question.current !== item)
+    const { tableId } = item.context;
+    const rules = allowedDelete.current;
+    if (
+      !supportsDeleteHistory(rules) ||
+      !table?.canDelete ||
+      item.saving ||
+      !current(item.context) ||
+      question.current !== item
+    )
       return;
-    // Another widget of this list can have sent an edit since this asked.
-    if (changeOf(item.rowId)) return setDeleting({ ...item, notice: BUSY });
-    const wasUncertain = item.uncertain === true;
+    const retry = item.uncertain === true;
     const attempt: DeleteAttempt = item.attempt ?? {
       datasetId: collection.datasetId,
-      tableId: item.context.tableId,
+      tableId,
       recordId: item.rowId,
       expectedVersion: item.version,
-      revision: item.context.rules.revision,
-      revisionSha256: item.context.rules.revisionSha256,
+      revision: rules.revision,
+      revisionSha256: rules.revisionSha256,
+      history: rules.history,
       idempotencyKey: crypto.randomUUID(),
     };
+    const compatibleRow = () => {
+      const row = latestRows.current?.find((row) => row.id === item.rowId);
+      return row ? row.version === item.version : retry;
+    };
+    if (!compatibleRow()) return retireDelete("row");
     writes.current?.abort();
     const controller = (writes.current = new AbortController());
     const sending: Deleting = { ...item, saving: true, notice: undefined, attempt };
@@ -1876,71 +2014,90 @@ export function CollectionTable(props: {
     setDeleting(sending);
     const pending = () =>
       !controller.signal.aborted && current(item.context) && question.current === sending;
-    if (lists && "workspaceId" in target) {
-      const ready = await lists.ready();
+    const failed = () =>
+      setDeleting({ ...item, notice: retry ? collectionWords.notConfirmed : ACCOUNT_UNCHECKED });
+    if (identity) {
+      const ready = retry ? (await identity.check()) === "same" : await identity.ready();
       if (!pending()) return;
-      if (!ready) return setDeleting({ ...item, notice: ACCOUNT_UNCHECKED });
-      if (
-        lists
-          .snapshot()
-          .changes.some(
-            (change) => change.workspaceId === target.workspaceId && sameRecord(change, attempt),
-          )
-      )
-        return setDeleting({ ...item, notice: BUSY });
+      if (!ready) return failed();
     }
-    let answer: ListAnswer;
-    try {
-      answer = (await call(
-        target,
-        "collectionDelete",
-        attempt,
-        controller.signal,
-        props.onRefused,
-      )) as ListAnswer;
-    } catch {
+    if (retry) {
+      const checked = await load(undefined, tableId, true, false);
       if (!pending()) return;
-      return setDeleting({
+      if (!checked || checked !== item.context) return failed();
+    }
+    if (identity && !(await identity.ready())) {
+      if (pending()) failed();
+      return;
+    }
+    if (!pending()) return;
+    if (!compatibleRow()) return retireDelete("row");
+    if (
+      "workspaceId" in target &&
+      lists
+        ?.snapshot()
+        .changes.some(
+          (change) => change.workspaceId === target.workspaceId && sameRecord(change, attempt),
+        )
+    )
+      return setDeleting({ ...item, notice: retry ? collectionWords.notConfirmed : BUSY });
+    sending.dispatched = true;
+    let answer;
+    try {
+      answer = readDeleteAnswer(
+        await call(target, "collectionDelete", attempt, controller.signal, () => {
+          if (!pending()) return;
+          identity?.refused();
+          if (!lists && !invitation) props.onRefused?.();
+        }),
+      );
+    } catch {
+      answer = null;
+    }
+    if (!pending()) return;
+    if (!answer) {
+      setDeleting({
         ...sending,
         saving: false,
+        dispatched: false,
         uncertain: true,
         notice: "dohc could not confirm the delete. Try again.",
       });
+      return;
     }
-    if (!pending()) return;
-    if (answer.saved) {
+    if (answer.kind === "saved") {
+      if (!compatibleRow()) return retireDelete("row");
+      reads.current?.abort();
+      reading.current = null;
       setRows((current) => current?.filter((row) => row.id !== item.rowId) ?? null);
       setDeleting(null);
       setSaved(null);
       return;
     }
-    if (answer.rulesChanged) {
-      rejected(item.context.rules, "rules");
-      setDeleting(null);
-      setTableNotice(
-        wasUncertain
-          ? "The Collection's rules changed while retrying an unconfirmed delete. Check the table before trying again."
-          : "The Collection's rules changed. Check the refreshed table before deleting.",
-      );
+    if (answer.kind === "historyChanged" || answer.kind === "rulesChanged") {
+      const reason = answer.kind === "historyChanged" ? "history" : "rules";
+      if (!retry && reason === "rules") sending.dispatched = false;
+      rejected(rules, reason);
+      if (reason === "rules" && !retry)
+        setDeleteNotice(
+          "The Collection's rules changed. Check the refreshed table before deleting.",
+        );
       return void load();
     }
-    const refused = answer.refused;
-    if (refused?.code === "stale_record" || refused?.code === "not_found") {
+    if (retry) {
+      retireDelete("rules");
+      return void load();
+    }
+    if (answer.code === "stale_record" || answer.code === "not_found") {
       setDeleting(null);
-      setTableNotice(
-        refused.code === "stale_record"
+      setDeleteNotice(
+        answer.code === "stale_record"
           ? "This row changed since it loaded. Review the refreshed row and choose Delete again."
           : "This row is already gone.",
       );
       return void load();
     }
-    setDeleting({
-      ...sending,
-      saving: false,
-      uncertain: false,
-      attempt: undefined,
-      notice: refused?.message ?? "dohc could not delete this row.",
-    });
+    setDeleting({ ...item, notice: answer.message });
   };
 
   const selector = !widget && described && described.tables.length > 1 && (
@@ -1972,7 +2129,7 @@ export function CollectionTable(props: {
     ) : !hidden && copyValue !== undefined ? (
       <div className="named-kept">
         <p role="alert">
-          {creating?.copy !== undefined || editing?.copy !== undefined
+          {draftCopy?.reason === "rules"
             ? collectionWords.rulesReplaced
             : collectionWords.notConfirmed}
         </p>
@@ -1997,11 +2154,64 @@ export function CollectionTable(props: {
         </button>
       </div>
     ) : null;
+  const canDelete = table?.canDelete && context && deleteRules;
+  const hideDelete = identityState?.hidden || identityState?.paused || props.signedOut;
+  function confirmation(item: Deleting, blocked = false) {
+    if (hideDelete) return null;
+    return (
+      <div className="named-delete-confirm">
+        <p>Delete this record? This cannot be undone.</p>
+        <button
+          type="button"
+          className="handoff-button danger"
+          disabled={item.saving || blocked}
+          onClick={() => void confirmDelete(item)}
+        >
+          {item.saving ? "Deleting…" : "Confirm delete"}
+        </button>
+        <button
+          type="button"
+          className="handoff-button secondary"
+          disabled={item.saving}
+          onClick={() => {
+            if (question.current === item) setDeleting(null);
+          }}
+        >
+          Cancel
+        </button>
+        {item.notice && <p role="alert">{item.notice}</p>}
+      </div>
+    );
+  }
+  const deleteStatus = hideDelete ? (
+    privateDelete &&
+    identityState?.checkFailed &&
+    identity &&
+    !identity.count && (
+      <div className="named-kept">
+        <p role="alert">dohc could not check your account. Try again.</p>
+        <button className="named-link" type="button" onClick={() => void identity.check()}>
+          Try again
+        </button>
+      </div>
+    )
+  ) : (
+    <>
+      {deleteNotice && <p role="alert">{deleteNotice}</p>}
+      {deleting?.uncertain && confirmation(deleting, !canDelete)}
+    </>
+  );
+  // Keep a restored file picker above the table. Moving it into or out of a cell
+  // during a background refresh would disconnect the phone's open picker.
+  const separatePicker = protectDraft && editField?.type === "attachment";
+  const hideTable = hideDelete && (privateDelete || identity?.protectsDelete(collection.datasetId));
+  if (hideTable && !(hidden && separatePicker && state === "ready")) return deleteStatus;
   if (state === "loading" || state === "slow")
     return (
       <section className="content named-collection">
         {readingRow.current && selector}
         {copy}
+        {deleteStatus}
         {state === "slow" && <p role="status">Loading records…</p>}
       </section>
     );
@@ -2009,6 +2219,7 @@ export function CollectionTable(props: {
     return (
       <section className="content named-collection">
         {copy}
+        {deleteStatus}
         <p role="alert">
           dohc could not load {collection.name}.{" "}
           <button className="named-link" onClick={() => void load()}>
@@ -2022,6 +2233,7 @@ export function CollectionTable(props: {
     return (
       <section className="content named-collection">
         {copy}
+        {deleteStatus}
         <p>This table can&apos;t open in a browser. Open it in the dohc app.</p>
       </section>
     );
@@ -2296,9 +2508,6 @@ export function CollectionTable(props: {
 
   // Out of sight, not gone. A phone's file picker hides the page too, and its file comes back to this same form.
   const away = (from?: ListChange) => (hidden && from ? { display: "none" } : undefined);
-  // Keep a restored file picker above the table. Moving it into or out of a cell
-  // during a background refresh would disconnect the phone's open picker.
-  const separatePicker = protectDraft && editField?.type === "attachment";
   const editor = (field: Field, row: Row, edit: Editing) => {
     const concealed = hidden && protectDraft;
     if (concealed && field.type !== "attachment") return null;
@@ -2354,6 +2563,7 @@ export function CollectionTable(props: {
     const notice = edit.notice && (NOTICES[edit.notice] ?? edit.notice);
     return (
       <form
+        key={separatePicker ? "restored-picker" : undefined}
         className="named-cell-editor"
         onSubmit={submit}
         onKeyDown={concealed ? undefined : keys}
@@ -2411,6 +2621,22 @@ export function CollectionTable(props: {
       </form>
     );
   };
+  // A reload can leave the row being edited out. What was typed stays.
+  const outsideEditor =
+    editing &&
+    editing.copy === undefined &&
+    current(editing.context) &&
+    editField &&
+    (separatePicker || !rows?.some((row) => row.id === editing.rowId)) &&
+    editor(editField, editing.row, editing);
+  // A sibling's Delete hides the records, but the phone still needs the same concealed input.
+  if (hideTable)
+    return (
+      <section className="content named-collection">
+        {deleteStatus}
+        {outsideEditor}
+      </section>
+    );
   /** An unsent change on its record or above the table, with what opens its editor or form again. */
   const keptChange = (change: ListChange) => {
     const checks = change.state === "check",
@@ -2460,6 +2686,7 @@ export function CollectionTable(props: {
           className="handoff-button secondary"
           disabled={dirty}
           onClick={() => {
+            setDeleteNotice(null);
             setTableNotice(null);
             void load();
           }}
@@ -2485,6 +2712,11 @@ export function CollectionTable(props: {
         </p>
       )}
       {copy}
+      {deleteStatus}
+      {table?.canDelete &&
+        (!supportsDeleteHistory(described) || (state === "ready" && !deleteRules)) && (
+          <p role="status">{collectionWords.deleteServerUpdate}</p>
+        )}
       {tableNotice && <p role="alert">{tableNotice}</p>}
       {!hidden &&
         changes
@@ -2581,13 +2813,7 @@ export function CollectionTable(props: {
           )}
         </form>
       )}
-      {/* A reload can leave the row being edited out. What was typed stays. */}
-      {editing &&
-        editing.copy === undefined &&
-        current(editing.context) &&
-        editField &&
-        (separatePicker || !rows?.some((row) => row.id === editing.rowId)) &&
-        editor(editField, editing.row, editing)}
+      {outsideEditor}
       {saved && (
         <p role="status" className="named-collection-saved">
           Saved
@@ -2655,16 +2881,16 @@ export function CollectionTable(props: {
                     {field.name}
                   </th>
                 ))}
-                {table.canDelete && <th scope="col">Actions</th>}
+                {canDelete && <th scope="col">Actions</th>}
               </tr>
             </thead>
             <tbody>
               {rows.map((row) => {
                 const change = changeOf(row.id);
                 return (
-                  <tr key={row.id}>
+                  <tr key={JSON.stringify(row.id)}>
                     {table.fields.map((field) => {
-                      const at = `${row.id}:${field.fieldId}`,
+                      const at = `${JSON.stringify(row.id)}:${field.fieldId}`,
                         rawValue = row.values[field.fieldId],
                         attachmentFileId =
                           field.type === "attachment" && typeof rawValue === "string"
@@ -2780,43 +3006,34 @@ export function CollectionTable(props: {
                         </td>
                       );
                     })}
-                    {table.canDelete && (
+                    {canDelete && (
                       <td>
-                        {deleting?.rowId === row.id ? (
-                          <div className="named-delete-confirm">
-                            <p>Delete this record? This cannot be undone.</p>
-                            <button
-                              type="button"
-                              className="handoff-button danger"
-                              disabled={deleting.saving || change !== undefined}
-                              onClick={() => void confirmDelete(deleting)}
-                            >
-                              {deleting.saving ? "Deleting…" : "Confirm delete"}
-                            </button>
-                            <button
-                              type="button"
-                              className="handoff-button secondary"
-                              disabled={deleting.saving}
-                              onClick={() => setDeleting(null)}
-                            >
-                              Cancel
-                            </button>
-                            {deleting.notice && <p role="alert">{deleting.notice}</p>}
-                          </div>
-                        ) : (
-                          <button
-                            type="button"
-                            className="named-link"
-                            disabled={dirty || change !== undefined}
-                            onClick={() => {
-                              if (!current(context)) return;
-                              clearTable();
-                              setDeleting({ context, rowId: row.id, version: row.version });
-                            }}
-                          >
-                            Delete
-                          </button>
-                        )}
+                        {deleting?.rowId === row.id
+                          ? !deleting.uncertain && confirmation(deleting, change !== undefined)
+                          : Number.isSafeInteger(row.version) &&
+                            row.version > 0 &&
+                            (typeof row.id === "string"
+                              ? row.id.length > 0 && row.id.length <= 1024
+                              : Number.isSafeInteger(row.id)) && (
+                              <button
+                                type="button"
+                                className="named-link"
+                                disabled={dirty || change !== undefined || hideDelete}
+                                onClick={() => {
+                                  if (
+                                    !current(context) ||
+                                    !allowedDelete.current ||
+                                    !latestRows.current?.includes(row) ||
+                                    identity?.snapshot().hidden
+                                  )
+                                    return;
+                                  clearTable();
+                                  setDeleting({ context, rowId: row.id, version: row.version });
+                                }}
+                              >
+                                Delete
+                              </button>
+                            )}
                       </td>
                     )}
                   </tr>

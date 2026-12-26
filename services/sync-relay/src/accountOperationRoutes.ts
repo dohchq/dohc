@@ -361,7 +361,11 @@ export function createAccountOperationRoute(options: {
     const pagePeople = options.peopleOnPage !== undefined && route.operation === PHONE_PAGE_PEOPLE;
     // Only the owner's phone is told that a placed file changed, so only it reads what did.
     const fileChanges = route.operation === PHONE_FILE_CHANGES;
-    if (((page && !browser) || pagePeople || fileChanges) && caller.clientKind !== "phone")
+    const phoneDelete = route.operation === "collectionDelete";
+    if (
+      ((page && !browser) || pagePeople || fileChanges || phoneDelete) &&
+      caller.clientKind !== "phone"
+    )
       throw notFound();
     if (
       !limiter.allow(caller.sessionId, options.nowMs()) ||
@@ -448,6 +452,7 @@ export function createAccountOperationRoute(options: {
       if (
         current.sessionId !== caller.sessionId ||
         current.userId !== caller.userId ||
+        (phoneDelete && current.clientKind !== "phone") ||
         !reaches(caller.userId) ||
         storage.workspaces.owner(route.workspaceId) !== owner
       )

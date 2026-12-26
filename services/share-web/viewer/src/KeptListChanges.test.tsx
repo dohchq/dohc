@@ -44,14 +44,14 @@ const PLANS = {
 type Write = {
   operation: string;
   idempotencyKey: string;
-  recordId?: string;
+  recordId?: string | number;
   fieldId?: string;
   value?: unknown;
   values?: Record<string, unknown>;
   expectedVersion?: number;
   history?: string;
 };
-type Row = { id: string; version: number; values: Record<string, unknown> };
+type Row = { id: string | number; version: number; values: Record<string, unknown> };
 /** How the server treats the next write: as usual, never reaching it, or saving it and losing the answer. */
 type Fate = "lost-request" | "lost-answer" | "held" | "held-refusal" | "held-lost" | object;
 
@@ -70,19 +70,21 @@ let host: HTMLDivElement,
   receipts: Map<string, object>,
   writes: Write[],
   fates: Fate[],
-  listFails: boolean,
+  listFails: boolean | 404,
   /** Holds the next answer from this path until `letGo`. */
   heldPath: string | null,
   letGo: (() => void) | null,
   replaced: boolean,
-  denyRows: boolean,
+  denyRows: boolean | 404,
   denyCreates: boolean,
+  supportsDeletion: unknown,
   newRules: boolean,
   createField: "original" | "removed" | "renamed",
   labelField: "relation" | "attachment" | null,
   manyRelations: boolean,
   refreshedLabel: string | undefined,
   twoTables: boolean,
+  otherList: boolean,
   /** Trip shows its list twice, and Work shows a page. */
   twoWidgets: boolean,
   withPage: boolean,
@@ -98,6 +100,9 @@ function apply(write: Write): object {
     const id = `row-${rows.length + 1}`;
     rows = [...rows, { id, version: 1, values: write.values! }];
     answer = { saved: { id, version: 1 } };
+  } else if (write.operation === "collectionDelete") {
+    rows = rows.filter((row) => row.id !== write.recordId);
+    answer = { saved: {} };
   } else {
     const row = rows.find((each) => each.id === write.recordId);
     if (!row) return { refused: { code: "not_found", message: "Gone." } };
@@ -142,7 +147,7 @@ async function answer(input: RequestInfo | URL, init?: RequestInit): Promise<Res
                 ? [
                     {
                       id: "00000000-0000-4000-8000-000000000002",
-                      reference: BUDGET,
+                      reference: twoTables ? PLAN : BUDGET,
                       z: 2,
                       bounds: { x: 0, y: 500, width: 600, height: 400 },
                     } as Card,
@@ -172,6 +177,12 @@ async function answer(input: RequestInfo | URL, init?: RequestInit): Promise<Res
               datasetId: "budget",
               tableId: "costs",
               name: "Trip budget",
+            },
+            [PLAN]: {
+              kind: "collection",
+              datasetId: otherList ? "other" : "budget",
+              tableId: "plans",
+              name: "Plans",
             },
           }
         : withPage
@@ -260,12 +271,14 @@ async function answer(input: RequestInfo | URL, init?: RequestInit): Promise<Res
         });
       const named = (value: string | undefined) => (value === undefined ? {} : { history: value });
       if (operation === "collection") {
+        if (listFails === 404) return jsonResponse({ ok: false }, 404);
         if (listFails) throw new TypeError("fetch failed");
         return jsonResponse({
           ok: true,
           result: {
-            datasetId: "budget",
+            datasetId: args.datasetId,
             name: "Trip budget",
+            supportsDeleteHistory: supportsDeletion,
             revision: replaced || newRules ? 2 : 1,
             revisionSha256: (replaced || newRules ? "b" : "a").repeat(64),
             ...named(history_),
@@ -347,6 +360,8 @@ async function answer(input: RequestInfo | URL, init?: RequestInit): Promise<Res
             nextCursor: null,
           },
         });
+      if (operation === "collectionRecords" && denyRows === 404)
+        return jsonResponse({ ok: false }, 404);
       if (operation === "collectionRecords" && denyRows)
         return jsonResponse({ ok: true, result: { status: "refused", reason: "no-read" } });
       if (operation === "collectionRecords")
@@ -355,7 +370,8 @@ async function answer(input: RequestInfo | URL, init?: RequestInit): Promise<Res
           result: {
             status: "ready",
             ...named(rowsHistory ? rowsHistory() : history_),
-            rows: args.recordId ? rows.filter((row) => row.id === args.recordId) : rows,
+            rows:
+              args.recordId !== undefined ? rows.filter((row) => row.id === args.recordId) : rows,
             nextCursor: args.after ? null : nextCursor,
             files: {},
             ...(refreshedLabel
@@ -414,8 +430,9 @@ beforeEach(() => {
   writes = [];
   fates = [];
   release = letGo = heldPath = null;
-  replaced = twoTables = twoWidgets = withPage = false;
+  replaced = twoTables = otherList = twoWidgets = withPage = false;
   denyRows = denyCreates = false;
+  supportsDeletion = true;
   newRules = false;
   createField = "original";
   labelField = null;
@@ -1483,6 +1500,100 @@ describe("an open New record when another widget refreshes", () => {
     if (denyCreates) expect(button("New record", first)).toBeUndefined();
   });
 
+  it("keeps the new record for copying without claiming rules changed after a sibling 404", async () => {
+    const { first, second } = await draft();
+    denyRows = 404;
+    heldPath = "/api/account/session";
+    await press("Refresh", second);
+    expect(first.textContent).not.toContain(typed);
+    await act(async () => letGo!());
+    expect(first.textContent).toContain("dohc could not confirm this change.");
+    expect(first.textContent).not.toContain("rules changed");
+    await expectCopy(first);
+    expect(writes).toHaveLength(0);
+  });
+
+  it("does not reveal unsent typing to a different account after a sibling denial", async () => {
+    twoWidgets = true;
+    await openTrip();
+    const [first, second] = host.querySelectorAll("section.cv-card");
+    await press("Edit Amount: 960", first);
+    setControlValue(first!.querySelector<HTMLInputElement>(".named-cell-editor input")!, "001.50");
+    user = { id: "lee", name: "Lee" };
+    await press("Refresh", second);
+    expect(text()).not.toContain("001.50");
+    expect(button("Copy unsent change")).toBeUndefined();
+    expect(text()).toContain("This browser is now signed in as Lee.");
+    expect(writes).toEqual([]);
+  });
+
+  it.each([
+    ["other", "old first"],
+    ["other", "fresh first"],
+    ["other without a draft", "fresh first"],
+    ["failed", "fresh first"],
+    ["failed", "immediate failure"],
+    ["same", "old first"],
+  ])(
+    "checks again after a sibling denial when the last save just settled (%s, %s)",
+    async (outcome, order) => {
+      twoWidgets = true;
+      await openTrip();
+      fates = ["held"];
+      await edit("95", "Edit Amount: 80");
+      const [first, second] = host.querySelectorAll("section.cv-card");
+      const checks = () =>
+        vi.mocked(fetch).mock.calls.filter(([url]) => String(url).endsWith("/api/account/session"))
+          .length;
+      heldPath = "/api/account/session";
+      await focus();
+      await settle(() => !!letGo);
+      const old = letGo!;
+      letGo = null;
+      await act(async () => release!());
+      if (outcome !== "other without a draft") {
+        await press("Edit Amount: 960", first);
+        setControlValue(
+          first!.querySelector<HTMLInputElement>(".named-cell-editor input")!,
+          "001.50",
+        );
+      }
+      const before = checks();
+      if (outcome.startsWith("other")) user = { id: "lee", name: "Lee" };
+      sessionFails = outcome === "failed";
+      denyRows = 404;
+      if (order !== "immediate failure") heldPath = "/api/account/session";
+      await press("Refresh", second);
+      const concealed = () => {
+        expect(text()).not.toContain("001.50");
+        expect(button("Copy unsent change")).toBeUndefined();
+        expect(button("Delete")).toBeUndefined();
+      };
+      concealed();
+      if (order === "old first") {
+        await act(async () => old());
+        concealed();
+      }
+      expect(checks()).toBe(before + 1);
+      if (order !== "immediate failure") await act(async () => letGo!());
+      if (order !== "old first") await act(async () => old());
+      if (outcome === "failed") {
+        concealed();
+        sessionFails = false;
+        await press("Try again", first);
+      }
+      if (outcome.startsWith("other")) {
+        concealed();
+        expect(text()).toContain("This browser is now signed in as Lee.");
+      } else {
+        expect(first!.querySelector(".named-kept-value")?.textContent).toBe("001.50");
+        expect(button("Copy unsent change", first)).toBeDefined();
+      }
+      expect(checks()).toBe(before + (outcome === "failed" ? 2 : 1));
+      expect(writes).toHaveLength(1);
+    },
+  );
+
   it.each(["compatible", "read denied"])(
     "keeps a permitted form editable on a %s refresh",
     async (change) => {
@@ -1709,6 +1820,268 @@ describe("an open New record when another widget refreshes", () => {
   });
 });
 
+describe("Delete in the original Collection history", () => {
+  it("keeps numeric zero distinct from the string zero on the first delete and retry", async () => {
+    rows[0]!.id = 0;
+    rows[1]!.id = "0";
+    await openTrip();
+    fates = ["lost-request"];
+    const row = button("Edit Amount: 960")!.closest("tr")!;
+    expect(button("Delete", row)).toBeDefined();
+    await press("Delete", row);
+    await press("Confirm delete");
+    await press("Confirm delete");
+    expect(writes.map((each) => each.recordId)).toEqual([0, 0]);
+    expect(items()).toEqual(["Train"]);
+    expect(button("Edit Amount: 80")).toBeDefined();
+  });
+  it.each([undefined, false, "true", 1])(
+    "requires explicit support instead of %s",
+    async (flag) => {
+      supportsDeletion = flag;
+      await openTrip();
+      expect(button("Delete")).toBeUndefined();
+      expect(text()).toContain("This server needs an update before you can delete records.");
+      expect(button("Edit Amount: 960")).toBeDefined();
+      expect(button("New record")).toBeDefined();
+    },
+  );
+  it("does not enable delete on a historyless server", async () => {
+    history_ = undefined;
+    await openTrip();
+    expect(button("Delete")).toBeUndefined();
+    expect(button("Edit Amount: 960")).toBeDefined();
+  });
+  it("invalidates a sibling question even if only support changes", async () => {
+    twoWidgets = true;
+    await openTrip();
+    const [first, second] = host.querySelectorAll("section.cv-card");
+    await press("Delete", first);
+    supportsDeletion = false;
+    await press("Refresh", second);
+    expect(button("Confirm delete", first)).toBeUndefined();
+    expect(button("Delete", first)).toBeUndefined();
+    expect(writes).toEqual([]);
+  });
+  it("keeps an edit usable when a sibling sees only a change in delete support", async () => {
+    twoWidgets = true;
+    await openTrip();
+    const [first, second] = host.querySelectorAll("section.cv-card");
+    await press("Edit Amount: 960", first);
+    setControlValue(first!.querySelector<HTMLInputElement>(".named-cell-editor input")!, "1010");
+    supportsDeletion = false;
+    await press("Refresh", second);
+    expect(button("Save", first)?.disabled).toBe(false);
+    expect(button("Delete", first)).toBeUndefined();
+    await press("Save", first);
+    expect(writes).toMatchObject([{ operation: "collectionEdit", value: 1010 }]);
+  });
+  it("requires a fresh page after a denied retry read even when the account is unchanged", async () => {
+    twoWidgets = true;
+    await openTrip();
+    fates = ["lost-request"];
+    await press("Delete");
+    await press("Confirm delete");
+    denyRows = 404;
+    await press("Confirm delete");
+    await shows("dohc could not confirm this change.");
+    expect(button("Confirm delete")).toBeUndefined();
+    expect(button("Delete")).toBeUndefined();
+    expect(text()).not.toContain("Hotel");
+    expect(text()).not.toContain("The owner has not shared");
+    expect(button("New record")).toBeUndefined();
+    denyRows = false;
+    await press("Try again");
+    expect(button("Delete")?.disabled).toBe(false);
+    expect(button("Confirm delete")).toBeUndefined();
+    expect(writes).toHaveLength(1);
+  });
+  it("withdraws both tables after a denied Collection description", async () => {
+    twoWidgets = twoTables = true;
+    await openTrip();
+    const [first, second] = host.querySelectorAll("section.cv-card");
+    await press("Delete", second);
+    listFails = 404;
+    await press("Refresh", first);
+    expect(button("Confirm delete")).toBeUndefined();
+    expect(text()).not.toContain("Hotel");
+  });
+  it("retires a retry when a sibling without loaded rows receives a denial", async () => {
+    twoWidgets = true;
+    denyRows = true;
+    await open(ownerCanvasPath(HOME, TRIP));
+    await shows("The owner has not shared");
+    const [first, second] = host.querySelectorAll("section.cv-card");
+    denyRows = false;
+    await press("Refresh", first);
+    fates = ["lost-request"];
+    await press("Delete", first);
+    await press("Confirm delete", first);
+    denyRows = 404;
+    await press("Refresh", second);
+    expect(button("Confirm delete", first)).toBeUndefined();
+    expect(text()).not.toContain("Hotel");
+    expect(writes).toHaveLength(1);
+  });
+  it("preserves an unrelated kept edit's exact retry when a read is denied", async () => {
+    await unconfirmedChange();
+    denyRows = 404;
+    await press("Refresh");
+    expect(slot()?.textContent).toContain("Try again");
+    denyRows = false;
+    await press("Try again", slot()!);
+    expect(writes).toEqual([writes[0], writes[0]]);
+  });
+  it("withdraws a delete when a kept edit's description read is denied", async () => {
+    await unconfirmedChange();
+    await press("Delete", button("Edit Amount: 80")!.closest("tr")!);
+    listFails = 404;
+    await press("Try again");
+    expect(button("Confirm delete")).toBeUndefined();
+    expect(button("Delete")).toBeUndefined();
+    expect(slot()?.textContent).toContain("Try again");
+    expect(writes).toHaveLength(1);
+  });
+  it("keeps both widgets hidden when Delete finishes during a failed account check", async () => {
+    twoWidgets = true;
+    await openTrip();
+    fates = ["held"];
+    await press("Delete");
+    await press("Confirm delete");
+    sessionFails = true;
+    heldPath = "/api/account/session";
+    await focus();
+    await settle(() => !!letGo);
+    await act(async () => release!());
+    expect(text()).not.toContain("Hotel");
+    await act(async () => letGo!());
+    expect(text()).not.toContain("Hotel");
+    expect(text()).toContain("dohc could not check your account");
+    sessionFails = false;
+    await press("Try again");
+    expect(text()).toContain("Train");
+    expect(writes).toHaveLength(1);
+  });
+  it("withdraws Delete after the quiet read following a new record is denied", async () => {
+    await openTrip();
+    denyRows = 404;
+    await add("Ferry");
+    expect(items()).toContain("Ferry");
+    expect(button("Delete")).toBeUndefined();
+    denyRows = false;
+    await press("Try again");
+    expect(button("Delete")?.disabled).toBe(false);
+    expect(writes).toHaveLength(1);
+  });
+  it.each(["lost-answer", "404", "malformed"])(
+    "reuses the exact original delete after %s only on request",
+    async (outcome) => {
+      await openTrip();
+      fates = [
+        outcome === "lost-answer"
+          ? "lost-answer"
+          : outcome === "404"
+            ? { status: 404 }
+            : { saved: {}, historyChanged: true },
+      ];
+      await press("Delete");
+      await press("Confirm delete");
+      await shows("dohc could not confirm");
+      expect(writes).toHaveLength(1);
+      expect(writes[0]?.history).toBe(FIRST);
+      await press("Confirm delete");
+      await settle(() => writes.length === 2);
+      expect(writes[1]).toEqual(writes[0]);
+      expect(button("Edit Amount: 960")).toBeUndefined();
+    },
+  );
+  it.each(["support", "version", "denial", "rules"])(
+    "retires a delete after observing changed %s even if the original returns",
+    async (reason) => {
+      await openTrip();
+      fates = ["lost-request"];
+      await press("Delete");
+      await press("Confirm delete");
+      await shows("dohc could not confirm");
+      if (reason === "support") supportsDeletion = false;
+      if (reason === "version") rows[0]!.version++;
+      if (reason === "denial") denyRows = true;
+      if (reason === "rules") newRules = true;
+      await press("Confirm delete");
+      expect(writes).toHaveLength(1);
+      expect(text()).toContain("dohc could not confirm this change.");
+      expect(button("Confirm delete")).toBeUndefined();
+      supportsDeletion = true;
+      rows[0]!.version = 4;
+      denyRows = newRules = false;
+      await press("Refresh");
+      expect(button("Confirm delete")).toBeUndefined();
+      expect(writes).toHaveLength(1);
+    },
+  );
+  it("requires an authorized page even on retry with an absent row", async () => {
+    await openTrip();
+    fates = ["lost-answer"];
+    await press("Delete");
+    await press("Confirm delete");
+    expect(items()).toEqual(["Train"]);
+    listFails = true;
+    await press("Confirm delete");
+    expect(writes).toHaveLength(1);
+    expect(text()).toContain("dohc could not confirm");
+    listFails = false;
+    await press("Confirm delete");
+    expect(writes).toHaveLength(2);
+    expect(writes[1]).toEqual(writes[0]);
+  });
+  it("never presents a retry refusal as proof that the first delete did not save", async () => {
+    await openTrip();
+    fates = [
+      "lost-answer",
+      { refused: { code: "rules_disallow", message: "The operation did not save." } },
+    ];
+    await press("Delete");
+    await press("Confirm delete");
+    await press("Confirm delete");
+    expect(text()).not.toContain("The operation did not save.");
+    expect(text()).toContain("dohc could not confirm this change.");
+    expect(button("Confirm delete")).toBeUndefined();
+    expect(writes).toHaveLength(2);
+  });
+  it("recovers a failed account check with no held edits and never automatically retries", async () => {
+    twoWidgets = true;
+    await openTrip();
+    fates = [{ status: 404 }];
+    await press("Delete");
+    sessionFails = true;
+    await press("Confirm delete");
+    await shows("dohc could not check your account");
+    expect(button("Confirm delete")).toBeUndefined();
+    expect(text()).not.toContain("Hotel");
+    expect(text()).not.toContain("dohc could not confirm");
+    sessionFails = false;
+    await press("Try again");
+    await shows("dohc could not confirm");
+    expect(writes).toHaveLength(1);
+    await press("Confirm delete");
+    expect(writes).toHaveLength(2);
+    expect(writes[1]).toEqual(writes[0]);
+  });
+  it("retains uncertainty when the server changes before a delete retry", async () => {
+    await openTrip();
+    fates = [{ status: 404 }];
+    await press("Delete");
+    await press("Confirm delete");
+    await shows("dohc could not confirm");
+    history_ = RESTORED;
+    await press("Confirm delete");
+    await shows("This Collection was restored");
+    expect(text()).toContain("dohc could not confirm");
+    expect(button("Confirm delete")).toBeUndefined();
+    expect(writes).toHaveLength(1);
+  });
+});
+
 describe("record actions across a refresh", () => {
   async function select(file: HTMLInputElement, name: string) {
     Object.defineProperty(file, "files", {
@@ -1726,7 +2099,14 @@ describe("record actions across a refresh", () => {
         String(url).endsWith("/api/named/collection-attachment/upload"),
       );
 
-  it.each(["same", "other", "reloaded"])(
+  it.each([
+    "same",
+    "other",
+    "reloaded",
+    "sibling delete",
+    "sibling delete, other",
+    "sibling delete, retry",
+  ])(
     "protects a file draft when a sibling restore finishes in one render (%s)",
     async (outcome) => {
       twoWidgets = true;
@@ -1744,17 +2124,36 @@ describe("record actions across a refresh", () => {
       await settle(() => !!button("Load current row", first));
       if (outcome === "reloaded") await press("Load current row", first);
       const file = input();
+      const confirming = outcome.startsWith("sibling delete");
+      if (confirming) await press("Delete", second);
       await sleep();
+      expect(input()).toBe(file);
+      if (confirming) {
+        expect(text()).not.toContain("Hotel");
+        expect(text()).not.toContain("Original.pdf");
+        expect(button("Confirm delete")).toBeUndefined();
+        expect(button("Delete")).toBeUndefined();
+        expect(file.closest("form")!.style.display).toBe("none");
+        expect(file.getAttribute("aria-label")).toBeNull();
+      }
       await select(file, "Second.pdf");
       expect(uploads()).toHaveLength(1);
       expect(file.closest("form")!.textContent).toBe("");
-      if (outcome === "other") user = { id: "lee", name: "Lee" };
+      if (outcome.endsWith("other")) user = { id: "lee", name: "Lee" };
+      sessionFails = outcome.endsWith("retry");
       heldPath = "/api/account/session";
       await wake();
       await settle(() => !!letGo);
       expect(uploads()).toHaveLength(1);
       await act(async () => letGo!());
-      if (outcome === "other") {
+      if (sessionFails) {
+        expect(input()).toBe(file);
+        expect(uploads()).toHaveLength(1);
+        expect(text()).not.toContain("Hotel");
+        sessionFails = false;
+        await press("Try again", second);
+      }
+      if (outcome.endsWith("other")) {
         expect(file.isConnected).toBe(false);
         expect(host.querySelector('.named-cell-editor input[type="file"]')).toBeNull();
         expect(uploads()).toHaveLength(1);
@@ -1762,6 +2161,7 @@ describe("record actions across a refresh", () => {
         await shows("Second.pdf");
         expect(input()).toBe(file);
         expect(uploads()).toHaveLength(2);
+        if (confirming) expect(button("Confirm delete", second)?.disabled).toBe(false);
       }
       expect(writes).toEqual([]);
     },
@@ -2072,6 +2472,73 @@ describe("record actions across a refresh", () => {
     await shows("This row changed since it loaded.");
   }
 
+  it.each(["page", "row", "unrelated", "table only"])(
+    "limits a denied record read to the affected Collection (%s)",
+    async (via) => {
+      twoWidgets = twoTables = true;
+      otherList = via === "unrelated";
+      await openTrip();
+      const [first, second] = host.querySelectorAll("section.cv-card");
+      if (via === "row") await staleEdit();
+      await press("Delete", second);
+      denyRows = via === "table only" ? true : 404;
+      await press(via === "row" ? "Load current row" : "Refresh", first);
+      if (otherList || via === "table only") {
+        expect(button("Confirm delete", second)?.disabled).toBe(false);
+        await press("Cancel", second);
+        expect(button("New record", second)?.disabled).toBe(false);
+      } else {
+        expect(button("Confirm delete", second)).toBeUndefined();
+        expect(button("New record", second)).toBeUndefined();
+        expect(second!.textContent).not.toContain("Hotel");
+      }
+      expect(writes.filter((write) => write.operation === "collectionDelete")).toEqual([]);
+    },
+  );
+
+  it("preserves a restored attachment draft for the owner after a sibling 404", async () => {
+    twoWidgets = true;
+    labelField = "attachment";
+    await openTrip();
+    const [first, second] = host.querySelectorAll("section.cv-card");
+    await press("Edit Detail: empty", first);
+    const file = () =>
+      first!.querySelector<HTMLInputElement>('.named-cell-editor input[type="file"]')!;
+    const select = async (name: string) => {
+      const input = file();
+      Object.defineProperty(input, "files", {
+        configurable: true,
+        value: [new File(["receipt"], name)],
+      });
+      await act(async () => {
+        input.dispatchEvent(new Event("change", { bubbles: true }));
+      });
+    };
+    await select("Original.pdf");
+    history_ = RESTORED;
+    await press("Refresh", second);
+    await settle(() => !!file());
+    expect(first!.textContent).toContain("This Collection was restored");
+    await sleep();
+    expect(file().closest("form")!.style.display).toBe("none");
+    await select("Late.pdf");
+    denyRows = 404;
+    await press("Refresh", second);
+    expect(text()).not.toContain("Original.pdf");
+    await wake();
+    expect(first!.querySelector(".named-kept-value")?.textContent).toBe("Original.pdf");
+    expect(first!.textContent).toContain("dohc could not confirm this change.");
+    expect(first!.textContent).not.toContain("rules changed");
+    expect(
+      vi
+        .mocked(fetch)
+        .mock.calls.filter(([url]) =>
+          String(url).endsWith("/api/named/collection-attachment/upload"),
+        ),
+    ).toHaveLength(1);
+    expect(writes).toEqual([]);
+  });
+
   it("revokes a new sibling confirmation when crossed records reject its history", async () => {
     twoWidgets = true;
     await openTrip();
@@ -2272,20 +2739,23 @@ describe("record actions across a refresh", () => {
     },
   );
 
-  it.each(["page", "row"])("stops both views when a %s read loses access", async (via) => {
-    twoWidgets = true;
-    await openTrip();
-    const [first, second] = host.querySelectorAll("section.cv-card");
-    await settle(() => !!button("Edit Amount: 960", second));
-    if (via === "row") await staleEdit();
-    await press("Delete", button("Edit Amount: 80", second)!.closest("tr")!);
-    denyRows = true;
-    await press(via === "row" ? "Load current row" : "Refresh", first);
-    await act(async () => button("Confirm delete", second)?.click());
-    expect(writes.filter((write) => write.operation === "collectionDelete")).toEqual([]);
-    expect(button("Edit Amount: 80")).toBeUndefined();
-    if (via === "row") expect(slot()?.textContent).toContain("1010");
-  });
+  it.each(["page", "row", "row 404"])(
+    "stops both views when a %s read loses access",
+    async (via) => {
+      twoWidgets = true;
+      await openTrip();
+      const [first, second] = host.querySelectorAll("section.cv-card");
+      await settle(() => !!button("Edit Amount: 960", second));
+      if (via !== "page") await staleEdit();
+      await press("Delete", button("Edit Amount: 80", second)!.closest("tr")!);
+      denyRows = via === "row 404" ? 404 : true;
+      await press(via !== "page" ? "Load current row" : "Refresh", first);
+      await act(async () => button("Confirm delete", second)?.click());
+      expect(writes.filter((write) => write.operation === "collectionDelete")).toEqual([]);
+      expect(button("Edit Amount: 80")).toBeUndefined();
+      if (via !== "page") expect(slot()?.textContent).toContain("1010");
+    },
+  );
 
   it("uses the latest value and version from the required full recovery read", async () => {
     await openTrip();

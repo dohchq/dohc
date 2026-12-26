@@ -295,6 +295,7 @@ function server(
       });
     }
     if (url.pathname === "/api/named/collections") {
+      if (options.member === false) return jsonResponse({ ok: false }, 404);
       const parsed = JSON.parse(String(init?.body ?? "{}")) as {
         operation?: string;
         args?: Record<string, unknown>;
@@ -312,6 +313,8 @@ function server(
             datasetId: parsed.args?.datasetId ?? "ds-1",
             name: "Tasks",
             revision: 1,
+            history: "1".repeat(64),
+            supportsDeleteHistory: true,
             revisionSha256: "a".repeat(64),
             tables: [
               {
@@ -319,7 +322,7 @@ function server(
                 name: "Tasks",
                 primaryFieldId: "f1",
                 canCreate: true,
-                canDelete: false,
+                canDelete: true,
                 createFields: [{ fieldId: "f1", name: "Title", type: "text", required: true }],
                 fields: [
                   {
@@ -340,6 +343,7 @@ function server(
           ok: true,
           result: {
             status: "ready",
+            history: "1".repeat(64),
             rows: [{ id: "row-1", version: 1, values: { f1: "Ship browser Collections" } }],
             nextCursor: null,
             files: {},
@@ -347,6 +351,7 @@ function server(
           },
         });
       }
+      if (parsed.operation === "collectionDelete") throw new TypeError("fetch failed");
       return jsonResponse({ ok: false, error: "not found" }, 404);
     }
     throw Error(`Unexpected request ${url.pathname}`);
@@ -862,6 +867,25 @@ describe("the owner's page", () => {
 });
 
 describe("workspace Collections and Apps", () => {
+  it("rechecks workspace membership when the read before a delete retry is denied", async () => {
+    const options = {
+      level: "edit" as const,
+      member: true,
+      collections: [{ datasetId: "ds-tasks", name: "Tasks" }],
+    };
+    server(options);
+    await render();
+    await settle(() => !!button("Tasks"));
+    await click("Tasks");
+    await settle(() => !!button("Delete"));
+    await click("Delete");
+    await click("Confirm delete");
+    await settle(() => text().includes("dohc could not confirm the delete"));
+    options.member = false;
+    await click("Confirm delete");
+    await settle(() => text().includes("Your membership in Trip ended."));
+    expect(text()).not.toContain("Ship browser Collections");
+  });
   it("lists and opens Collections in the owner's sidebar", async () => {
     server({
       level: "edit",

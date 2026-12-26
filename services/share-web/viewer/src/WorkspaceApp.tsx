@@ -1501,7 +1501,7 @@ function MemberWorkspace({
                   key={`${selectedCollection.datasetId}:${tableReset}`}
                   target={collectionTarget}
                   collection={selectedCollection}
-                  onRefused={owner ? lists.refused : undefined}
+                  onRefused={owner ? lists.refused : recheckFiles}
                   onDirty={(dirty) => {
                     tableDirty.current = dirty;
                     onCollectionDirty(dirty);

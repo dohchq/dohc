@@ -45,6 +45,7 @@ function client(answer: () => Response | Promise<Response>) {
         body: JSON.stringify(input),
       }),
     );
+    expect(response.headers.get("cache-control")).toContain("no-store");
     return { status: response.status, json: await response.json().catch(() => null) };
   };
   return { sent, call };
@@ -75,6 +76,41 @@ it("forwards the account sign-in alone and passes the relay's answer back", asyn
     expect((await f.call(allowed)).status).toBe(200);
   }
 });
+
+it.each([{ workspaceId: "home" }, { grantId: "grant" }])(
+  "preserves delete history and hides access failures for %o",
+  async (target) => {
+    const history = "a".repeat(64);
+    const args = {
+      datasetId: "list",
+      tableId: "table",
+      recordId: "record",
+      expectedVersion: 1,
+      revision: 1,
+      revisionSha256: "b".repeat(64),
+      history,
+      idempotencyKey: "key",
+    };
+    const deletion = { ...target, operation: "collectionDelete", args };
+    const description = { ok: true, result: { history, supportsDeleteHistory: true } };
+    const changed = { ok: true, result: { historyChanged: true } };
+    const replies = [
+      Response.json(description),
+      Response.json(changed),
+      Response.json({ ok: false, code: "not_found", history }, { status: 404 }),
+    ];
+    const f = client(() => replies.shift()!);
+    expect(
+      await f.call({ ...target, operation: "collection", args: { datasetId: "list" } }),
+    ).toEqual({ status: 200, json: description });
+    expect(await f.call(deletion)).toEqual({ status: 200, json: changed });
+    expect(await f.sent[1]!.json()).toEqual(deletion);
+    expect(await f.call(deletion)).toEqual(
+      await f.call(deletion, { origin: "https://elsewhere.test" }),
+    );
+    expect(f.sent).toHaveLength(3);
+  },
+);
 
 it("refuses a request from elsewhere or of another shape before the relay hears of it", async () => {
   const f = client(() => Response.json({ ok: true, result: {} }));

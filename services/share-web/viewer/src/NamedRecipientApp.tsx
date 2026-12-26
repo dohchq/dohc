@@ -160,15 +160,17 @@ export default function NamedRecipientApp({ grantId }: { grantId: string | null 
     filesToggleRef.current?.focus();
   }, [narrow, chosen, filesOpen]);
   /** Compares this browser's session with the account whose Lists the page shows. */
-  const recheck = async (signal: AbortSignal) => {
-    const user = accountUser(await namedRequest("/api/account/session", signal));
-    if (signal.aborted) return;
+  const checked = (user: Account | null) => {
     if (!user && tableDirty.current) {
       if (!waiting) setError(SESSION_ENDED);
       return setWaiting(true);
     }
     setWaiting(false);
     if (user?.id !== account?.id) leave(refresh);
+  };
+  const recheck = async (signal: AbortSignal) => {
+    const user = accountUser(await namedRequest("/api/account/session", signal));
+    if (!signal.aborted) checked(user);
   };
   const listRefused = () => {
     // A sign-in, sign-out or refresh aborts this signal and answers the question itself.
@@ -350,6 +352,9 @@ export default function NamedRecipientApp({ grantId }: { grantId: string | null 
           ) : collection && files ? (
             <CollectionTable
               key={collection.datasetId}
+              grantAccount={account.id}
+              onGrantSession={checked}
+              signedOut={waiting}
               target={{ grantId: files.grantId }}
               collection={collection}
               onDirty={(dirty) => {
