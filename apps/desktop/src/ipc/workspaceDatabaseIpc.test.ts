@@ -15,57 +15,34 @@ interface TestWorkspace {
 }
 
 function harness() {
-  const trace: string[] = [];
   const controller = new AbortController();
   const workspace: TestWorkspace = {
     workspaceId: "workspace-1",
     writable: true,
   };
   const handlers = new Map<string, (event: TestEvent, payload: unknown) => Promise<unknown>>();
-  const read = vi.fn<() => Promise<unknown>>(async () => ({
-    path: "data.sqlite",
-    tables: [],
-  }));
-  const readPage = vi.fn<() => Promise<unknown>>(async () => ({
-    path: "data.sqlite",
-    table: "items",
-    offset: 1_000,
-    rows: [],
-    nextOffset: null,
-  }));
-  const edit = vi.fn<() => Promise<unknown>>(async () => ({
-    path: "data.sqlite",
-    table: "items",
-    page: { offset: 0, rows: [], nextOffset: null },
-    version: 1,
-  }));
+  const read = vi.fn<() => Promise<unknown>>();
+  const readPage = vi.fn<() => Promise<unknown>>();
+  const edit = vi.fn<() => Promise<unknown>>();
   const dependencies: WorkspaceDatabaseIpcDependencies<TestEvent, TestWorkspace> = {
     registerHandler: (channel, handler) => handlers.set(channel, handler),
     assertTrustedSender: (event) => {
-      trace.push("trust");
       if (!event.trusted) throw new Error("Untrusted renderer.");
     },
     withWorkspaceOperation: async (_event, workspaceId, inactiveMessage, work) => {
-      trace.push(`workspace:${workspaceId}`);
       if (workspaceId !== workspace.workspaceId) throw new Error(inactiveMessage);
       return work({ workspace, signal: controller.signal });
     },
     assertWritableWorkspace: (candidate) => {
-      trace.push("writable");
       if (!candidate.writable) throw new Error("Workspace is read-only.");
     },
     read,
     readPage,
     edit,
-    now: () => 1_700_000_000_000,
-    createId: () => "op_ipc_1",
   };
   registerWorkspaceDatabaseIpcHandlers(dependencies);
   return {
-    handlers,
-    trace,
     workspace,
-    controller,
     read,
     readPage,
     edit,
@@ -110,7 +87,8 @@ describe("workspace database IPC", () => {
         relativePath: "data.sqlite",
         edit: {
           table: "items",
-          op: "delete",
+          op: "update",
+          payload: { value: "changed" },
           pkColumn: "id",
           rowId: "1",
         },

@@ -105,10 +105,13 @@ describe("dataset source imports", () => {
     const base = {
       name: "people",
       columns: [{ name: "Name" }],
-      rows: [{ Name: "x".repeat(4097) }],
+      rows: [{ Name: { preview: "x".repeat(4096) + "…" } }],
       nextOffset: null,
     };
     expect(databasePageToCsv(base).cellErrors?.[0]?.[0]).toContain("lossless export");
+    expect(
+      databasePageToCsv({ ...base, rows: [{ Name: "<blob 1 bytes>" }] }).cellErrors?.[0]?.[0],
+    ).toBe("");
     expect(() =>
       databasePageToCsv({
         ...base,

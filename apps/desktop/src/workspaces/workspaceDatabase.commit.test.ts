@@ -1,8 +1,8 @@
-import { createRequire } from "node:module";
+import { DatabaseSync } from "node:sqlite";
 import * as fs from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
-import { editDatabaseAtPath } from "./workspaceDatabaseCore";
+import { editDatabaseAtPath, readDatabaseSnapshotAtPath } from "./workspaceDatabaseCore";
 import type { DatabaseOperationInput } from "./workspaceDatabaseTypes";
 import { createTestScratch } from "./testTemp";
 
@@ -10,10 +10,6 @@ vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs/promises")>();
   return { ...actual, open: vi.fn(actual.open) };
 });
-
-const { DatabaseSync } = createRequire(import.meta.url)(
-  "node:sqlite",
-) as typeof import("node:sqlite");
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -25,7 +21,9 @@ async function fixture() {
   const absolutePath = join(root, "data.sqlite");
   const db = new DatabaseSync(absolutePath);
   try {
-    db.exec("PRAGMA journal_mode=DELETE; CREATE TABLE items (id INTEGER PRIMARY KEY, value TEXT)");
+    db.exec(
+      "PRAGMA journal_mode=DELETE; CREATE TABLE items (id INTEGER PRIMARY KEY, value TEXT); INSERT INTO items (id) VALUES (1),(2),(3),(4)",
+    );
   } finally {
     db.close();
   }
@@ -37,19 +35,18 @@ async function fixture() {
     logPath,
     statePath: join(root, "state.sqlite"),
     storageIdentity,
-    pageOffset: 0,
     edit: {
       table: "items",
-      op: "insert",
+      op: "update",
       pkColumn: "id",
       rowId,
       payload: { value: `café ${rowId}` },
     } as const,
     operation: {
-      operationId: `insert-${rowId}`,
+      operationId: `update-${rowId}`,
       databasePath: "data.sqlite",
       table: "items",
-      op: "insert",
+      op: "update",
       rowId: String(rowId),
       payload: { value: `café ${rowId}` },
       appliedAt: rowId,
@@ -73,7 +70,99 @@ async function fixture() {
 const committedRows = [
   { id: 1, value: "café 1" },
   { id: 2, value: "café 2" },
+  { id: 3, value: null },
+  { id: 4, value: null },
 ];
+
+it("keeps exact 64-bit integers and distinguishes previews from literal text", async () => {
+  const { input } = await fixture();
+  const db = new DatabaseSync(input.absolutePath);
+  try {
+    db.exec("CREATE TABLE samples (n INTEGER, raw BLOB, label TEXT, note TEXT)");
+    db.prepare("INSERT INTO samples VALUES (9007199254740993, X'FF', '<blob 1 bytes>', ?)").run(
+      "x".repeat(5004),
+    );
+  } finally {
+    db.close();
+  }
+  const view = readDatabaseSnapshotAtPath(input.absolutePath, input.resultPath);
+  expect(view.tables.find((table) => table.name === "samples")?.rows[0]).toMatchObject({
+    n: { preview: "9007199254740993" },
+    raw: { preview: "<blob 1 bytes>" },
+    label: "<blob 1 bytes>",
+    note: { preview: "x".repeat(4096) + "…" },
+  });
+});
+
+it.each([
+  ["UTF-8", "80", "EFBFBD"],
+  ["UTF-16le", "00D86100", "00D861DC"],
+])("marks only the lossy %s primary key as a preview", async (encoding, invalid, valid) => {
+  const path = join(await createTestScratch("dohc-text-key-"), "data.sqlite");
+  const db = new DatabaseSync(path);
+  try {
+    db.exec(`PRAGMA encoding='${encoding}';
+      CREATE TABLE pairs (k TEXT PRIMARY KEY, v) WITHOUT ROWID;
+      INSERT INTO pairs VALUES (CAST(X'${invalid}' AS TEXT), 1), (CAST(X'${valid}' AS TEXT), 2)`);
+    const rows = readDatabaseSnapshotAtPath(path, "data.sqlite").tables[0]!.rows;
+    const exact = rows.find((row) => row.v === 2)!.k;
+    expect(typeof exact).toBe("string");
+    expect(rows.find((row) => row.v === 1)!.k).toEqual({ preview: exact });
+  } finally {
+    db.close();
+  }
+});
+
+it("uses an unshadowed row key even when a generated column takes the old alias", async () => {
+  const { input } = await fixture();
+  const db = new DatabaseSync(input.absolutePath);
+  try {
+    db.exec(`CREATE TABLE samples (id INTEGER PRIMARY KEY, rowid INTEGER, value,
+      __dohc_rowid INTEGER GENERATED ALWAYS AS (3-id));
+      INSERT INTO samples VALUES (1, 7, 12), (2, 7, 34);`);
+    const view = readDatabaseSnapshotAtPath(input.absolutePath, input.resultPath);
+    const table = view.tables.find((t) => t.name === "samples")!;
+    expect(table.rowIdColumn).toBe("_rowid_");
+    const rowId = table.rows[0]![table.rowIdColumn!] as number;
+    const payload = { value: 56 };
+    await editDatabaseAtPath({
+      ...input,
+      edit: { table: table.name, op: "update", pkColumn: table.rowIdColumn!, rowId, payload },
+      operation: { ...input.operation, table: table.name, rowId: String(rowId), payload },
+    });
+    expect(
+      db.prepare("SELECT value, typeof(value) AS kind FROM samples ORDER BY id").all(),
+    ).toEqual([
+      { value: 56, kind: "integer" },
+      { value: 34, kind: "integer" },
+    ]);
+  } finally {
+    db.close();
+  }
+});
+
+it.each([7, 8])(
+  "rolls back and records nothing if rowid %i matches multiple or missing rows",
+  async (rowId) => {
+    const { input, prefix } = await fixture();
+    const db = new DatabaseSync(input.absolutePath);
+    try {
+      db.exec("ALTER TABLE items ADD COLUMN rowid INTEGER DEFAULT 7");
+      const payload = { value: "changed" };
+      await expect(
+        editDatabaseAtPath({
+          ...input,
+          edit: { table: "items", op: "update", pkColumn: "rowid", rowId, payload },
+          operation: { ...input.operation, op: "update", rowId: String(rowId), payload },
+        }),
+      ).rejects.toThrow(/exactly one row/);
+      expect(db.prepare("SELECT id, value FROM items ORDER BY id").all()).toEqual(committedRows);
+      expect(await fs.readFile(input.logPath, "utf8")).toBe(prefix);
+    } finally {
+      db.close();
+    }
+  },
+);
 
 async function expectAppended(
   logPath: string,
@@ -83,7 +172,12 @@ async function expectAppended(
 ) {
   const log = await fs.readFile(logPath, "utf8");
   expect(log.slice(0, prefix.length)).toBe(prefix);
-  expect(JSON.parse(log.slice(prefix.length))).toEqual({ ...operation, version });
+  expect(JSON.parse(log.slice(prefix.length))).toEqual({
+    ...operation,
+    version,
+    pkColumn: "id",
+    rowIdType: "number",
+  });
 }
 
 it("removes a real busy-COMMIT append, keeps committed lines, and gives the next edit v+1", async () => {
@@ -100,7 +194,7 @@ it("removes a real busy-COMMIT append, keeps committed lines, and gives the next
     const later = inputFor(4);
     const result = await editDatabaseAtPath(later);
     expect(result.version).toBe(4);
-    expect(rows()).toEqual([...committedRows, { id: 4, value: "café 4" }]);
+    expect(rows()).toEqual(committedRows.with(3, { id: 4, value: "café 4" }));
     await expectAppended(input.logPath, prefix, later.operation, 4);
   } finally {
     reader.close();

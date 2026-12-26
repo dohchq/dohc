@@ -1,25 +1,18 @@
 import { databaseFolderName, databaseOpLogPath } from "@dohc/workspace-core";
 import { chmod, copyFile, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
-import { createRequire } from "node:module";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { DatabaseSync } from "node:sqlite";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { createWorkspaceDatabaseAccess } from "./workspaceDatabase";
 import {
-  createWorkspaceDatabaseAccess,
   createWorkspaceDatabaseWorkerOwner,
-} from "./workspaceDatabase";
-import type { WorkspaceDatabaseWorkerOwner } from "./workspaceDatabaseWorker";
+  type WorkspaceDatabaseWorkerOwner,
+} from "./workspaceDatabaseWorker";
 import type { DatabaseEdit } from "./workspaceDatabaseTypes";
 import { prepareWorkspaceFileRead } from "./workspaceAssets";
 import { createTestScratch } from "./testTemp";
 import { openedLocalState } from "../testing/preparedLocalState";
 
-const { DatabaseSync } = createRequire(import.meta.url)("node:sqlite") as {
-  DatabaseSync: new (path: string) => {
-    exec(sql: string): void;
-    prepare(sql: string): { get(): Record<string, unknown> | undefined };
-    close(): void;
-  };
-};
 const owners: WorkspaceDatabaseWorkerOwner[] = [];
 afterEach(async () => {
   await Promise.all(owners.splice(0).map((owner) => owner.dispose()));
@@ -46,12 +39,7 @@ async function fixture() {
     db.close();
   }
   await openedLocalState(workspace);
-  const requests: string[] = [];
-  const worker = createWorkspaceDatabaseWorkerOwner({
-    onRequestStarted: (request) => {
-      requests.push(request.kind);
-    },
-  });
+  const worker = createWorkspaceDatabaseWorkerOwner();
   owners.push(worker);
   const access = createWorkspaceDatabaseAccess(worker);
   const folder = databaseFolderName("data.sqlite");
@@ -59,7 +47,8 @@ async function fixture() {
     rootPath,
     workspace,
     path,
-    requests,
+    readPath: vi.spyOn(worker, "readPath"),
+    editPath: vi.spyOn(worker, "editPath"),
     ...access,
     input: { workspace, relativePath: "data.sqlite", edit, author, nowMs: 1_700_000_000_000 },
     logPath: join(rootPath, databaseOpLogPath("data.sqlite")),
@@ -104,7 +93,7 @@ describe("desktop database access", () => {
     await rename(f.path, join(f.rootPath, "original.sqlite"));
     await copyFile(join(f.rootPath, "original.sqlite"), f.path);
     await expect(f.workerDatabaseReader().readPrepared("data.sqlite", prepared)).rejects.toThrow();
-    expect(f.requests).toEqual([]);
+    expect(f.readPath).not.toHaveBeenCalled();
   });
 
   it("persists the supplied operation identity and author with the real database edit", async () => {
@@ -172,7 +161,7 @@ describe("this computer's operation counter", () => {
         `dohc can't trust a file in ${f.counterShown}. Remove that folder, then try again.`,
       );
 
-      expect(f.requests).toEqual([]);
+      expect(f.editPath).not.toHaveBeenCalled();
       expect(await loggedNumbers(f.logPath)).toEqual([1, 2, 3, 4, 5]);
       expect(await readFile(f.path)).toEqual(before);
       expect(lastNumber(f.counterFolder)).toBe(2);

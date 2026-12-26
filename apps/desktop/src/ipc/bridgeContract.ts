@@ -1586,6 +1586,7 @@ const DatabaseColumnView = z.object({
 
 const DatabaseTableView = z.object({
   name: z.string(),
+  rowIdColumn: z.string().optional(),
   columns: z.array(DatabaseColumnView),
   rows: z.array(z.record(z.string(), z.unknown())),
   nextOffset: z.number().int().nonnegative().nullable(),
@@ -1625,10 +1626,10 @@ export const ApplyDatabaseEditPayload = z.object({
   relativePath: PATH_STRING,
   edit: z.object({
     table: SQL_IDENT,
-    op: z.enum(["insert", "update", "upsert", "delete"]),
+    op: z.literal("update"),
     pkColumn: SQL_IDENT,
     rowId: z.union([z.string().max(4096), z.number()]),
-    payload: z.record(z.string(), z.unknown()).optional(),
+    payload: z.record(z.string(), z.union([z.string(), z.number()])),
   }),
 });
 export type ApplyDatabaseEditPayload = z.infer<typeof ApplyDatabaseEditPayload>;
