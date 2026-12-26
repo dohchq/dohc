@@ -8,10 +8,9 @@
 //! run the ignored test `write_the_schema_file` and move [`LAST_INCLUDED`].
 
 use crate::error::StorageError;
-use crate::faults::{FaultInjector, FaultPoint};
 use crate::migration::{
-    BASELINE_MIGRATIONS, Migration, MigrationContext, apply_migration, expected_migration_checksum,
-    record_migration, should_crash, validate_migration_order,
+    BASELINE_MIGRATIONS, MigrationContext, apply_migration, expected_migration_checksum,
+    record_migration, validate_migration_order,
 };
 use rusqlite::{Connection, TransactionBehavior};
 
@@ -25,18 +24,8 @@ pub(crate) fn create(
     conn: &mut Connection,
     ctx: &MigrationContext,
     passive: bool,
-    faults: &dyn FaultInjector,
 ) -> Result<bool, StorageError> {
-    create_with(conn, BASELINE_MIGRATIONS, ctx, passive, faults)
-}
-
-fn create_with(
-    conn: &mut Connection,
-    migrations: &[Migration],
-    ctx: &MigrationContext,
-    passive: bool,
-    faults: &dyn FaultInjector,
-) -> Result<bool, StorageError> {
+    let migrations = BASELINE_MIGRATIONS;
     validate_migration_order(migrations)?;
     let included = migrations
         .iter()
@@ -56,9 +45,6 @@ fn create_with(
         return Ok(false);
     }
     tx.execute_batch(SCHEMA).map_err(StorageError::migration)?;
-    if should_crash(faults, FaultPoint::MigrateBetweenSteps) {
-        return Err(StorageError::MigrationFailed { source: None });
-    }
     // Migrations must not originate operations or queue work for a passive
     // store, so it stays an owner's until they have all run.
     for (index, migration) in migrations.iter().enumerate() {
@@ -76,9 +62,6 @@ fn create_with(
         )
         .map_err(StorageError::persist)?;
     }
-    if should_crash(faults, FaultPoint::MigrateBeforeLedgerCommit) {
-        return Err(StorageError::MigrationFailed { source: None });
-    }
     tx.commit().map_err(StorageError::migration)?;
     Ok(true)
 }
@@ -87,6 +70,7 @@ fn create_with(
 mod tests {
     use super::*;
     use crate::NoFaults;
+    use crate::migration::Migration;
     use crate::migration::{LedgerState, classify_ledger, run_migrations};
 
     fn strings(conn: &Connection, sql: &str) -> Vec<String> {
@@ -153,7 +137,7 @@ mod tests {
     #[test]
     fn a_new_store_equals_one_that_ran_every_migration() {
         let mut created = Connection::open_in_memory().unwrap();
-        assert!(create(&mut created, &context(), false, &NoFaults).unwrap());
+        assert!(create(&mut created, &context(), false).unwrap());
         assert_eq!(contents(&created), contents(&replayed(BASELINE_MIGRATIONS)));
         assert_eq!(
             classify_ledger(&created, BASELINE_MIGRATIONS).unwrap(),
@@ -168,9 +152,9 @@ mod tests {
     #[test]
     fn a_store_another_opener_made_first_is_left_alone() {
         let mut conn = Connection::open_in_memory().unwrap();
-        assert!(create(&mut conn, &context(), false, &NoFaults).unwrap());
+        assert!(create(&mut conn, &context(), false).unwrap());
         let before = contents(&conn);
-        assert!(!create(&mut conn, &context(), true, &NoFaults).unwrap());
+        assert!(!create(&mut conn, &context(), true).unwrap());
         assert_eq!(contents(&conn), before);
     }
 

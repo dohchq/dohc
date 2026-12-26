@@ -1,7 +1,7 @@
 //! The ordered, idempotent, crash-recoverable migration ledger and runner.
 //!
 //! [`BASELINE_MIGRATIONS`] is the frozen list. The baseline (ordinal 0)
-//! assembles the whole schema and stamps `user_version = 2`. A later schema
+//! creates the initial schema and stamps `user_version = 2`. A later schema
 //! change appends a new migration with the next ordinal and flows through the
 //! same runner.
 //!
@@ -17,7 +17,7 @@
 //! re-runs from the ledger.
 
 use crate::error::StorageError;
-use crate::faults::{FaultInjector, FaultPoint};
+use crate::faults::{FaultInjector, FaultPoint, should_crash};
 use crate::limits::{ENGINE_BUILD, ENGINE_SCHEMA_VERSION, ENGINE_STORAGE_PROTOCOL_VERSION};
 use rusqlite::{Connection, TransactionBehavior};
 
@@ -34,7 +34,7 @@ pub(crate) struct Migration {
     pub sets_user_version: Option<i64>,
 }
 
-/// Ambient inputs stamped into every ledger row.
+/// Build and time recorded in the ledger, plus root binding and page check options.
 #[derive(Debug, Clone)]
 pub(crate) struct MigrationContext {
     pub engine_build: &'static str,
@@ -73,9 +73,7 @@ pub(crate) enum MigrationOutcome {
 /// this row).
 pub(crate) const BASELINE_MIGRATION_ID: &str = "v2-baseline";
 
-/// The engine schema: every table, index, and FTS5 virtual table the engine
-/// reads or writes. Notes on individual shapes live with the code that owns
-/// the table.
+/// The initial v2 schema. Later migrations extend it in ledger order.
 const V2_BASELINE_DDL: &str = "\
 CREATE TABLE engine_migrations (
     ordinal          INTEGER NOT NULL UNIQUE,
@@ -5202,18 +5200,6 @@ pub(crate) fn expected_migration_checksum(
     }
 }
 
-#[cfg(feature = "fault-injection")]
-#[inline]
-pub(crate) fn should_crash(faults: &dyn FaultInjector, point: FaultPoint) -> bool {
-    faults.poll(point) == crate::faults::FaultAction::Crash
-}
-
-#[cfg(not(feature = "fault-injection"))]
-#[inline(always)]
-pub(crate) fn should_crash(_faults: &dyn FaultInjector, _point: FaultPoint) -> bool {
-    false
-}
-
 /// Load every completed migration's recorded checksum in one query. A fresh
 /// store has no `engine_migrations` table until the baseline creates it; that
 /// yields an empty map, not an error.
@@ -9042,7 +9028,6 @@ mod tests {
     }
 
     fn released_tail_generation(conn: &Connection, object: &str) -> Option<i64> {
-        use rusqlite::OptionalExtension;
         conn.query_row(
             "SELECT generation FROM released_tail_generations WHERE workspace_id='ws' AND version_id='main' AND object_id=?1",
             [object],
@@ -9378,7 +9363,6 @@ mod tests {
     }
 
     fn released_hold_revision(conn: &Connection, object: &str) -> Option<i64> {
-        use rusqlite::OptionalExtension;
         conn.query_row(
             "SELECT revision FROM released_hold_revisions WHERE workspace_id='ws' AND object_id=?1",
             [object],
