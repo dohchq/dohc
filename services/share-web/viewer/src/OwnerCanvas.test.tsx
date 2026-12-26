@@ -464,50 +464,62 @@ it("asks before another canvas or signing out discards an unsaved list change", 
 
 const returns = () => act(async () => void window.dispatchEvent(new Event("online")));
 
-it("drops a widget's old page and image list when the home is restored", async () => {
-  const plan = card(ref("a"));
-  texts[PLAN.blobSha256] = "Before restore\n\n![Map](map.png)";
-  canvases = { [TRIP]: trip([plan], { [ref("a")]: PLAN }) };
-  const file = { ...PLAN, blobSha256: "d".repeat(64) };
-  const log = Promise.withResolvers<Response>();
-  const layout = Promise.withResolvers<Response>();
-  const body = Promise.withResolvers<Response>();
-  const list = Promise.withResolvers<Response>();
-  let holdLayout = false;
-  vi.stubGlobal("fetch", (input: RequestInfo | URL, init?: RequestInit) => {
-    const path = new URL(String(input), "https://share.test").pathname;
-    if (path === "/api/view/log" && !epochLogFloor) return log.promise;
-    if (path === "/api/named/canvases" && holdLayout) return layout.promise;
-    if (path === "/api/view/blob/" + file.blobSha256) return body.promise;
-    if (path === "/api/view/current" && epochLogFloor) return list.promise;
-    return answer(input, init);
-  });
-  await open(TRIP);
-  const map = () => widget("plan")?.querySelector("img");
-  await settle(() => !!map());
+it.each(["log", "current"])(
+  "drops a widget's old page and image list when the home is restored (/%s answers first)",
+  async (source) => {
+    const plan = card(ref("a"));
+    texts[PLAN.blobSha256] = "Before restore\n\n![Map](map.png)";
+    canvases = { [TRIP]: trip([plan], { [ref("a")]: PLAN }) };
+    const file = { ...PLAN, blobSha256: "d".repeat(64) };
+    const first = Promise.withResolvers<Response>();
+    const layout = Promise.withResolvers<Response>();
+    const body = Promise.withResolvers<Response>();
+    const list = Promise.withResolvers<Response>();
+    let waiting = false,
+      holdLayout = false;
+    vi.stubGlobal("fetch", (input: RequestInfo | URL, init?: RequestInit) => {
+      const path = new URL(String(input), "https://share.test").pathname;
+      if (path === "/api/view/" + source && !epochLogFloor) {
+        waiting = true;
+        return first.promise;
+      }
+      if (path === "/api/named/canvases" && holdLayout) return layout.promise;
+      if (path === "/api/view/blob/" + file.blobSha256) return body.promise;
+      if (path === "/api/view/current" && epochLogFloor) return list.promise;
+      return answer(input, init);
+    });
+    await open(TRIP);
+    const map = () => widget("plan")?.querySelector("img");
+    await shows("Before restore");
+    await settle(() => waiting && (source === "current" || !!map()));
 
-  // Invalidate on the log signal even when the first layout read fails.
-  holdLayout = true;
-  epochLogFloor = 6;
-  await act(async () =>
-    log.resolve(jsonResponse({ ops: [], nextCursor: 8, hasMore: false, epochLogFloor })),
-  );
-  await shows("Loading file");
-  expect(host.textContent).not.toContain("Before restore");
-  await act(async () => layout.resolve(new Response(null, { status: 503 })));
-  await shows("May be out of date");
-  expect(host.textContent).not.toContain("Before restore");
+    // Either read can learn of the restore before the layout does.
+    holdLayout = true;
+    epochLogFloor = 6;
+    await act(async () =>
+      first.resolve(
+        source === "log"
+          ? jsonResponse({ ops: [], nextCursor: 8, hasMore: false, epochLogFloor })
+          : await answer("/api/view/current"),
+      ),
+    );
+    await shows("Loading file");
+    expect(host.textContent).not.toContain("Before restore");
+    await act(async () => layout.resolve(new Response(null, { status: 503 })));
+    await shows("May be out of date");
+    expect(host.textContent).not.toContain("Before restore");
 
-  // The restore reused the canvas, card, path and object IDs.
-  holdLayout = false;
-  canvases = { [TRIP]: trip([plan], { [ref("a")]: file }) };
-  await returns();
-  await act(async () => body.resolve(new Response("After restore\n\n![Map](map.png)")));
-  await shows("After restore");
-  expect(map()).toBeNull();
-  await act(async () => list.resolve(await answer("/api/view/current")));
-  await settle(() => !!map());
-});
+    // The restore reused the canvas, card, path and object IDs.
+    holdLayout = false;
+    canvases = { [TRIP]: trip([plan], { [ref("a")]: file }) };
+    await returns();
+    await act(async () => body.resolve(new Response("After restore\n\n![Map](map.png)")));
+    await shows("After restore");
+    expect(map()).toBeNull();
+    await act(async () => list.resolve(await answer("/api/view/current")));
+    await settle(() => !!map());
+  },
+);
 
 it("keeps an unsaved list change when its widget changes, goes away or its canvas is deleted elsewhere", async () => {
   const list = card(ref("b"));
