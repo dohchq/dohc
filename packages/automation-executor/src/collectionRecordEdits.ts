@@ -190,6 +190,10 @@ export interface CreateCollectionRecordInput {
   name: string;
   fields?: Record<string, unknown>;
   author: ChangeAuthor;
+  /** See SetCollectionRecordFieldsInput (applies to the field seed). */
+  idempotencyKeyPrefix?: string;
+  /** See SetCollectionRecordFieldsInput (applies to the field seed). */
+  expectedBefore?: Record<string, unknown>;
   /**
    * The id of the record to create, from derivedRecordId, for a caller with
    * a stable step identity. When a record with this id is already in the
@@ -610,8 +614,15 @@ async function createRecord(
         author: input.author,
         // Creation keys stay completed even after someone clears a seeded field.
         preserveCompletedSeeds: true,
-        idempotencyKeyPrefix: `create-record/${recordId}`,
-        expectedBefore: Object.fromEntries(entries.map(([field]) => [field, null])),
+        idempotencyKeyPrefix: input.idempotencyKeyPrefix ?? `create-record/${recordId}`,
+        expectedBefore: Object.fromEntries(
+          entries.map(([field]) => [
+            field,
+            input.expectedBefore && Object.hasOwn(input.expectedBefore, field)
+              ? input.expectedBefore[field]
+              : null,
+          ]),
+        ),
         settleUnchanged: true,
         onStage: (stage) => {
           failedStage = stage;

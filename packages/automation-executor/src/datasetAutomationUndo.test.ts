@@ -440,8 +440,11 @@ describe("undo of a dataset run", () => {
     expect(await undo(host, runs)).toEqual(expected);
     expect(await undo(host, runs)).toEqual(expected);
     expect(writes).toEqual([{ [NOTE]: "Before" }]);
-    expect(sent).toHaveLength(2);
-    expect(sent[1]).toEqual(sent[0]);
+    // The first attempt was stale. Only the adjusted request is saved and replayed.
+    expect(sent).toHaveLength(3);
+    expect(sent[0]?.input).toMatchObject({ expectedVersion: 3 });
+    expect(sent[1]?.input).toMatchObject({ expectedVersion: 4 });
+    expect(sent[2]).toEqual(sent[1]);
   });
 
   it("keeps a field someone changed after the runs' last write to it, even where it matches an earlier write", async () => {

@@ -397,6 +397,10 @@ describe("a run that notifies someone through an included list", () => {
       return runDatasetAutomation(
         {
           serverSends,
+          isButtonField: refuse,
+          withReads: refuse,
+          withRecordWrites: refuse,
+          collectionIdOf: () => null,
           withHost: async (work) => await work(host),
           cachedRoster: async () => live.people,
           collectionPathOf: () => stock.path,

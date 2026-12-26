@@ -470,9 +470,9 @@ function inputValue(
   value: unknown,
 ): string | number | boolean {
   const param = op.params[name]!;
-  const bad = (why: string): never => {
+  function bad(why: string): never {
     throw new AppExternalInputError(`Input "${name}" ${why}`);
-  };
+  }
   switch (param.type) {
     case "integer":
       if (

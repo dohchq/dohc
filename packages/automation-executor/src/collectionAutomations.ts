@@ -118,7 +118,6 @@ import type {
   StoredCircuitBreaker,
   StoredRun,
   StoredSubscription,
-  UndoKeptField,
   UndoWrite,
 } from "./automationRunStore";
 import { sharedFileUpdateKey, sharedReversalsOf, recordedReversalsOf } from "./automationRunStore";
