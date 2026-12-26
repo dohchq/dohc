@@ -47,7 +47,6 @@ test("keeps the viewer bearer and authored credential probes outside page reach"
   const safeBlobSha256 = createHash("sha256").update(SAFE_PNG).digest("hex");
   const seeded = await seedShare({
     relayUrl: stack.relayUrl,
-    paths: ["docs"],
     files: [
       {
         path: "docs/credential-probe.md",
@@ -260,8 +259,8 @@ test("keeps the viewer bearer and authored credential probes outside page reach"
     expect(sentinelsStayedAtBaseline).toEqual([true, true]);
     expect(exfiltrationRequests).toHaveLength(0);
     expect(
-      probe.requests.filter((request) =>
-        EXFILTRATION_PATHS.some((path) => new URL(request.path, probe.url).pathname === path),
+      probe.requests.filter((rawPath) =>
+        EXFILTRATION_PATHS.some((path) => new URL(rawPath, probe.url).pathname === path),
       ),
     ).toEqual([]);
 

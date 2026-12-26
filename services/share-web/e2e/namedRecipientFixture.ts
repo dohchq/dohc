@@ -21,14 +21,10 @@ import { viewerPage } from "../viewer/src/pages";
  * A host for one shared file, `docs/shared.md`, over real HTTPS and WSS, signed in as Alice and
  * opened in a new browser page. It holds the note's document, applies each change the page
  * submits while `accept` is true, and records in `failures` every change the save would refuse.
- * With `holdSync`, the page's initial sync waits for `releaseSync`. It does not prove native
+ * It does not prove native
  * durability or account authentication.
  */
-export async function openNamedRecipient(
-  browser: Browser,
-  markdown: string,
-  options: { holdSync?: boolean } = {},
-) {
+export async function openNamedRecipient(browser: Browser, markdown: string) {
   const service = fileURLToPath(new URL("..", import.meta.url)),
     tls = await ensureLocalhostTls();
   const frames = {
@@ -71,10 +67,7 @@ export async function openNamedRecipient(
   };
   let origin = "",
     cursor = 0,
-    refuseSession: (() => void) | undefined,
-    heldSync: (() => void) | undefined,
-    asked: () => void = () => {};
-  const vectorAsked = new Promise<void>((resolve) => (asked = resolve));
+    refuseSession: (() => void) | undefined;
   const control = { accept: true };
   const failures: string[] = [],
     sockets = new WebSocketServer({
@@ -219,10 +212,7 @@ export async function openNamedRecipient(
             }
             const transfer = lease.value.transfer?.value;
             if (transfer?.begin.purpose === "client-vector") {
-              const vector = transfer.bytes.slice();
-              asked();
-              if (options.holdSync && !heldSync) heldSync = () => sync(vector);
-              else sync(vector);
+              sync(transfer.bytes);
             } else if (transfer?.begin.purpose === "submit-update" && control.accept) {
               const refusal = liveEditRefusal(checked, transfer.bytes);
               if (refusal) failures.push(`The save refuses a change: ${refusal.reason}`);
@@ -274,11 +264,8 @@ export async function openNamedRecipient(
     doc,
     binding,
     control,
-    failures,
     page,
     editor,
-    vectorAsked,
-    releaseSync: () => heldSync?.(),
     refuseSession: () => refuseSession!(),
     expectNoFailures: () => expect(failures).toEqual([]),
     async close() {

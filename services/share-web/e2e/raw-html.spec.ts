@@ -67,7 +67,6 @@ test("keeps shared raw HTML inert in Markdown and in HTML source", async ({
   ].join("\n");
   const seeded = await seedShare({
     relayUrl: stack.relayUrl,
-    paths: ["docs"],
     files: [
       { path: "docs/raw-html.md", content: rawMarkdown },
       { path: "docs/raw.html", content: rawHtml },

@@ -36,7 +36,6 @@ test("keeps a shared SVG inert and downloads it as an attachment", async ({
   const svgBytes = new TextEncoder().encode(svg);
   const seeded = await seedShare({
     relayUrl: stack.relayUrl,
-    paths: ["docs"],
     files: [{ path: "docs/attack.svg", content: svgBytes, contentKind: "binary" }],
   });
   const svgFile = seeded.files.find((file) => file.path === "docs/attack.svg");

@@ -20,7 +20,6 @@ test("blocks a cross-origin handoff mint without disturbing the viewer", async (
 }) => {
   const seeded = await seedShare({
     relayUrl: stack.relayUrl,
-    paths: ["docs"],
     files: [{ path: "docs/handoff-target.md", content: "# Handoff target\n" }],
   });
   const context = await browser.newContext();

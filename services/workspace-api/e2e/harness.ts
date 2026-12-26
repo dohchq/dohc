@@ -28,9 +28,6 @@ async function migrate(pool: Pool): Promise<void> {
 
 export async function startAccountServer(
   options: {
-    relayUrl?: string;
-    shareUrl?: string;
-    port?: number;
     publicOrigin?: string;
     signal?: AbortSignal;
   } = {},
@@ -45,7 +42,7 @@ export async function startAccountServer(
   // database; a refused connection still fails at once.
   const pool = new Pool({ connectionString, connectionTimeoutMillis: 30_000 });
   await migrate(pool);
-  const port = options.port ?? (await availablePort());
+  const port = await availablePort();
   const listenOrigin = `http://127.0.0.1:${port}`;
   const origin = options.publicOrigin ?? listenOrigin;
   const mail = await startSmtpCapture();
@@ -58,8 +55,8 @@ export async function startAccountServer(
       BETTER_AUTH_SECRET: ACCOUNT_TEST_SECRET,
       WORKSPACE_API_PORT: String(port),
       WORKSPACE_API_BASE_URL: origin,
-      DOHC_SERVER_RELAY_URL: options.relayUrl ?? origin,
-      DOHC_WEB_ORIGIN: options.shareUrl ?? origin,
+      DOHC_SERVER_RELAY_URL: origin,
+      DOHC_WEB_ORIGIN: origin,
       DOHC_SMTP_HOST: "127.0.0.1",
       DOHC_SMTP_PORT: String(mail.port),
       DOHC_SMTP_SECURE: "false",
@@ -139,7 +136,6 @@ export async function startAccountServer(
     listenOrigin,
     mail,
     pool,
-    pid: child.pid,
     logs: () => logs,
     async close() {
       try {
