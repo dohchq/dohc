@@ -293,6 +293,13 @@ fn remove_if_unchanged(path: &Path, stamp: Stamp) {
     }
 }
 
+/// The decimal device and file number the desktop records before moving a file.
+/// Keep both as strings on the wire, even for file numbers above 2^53.
+pub fn disk_identity(file: &File) -> Option<String> {
+    let stamp = file_stamp(file)?;
+    (stamp.index != 0).then(|| format!("{}:{}", stamp.device, stamp.index))
+}
+
 #[cfg(unix)]
 fn file_stamp(file: &File) -> Option<Stamp> {
     metadata_stamp(&file.metadata().ok()?)

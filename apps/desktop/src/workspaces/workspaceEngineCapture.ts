@@ -120,6 +120,7 @@ import {
   type RetainedCopiesListResult,
   type RetainedCopiesSummary,
   type RetainedCopy,
+  type EngineReplacement,
   type StoredContent,
   type YdocContentKind,
   type YdocDeliveredHead,
@@ -1067,10 +1068,6 @@ export interface WorkspaceEngineCaptureOptions extends RestartSafeYDocSessionHoo
 }
 
 export type WorkspaceEngineCaptureFailure = EngineStoreRefusal | "other" | null;
-
-type EngineReplacement =
-  | (StoredContent & { diskSha256: string | null; keepAs: string | null })
-  | { bytes: Uint8Array; diskSha256: string; keepAs: string };
 
 export interface EngineDiskWriter {
   writeTextFile(absolutePath: string, text: string): Promise<void>;
@@ -3286,13 +3283,13 @@ export function createWorkspaceEngineCapture(
             },
             async (path, sha256) => copy === "unrecorded" && isRecorded(operation, path, sha256),
             incoming
-              ? async (diskSha256, keepAs) => {
+              ? async (diskSha256, keepAs, diskIdentity) => {
                   copied = true;
                   await diskWriter.writeBinaryFile(
                     absolute,
                     incoming instanceof Uint8Array
-                      ? { bytes: incoming, diskSha256, keepAs }
-                      : { ...incoming, diskSha256, keepAs },
+                      ? { bytes: incoming, diskSha256, diskIdentity, keepAs }
+                      : { ...incoming, diskSha256, diskIdentity, keepAs },
                   );
                 }
               : undefined,

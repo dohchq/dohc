@@ -6,6 +6,7 @@ import { dirname, join, posix, relative, sep } from "node:path";
 import { z } from "zod";
 import type { StoredContent } from "@dohc/workspace-engine-client";
 import { atomicWriteFile } from "../atomicReplaceFile";
+import { identityOf } from "./folderIdentity";
 import {
   localStateFolder,
   localStateOpened,
@@ -25,7 +26,7 @@ const CopyRecord = z
   .strict();
 type SavedCopy = z.infer<typeof CopyRecord> & { name: string };
 type CopySource = { absolute: string; entry: BigIntStats; sha256: string };
-type KeepOriginal = (diskSha256: string, keepAs: string) => Promise<void>;
+type KeepOriginal = (diskSha256: string, keepAs: string, diskIdentity: string) => Promise<void>;
 const guard = {
   path: ".dohc/local/outside-write-copies",
   lead: "dohc could not keep a copy of a changed file, so it left the file as it was.",
@@ -136,9 +137,14 @@ export function outsideWriteCopies(workspace: LocalStateWorkspace) {
         throw error;
       },
     );
-    if (copy?.isFile() && String(copy.dev) === match[2] && String(copy.ino) === match[3])
+    if (copy?.isFile() && String(copy.dev) === match[2] && String(copy.ino) === match[3]) {
       await rename(moving, join(dir, match[1]!));
-    else await unlink(moving);
+    } else if (copy?.isFile()) {
+      // A save may have won the last race before the rename, followed by
+      // a stop before the engine could put it back. Don't claim this file
+      // as the original, or let an incoming change unlink its writer.
+      return { ...record, name };
+    } else await unlink(moving);
   }
   let loaded: Promise<{ rows: SavedCopy[]; errors: CopyRecordError[] }> | null = null;
   async function records() {
@@ -148,7 +154,11 @@ export function outsideWriteCopies(workspace: LocalStateWorkspace) {
           const errors: CopyRecordError[] = [];
           const names = await readdir(dir);
           const moves = names.filter((name) => name.endsWith(".moving"));
-          for (const name of moves) await recoverMove(dir, name);
+          const uncertain: SavedCopy[] = [];
+          for (const name of moves) {
+            const row = await recoverMove(dir, name);
+            if (row) uncertain.push(row);
+          }
           const rows = await Promise.all(
             (moves.length ? await readdir(dir) : names)
               .filter((name) => name.endsWith(".json"))
@@ -163,7 +173,7 @@ export function outsideWriteCopies(workspace: LocalStateWorkspace) {
               ),
           );
           errors.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
-          return { rows: rows.filter((row) => row !== null), errors };
+          return { rows: [...rows.filter((row) => row !== null), ...uncertain], errors };
         })
         .catch((error) => {
           loaded = null;
@@ -226,6 +236,7 @@ export function outsideWriteCopies(workspace: LocalStateWorkspace) {
           onReadError(error);
           return true;
         });
+      if (exists && record.name.endsWith(".moving")) continue;
       if (exists) rows.push([record.path, record.copy, record.id]);
       else {
         await unlink(join(await directory(), record.name)).catch((error: NodeJS.ErrnoException) => {
@@ -299,10 +310,12 @@ export function outsideWriteCopies(workspace: LocalStateWorkspace) {
       if (keepOriginal) {
         // Flush the receipt before the move, then publish it in the same
         // format that older versions read.
+        const identity = identityOf(entry);
+        if (!identity) throw new Error(`Could not identify the original file at ${path}.`);
         const moving = `${receipt}.${entry.dev}.${entry.ino}.moving`;
         await atomicWriteFile(moving, JSON.stringify(record));
         try {
-          await keepOriginal(sha256, posix.basename(copy));
+          await keepOriginal(sha256, posix.basename(copy), identity);
           await rename(moving, receipt);
         } catch (cause) {
           loaded = null;
@@ -424,6 +437,10 @@ export function outsideWriteCopies(workspace: LocalStateWorkspace) {
           incoming !== null &&
           (incoming instanceof Uint8Array ? sha256Hex(incoming) : incoming.sha256) === diskSha256;
         if (same && moved) return { kept: false, useHead: false, diskSha256, unchanged: true };
+        if (moved?.name.endsWith(".moving"))
+          throw new Error(
+            `Move ${moved.copy} before trying again. dohc couldn't verify where this file came from.`,
+          );
         if (moved && !keepOriginal)
           throw new Error(`Move the kept copy at ${moved.copy} before deleting ${path}.`);
         // History failures stop the write without suggesting a folder-access fix.

@@ -149,7 +149,7 @@ mod prepared;
 mod readonly_link;
 #[cfg(windows)]
 mod staged_dacl;
-pub use prepared::{PendingTemp, PreparedTemps};
+pub use prepared::{PendingTemp, PreparedTemps, disk_identity};
 
 #[cfg(not(windows))]
 mod staged_dacl {
@@ -5729,20 +5729,31 @@ fn filesystem_job_component(id: &str) -> String {
 pub enum WholeFileTarget {
     Replace,
     Absent,
-    Keep { sha256: String, name: String },
+    Keep {
+        sha256: String,
+        identity: String,
+        name: String,
+    },
 }
 
 /// A local file that the desktop wants to keep can exceed the capture cap.
 /// Compare it a buffer at a time without following a link or reading forever
 /// from a file that keeps growing.
-fn check_original(target: &Path, expected: &str) -> Result<(), MaterializeError> {
+fn check_original(
+    target: &Path,
+    expected: &str,
+    identity: &str,
+) -> Result<same_file::Handle, MaterializeError> {
     use sha2::{Digest, Sha256};
     let Some(seen) = seen_at(target)? else {
         return Err(MaterializeError::StaleTarget);
     };
-    let Ok(file) = open_current_no_follow(target)? else {
+    // Read through the very handle whose identity the move receipt names.
+    // An atomic save can replace a file with identical bytes and a new writer.
+    let file = seen.0.as_file();
+    if disk_identity(file).as_deref() != Some(identity) {
         return Err(MaterializeError::StaleTarget);
-    };
+    }
     let info = file
         .metadata()
         .map_err(|err| MaterializeError::io(target, &err))?;
@@ -5761,23 +5772,35 @@ fn check_original(target: &Path, expected: &str) -> Result<(), MaterializeError>
         }
         hash.update(&buffer[..n]);
     }
-    if dohc_engine_storage::hex(&hash.finalize()) != expected || Some(seen) != seen_at(target)? {
+    if dohc_engine_storage::hex(&hash.finalize()) != expected
+        || seen_at(target)?.as_ref() != Some(&seen)
+    {
         return Err(MaterializeError::StaleTarget);
     }
-    Ok(())
+    Ok(seen.0)
 }
 
 fn move_exclusively(
     from: &Path,
     to: &Path,
-    expected: Option<&str>,
+    expected: Option<(&str, &str)>,
 ) -> Result<(), MaterializeError> {
     retry_while_locked(from, to, &StdBackoff, MAX_REPLACE_ATTEMPTS, || {
-        if let Some(sha256) = expected {
-            check_original(from, sha256)?;
-        }
+        let original = expected
+            .map(|(sha256, identity)| check_original(from, sha256, identity))
+            .transpose()?;
         match move_file_no_replace(from, to) {
-            Ok(()) => Ok(Attempt::Done(())),
+            Ok(()) => {
+                // A save can win even the last gap before the rename. Put it
+                // back without overwriting a new arrival at either name.
+                if let Some(original) = original
+                    && !matches!(seen_at(to), Ok(Some((file, _, _))) if file == original)
+                {
+                    let _ = move_file_no_replace(to, from);
+                    return Err(MaterializeError::StaleTarget);
+                }
+                Ok(Attempt::Done(()))
+            }
             Err(err) if err.kind() == ErrorKind::AlreadyExists => {
                 Err(MaterializeError::StaleTarget)
             }
@@ -5824,7 +5847,11 @@ pub fn replace_file_whole(
         match placement {
             WholeFileTarget::Replace => {}
             WholeFileTarget::Absent => return move_exclusively(&tmp, &target, None),
-            WholeFileTarget::Keep { sha256, name } => {
+            WholeFileTarget::Keep {
+                sha256,
+                identity,
+                name,
+            } => {
                 // Keep a single sibling under the rules for this disk. An
                 // existing Unix filename can contain a colon.
                 let safe = if cfg!(windows) {
@@ -5845,7 +5872,7 @@ pub fn replace_file_whole(
                 {
                     return Err(MaterializeError::UnsafeTargetPath);
                 }
-                move_exclusively(&target, &kept, Some(&sha256))?;
+                move_exclusively(&target, &kept, Some((&sha256, &identity)))?;
                 // Never overwrite a save that took the name between moves.
                 if let Err(error) = move_exclusively(&tmp, &target, None) {
                     let _ = move_file_no_replace(&kept, &target);
@@ -6322,6 +6349,7 @@ mod tests {
             b"incoming",
             WholeFileTarget::Keep {
                 sha256: hex_sha256(b"local"),
+                identity: disk_identity(&std::fs::File::open(&path).unwrap()).unwrap(),
                 name: kept.into(),
             },
         )
@@ -6342,6 +6370,7 @@ mod tests {
             WholeFileTarget::Absent,
             WholeFileTarget::Keep {
                 sha256: hex_sha256(b"late"),
+                identity: disk_identity(&std::fs::File::open(&path).unwrap()).unwrap(),
                 name: "film (kept copy).mov".into(),
             },
         ] {
@@ -6381,6 +6410,7 @@ mod tests {
             b"incoming",
             WholeFileTarget::Keep {
                 sha256: hex_sha256(b"old"),
+                identity: disk_identity(&editor).unwrap(),
                 name: "film (kept copy).mov".into(),
             },
         )

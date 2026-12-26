@@ -1,5 +1,14 @@
 import { createHash } from "node:crypto";
-import { appendFile, readFile, readdir, rename, unlink, writeFile } from "node:fs/promises";
+import {
+  appendFile,
+  lstat,
+  open,
+  readFile,
+  readdir,
+  rename,
+  unlink,
+  writeFile,
+} from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { openedLocalState } from "../testing/preparedLocalState";
@@ -104,6 +113,52 @@ describe("materialization keeps outside bytes before replacement", () => {
       expect(await readdir(join(rootPath, ".dohc/local/outside-write-copies"))).toHaveLength(1);
     },
   );
+
+  it("protects a possible move interrupted between rename and identity verification", async () => {
+    const { rootPath, workspace, copies, isRecorded } = await setup();
+    const film = join(rootPath, "film.mov");
+    const other = join(rootPath, "other.mov");
+    const kept = "film (kept copy).mov";
+    await writeFile(film, "local");
+    await writeFile(other, "local");
+    const original = await lstat(film, { bigint: true });
+    const editor = await open(other, "a");
+    try {
+      await expect(
+        copies.beforeWrite(
+          "film.mov",
+          { sha256: hash("incoming") },
+          () => true,
+          isRecorded,
+          async (_, name, identity) => {
+            expect(identity).toBe(`${original.dev}:${original.ino}`);
+            await rename(other, film);
+            await rename(film, join(rootPath, name));
+            throw new Error("no reply");
+          },
+        ),
+      ).rejects.toThrow("no reply");
+      const restarted = outsideWriteCopies(workspace);
+      // It might also have been an unrelated file. Do not claim it.
+      expect(await restarted.list()).toEqual([]);
+      await expect(
+        restarted.beforeWrite(
+          kept,
+          Buffer.from("next"),
+          () => true,
+          async () => true,
+        ),
+      ).rejects.toThrow("Move");
+      await editor.write(" edit");
+      expect(await readFile(join(rootPath, kept), "utf8")).toBe("local edit");
+      await rename(join(rootPath, kept), other);
+      await expect(
+        restarted.beforeWrite(kept, Buffer.from("next"), () => true, isRecorded),
+      ).resolves.toMatchObject({ diskSha256: null });
+    } finally {
+      await editor.close();
+    }
+  });
 
   it("recovers the same notice if a later arrival moves an original again", async () => {
     const { rootPath, workspace, copies, isRecorded } = await setup();

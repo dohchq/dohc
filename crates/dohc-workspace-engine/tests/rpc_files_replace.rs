@@ -120,7 +120,19 @@ async fn files_replace_can_move_a_kept_original_again_for_an_inline_write() {
     let mut update = params(path, TEMP, b"other");
     update["diskSha256"] = json!(dohc_engine_storage::hex_sha256(b"local"));
     update["keepAs"] = json!(kept);
-    call(&transport, &handle, 2, "files.replace", update).await;
+    let missing = call_error(&transport, &handle, 2, "files.replace", update.clone()).await;
+    assert_eq!(missing.message, "invalid-input");
+    // A move receipt for another file with the same bytes is stale.
+    write_file(scratch.path(), "earlier.mov", b"local");
+    let earlier = std::fs::File::open(scratch.path().join("earlier.mov")).unwrap();
+    update["diskIdentity"] =
+        json!(dohc_engine_files::materialize::disk_identity(&earlier).unwrap());
+    let stale = call_error(&transport, &handle, 3, "files.replace", update.clone()).await;
+    assert_eq!(stale.message, "conflict-stale-target");
+    assert!(!scratch.path().join(kept).exists());
+    assert_eq!(std::fs::read(scratch.path().join(path)).unwrap(), b"local");
+    update["diskIdentity"] = json!(dohc_engine_files::materialize::disk_identity(&editor).unwrap());
+    call(&transport, &handle, 4, "files.replace", update).await;
     std::io::Write::write_all(&mut editor, b" edit").unwrap();
     assert_eq!(std::fs::read(scratch.path().join(path)).unwrap(), b"other");
     assert_eq!(

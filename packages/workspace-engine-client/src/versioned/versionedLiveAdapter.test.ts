@@ -614,20 +614,29 @@ describe("VersionedLiveAdapter", () => {
     });
     expect(content).toEqual({ sha256 });
     const diskSha256 = "b".repeat(64);
+    const diskIdentity = "5:9007199254740993";
     const keepAs = "film (kept copy).mov";
     await adapter.replaceFile({
       path: "film.mov",
       temporary: "film.tmp",
-      data: { sha256, diskSha256, keepAs },
+      data: { sha256, diskSha256, diskIdentity, keepAs },
     });
     await adapter.replaceFile({
       path: keepAs,
       temporary: "next.tmp",
-      data: { bytes: Buffer.from("other"), diskSha256, keepAs: "film (kept copy 2).mov" },
+      data: {
+        bytes: Buffer.from("other"),
+        diskSha256,
+        diskIdentity,
+        keepAs: "film (kept copy 2).mov",
+      },
     });
     expect(requests.map(({ method, params }) => [method, params])).toEqual([
       [VERSIONED_METHOD.binaryRead, { versionId: "main", path: "film.mov" }],
-      ["files.replace", { path: "film.mov", temporary: "film.tmp", sha256, diskSha256, keepAs }],
+      [
+        "files.replace",
+        { path: "film.mov", temporary: "film.tmp", sha256, diskSha256, diskIdentity, keepAs },
+      ],
       [
         "files.replace",
         {
@@ -635,6 +644,7 @@ describe("VersionedLiveAdapter", () => {
           temporary: "next.tmp",
           bytesBase64: "b3RoZXI=",
           diskSha256,
+          diskIdentity,
           keepAs: "film (kept copy 2).mov",
         },
       ],

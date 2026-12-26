@@ -1,8 +1,10 @@
-import { readFile, readdir, rename, writeFile } from "node:fs/promises";
+import { open, readFile, readdir, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import { REAL_DAEMON_DEADLINE_MS } from "../testing/realDaemonWorkspaceSessions";
+import { outsideWriteCopies } from "./outsideWriteCopies";
+import { readLocalStateFrom } from "./workspaceLocalState";
 import { waitForPathMoments } from "./waitForPathMoments";
 import {
   engine,
@@ -10,6 +12,67 @@ import {
   openNote,
   RECOVERED_COPY,
 } from "./workspaceEngineCaptureRust.fixture";
+
+it.skipIf(engine.missing)(
+  "rechecks the file named by a move receipt after an identical save and a lost reply",
+  async () => {
+    const home = await openRealCapture("kept-writer");
+    const workspace = { ...home, rootPath: home.root };
+    const film = join(home.root, "film.mov");
+    const saved = join(home.root, "save.mov");
+    const kept = "film (kept copy).mov";
+    const temporary = ".dohc-write-123.tmp";
+    readLocalStateFrom(home.sessions);
+    try {
+      await home.withEngine((client) =>
+        client.replaceFile({ path: "film.mov", temporary, data: "local" }),
+      );
+      await writeFile(saved, "local");
+      const editor = await open(saved, "a");
+      try {
+        const arrive = (save: boolean) =>
+          outsideWriteCopies(workspace).beforeWrite(
+            "film.mov",
+            { sha256: "a".repeat(64) },
+            () => true,
+            async () => false,
+            async (diskSha256, keepAs, diskIdentity) => {
+              if (save) await rename(saved, film);
+              await home.withEngine((client) =>
+                client.replaceFile({
+                  path: "film.mov",
+                  temporary,
+                  data: { bytes: Buffer.from("incoming"), diskSha256, keepAs, diskIdentity },
+                }),
+              );
+              throw new Error("lost reply");
+            },
+          );
+        await expect(arrive(true)).rejects.toThrow("conflict-stale-target");
+        expect(await outsideWriteCopies(workspace).list()).toEqual([]);
+        await home.withEngine((client) =>
+          client.replaceFile({ path: kept, temporary, data: "other" }),
+        );
+        await editor.write(" edit");
+        expect(await readFile(film, "utf8")).toBe("local edit");
+        await expect(arrive(false)).rejects.toThrow("lost reply");
+        const second = "film (kept copy 2).mov";
+        expect(await outsideWriteCopies(workspace).list()).toEqual([
+          ["film.mov", second, expect.any(String)],
+        ]);
+        await editor.write(" again");
+        expect(await readFile(join(home.root, second), "utf8")).toBe("local edit again");
+        expect(await readFile(join(home.root, kept), "utf8")).toBe("other");
+      } finally {
+        await editor.close();
+      }
+    } finally {
+      readLocalStateFrom(null);
+      await home.stop();
+    }
+  },
+  60_000,
+);
 
 it.skipIf(engine.missing)(
   "keeps the person's unsaved edit in a copy on reload after a rename outside dohc (#2463)",

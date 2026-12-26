@@ -142,6 +142,14 @@ export interface StoredContent {
   sha256: string;
 }
 
+export type EngineReplacement =
+  | (StoredContent & { diskSha256: null; keepAs: null })
+  | ((StoredContent | { bytes: Uint8Array }) & {
+      diskSha256: string;
+      diskIdentity: string;
+      keepAs: string;
+    });
+
 export interface AdapterWriteMetadata {
   origin: VersionedOrigin;
   summary?: string;
@@ -1927,11 +1935,7 @@ export class VersionedLiveAdapter implements HistoryOperationsStore {
   async replaceFile(input: {
     path: string;
     temporary: string;
-    data:
-      | string
-      | Uint8Array
-      | { bytes: Uint8Array; diskSha256: string; keepAs: string }
-      | (StoredContent & { diskSha256: string | null; keepAs: string | null });
+    data: string | Uint8Array | EngineReplacement;
   }): Promise<void> {
     const { data } = input;
     await this.workspaceRequest(WORKSPACE_METHOD.filesReplace, {
@@ -1943,9 +1947,17 @@ export class VersionedLiveAdapter implements HistoryOperationsStore {
           ? {
               bytesBase64: Buffer.from(data.bytes).toString("base64"),
               diskSha256: data.diskSha256,
+              diskIdentity: data.diskIdentity,
               keepAs: data.keepAs,
             }
-          : { sha256: data.sha256, diskSha256: data.diskSha256, keepAs: data.keepAs }),
+          : data.keepAs === null
+            ? { sha256: data.sha256, diskSha256: null, keepAs: null }
+            : {
+                sha256: data.sha256,
+                diskSha256: data.diskSha256,
+                diskIdentity: data.diskIdentity,
+                keepAs: data.keepAs,
+              }),
     });
   }
 

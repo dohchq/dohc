@@ -465,6 +465,7 @@ describe("workspaceEngineCapture relay sync materialization", () => {
           temporary: expect.stringMatching(/^\.dohc-write-/),
           sha256: createHash("sha256").update(film).digest("hex"),
           diskSha256: sha256Utf8(text),
+          diskIdentity: expect.stringMatching(/^\d+:\d+$/),
           keepAs: "film (kept copy).mov",
         })),
       );

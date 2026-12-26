@@ -911,6 +911,7 @@ async fn a_large_file_can_arrive_over_a_local_file_past_the_capture_limit() {
     std::fs::write(&disk, &original).unwrap();
     home.try_call("files.replace", json!({
         "path": "beside.mov", "temporary": ".dohc-write-0a.tmp",
+        "diskIdentity": dohc_engine_files::materialize::disk_identity(&std::fs::File::open(&disk).unwrap()).unwrap(),
         "sha256": sha(&content(1)), "diskSha256": sha(&original), "keepAs": "beside (kept copy).mov",
     })).await.unwrap();
     assert!(std::fs::read(&disk).unwrap() == content(1));
@@ -949,13 +950,16 @@ async fn a_file_is_replaced_with_content_the_store_holds() {
     assert!(replace(json!({"sha256": film})).await.is_err());
     assert_eq!(std::fs::read(&disk).unwrap(), b"newer");
     let kept = "beside (kept copy).mov";
-    let refused = replace(json!({"sha256": film, "diskSha256": sha(b"old"), "keepAs": kept}))
+    let identity =
+        dohc_engine_files::materialize::disk_identity(&std::fs::File::open(&disk).unwrap())
+            .unwrap();
+    let refused = replace(json!({"sha256": film, "diskSha256": sha(b"old"), "diskIdentity": identity, "keepAs": kept}))
         .await
         .unwrap_err();
     assert!(refused.contains("conflict-stale-target"), "{refused}");
     assert_eq!(std::fs::read(&disk).unwrap(), b"newer");
     assert!(!home.root().join(".dohc-write-0a.tmp").exists());
-    replace(json!({"sha256": film, "diskSha256": sha(b"newer"), "keepAs": kept}))
+    replace(json!({"sha256": film, "diskSha256": sha(b"newer"), "diskIdentity": identity, "keepAs": kept}))
         .await
         .unwrap();
     assert!(std::fs::read(home.root().join("beside.mov")).unwrap() == content(1));

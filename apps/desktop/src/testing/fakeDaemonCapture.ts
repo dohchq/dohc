@@ -12,6 +12,7 @@ import {
 } from "@dohc/workspace-engine-client";
 import { VersionedLoopbackEngine } from "@dohc/workspace-engine-client/testing";
 import { scanWorkspaceFilesTolerant } from "@dohc/workspace-fs";
+import { identityOf } from "../workspaces/folderIdentity";
 import { readDiskContent } from "../workspaces/workspaceEngineCapture";
 import {
   policyAdmitsNewPath,
@@ -107,6 +108,8 @@ export async function replaceFileOnScratchDisk(
     if ((await scratchDigest(target)) !== params.diskSha256)
       throw new Error("conflict-stale-target");
     if (typeof params.keepAs === "string") {
+      if (identityOf(await lstat(target, { bigint: true })) !== params.diskIdentity)
+        throw new Error("conflict-stale-target");
       const copy = join(dirname(target), params.keepAs);
       if (await scratchDigest(copy)) throw new Error("conflict-stale-target");
       await rename(target, copy);
