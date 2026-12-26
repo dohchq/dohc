@@ -15,6 +15,14 @@ const WORKSPACE_ID: &str = "ws-capture-sink";
 const VERSION_ID: &str = "main";
 
 fn sink_for(scratch: &ScratchDir, supervisor: &WorkspaceSupervisor) -> (PathBuf, StoreCaptureSink) {
+    sink_at(scratch, supervisor, 10)
+}
+
+fn sink_at(
+    scratch: &ScratchDir,
+    supervisor: &WorkspaceSupervisor,
+    now_ms: i64,
+) -> (PathBuf, StoreCaptureSink) {
     let db = dohc_engine_testkit::engine_db_path(scratch).expect("engine db path");
     let actor = supervisor.open(&db, 1).expect("open actor").actor;
     (
@@ -24,7 +32,7 @@ fn sink_for(scratch: &ScratchDir, supervisor: &WorkspaceSupervisor) -> (PathBuf,
             WORKSPACE_ID,
             VERSION_ID,
             scratch.path(),
-            10,
+            now_ms,
         )),
     )
 }
@@ -59,14 +67,6 @@ fn ingest_as(
 fn seed_captured_richdoc_lineage(sink: &StoreCaptureSink, path: &str) {
     let markdown = std::fs::read_to_string(sink.shadow_root.join(path))
         .unwrap_or_else(|_| panic!("read captured rich-document fixture {path}"));
-    seed_captured_richdoc_lineage_from_markdown(sink, path, markdown);
-}
-
-fn seed_captured_richdoc_lineage_from_markdown(
-    sink: &StoreCaptureSink,
-    path: &str,
-    markdown: String,
-) {
     let actor = sink.actor.clone();
     let path = path.to_owned();
     tokio::runtime::Builder::new_current_thread()
@@ -138,7 +138,6 @@ fn snapshot_from_store(
 }
 
 fn binary_head(db: &Path, path: &str) -> Option<String> {
-    use rusqlite::OptionalExtension;
     let store = EngineStore::open(db, 100).expect("reopen store");
     store
         .read_with(|conn| {
@@ -158,7 +157,6 @@ fn binary_head(db: &Path, path: &str) -> Option<String> {
 }
 
 fn secret_tip_len(db: &Path, path: &str) -> Option<i64> {
-    use rusqlite::OptionalExtension;
     let store = EngineStore::open(db, 100).expect("reopen store");
     store
         .read_with(|conn| {

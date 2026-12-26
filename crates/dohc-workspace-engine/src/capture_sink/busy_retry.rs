@@ -33,14 +33,11 @@ impl CaptureBatchRetry {
             ..Self::default()
         }
     }
-    /// Single-file writes share the pass's contention state with batch writes.
-    pub(super) fn observe<T>(&self, result: Result<T, RuntimeError>) -> Result<T, RuntimeError> {
-        if !matches!(&result, Err(error) if crate::rpc::error::store_busy(error)) {
-            self.deadline.set(None);
-            self.ceiling.set(None);
-            self.exhausted.set(false);
-        }
-        result
+
+    fn reset(&self) {
+        self.deadline.set(None);
+        self.ceiling.set(None);
+        self.exhausted.set(false);
     }
 
     /// Let healthy single-file work end contention even after the retry budget expires.
@@ -94,7 +91,8 @@ impl CaptureBatchRetry {
             if self.cancel.is_cancelled() {
                 #[cfg(feature = "harness")]
                 phase.finish("cancelled");
-                return self.observe(Err(RuntimeError::Cancelled));
+                self.reset();
+                return Err(RuntimeError::Cancelled);
             }
             // Only the ceiling is checked here. The limit is checked after the
             // store says whether a checkpoint is still running.
@@ -143,7 +141,8 @@ impl CaptureBatchRetry {
                     } else {
                         "non-busy-error"
                     });
-                    return self.observe(result);
+                    self.reset();
+                    return result;
                 }
             }
         }

@@ -14,7 +14,10 @@ use dohc_engine_files::{
     MoveOutcome, MovePair, RespelledRetire, Respelling, RetireOutcome, ScanBounds, StatHintEntry,
     StdAbsenceProbe, move_apart, outgrows_history, stored_spelling, stored_under_other_spelling,
 };
-use dohc_engine_runtime::actor::{CapturePlacementPath, FileHead};
+use dohc_engine_runtime::actor::{
+    CAPTURE_NEW_FILE_LIVE, CAPTURE_WAITS_FOR_PULL, CAPTURE_WAITS_FOR_SWITCH,
+    CAPTURE_WRITE_WAITS_FOR_SESSION, CapturePlacementPath, FileHead,
+};
 use dohc_engine_runtime::search::{
     FilesPolicyRule, SearchPolicySnapshot, read_engine_search_policy, resolve_effective_policy,
 };
@@ -25,6 +28,7 @@ use dohc_engine_runtime::{
     MAX_CAPTURE_INGEST_BATCH_OPS, NoFaults, RuntimeError, WorkspaceRootGuard,
 };
 use dohc_engine_storage::hex_sha256;
+use dohc_engine_sync::SyncError::RetryableState;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::fs::{File, OpenOptions};
@@ -34,9 +38,7 @@ use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use zeroize::Zeroizing;
 
-/// The encrypted store validates origins against the TS `WRITE_ORIGINS` set,
-/// which has no "capture" entry; the TS capture path writes secrets with
-/// origin "local-file" — mirrored here.
+/// The encrypted store accepts "local-file" for disk edits and has no "capture" origin.
 const SECRET_CAPTURE_ORIGIN: &str = "local-file";
 const READ_FAILED: CaptureError = CaptureError {
     reason: "capture disk read failed",
@@ -620,8 +622,8 @@ impl StoreCaptureSink {
         self.batch_retry.wait = Some(Box::new(wait));
     }
 
-    fn captured_root(&self) -> Result<&CapturedRoot, CaptureError> {
-        let root = self.captured_root.as_deref().map_err(|error| *error)?;
+    fn captured_root(&self) -> Result<&Arc<CapturedRoot>, CaptureError> {
+        let root = self.captured_root.as_ref().map_err(|error| *error)?;
         root.still_names(&self.shadow_root)
             .then_some(root)
             .ok_or(ESCAPES_ROOT)
@@ -637,14 +639,7 @@ impl StoreCaptureSink {
     }
 
     fn root_guard(&self) -> Result<Arc<dyn WorkspaceRootGuard>, CaptureError> {
-        match &self.captured_root {
-            Ok(root) if root.still_names(&self.shadow_root) => {
-                let root = Arc::clone(root);
-                Ok(root)
-            }
-            Ok(_) => Err(ESCAPES_ROOT),
-            Err(error) => Err(*error),
-        }
+        Ok(self.captured_root()?.clone())
     }
 
     fn path_containment(&self, rel_path: &str) -> Containment {
@@ -693,12 +688,8 @@ impl StoreCaptureSink {
         if let Some(key) = loaded {
             return Ok(key);
         }
-        // Never mint over existing encrypted state: a missing key
-        // file with live secret rows (a backup restored without
-        // the key, an accidental deletion) must fail closed and
-        // stay dirty for retry — silently minting would strand
-        // the whole history under a fresh key (TS parity:
-        // `loadSecretDataKey` checks protected rows first).
+        // A restored workspace may lack its key file. Creating a new key
+        // would strand the existing encrypted history.
         let has_state = self
             .actor
             .secret_state_exists_blocking(self.workspace_id.clone())
@@ -876,10 +867,11 @@ impl StoreCaptureSink {
         &self,
         path: &str,
         text: String,
-        sha256: &str,
+        sha256: String,
         claim_foreign_head: bool,
         provenance: CaptureProvenance,
-    ) -> Result<DomainIngest, CaptureError> {
+    ) -> Result<IngestOutcome, CaptureError> {
+        let size = text.len() as u64;
         let captured_root = self.captured_root()?;
         let input = CaptureIngest {
             workspace_id: self.workspace_id.clone(),
@@ -889,7 +881,7 @@ impl StoreCaptureSink {
             metadata_origin: dohc_engine_domain::store::CAPTURE_ORIGIN.to_owned(),
             metadata_summary: provenance.summary,
             metadata_correlation_id: provenance.correlation_id,
-            author_json: self.author_for_write(path, sha256),
+            author_json: self.author_for_write(path, &sha256),
             now_ms: self.now_ms,
             request_id: None,
             claim_foreign_head,
@@ -908,44 +900,14 @@ impl StoreCaptureSink {
         match result {
             Ok(result) => {
                 if result.pending_placement {
-                    self.pending_placement_paths
-                        .borrow_mut()
-                        .push(CapturePlacementPath {
-                            path: path.to_owned(),
-                            released_hold: result.released_capture_hold,
-                        });
+                    self.queue_placement(path.to_owned(), result.released_capture_hold);
                 }
                 self.automation_claims
                     .borrow_mut()
                     .extend(result.automation_claims);
-                Ok(DomainIngest::Persisted)
+                Ok(IngestOutcome::Captured { size, sha256 })
             }
-            // A name the store refuses can still be legal on disk. Retrying
-            // it would mark every capture run as degraded.
-            Err(RuntimeError::Domain(DomainError::InvalidPath { .. })) => {
-                Ok(DomainIngest::NameRefused)
-            }
-            // The head belongs to another writer (RPC/replication): capture
-            // does not own it, so it stops tracking the path rather than
-            // overwriting content that may have no disk counterpart.
-            Err(RuntimeError::CaptureNotOwnedAfterHold { path }) => {
-                self.pending_placement_paths
-                    .borrow_mut()
-                    .push(CapturePlacementPath {
-                        path,
-                        released_hold: true,
-                    });
-                Ok(DomainIngest::ForeignHead)
-            }
-            Err(RuntimeError::Domain(DomainError::CaptureNotOwned)) => {
-                Ok(DomainIngest::ForeignHead)
-            }
-            Err(error) if held_as_new_file(&error) => Ok(DomainIngest::HeldAsNewFile),
-            Err(error) if write_waits_for_session(&error) => Ok(DomainIngest::WriteDeferred),
-            Err(error) if waits_for_switch(&error) => Ok(DomainIngest::WaitsForSwitch),
-            Err(error) if waits_for_pull(&error) => Ok(DomainIngest::WaitsForPull),
-            Err(RuntimeError::CaptureFileHeld { .. }) => Ok(DomainIngest::Held),
-            Err(_) => Err(INGEST_FAILED),
+            Err(error) => self.ingest_error(path, size, sha256, IngestKind::Text, error),
         }
     }
 
@@ -953,10 +915,11 @@ impl StoreCaptureSink {
         &self,
         path: &str,
         bytes: Vec<u8>,
-        sha256: &str,
+        sha256: String,
         claim_foreign_head: bool,
         provenance: CaptureProvenance,
-    ) -> Result<DomainIngest, CaptureError> {
+    ) -> Result<IngestOutcome, CaptureError> {
+        let size = bytes.len() as u64;
         let input = Arc::new(CaptureIngestBinary {
             workspace_id: self.workspace_id.clone(),
             version_id: self.version_id.clone(),
@@ -965,7 +928,7 @@ impl StoreCaptureSink {
             metadata_origin: dohc_engine_domain::store::CAPTURE_ORIGIN.to_owned(),
             metadata_summary: provenance.summary,
             metadata_correlation_id: provenance.correlation_id,
-            author_json: self.author_for_write(path, sha256),
+            author_json: self.author_for_write(path, &sha256),
             now_ms: self.now_ms,
             request_id: None,
             claim_foreign_head,
@@ -982,61 +945,85 @@ impl StoreCaptureSink {
         match result {
             Ok(result) => {
                 if result.pending_placement {
-                    self.pending_placement_paths
-                        .borrow_mut()
-                        .push(CapturePlacementPath {
-                            path: path.to_owned(),
-                            released_hold: result.released_capture_hold,
-                        });
+                    self.queue_placement(path.to_owned(), result.released_capture_hold);
                 }
-                Ok(DomainIngest::Persisted)
+                Ok(IngestOutcome::Captured { size, sha256 })
             }
-            // Same settled-refusal rule as text: the store's admission gate is
-            // stricter than the scan floor, and a refused name can never
-            // succeed on retry.
-            Err(RuntimeError::Domain(DomainError::InvalidPath { .. })) => {
-                Ok(DomainIngest::NameRefused)
-            }
-            Err(RuntimeError::CaptureNotOwnedAfterHold { path }) => {
-                self.pending_placement_paths
-                    .borrow_mut()
-                    .push(CapturePlacementPath {
-                        path,
-                        released_hold: true,
-                    });
-                Ok(DomainIngest::ForeignHead)
-            }
-            Err(RuntimeError::Domain(DomainError::CaptureNotOwned)) => {
-                Ok(DomainIngest::ForeignHead)
-            }
-            Err(error) if held_as_new_file(&error) => Ok(DomainIngest::HeldAsNewFile),
-            Err(error) if write_waits_for_session(&error) => Ok(DomainIngest::WriteDeferred),
-            Err(error) if waits_for_switch(&error) => Ok(DomainIngest::WaitsForSwitch),
-            Err(error) if waits_for_pull(&error) => Ok(DomainIngest::WaitsForPull),
-            Err(RuntimeError::CaptureFileHeld { .. }) => Ok(DomainIngest::Held),
-            Err(_) => Err(BINARY_INGEST_FAILED),
+            Err(error) => self.ingest_error(path, size, sha256, IngestKind::Binary, error),
         }
     }
 
-    /// Capture one secret path: read the current plaintext (mirroring the TS
-    /// oracle's `readDiskSecretState` — text rules without the media-type
-    /// heuristic; non-UTF-8 is untracked, never binary) and write it through
-    /// the encrypted store. The workspace key is loaded-or-created on first
-    /// use.
+    fn queue_placement(&self, path: String, released_hold: bool) {
+        self.pending_placement_paths
+            .borrow_mut()
+            .push(CapturePlacementPath {
+                path,
+                released_hold,
+            });
+    }
+
+    fn ingest_error(
+        &self,
+        path: &str,
+        size: u64,
+        sha256: String,
+        kind: IngestKind,
+        error: RuntimeError,
+    ) -> Result<IngestOutcome, CaptureError> {
+        match error {
+            // A name legal on disk can still fail admission on every retry.
+            RuntimeError::Domain(DomainError::InvalidPath { .. }) => Ok(IngestOutcome::NotOwned),
+            RuntimeError::CaptureNotOwnedAfterHold { path } => {
+                self.queue_placement(path, true);
+                Ok(IngestOutcome::Captured { size, sha256 })
+            }
+            // Track the disk identity without overwriting a foreign head or
+            // a pending switch. The next disk edit will arrive as Changed.
+            RuntimeError::Domain(DomainError::CaptureNotOwned)
+            | RuntimeError::Sync(RetryableState {
+                reason: CAPTURE_WAITS_FOR_SWITCH,
+            }) => Ok(IngestOutcome::Captured { size, sha256 }),
+            // An empty new file waits for the editor's first settle. Outside
+            // writes retain their author until the live session releases.
+            RuntimeError::Sync(RetryableState {
+                reason: CAPTURE_NEW_FILE_LIVE,
+            }) if size == 0 => Ok(IngestOutcome::Deferred),
+            RuntimeError::Sync(RetryableState {
+                reason: CAPTURE_NEW_FILE_LIVE | CAPTURE_WRITE_WAITS_FOR_SESSION,
+            }) => {
+                self.remember_deferred_write(path, &sha256);
+                Ok(IngestOutcome::WriteDeferred)
+            }
+            RuntimeError::Sync(RetryableState {
+                reason: CAPTURE_WAITS_FOR_PULL,
+            }) => Ok(IngestOutcome::Deferred),
+            RuntimeError::CaptureFileHeld { .. } => {
+                if matches!(kind, IngestKind::Text) {
+                    self.self_writes.clear_path(&self.workspace_id, path);
+                }
+                Ok(IngestOutcome::Held { size, sha256 })
+            }
+            _ => Err(match kind {
+                IngestKind::Text => INGEST_FAILED,
+                IngestKind::Binary => BINARY_INGEST_FAILED,
+            }),
+        }
+    }
+
+    /// Only a witnessed change can claim a foreign head or consume a
+    /// self-write. An added file can still contain an older disk copy.
     fn ingest_secret(
         &mut self,
         path: &str,
         (size, sha256): (u64, &str),
-        claim_foreign_head: bool,
-        suppress_self_write: bool,
+        changed: bool,
         provenance: CaptureProvenance,
     ) -> Result<IngestOutcome, CaptureError> {
         let content = self.read_current_secret(path, None)?;
         if matches!(content, SecretContent::TooLarge)
-            && let Some(kept) =
-                self.keep_outgrown(path, (size, sha256), true, claim_foreign_head)?
+            && let Some(kept) = self.keep_outgrown(path, (size, sha256), true, changed)?
         {
-            if suppress_self_write {
+            if changed {
                 self.self_writes.clear_path(&self.workspace_id, path);
             }
             return Ok(kept);
@@ -1047,20 +1034,13 @@ impl StoreCaptureSink {
         {
             return Err(READ_FAILED);
         }
-        self.ingest_secret_content(
-            path,
-            claim_foreign_head,
-            suppress_self_write,
-            content,
-            provenance,
-        )
+        self.ingest_secret_content(path, changed, content, provenance)
     }
 
     fn ingest_secret_content(
         &mut self,
         path: &str,
-        claim_foreign_head: bool,
-        suppress_self_write: bool,
+        changed: bool,
         content: SecretContent,
         provenance: CaptureProvenance,
     ) -> Result<IngestOutcome, CaptureError> {
@@ -1069,13 +1049,10 @@ impl StoreCaptureSink {
             SecretContent::Text(mut text) => {
                 let size = text.len() as u64;
                 let sha256 = hex_sha256(text.as_bytes());
-                if suppress_self_write
-                    && self.self_writes.consume(&self.workspace_id, path, &sha256)
-                {
+                if changed && self.self_writes.consume(&self.workspace_id, path, &sha256) {
                     return Ok(IngestOutcome::Captured { size, sha256 });
                 }
-                self.ensure_secret_key()?;
-                let key = self.secret_key.clone().expect("key ensured just above");
+                let key = self.ensure_secret_key()?.clone();
                 self.require_captured_root()?;
                 let input = Arc::new(CaptureSecret {
                     workspace_id: self.workspace_id.clone(),
@@ -1087,7 +1064,7 @@ impl StoreCaptureSink {
                     metadata_summary: provenance.summary,
                     metadata_correlation_id: provenance.correlation_id,
                     now_ms: self.now_ms,
-                    claim_foreign_head,
+                    claim_foreign_head: changed,
                 });
                 let result = self.batch_retry.run_single(|| {
                     self.actor.capture_secret_blocking(
@@ -1106,20 +1083,22 @@ impl StoreCaptureSink {
                     Err(RuntimeError::Domain(DomainError::CaptureNotOwned)) => {
                         Ok(IngestOutcome::Captured { size, sha256 })
                     }
-                    Err(error) if waits_for_switch(&error) => {
-                        Ok(IngestOutcome::Captured { size, sha256 })
-                    }
-                    Err(error) if waits_for_pull(&error) => Ok(IngestOutcome::Deferred),
+                    Err(RuntimeError::Sync(RetryableState {
+                        reason: CAPTURE_WAITS_FOR_SWITCH,
+                    })) => Ok(IngestOutcome::Captured { size, sha256 }),
+                    Err(RuntimeError::Sync(RetryableState {
+                        reason: CAPTURE_WAITS_FOR_PULL,
+                    })) => Ok(IngestOutcome::Deferred),
                     Err(_) => Err(SECRET_INGEST_FAILED),
                 }
             }
             SecretContent::TooLarge | SecretContent::Untracked => {
-                if suppress_self_write {
+                if changed {
                     self.self_writes.clear_path(&self.workspace_id, path);
                 }
                 // No longer capturable secret text (absent, symlink, binary in
                 // disguise): retire the encrypted tip so protected
-                // state never goes stale-but-authoritative (TS parity), and
+                // state never goes stale-but-authoritative, and
                 // settle as NotOwned so the manifest forgets the path.
                 self.retire_secret(path)?;
                 Ok(IngestOutcome::NotOwned)
@@ -1342,9 +1321,9 @@ impl StoreCaptureSink {
                 if normalized.as_deref() != Some(path) {
                     return Ok(RetireOutcome::Retired);
                 }
-                // Apply-time absence confirmation, then the KEYLESS secret
-                // retire (a delete never decrypts). Mirrors the text arm's
-                // reappearance refusal.
+                // As in `StdAbsenceProbe`, refuse to retire a regular file
+                // that reappeared since the scan. Keep the path dirty so
+                // the next scan captures the live content.
                 let absolute = self.shadow_root.join(path);
                 match self.path_containment(path) {
                     Containment::Contained => {}
@@ -1475,24 +1454,17 @@ impl StoreCaptureSink {
         match result {
             Ok(result) => {
                 if result.pending_placement {
-                    self.pending_placement_paths
-                        .borrow_mut()
-                        .push(CapturePlacementPath {
-                            path: path.to_owned(),
-                            released_hold: result.released_capture_hold,
-                        });
+                    self.queue_placement(path.to_owned(), result.released_capture_hold);
                 }
                 Ok(!result.deduped && result.retired.is_some_and(|retired| !retired.deduped))
             }
             // A name the store refuses to address can never hold a head;
             // there is nothing to retire.
             Err(RuntimeError::Domain(DomainError::InvalidPath { .. })) => Ok(false),
-            Err(RuntimeError::Sync(dohc_engine_sync::SyncError::RetryableState { .. }))
-                if respelled_to.is_some() =>
-            {
+            Err(RuntimeError::Sync(RetryableState { .. })) if respelled_to.is_some() => {
                 Err(RESPELLED_RETIRE_WAITS)
             }
-            Err(RuntimeError::Sync(dohc_engine_sync::SyncError::RetryableState { reason }))
+            Err(RuntimeError::Sync(RetryableState { reason }))
                 if confirm_absent
                     && reason == dohc_engine_runtime::actor::CAPTURE_RETIRE_WAITS_FOR_SESSION =>
             {
@@ -1651,7 +1623,7 @@ impl StoreCaptureSink {
             .for_ingest(IngestReason::Added);
         let older = older.into_utf8().map_err(|_| SECRET_INGEST_FAILED)?;
         let content = SecretContent::Text(Zeroizing::new(older));
-        match self.ingest_secret_content(&pair.to, false, false, content, provenance)? {
+        match self.ingest_secret_content(&pair.to, false, content, provenance)? {
             IngestOutcome::Captured { .. } if self.file_head(&pair.to, true)?.is_some() => {}
             IngestOutcome::NotOwned => return Ok(false),
             _ => return Err(SECRET_INGEST_FAILED),
@@ -1766,62 +1738,9 @@ impl StoreCaptureSink {
     }
 }
 
-/// How the domain store disposed of a capture write.
-enum DomainIngest {
-    Persisted,
-    /// The store's admission gate refused the name (settled, not retryable).
-    NameRefused,
-    /// The head belongs to another writer and this observation was not a
-    /// disk transition capture witnessed, so nothing was written.
-    ForeignHead,
-    /// A live session holds a file the store has no head for. See
-    /// [`held_new_file_outcome`] for when that defers.
-    HeldAsNewFile,
-    /// A recorded file's outside bytes wait for its live session to release.
-    WriteDeferred,
-    /// The disk still holds the bytes a pending version switch replaces, so
-    /// nothing was written. As for a foreign head, the manifest tracks those
-    /// bytes, so the switch's landed write or a later edit arrives as `Changed`.
-    WaitsForSwitch,
-    /// The file is the copy of one a pull took out of History and has yet to
-    /// delete, so nothing was written.
-    WaitsForPull,
-    Held,
-}
-
-/// Empty new files wait for the editor's first settle. Nonempty bytes wait
-/// as an outside write, without failing the capture pass.
-fn held_new_file_outcome(size: u64) -> Result<IngestOutcome, CaptureError> {
-    if size == 0 {
-        Ok(IngestOutcome::Deferred)
-    } else {
-        Ok(IngestOutcome::WriteDeferred)
-    }
-}
-
-/// A session holds a file without a store head. Empty files wait for its first
-/// settle; outside bytes wait for release. Internal leases fail and retry.
-fn held_as_new_file(error: &RuntimeError) -> bool {
-    matches!(
-        error,
-        RuntimeError::Sync(dohc_engine_sync::SyncError::RetryableState { reason })
-            if *reason == dohc_engine_runtime::CAPTURE_NEW_FILE_LIVE
-    )
-}
-
-fn write_waits_for_session(error: &RuntimeError) -> bool {
-    matches!(error, RuntimeError::Sync(dohc_engine_sync::SyncError::RetryableState { reason })
-        if *reason == dohc_engine_runtime::actor::CAPTURE_WRITE_WAITS_FOR_SESSION)
-}
-
-fn waits_for_switch(error: &RuntimeError) -> bool {
-    matches!(error, RuntimeError::Sync(dohc_engine_sync::SyncError::RetryableState { reason })
-        if *reason == dohc_engine_runtime::actor::CAPTURE_WAITS_FOR_SWITCH)
-}
-
-fn waits_for_pull(error: &RuntimeError) -> bool {
-    matches!(error, RuntimeError::Sync(dohc_engine_sync::SyncError::RetryableState { reason })
-        if *reason == dohc_engine_runtime::actor::CAPTURE_WAITS_FOR_PULL)
+enum IngestKind {
+    Text,
+    Binary,
 }
 
 struct PreparedTextCapture {
@@ -2076,11 +1995,9 @@ impl StoreCaptureSink {
                     outcomes.push(match result {
                         Ok(result) => {
                             if result.pending_placement {
-                                self.pending_placement_paths.borrow_mut().push(
-                                    CapturePlacementPath {
-                                        path: result.snapshot.path.clone(),
-                                        released_hold: result.released_capture_hold,
-                                    },
+                                self.queue_placement(
+                                    result.snapshot.path,
+                                    result.released_capture_hold,
                                 );
                             }
                             self.automation_claims
@@ -2088,40 +2005,9 @@ impl StoreCaptureSink {
                                 .extend(result.automation_claims);
                             Ok(IngestOutcome::Captured { size, sha256 })
                         }
-                        Err(RuntimeError::CaptureNotOwnedAfterHold { path }) => {
-                            self.pending_placement_paths
-                                .borrow_mut()
-                                .push(CapturePlacementPath {
-                                    path,
-                                    released_hold: true,
-                                });
-                            Ok(IngestOutcome::Captured { size, sha256 })
+                        Err(error) => {
+                            self.ingest_error(&path, size, sha256, IngestKind::Text, error)
                         }
-                        Err(RuntimeError::Domain(DomainError::CaptureNotOwned)) => {
-                            Ok(IngestOutcome::Captured { size, sha256 })
-                        }
-                        Err(RuntimeError::Domain(DomainError::InvalidPath { .. })) => {
-                            Ok(IngestOutcome::NotOwned)
-                        }
-                        Err(error) if held_as_new_file(&error) => {
-                            if size > 0 {
-                                self.remember_deferred_write(&path, &sha256);
-                            }
-                            held_new_file_outcome(size)
-                        }
-                        Err(error) if write_waits_for_session(&error) => {
-                            self.remember_deferred_write(&path, &sha256);
-                            Ok(IngestOutcome::WriteDeferred)
-                        }
-                        Err(error) if waits_for_switch(&error) => {
-                            Ok(IngestOutcome::Captured { size, sha256 })
-                        }
-                        Err(error) if waits_for_pull(&error) => Ok(IngestOutcome::Deferred),
-                        Err(RuntimeError::CaptureFileHeld { .. }) => {
-                            self.self_writes.clear_path(&self.workspace_id, &path);
-                            Ok(IngestOutcome::Held { size, sha256 })
-                        }
-                        Err(_) => Err(INGEST_FAILED),
                     });
                 }
                 #[cfg(feature = "harness")]
@@ -2254,7 +2140,7 @@ impl CaptureSink for StoreCaptureSink {
         // intact — the path is still tracked (so the next real edit is seen
         // as `Changed` and captured), just not overwritten now. The store
         // still records bytes it holds nowhere over a head dohc placed there.
-        let claim_foreign_head = matches!(reason, IngestReason::Changed);
+        let changed = matches!(reason, IngestReason::Changed);
         let provenance = self.provenance.for_path(path).for_ingest(reason);
         // Plan hashes and sizes describe the scan observation only. Re-read the
         // path so settled rapid writes coalesce to the latest disk state.
@@ -2281,8 +2167,7 @@ impl CaptureSink for StoreCaptureSink {
                 return self.ingest_secret(
                     path,
                     (size, sha256),
-                    claim_foreign_head,
-                    claim_foreign_head,
+                    changed,
                     CaptureProvenance {
                         summary,
                         ..provenance
@@ -2301,9 +2186,8 @@ impl CaptureSink for StoreCaptureSink {
             return Ok(IngestOutcome::NotOwned);
         }
         if !self.policy_tracks(path)? {
-            // `.dohc/files.toml` narrowed the path out of engine ownership:
-            // retire any stale head (TS: "Stopped tracking by policy") so
-            // opted-out content is never left stale-but-authoritative.
+            // Retire the stale head when `.dohc/files.toml` stops tracking
+            // the path so the engine no longer serves opted-out content.
             //
             // The driver rebuilds from captured state after a policy change.
             // Narrowed entries get a sentinel hash so unchanged files reach
@@ -2334,11 +2218,9 @@ impl CaptureSink for StoreCaptureSink {
         // non-matching one clears every pending identity, and a
         // binary/untracked resolution clears too — an entry left armed by
         // any of those would later suppress a genuine revert.
-        let changed = matches!(reason, IngestReason::Changed);
         let current = self.read_current(path, media_type, path, None, sha256.is_empty())?;
         if matches!(current, CurrentContent::TooLarge)
-            && let Some(kept) =
-                self.keep_outgrown(path, (size, sha256), false, claim_foreign_head)?
+            && let Some(kept) = self.keep_outgrown(path, (size, sha256), false, changed)?
         {
             if changed {
                 self.self_writes.clear_path(&self.workspace_id, path);
@@ -2351,33 +2233,14 @@ impl CaptureSink for StoreCaptureSink {
                 // re-read can be newer than the plan's scan observation, and
                 // the manifest must record reality or a later revert to the
                 // scan-time bytes would diff clean and never re-ingest.
-                let size = text.len() as u64;
                 let sha256 = hex_sha256(text.as_bytes());
                 if changed && self.self_writes.consume(&self.workspace_id, path, &sha256) {
-                    return Ok(IngestOutcome::Captured { size, sha256 });
+                    return Ok(IngestOutcome::Captured {
+                        size: text.len() as u64,
+                        sha256,
+                    });
                 }
-                let disposition =
-                    self.ingest_text(path, text, &sha256, claim_foreign_head, provenance)?;
-                if matches!(disposition, DomainIngest::WriteDeferred)
-                    || (size > 0 && matches!(disposition, DomainIngest::HeldAsNewFile))
-                {
-                    self.remember_deferred_write(path, &sha256);
-                }
-                match disposition {
-                    DomainIngest::Persisted => Ok(IngestOutcome::Captured { size, sha256 }),
-                    DomainIngest::NameRefused => Ok(IngestOutcome::NotOwned),
-                    // Foreign head left intact: track the disk identity so the
-                    // next genuine edit arrives as `Changed` and is captured.
-                    DomainIngest::ForeignHead => Ok(IngestOutcome::Captured { size, sha256 }),
-                    DomainIngest::HeldAsNewFile => held_new_file_outcome(size),
-                    DomainIngest::WriteDeferred => Ok(IngestOutcome::WriteDeferred),
-                    DomainIngest::WaitsForSwitch => Ok(IngestOutcome::Captured { size, sha256 }),
-                    DomainIngest::WaitsForPull => Ok(IngestOutcome::Deferred),
-                    DomainIngest::Held => {
-                        self.self_writes.clear_path(&self.workspace_id, path);
-                        Ok(IngestOutcome::Held { size, sha256 })
-                    }
-                }
+                self.ingest_text(path, text, sha256, changed, provenance)
             }
             // It may have another name by now, which only a scan can tell.
             // Until then its older version isn't deleted.
@@ -2403,7 +2266,7 @@ impl CaptureSink for StoreCaptureSink {
                     self.self_writes.clear_path(&self.workspace_id, path);
                 }
                 // Still present but no longer engine-ownable (symlink,
-                // non-file): retire with the honest TS label so no
+                // non-file): retire with the appropriate label so no
                 // stale snapshot remains, and report NotOwned so the manifest
                 // forgets the path instead of recording the planned ingest.
                 //
@@ -2414,16 +2277,8 @@ impl CaptureSink for StoreCaptureSink {
                 // ownable. Retiring it drops a document the user is actively
                 // editing out of the engine on every reconcile.
                 //
-                // NOTE: the desktop capture layer answers the same question
-                // with a different instrument — a `ydoc_docs` marker
-                // (`hasYdocMarker`) rather than the head's origin. That is
-                // deliberate, not drift. Origin is what this layer already
-                // has in hand (the retire executor reads the head anyway);
-                // the marker is what the TS layer already has (it lists file
-                // metadata anyway). Origin is the stricter of the two — it
-                // stops protecting as soon as an ordinary capture claims the
-                // head — so this layer protects a subset of what TS protects
-                // and self-heals rather than latching.
+                // The head's origin decides this exemption. It ends as
+                // soon as an ordinary capture claims the head.
                 let retired = self.retire_head_with(
                     path,
                     Some("Stopped tracking non-text content".to_owned()),
@@ -2446,25 +2301,8 @@ impl CaptureSink for StoreCaptureSink {
                 // same transaction — no separate retire). The receipt carries
                 // the bytes' identity, which equals the scanner's hash of the
                 // same file bytes.
-                let size = bytes.len() as u64;
                 let sha256 = hex_sha256(&bytes);
-                let disposition =
-                    self.ingest_binary(path, bytes, &sha256, claim_foreign_head, provenance)?;
-                if matches!(disposition, DomainIngest::WriteDeferred)
-                    || (size > 0 && matches!(disposition, DomainIngest::HeldAsNewFile))
-                {
-                    self.remember_deferred_write(path, &sha256);
-                }
-                match disposition {
-                    DomainIngest::Persisted => Ok(IngestOutcome::Captured { size, sha256 }),
-                    DomainIngest::NameRefused => Ok(IngestOutcome::NotOwned),
-                    DomainIngest::ForeignHead => Ok(IngestOutcome::Captured { size, sha256 }),
-                    DomainIngest::HeldAsNewFile => held_new_file_outcome(size),
-                    DomainIngest::WriteDeferred => Ok(IngestOutcome::WriteDeferred),
-                    DomainIngest::WaitsForSwitch => Ok(IngestOutcome::Captured { size, sha256 }),
-                    DomainIngest::WaitsForPull => Ok(IngestOutcome::Deferred),
-                    DomainIngest::Held => Ok(IngestOutcome::Held { size, sha256 }),
-                }
+                self.ingest_binary(path, bytes, sha256, changed, provenance)
             }
         }
     }
@@ -2646,7 +2484,7 @@ enum CurrentContent {
     TooLarge,
     /// Present but not engine-ownable at this path (symlink, non-file).
     /// Split from [`CurrentContent::Absent`] so the retire can carry the
-    /// honest TS label ("Stopped tracking non-text content") without
+    /// label "Stopped tracking non-text content" without
     /// mislabeling a plain raced delete.
     NonOwnable,
 }
@@ -2762,11 +2600,6 @@ fn read_contained_current(
         return Ok(CurrentContent::Binary(bytes));
     }
     match String::from_utf8(bytes) {
-        Ok(text) if text.len() as u64 > MAX_CAPTURE_TEXT_BYTES => {
-            // Genuine text over the text cap stays untracked (established TS
-            // behavior), even though binary of the same size would be ownable.
-            Ok(CurrentContent::TooLarge)
-        }
         Ok(text) => Ok(CurrentContent::Text(text)),
         // A text-suffixed path can be binary in disguise (invalid UTF-8); the
         // store accepts that as binary up to the binary cap.
@@ -2813,8 +2646,7 @@ fn path_containment_with_root<'a>(
     };
     // A root moved behind a symlink now resolves somewhere other than this
     // cached location and is refused. Replacing a directory in place at the
-    // same canonical pathname remains indistinguishable by path, the same
-    // identity limitation as the previous per-read resolution.
+    // same canonical pathname remains indistinguishable by path.
     contained_parent(canonical_root, rel_path, &canonical_parent)
 }
 
