@@ -17,31 +17,17 @@ use dohc_engine_domain::{
 use dohc_engine_storage::EngineStore;
 use dohc_engine_testkit::{ScratchDir, engine_db_path};
 
-const NO_FAULTS: NoFaults = NoFaults;
 const WS: &str = "ws-diff";
 
 fn run_trace(db: &std::path::Path) -> String {
     let mut store = EngineStore::open(db, 1).expect("open");
     let mut vt = VersionedTextStore::new(&mut store);
 
-    vt.ensure_main_version(WS, "main", 1, &NO_FAULTS)
+    vt.ensure_main_version(WS, "main", 1, &NoFaults)
         .expect("main");
     vt.write_text(
-        &WriteText {
-            workspace_id: WS.to_owned(),
-            version_id: "main".to_owned(),
-            object_id: "o1".to_owned(),
-            path: "a.md".to_owned(),
-            text: "hello".to_owned(),
-            moment_id: "m1".to_owned(),
-            metadata_origin: "user".to_owned(),
-            metadata_summary: None,
-            metadata_correlation_id: None,
-            author_json: None,
-            now_ms: 10,
-            request_id: None,
-        },
-        &NO_FAULTS,
+        &super::versioning::write(WS, "main", "a.md", "hello", "m1", "o1", 10),
+        &NoFaults,
     )
     .expect("write main");
     vt.create_named_version(
@@ -53,25 +39,15 @@ fn run_trace(db: &std::path::Path) -> String {
             now_ms: 20,
             request_id: None,
         },
-        &NO_FAULTS,
+        &NoFaults,
     )
     .expect("fork");
     vt.write_text(
         &WriteText {
-            workspace_id: WS.to_owned(),
-            version_id: "feat".to_owned(),
-            object_id: "o1".to_owned(),
-            path: "a.md".to_owned(),
-            text: "world".to_owned(),
-            moment_id: "m2".to_owned(),
             metadata_origin: "agent".to_owned(),
-            metadata_summary: None,
-            metadata_correlation_id: None,
-            author_json: None,
-            now_ms: 30,
-            request_id: None,
+            ..super::versioning::write(WS, "feat", "a.md", "world", "m2", "o1", 30)
         },
-        &NO_FAULTS,
+        &NoFaults,
     )
     .expect("write feat");
     // Cross-version fork: fork feat2 from `main` (a NON-TIP version) while the
@@ -88,7 +64,7 @@ fn run_trace(db: &std::path::Path) -> String {
             now_ms: 25,
             request_id: None,
         },
-        &NO_FAULTS,
+        &NoFaults,
     )
     .expect("cross-version fork");
     vt.rename_text_file(
@@ -105,7 +81,7 @@ fn run_trace(db: &std::path::Path) -> String {
             author_json: None,
             now_ms: 40,
         },
-        &NO_FAULTS,
+        &NoFaults,
     )
     .expect("rename feat");
     vt.delete_text_file(
@@ -121,25 +97,15 @@ fn run_trace(db: &std::path::Path) -> String {
             author_json: None,
             now_ms: 50,
         },
-        &NO_FAULTS,
+        &NoFaults,
     )
     .expect("delete feat");
     vt.write_text(
         &WriteText {
-            workspace_id: WS.to_owned(),
-            version_id: "main".to_owned(),
-            object_id: "o1".to_owned(),
-            path: "a.md".to_owned(),
-            text: "temporary".to_owned(),
-            moment_id: "m5".to_owned(),
             metadata_origin: "agent".to_owned(),
-            metadata_summary: None,
-            metadata_correlation_id: None,
-            author_json: None,
-            now_ms: 60,
-            request_id: None,
+            ..super::versioning::write(WS, "main", "a.md", "temporary", "m5", "o1", 60)
         },
-        &NO_FAULTS,
+        &NoFaults,
     )
     .expect("temporary write");
     vt.rollback_text_file_mutation(
@@ -152,12 +118,12 @@ fn run_trace(db: &std::path::Path) -> String {
             metadata_origin: "restore".to_owned(),
             author_json: None,
         },
-        &NO_FAULTS,
+        &NoFaults,
     )
     .expect("rollback temporary write");
-    vt.set_active_version(WS, "feat", &NO_FAULTS)
+    vt.set_active_version(WS, "feat", &NoFaults)
         .expect("activate feat");
-    vt.set_active_version(WS, "main", &NO_FAULTS)
+    vt.set_active_version(WS, "main", &NoFaults)
         .expect("restore main");
 
     normalize::capture(&vt, WS)
@@ -165,10 +131,8 @@ fn run_trace(db: &std::path::Path) -> String {
         .to_canonical_string()
 }
 
-/// The golden normalized state. Blob prefixes are the first 12 hex of the
-/// sha256 of the exact text bytes — the same content-by-hash the TS engine
-/// records. Interpolated from the domain's own hashing so the fixture is
-/// self-describing and stays correct if the trace's texts change.
+/// Interpolate the full SHA-256 digests so the expected state shows which
+/// text each snapshot and moment references.
 fn golden() -> String {
     let hello = text_blob_sha256("hello");
     let world = text_blob_sha256("world");

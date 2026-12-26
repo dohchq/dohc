@@ -19,7 +19,6 @@ use std::path::Path;
 
 const WS: &str = "ws-1";
 const V: &str = "v-main";
-const NO_FAULTS: NoFaults = NoFaults;
 /// The daemon's granular chat response budget.
 const GRANULAR_BYTE_BUDGET: usize = 256 * 1024;
 
@@ -213,7 +212,7 @@ fn replicated_envelope(
 
 fn write_file(store: &mut EngineStore, object_id: &str, path: &str, text: &str, now: i64) {
     let mut vt = VersionedTextStore::new(store);
-    vt.ensure_main_version(WS, V, now, &NO_FAULTS)
+    vt.ensure_main_version(WS, V, now, &NoFaults)
         .expect("ensure version");
     vt.write_text(
         &WriteText {
@@ -230,7 +229,7 @@ fn write_file(store: &mut EngineStore, object_id: &str, path: &str, text: &str, 
             now_ms: now,
             request_id: None,
         },
-        &NO_FAULTS,
+        &NoFaults,
     )
     .expect("write_text");
 }
@@ -273,18 +272,18 @@ fn start_thread(store: &mut EngineStore, channel_id: &str, thread_id: &str, body
             &format!("Channel {channel_id}"),
             ChatChannelKind::Channel,
             now,
-            &NO_FAULTS,
+            &NoFaults,
         )
         .expect("create channel");
     chats
-        .start_channel_thread(&thread_input(channel_id, thread_id, body, now), &NO_FAULTS)
+        .start_channel_thread(&thread_input(channel_id, thread_id, body, now), &NoFaults)
         .expect("start thread");
 }
 
 fn ensure_index(store: &mut EngineStore, root: &Path, now: i64) {
     let outcome = store
-        .write_with(&NO_FAULTS, |tx| {
-            ensure_search_index_for_version(tx, root, WS, V, now, &NO_FAULTS)
+        .write_with(&NoFaults, |tx| {
+            ensure_search_index_for_version(tx, root, WS, V, now, &NoFaults)
         })
         .expect("ensure index");
     assert!(matches!(outcome, TxnOutcome::Committed(())));
@@ -358,7 +357,7 @@ fn secret_ignored_and_hidden_paths_never_appear() {
     {
         let mut versions = VersionedTextStore::new(&mut store);
         versions
-            .ensure_main_version(WS, V, 10, &NO_FAULTS)
+            .ensure_main_version(WS, V, 10, &NoFaults)
             .expect("ensure version");
         let err = versions
             .write_text(
@@ -376,7 +375,7 @@ fn secret_ignored_and_hidden_paths_never_appear() {
                     now_ms: 10,
                     request_id: None,
                 },
-                &NO_FAULTS,
+                &NoFaults,
             )
             .expect_err("secret path must not enter plaintext snapshots");
         assert_eq!(err.code(), "invalid-path");
@@ -441,7 +440,7 @@ fn chat_search_shows_the_automation_author() {
     let scratch = ScratchDir::new().unwrap();
     let mut store = open(&engine_db_path(&scratch).unwrap(), 1);
     let mut chats = LinkedChatStore::new(&mut store);
-    chats.ensure_general_channel(WS, 10, &NO_FAULTS).unwrap();
+    chats.ensure_general_channel(WS, 10, &NoFaults).unwrap();
     let thread = StartChannelThread {
         author_kind: ChatActorKind::Automation,
         author_display_name: "Stamp".into(),
@@ -452,7 +451,7 @@ fn chat_search_shows_the_automation_author() {
         }),
         ..thread_input("channel-general", "topic", "Done", 20)
     };
-    chats.start_channel_thread(&thread, &NO_FAULTS).unwrap();
+    chats.start_channel_thread(&thread, &NoFaults).unwrap();
     ensure_index(&mut store, scratch.path(), 30);
     let hits = run_search(&store, scratch.path(), "automation");
     assert_eq!(hits.len(), 1);
@@ -677,7 +676,7 @@ fn a_rebuilt_index_keeps_a_deleted_message_out_of_search() {
                 }),
             ),
         ] {
-            apply_chat_envelope(&mut store, &op, &NO_FAULTS).expect(&op.op_kind);
+            apply_chat_envelope(&mut store, &op, &NoFaults).expect(&op.op_kind);
         }
         ensure_index(&mut store, &root, 40);
     }
@@ -685,7 +684,7 @@ fn a_rebuilt_index_keeps_a_deleted_message_out_of_search() {
     // A restart that finds no index generation rebuilds every row.
     let mut store = open(&db, 100);
     let outcome = store
-        .write_with(&NO_FAULTS, |tx| {
+        .write_with(&NoFaults, |tx| {
             tx.execute("DELETE FROM engine_search_index_state", [])?;
             Ok::<(), dohc_engine_runtime::SearchError>(())
         })

@@ -7,7 +7,6 @@ use dohc_engine_storage::EngineStore;
 use dohc_engine_testkit::open_store;
 
 const WS: &str = "b2-round2";
-const NO_FAULTS: NoFaults = NoFaults;
 
 fn seed_channel(store: &mut EngineStore) {
     LinkedChatStore::new(store)
@@ -17,7 +16,7 @@ fn seed_channel(store: &mut EngineStore) {
             "General",
             ChatChannelKind::Channel,
             10,
-            &NO_FAULTS,
+            &NoFaults,
         )
         .expect("channel");
 }
@@ -49,7 +48,7 @@ fn start_waking(
                     now_ms,
                 )
             },
-            &NO_FAULTS,
+            &NoFaults,
         )
         .expect("start message");
 }
@@ -75,7 +74,7 @@ fn send_waking(
                 wake_agent_ids: wake_agent_ids.iter().map(|id| (*id).to_owned()).collect(),
                 ..send_msg(thread_id, message_id, None, body, now_ms)
             },
-            &NO_FAULTS,
+            &NoFaults,
         )
         .map(|_| ())
 }
@@ -91,7 +90,7 @@ fn each_agent_sees_a_message_that_named_it_until_that_agent_reads_it() {
     let (_scratch, _, mut store) = open_store();
     seed_channel(&mut store);
     LinkedChatStore::new(&mut store)
-        .ensure_agent_channel(WS, "research", "Research", 11, &NO_FAULTS)
+        .ensure_agent_channel(WS, "research", "Research", 11, &NoFaults)
         .expect("agent chat");
     start_waking(
         &mut store,
@@ -145,13 +144,13 @@ fn each_agent_sees_a_message_that_named_it_until_that_agent_reads_it() {
                 None,
                 None,
                 40,
-                &NO_FAULTS,
+                &NoFaults,
             )
             .expect("read");
     };
 
     let research = LinkedChatStore::new(&mut store)
-        .claim_next_pending(WS, "research", "run-1", "", None, 35, &NO_FAULTS)
+        .claim_next_pending(WS, "research", "run-1", "", None, 35, &NoFaults)
         .expect("claim")
         .expect("research's run");
     assert_eq!(research.run.agent_id, "research");
@@ -181,7 +180,7 @@ fn each_agent_sees_a_message_that_named_it_until_that_agent_reads_it() {
         vec!["direct"]
     );
     LinkedChatStore::new(&mut store)
-        .complete_dispatch(WS, "run-1", 0, 50, &NO_FAULTS)
+        .complete_dispatch(WS, "run-1", 0, 50, &NoFaults)
         .expect("complete");
     assert_eq!(
         unread(&mut store, "run-1", None).unwrap_err().code(),
@@ -190,7 +189,7 @@ fn each_agent_sees_a_message_that_named_it_until_that_agent_reads_it() {
     );
 
     let default = LinkedChatStore::new(&mut store)
-        .claim_next_pending(WS, "default", "run-2", "", None, 60, &NO_FAULTS)
+        .claim_next_pending(WS, "default", "run-2", "", None, 60, &NoFaults)
         .expect("claim")
         .expect("the default agent's run");
     assert_eq!(default.run.agent_id, "default");
@@ -219,7 +218,7 @@ fn a_run_is_given_a_message_that_arrived_behind_its_agents_place() {
     let (_scratch, _, mut store) = open_store();
     seed_channel(&mut store);
     LinkedChatStore::new(&mut store)
-        .ensure_agent_channel(WS, "research", "Research", 11, &NO_FAULTS)
+        .ensure_agent_channel(WS, "research", "Research", 11, &NoFaults)
         .expect("agent chat");
     start_waking(
         &mut store,
@@ -246,7 +245,7 @@ fn a_run_is_given_a_message_that_arrived_behind_its_agents_place() {
     };
     let claim = |store: &mut EngineStore, run_id: &str| {
         LinkedChatStore::new(store)
-            .claim_next_pending(WS, "research", run_id, "", None, 50, &NO_FAULTS)
+            .claim_next_pending(WS, "research", run_id, "", None, 50, &NoFaults)
             .expect("claim")
             .expect("a run");
     };
@@ -261,7 +260,7 @@ fn a_run_is_given_a_message_that_arrived_behind_its_agents_place() {
                 None,
                 None,
                 60,
-                &NO_FAULTS,
+                &NoFaults,
             )
             .expect("read");
     };
@@ -278,7 +277,7 @@ fn a_run_is_given_a_message_that_arrived_behind_its_agents_place() {
     claim(&mut store, "run-1");
     reads(&mut store, "run-1", 40, "newer");
     LinkedChatStore::new(&mut store)
-        .complete_dispatch(WS, "run-1", 0, 60, &NO_FAULTS)
+        .complete_dispatch(WS, "run-1", 0, 60, &NoFaults)
         .expect("complete");
 
     send(&mut store, "late", 30);
@@ -294,7 +293,7 @@ fn cli_messages_wake_no_agent_and_only_people_name_agents() {
     let (_scratch, _, mut store) = open_store();
     seed_channel(&mut store);
     LinkedChatStore::new(&mut store)
-        .ensure_agent_channel(WS, "default", "My agent", 11, &NO_FAULTS)
+        .ensure_agent_channel(WS, "default", "My agent", 11, &NoFaults)
         .expect("agent chat");
     start_waking(
         &mut store,

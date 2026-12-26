@@ -9,12 +9,11 @@ use dohc_engine_testkit::{ScratchDir, ScriptedFaults, engine_db_path};
 use std::path::Path;
 
 const WS: &str = "ws";
-const NO_FAULTS: NoFaults = NoFaults;
 
 fn open(db: &Path, now_ms: i64) -> EngineStore {
     let mut store = EngineStore::open(db, now_ms).expect("open");
     VersionedTextStore::new(&mut store)
-        .ensure_main_version(WS, "main", now_ms, &NO_FAULTS)
+        .ensure_main_version(WS, "main", now_ms, &NoFaults)
         .expect("main version");
     store
 }
@@ -96,7 +95,7 @@ fn crash_after_commit_recovers_exactly_once() {
     // Retry the same request id after recovery: exactly-once — replays to the
     // recorded result, no second moment.
     let retry = VersionedTextStore::new(&mut store)
-        .write_text(&input, &NO_FAULTS)
+        .write_text(&input, &NoFaults)
         .expect("retry");
     assert!(retry.deduped);
     assert_eq!(moments(&store), 1);

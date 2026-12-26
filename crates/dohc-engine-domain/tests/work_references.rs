@@ -13,18 +13,16 @@ fn write(store: &mut EngineStore, version: &str, path: &str, object: &str, text:
     VersionedTextStore::new(store)
         .write_text(
             &WriteText {
-                workspace_id: WS.to_owned(),
-                version_id: version.to_owned(),
-                object_id: object.to_owned(),
-                path: path.to_owned(),
-                text: text.to_owned(),
-                moment_id: format!("write-{at}"),
                 metadata_origin: "test".to_owned(),
-                metadata_summary: None,
-                metadata_correlation_id: None,
-                author_json: None,
-                now_ms: at,
-                request_id: None,
+                ..super::versioning::write(
+                    WS,
+                    version,
+                    path,
+                    text,
+                    &format!("write-{at}"),
+                    object,
+                    at,
+                )
             },
             &NoFaults,
         )
@@ -41,16 +39,6 @@ fn file_by_path(path: &str) -> WorkTargetInput {
 
 fn make(store: &mut EngineStore, input: &WorkTargetInput, at: i64) -> MadeWorkReference {
     make_work_reference(store, WS, input, at, &NoFaults).expect("make reference")
-}
-
-fn count(store: &EngineStore, table: &str) -> i64 {
-    store
-        .read_with(|conn| {
-            conn.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
-                row.get(0)
-            })
-        })
-        .expect("count")
 }
 
 #[test]
@@ -97,8 +85,13 @@ fn a_reference_survives_reopen_and_asking_again_returns_it() {
     let again = make(&mut store, &file_by_path("notes/plan.md"), 6);
     assert_eq!(again.reference, first.reference);
     assert!(!again.created);
-    assert_eq!(count(&store, "work_references"), 1);
-    assert_eq!(count(&store, "work_reference_outbox"), 1);
+    assert_eq!(store.table_row_count("work_references").expect("count"), 1);
+    assert_eq!(
+        store
+            .table_row_count("work_reference_outbox")
+            .expect("count"),
+        1
+    );
 }
 
 #[test]

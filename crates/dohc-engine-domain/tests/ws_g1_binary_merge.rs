@@ -8,7 +8,6 @@ use dohc_engine_storage::{EngineStore, hex_sha256, put_binary_blob};
 use dohc_engine_testkit::open_main_store;
 
 const WS: &str = "ws-binary-merge";
-const NO_FAULTS: NoFaults = NoFaults;
 
 fn write_binary(
     store: &mut EngineStore,
@@ -20,7 +19,7 @@ fn write_binary(
 ) -> String {
     let sha256 = hex_sha256(bytes);
     store
-        .write_with(&NO_FAULTS, |tx| {
+        .write_with(&NoFaults, |tx| {
             let stored = put_binary_blob(tx, bytes)?;
             write_binary_file_in_tx(
                 tx,
@@ -59,12 +58,6 @@ fn resolve(id: &str, kind: ResolveConflictKind, suffix: &str) -> ResolveTextConf
         metadata_origin: "api".to_owned(),
         ..merge_conflicts::resolve(id, kind, suffix)
     }
-}
-
-fn moment_count(store: &EngineStore) -> i64 {
-    store
-        .read_with(|conn| conn.query_row("SELECT COUNT(*) FROM moments", [], |row| row.get(0)))
-        .expect("moment count")
 }
 
 fn binary_head_sha(store: &EngineStore, version_id: &str, path: &str) -> String {
@@ -114,7 +107,7 @@ fn differing_bytes_open_a_conflict_resolvable_by_side() {
     let result = VersionedTextStore::new(&mut store)
         .merge_text_file_from_version_with(
             &merge_input("logo.png", "merge-1", "conflict-1", "obj-merge-1"),
-            &NO_FAULTS,
+            &NoFaults,
             |_, _| Ok(()),
         )
         .expect("differing bytes merge");
@@ -167,11 +160,11 @@ fn differing_bytes_open_a_conflict_resolvable_by_side() {
         Some(feat_bytes.len() as i64)
     );
 
-    let before = moment_count(&store);
+    let before = store.table_row_count("moments").expect("moment count");
     let kept = VersionedTextStore::new(&mut store)
         .resolve_text_conflict_with(
             &resolve("conflict-1", ResolveConflictKind::KeepCurrent, "keep"),
-            &NO_FAULTS,
+            &NoFaults,
             |_, _, _| Ok(()),
             |_, _, ()| Ok(()),
         )
@@ -179,7 +172,10 @@ fn differing_bytes_open_a_conflict_resolvable_by_side() {
     assert_eq!(kept.conflict.status, ConflictStatus::Resolved);
     assert_eq!(kept.conflict.chosen_from, ConflictChoice::Current);
     assert!(kept.write.is_none() && kept.delete.is_none() && kept.binary_write.is_none());
-    assert_eq!(moment_count(&store), before);
+    assert_eq!(
+        store.table_row_count("moments").expect("moment count"),
+        before
+    );
     assert_eq!(binary_head_sha(&store, "main", "logo.png"), main_sha);
 
     let comparison_after_keeping_current = VersionedTextStore::new(&mut store)
@@ -209,7 +205,7 @@ fn differing_bytes_open_a_conflict_resolvable_by_side() {
     let reopened = VersionedTextStore::new(&mut store)
         .merge_text_file_from_version_with(
             &merge_input("logo.png", "merge-2", "conflict-2", "obj-merge-2"),
-            &NO_FAULTS,
+            &NoFaults,
             |_, _| Ok(()),
         )
         .expect("second merge reopens the conflict");
@@ -217,7 +213,7 @@ fn differing_bytes_open_a_conflict_resolvable_by_side() {
     let applied = VersionedTextStore::new(&mut store)
         .resolve_text_conflict_with(
             &resolve("conflict-2", ResolveConflictKind::ApplyIncoming, "apply"),
-            &NO_FAULTS,
+            &NoFaults,
             |_, _, _| Ok(()),
             |_, _, ()| Ok(()),
         )
@@ -244,7 +240,7 @@ fn a_new_binary_file_keeps_its_identity_when_it_merges() {
     VersionedTextStore::new(&mut store)
         .merge_text_file_from_version_with(
             &merge_input("photo.png", "merged", "unused", "another-id"),
-            &NO_FAULTS,
+            &NoFaults,
             |_, _| Ok(()),
         )
         .expect("merge");

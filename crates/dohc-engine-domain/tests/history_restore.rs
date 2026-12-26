@@ -7,18 +7,8 @@ use dohc_engine_testkit::{ScratchDir, engine_db_path};
 
 fn write(object: &str, moment: &str, text: &str) -> WriteText {
     WriteText {
-        workspace_id: "ws".into(),
-        version_id: "main".into(),
-        object_id: object.into(),
-        path: "response.md".into(),
-        text: text.into(),
-        moment_id: moment.into(),
         metadata_origin: "restore".into(),
-        metadata_summary: None,
-        metadata_correlation_id: None,
-        author_json: None,
-        now_ms: 1,
-        request_id: None,
+        ..super::versioning::write("ws", "main", "response.md", text, moment, object, 1)
     }
 }
 

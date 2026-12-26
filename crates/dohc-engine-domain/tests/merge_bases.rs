@@ -10,7 +10,6 @@ use dohc_engine_storage::EngineStore;
 use dohc_engine_testkit::open_main_store;
 
 const WS: &str = "ws-merge-bases";
-const NO_FAULTS: NoFaults = NoFaults;
 
 fn id(prefix: &str) -> String {
     static NEXT: AtomicU64 = AtomicU64::new(1);
@@ -32,7 +31,7 @@ fn fork_as(store: &mut EngineStore, version: &str) {
                 now_ms: 50,
                 request_id: None,
             },
-            &NO_FAULTS,
+            &NoFaults,
         )
         .expect("fork");
 }
@@ -54,7 +53,7 @@ fn put(store: &mut EngineStore, version: &str, path: &str, text: &str) {
                 now_ms: 100,
                 request_id: None,
             },
-            &NO_FAULTS,
+            &NoFaults,
         )
         .expect("write text");
 }
@@ -79,7 +78,7 @@ fn merge_request(path: &str) -> MergeTextFileFromVersion {
 
 fn merge_with(store: &mut EngineStore, input: &MergeTextFileFromVersion) -> MergeTextFileResult {
     VersionedTextStore::new(store)
-        .merge_text_file_from_version_with(input, &NO_FAULTS, |_, _| Ok(()))
+        .merge_text_file_from_version_with(input, &NoFaults, |_, _| Ok(()))
         .expect("merge")
 }
 
@@ -125,7 +124,7 @@ fn resolve(store: &mut EngineStore, conflict_id: &str, resolution: ResolveConfli
                 request_id: None,
                 conflict_answer_budget_bytes: usize::MAX,
             },
-            &NO_FAULTS,
+            &NoFaults,
             |_, _, _| Ok(()),
             |_, _, ()| Ok(()),
         )
@@ -142,7 +141,7 @@ fn archiving_a_version_with_open_conflicts_is_refused_and_archived_cannot_write(
     let cid = conflict_id(&merge(&mut store, "main", "feat", "x.md"));
 
     let err = VersionedTextStore::new(&mut store)
-        .set_version_archived(WS, "feat", Some(999), &NO_FAULTS)
+        .set_version_archived(WS, "feat", Some(999), &NoFaults)
         .expect_err("version with open conflicts cannot be archived");
     assert!(matches!(
         err,
@@ -153,7 +152,7 @@ fn archiving_a_version_with_open_conflicts_is_refused_and_archived_cannot_write(
 
     resolve(&mut store, &cid, ResolveConflictKind::KeepCurrent);
     VersionedTextStore::new(&mut store)
-        .set_version_archived(WS, "feat", Some(999), &NO_FAULTS)
+        .set_version_archived(WS, "feat", Some(999), &NoFaults)
         .expect("archive after resolve");
 
     let write_err = VersionedTextStore::new(&mut store)
@@ -172,7 +171,7 @@ fn archiving_a_version_with_open_conflicts_is_refused_and_archived_cannot_write(
                 now_ms: 1000,
                 request_id: None,
             },
-            &NO_FAULTS,
+            &NoFaults,
         )
         .expect_err("write into archived version must fail");
     assert!(matches!(
@@ -182,7 +181,7 @@ fn archiving_a_version_with_open_conflicts_is_refused_and_archived_cannot_write(
         }
     ));
     let active_err = VersionedTextStore::new(&mut store)
-        .set_active_version(WS, "feat", &NO_FAULTS)
+        .set_active_version(WS, "feat", &NoFaults)
         .expect_err("activating archived version must fail");
     assert!(matches!(
         active_err,
@@ -200,7 +199,7 @@ fn archiving_a_version_with_open_conflicts_is_refused_and_archived_cannot_write(
                 now_ms: 1001,
                 request_id: None,
             },
-            &NO_FAULTS,
+            &NoFaults,
         )
         .expect_err("forking archived version must fail");
     assert!(matches!(
@@ -233,7 +232,7 @@ fn delete(store: &mut EngineStore, version: &str, path: &str) {
                 author_json: None,
                 now_ms: 200,
             },
-            &NO_FAULTS,
+            &NoFaults,
         )
         .expect("delete");
 }
@@ -254,7 +253,7 @@ fn rename(store: &mut EngineStore, version: &str, from: &str, to: &str) {
                 author_json: None,
                 now_ms: 200,
             },
-            &NO_FAULTS,
+            &NoFaults,
         )
         .expect("rename");
 }

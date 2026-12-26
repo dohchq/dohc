@@ -73,18 +73,16 @@ fn write_text_for_object(
 ) -> Result<(), DomainError> {
     VersionedTextStore::new(store).write_text(
         &WriteText {
-            workspace_id: WORKSPACE_ID.to_owned(),
-            version_id: VERSION_ID.to_owned(),
-            object_id: object_id.to_owned(),
-            path: path.to_owned(),
-            text: text.to_owned(),
-            moment_id: moment_id.to_owned(),
             metadata_origin: "test".to_owned(),
-            metadata_summary: None,
-            metadata_correlation_id: None,
-            author_json: None,
-            now_ms,
-            request_id: None,
+            ..super::versioning::write(
+                WORKSPACE_ID,
+                VERSION_ID,
+                path,
+                text,
+                moment_id,
+                object_id,
+                now_ms,
+            )
         },
         &NoFaults,
     )?;

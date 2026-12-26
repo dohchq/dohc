@@ -4,34 +4,20 @@
 //! storage crate pins; the versioning compound commits ride it via
 //! `EngineStore::write_with`.
 
-use dohc_engine_domain::{CreateNamedVersion, NoFaults, VersionedTextStore, WriteText};
+use dohc_engine_domain::{CreateNamedVersion, NoFaults, VersionedTextStore};
 use dohc_engine_storage::{EngineStore, FaultPoint};
 use dohc_engine_testkit::{ScratchDir, ScriptedFaults, engine_db_path};
 
-const NO_FAULTS: NoFaults = NoFaults;
 const WS: &str = "ws-1";
 
 fn seed_main_with_file(db: &std::path::Path) {
     let mut store = EngineStore::open(db, 1).expect("open");
     let mut vt = VersionedTextStore::new(&mut store);
-    vt.ensure_main_version(WS, "main", 1, &NO_FAULTS)
+    vt.ensure_main_version(WS, "main", 1, &NoFaults)
         .expect("main");
     vt.write_text(
-        &WriteText {
-            workspace_id: WS.to_owned(),
-            version_id: "main".to_owned(),
-            object_id: "o1".to_owned(),
-            path: "a.md".to_owned(),
-            text: "base".to_owned(),
-            moment_id: "m1".to_owned(),
-            metadata_origin: "user".to_owned(),
-            metadata_summary: None,
-            metadata_correlation_id: None,
-            author_json: None,
-            now_ms: 10,
-            request_id: None,
-        },
-        &NO_FAULTS,
+        &super::versioning::write(WS, "main", "a.md", "base", "m1", "o1", 10),
+        &NoFaults,
     )
     .expect("seed write");
 }
@@ -74,7 +60,7 @@ fn version_create_crash_after_commit_is_exactly_once() {
     let retry = fork_input(Some("req-fork"));
     let preflight = vt.preflight_create_named_version(&retry).unwrap();
     let replayed = vt
-        .create_named_version_with(&retry, &NO_FAULTS, |_, _| {
+        .create_named_version_with(&retry, &NoFaults, |_, _| {
             panic!("a replay must not repeat the fork side effect")
         })
         .expect("retry replays");

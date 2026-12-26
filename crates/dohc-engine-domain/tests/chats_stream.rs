@@ -6,12 +6,11 @@ use dohc_engine_domain::{
 use dohc_engine_storage::{EngineStore, StorageError};
 use dohc_engine_testkit::open_store;
 
-const NO_FAULTS: NoFaults = NoFaults;
 const WS: &str = "ws-stream";
 
 fn group(store: &mut EngineStore) {
     LinkedChatStore::new(store)
-        .create_channel(WS, "group", "Team", ChatChannelKind::Channel, 1, &NO_FAULTS)
+        .create_channel(WS, "group", "Team", ChatChannelKind::Channel, 1, &NoFaults)
         .expect("group");
 }
 
@@ -50,7 +49,7 @@ fn start(
     LinkedChatStore::new(store)
         .start_channel_thread(
             &start_input(channel_id, thread_id, message_id, lane, at_ms),
-            &NO_FAULTS,
+            &NoFaults,
         )
         .expect("start")
         .0
@@ -76,7 +75,7 @@ fn reply_input(thread_id: &str, message_id: &str, at_ms: i64) -> SendMessage {
 
 fn send(store: &mut EngineStore, input: SendMessage) {
     LinkedChatStore::new(store)
-        .send_message(&input, &NO_FAULTS)
+        .send_message(&input, &NoFaults)
         .expect("send");
 }
 
@@ -109,7 +108,7 @@ fn deleted_agent_replies_do_not_hide_the_last_visible_reply() {
     send(&mut store, reply_input(&thread, "second", 30));
     for (deleted, expected) in [("second", Some("first")), ("first", None)] {
         store
-            .write_with(&NO_FAULTS, |tx| {
+            .write_with(&NoFaults, |tx| {
                 dohc_engine_domain::chats::erase_deleted_message(tx, WS, &thread, deleted, 40)
             })
             .expect("delete reply");
@@ -237,7 +236,7 @@ fn a_work_report_from_a_person_or_with_a_bad_link_is_refused() {
     for message in refused {
         assert!(
             matches!(
-                LinkedChatStore::new(&mut store).send_message(&message, &NO_FAULTS),
+                LinkedChatStore::new(&mut store).send_message(&message, &NoFaults),
                 Err(DomainError::InvalidInput { .. })
             ),
             "{} is refused",
@@ -247,7 +246,7 @@ fn a_work_report_from_a_person_or_with_a_bad_link_is_refused() {
     let mut opening = start_input("group", "bad-post", "bad-open", ChatThreadLane::Posts, 40);
     opening.work = report(Some("mailto:ada@example.com".to_owned()));
     assert!(matches!(
-        LinkedChatStore::new(&mut store).start_channel_thread(&opening, &NO_FAULTS),
+        LinkedChatStore::new(&mut store).start_channel_thread(&opening, &NoFaults),
         Err(DomainError::InvalidInput { .. })
     ));
 
@@ -288,7 +287,7 @@ fn stream_timings() {
         let older = before.expect("an older page");
         let indexed = (median(store, None), median(store, Some(&older)));
         let dropped = store
-            .write_with(&NO_FAULTS, |tx| {
+            .write_with(&NoFaults, |tx| {
                 tx.execute_batch(
                     "DROP INDEX idx_chat_threads_channel_lane_created; \
                      DROP INDEX idx_chat_messages_thread_top_created;",

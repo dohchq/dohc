@@ -9,7 +9,6 @@ use rusqlite::Connection;
 
 const WS: &str = "home";
 const OWNER: &str = "owner";
-const NO_FAULTS: NoFaults = NoFaults;
 
 fn store() -> (ScratchDir, EngineStore) {
     let (scratch, _, mut store) = open_store();
@@ -19,13 +18,13 @@ fn store() -> (ScratchDir, EngineStore) {
 
 fn channel(store: &mut EngineStore, id: &str, kind: ChatChannelKind) {
     LinkedChatStore::new(store)
-        .create_channel(WS, id, id, kind, 1, &NO_FAULTS)
+        .create_channel(WS, id, id, kind, 1, &NoFaults)
         .expect("channel");
 }
 
 fn sql(store: &mut EngineStore, statements: &str) {
     store
-        .write_with(&NO_FAULTS, |tx| {
+        .write_with(&NoFaults, |tx| {
             let conn: &Connection = tx;
             conn.execute_batch(statements)
                 .map_err(StorageError::persist_public)
@@ -58,7 +57,7 @@ fn ask(
                     now_ms,
                 )
             },
-            &NO_FAULTS,
+            &NoFaults,
         )
         .expect("ask");
 }
@@ -80,7 +79,7 @@ fn ask_on_file(store: &mut EngineStore, id: &str, object: &str, hint: Option<&st
                 now_ms,
                 request_id: format!("request-{id}"),
             },
-            &NO_FAULTS,
+            &NoFaults,
         )
         .expect("file thread");
     chats
@@ -99,7 +98,7 @@ fn ask_on_file(store: &mut EngineStore, id: &str, object: &str, hint: Option<&st
                     now_ms,
                 )
             },
-            &NO_FAULTS,
+            &NoFaults,
         )
         .expect("ask on file");
 }
@@ -207,7 +206,7 @@ fn answered_and_deleted_questions_leave_the_list() {
                 now_ms: 40,
                 request_id: "resolve".to_owned(),
             },
-            &NO_FAULTS,
+            &NoFaults,
         )
         .expect("resolve");
     // A poll that outlives its message still names a deleted one.
@@ -229,7 +228,7 @@ fn answered_and_deleted_questions_leave_the_list() {
 fn direct_messages_placeholders_and_joined_groups_are_left_out() {
     let (_scratch, mut store) = store();
     let agent_chat = LinkedChatStore::new(&mut store)
-        .ensure_agent_channel(WS, "default", "My agent", 1, &NO_FAULTS)
+        .ensure_agent_channel(WS, "default", "My agent", 1, &NoFaults)
         .expect("agent chat")
         .channel_id;
     channel(&mut store, "direct", ChatChannelKind::Dm);

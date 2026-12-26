@@ -5,7 +5,6 @@ use dohc_engine_testkit::open_main_store;
 
 const WS: &str = "ws-capture";
 const VERSION: &str = "main";
-const NO_FAULTS: NoFaults = NoFaults;
 
 fn retire(path: &str, now_ms: i64) -> CaptureRetire {
     CaptureRetire {
@@ -45,7 +44,7 @@ fn binary_capture_keeps_consecutive_dots_in_history() {
     let mut versions = VersionedTextStore::new(&mut store);
     let path = "notes/v1..draft.bin";
     let captured = versions
-        .capture_ingest_binary(&ingest_binary(path, &[1, 2], 10), &NO_FAULTS)
+        .capture_ingest_binary(&ingest_binary(path, &[1, 2], 10), &NoFaults)
         .unwrap();
     let head = versions.read_binary(WS, VERSION, path).unwrap().unwrap();
     assert_eq!(head.bytes, [1, 2]);
@@ -62,26 +61,26 @@ fn a_text_only_retirement_replays_its_no_op_after_the_binary_head_is_deleted() {
     let mut versions = VersionedTextStore::new(&mut store);
     let path = "photo.bin";
     let captured = versions
-        .capture_ingest_binary(&ingest_binary(path, &[1, 2], 10), &NO_FAULTS)
+        .capture_ingest_binary(&ingest_binary(path, &[1, 2], 10), &NoFaults)
         .unwrap();
     let text_only = CaptureRetire {
         only_if_text_head: true,
         request_id: Some("text-only".into()),
         ..retire(path, 20)
     };
-    let skipped = versions.capture_retire(&text_only, &NO_FAULTS).unwrap();
+    let skipped = versions.capture_retire(&text_only, &NoFaults).unwrap();
     assert!(skipped.retired.is_none() && !skipped.deduped);
     let delete = CaptureRetire {
         request_id: Some("delete".into()),
         ..retire(path, 30)
     };
-    let deleted = versions.capture_retire(&delete, &NO_FAULTS).unwrap();
+    let deleted = versions.capture_retire(&delete, &NoFaults).unwrap();
     let before = deleted.retired.expect("retired binary").before;
     assert_eq!(before.blob_sha256, captured.binary_sha256);
-    let replay = versions.capture_retire(&delete, &NO_FAULTS).unwrap();
+    let replay = versions.capture_retire(&delete, &NoFaults).unwrap();
     assert!(replay.deduped);
     assert_eq!(replay.retired.unwrap().before, before);
-    let replay = versions.capture_retire(&text_only, &NO_FAULTS).unwrap();
+    let replay = versions.capture_retire(&text_only, &NoFaults).unwrap();
     assert!(replay.retired.is_none() && replay.deduped);
 }
 
@@ -90,13 +89,13 @@ fn binary_capture_over_cap_and_bad_paths_are_refused() {
     let (_scratch, _, mut store) = open_main_store(WS, 1);
     let oversized = vec![0u8; dohc_engine_domain::MAX_CAPTURE_BINARY_FILE_BYTES + 1];
     let err = VersionedTextStore::new(&mut store)
-        .capture_ingest_binary(&ingest_binary("big.bin", &oversized, 10), &NO_FAULTS)
+        .capture_ingest_binary(&ingest_binary("big.bin", &oversized, 10), &NoFaults)
         .expect_err("over-cap bytes are refused");
     assert!(matches!(err, DomainError::InvalidInput { .. }));
 
     for bad in [".env", ".dohc/x.bin", "a\u{0}b.bin", "../escape.bin"] {
         let err = VersionedTextStore::new(&mut store)
-            .capture_ingest_binary(&ingest_binary(bad, &[1], 10), &NO_FAULTS)
+            .capture_ingest_binary(&ingest_binary(bad, &[1], 10), &NoFaults)
             .expect_err("non-storable path refused");
         assert!(matches!(err, DomainError::InvalidPath { .. }), "{bad}");
     }
@@ -131,7 +130,7 @@ fn the_capture_origin_is_reserved_on_the_public_write_path() {
     // which reaches write_text_in_tx through the normalizer instead.
     let (_scratch, _, mut store) = open_main_store(WS, 1);
     let err = VersionedTextStore::new(&mut store)
-        .write_text(&forged, &NO_FAULTS)
+        .write_text(&forged, &NoFaults)
         .expect_err("the real write path must reserve the capture origin");
     assert!(matches!(err, DomainError::InvalidInput { .. }));
 
@@ -152,7 +151,7 @@ fn a_non_ownable_retire_must_not_destroy_a_materialized_ydoc_head() {
     // The reason must decide, not the origin alone.
     let (_scratch, _, mut store) = open_main_store(WS, 1);
     store
-        .write_with(&NO_FAULTS, |tx| {
+        .write_with(&NoFaults, |tx| {
             dohc_engine_domain::write_projected_text_in_tx(
                 tx,
                 &dohc_engine_domain::WriteText {
@@ -182,7 +181,7 @@ fn a_non_ownable_retire_must_not_destroy_a_materialized_ydoc_head() {
                 allow_ydoc_origin: false,
                 ..retire("notes/huge.md", 20)
             },
-            &NO_FAULTS,
+            &NoFaults,
         )
         .expect("non-ownable retire settles");
     assert!(
@@ -207,7 +206,7 @@ fn a_non_ownable_retire_must_not_destroy_a_materialized_ydoc_head() {
                 allow_ydoc_origin: true,
                 ..retire("notes/huge.md", 30)
             },
-            &NO_FAULTS,
+            &NoFaults,
         )
         .expect("delete-driven retire");
     assert!(
