@@ -1,11 +1,5 @@
-//! Search: the index+query round-trip over real file snapshots and
-//! chat messages (built through the versioning + chat domains, never hand-poked
-//! FTS rows), policy-filtered visibility, the fail-closed FILE policy (scoped so
-//! chat search survives a broken file policy), read-your-writes with no torn
-//! mid-index visibility, the DoS bounds, and the FTS5-config parity checks.
-//!
-//! Fixtures are produced by `dohc-engine-domain` so the FTS index is fed the
-//! same row shapes the product writes — the round-trip is non-tautological.
+//! Exercise search over indexed files and chat, including visibility rules,
+//! broken file policy, query bounds and deletion across an index rebuild.
 
 use dohc_engine_domain::{
     ChatActorKind, ChatChannelKind, ChatThreadLane, LinkedChatStore, StartChannelThread,
@@ -241,6 +235,35 @@ fn write_file(store: &mut EngineStore, object_id: &str, path: &str, text: &str, 
     .expect("write_text");
 }
 
+fn thread_input(channel_id: &str, thread_id: &str, body: &str, now: i64) -> StartChannelThread {
+    StartChannelThread {
+        automation: None,
+        workspace_id: WS.to_owned(),
+        channel_id: channel_id.to_owned(),
+        thread_id: thread_id.to_owned(),
+        message_id: format!("{thread_id}-msg-0"),
+        title: None,
+        lane: ChatThreadLane::Posts,
+        own_thread: false,
+        author_kind: ChatActorKind::Human,
+        author_display_name: "Ada".to_owned(),
+        author_owner_display_name: None,
+        author_user_id: Some("user-ada".to_owned()),
+        origin: None,
+        body: body.to_owned(),
+        needs_decision: false,
+        options: Vec::new(),
+        option_details: Vec::new(),
+        attachments: Vec::new(),
+        author_agent_id: None,
+        author_reported: None,
+        work: None,
+        wake_agent_ids: Vec::new(),
+        now_ms: now,
+        request_id: None,
+    }
+}
+
 fn start_thread(store: &mut EngineStore, channel_id: &str, thread_id: &str, body: &str, now: i64) {
     let mut chats = LinkedChatStore::new(store);
     chats
@@ -254,35 +277,7 @@ fn start_thread(store: &mut EngineStore, channel_id: &str, thread_id: &str, body
         )
         .expect("create channel");
     chats
-        .start_channel_thread(
-            &StartChannelThread {
-                automation: None,
-                workspace_id: WS.to_owned(),
-                channel_id: channel_id.to_owned(),
-                thread_id: thread_id.to_owned(),
-                message_id: format!("{thread_id}-msg-0"),
-                title: None,
-                lane: ChatThreadLane::Posts,
-                own_thread: false,
-                author_kind: ChatActorKind::Human,
-                author_display_name: "Ada".to_owned(),
-                author_owner_display_name: None,
-                author_user_id: Some("user-ada".to_owned()),
-                origin: None,
-                body: body.to_owned(),
-                needs_decision: false,
-                options: Vec::new(),
-                option_details: Vec::new(),
-                attachments: Vec::new(),
-                author_agent_id: None,
-                author_reported: None,
-                work: None,
-                wake_agent_ids: Vec::new(),
-                now_ms: now,
-                request_id: None,
-            },
-            &NO_FAULTS,
-        )
+        .start_channel_thread(&thread_input(channel_id, thread_id, body, now), &NO_FAULTS)
         .expect("start thread");
 }
 
@@ -300,15 +295,6 @@ fn run_search(
     root: &Path,
     query: &str,
 ) -> Vec<dohc_engine_runtime::SearchResult> {
-    run_search_with(store, root, query, &SearchOptions::default())
-}
-
-fn run_search_with(
-    store: &EngineStore,
-    root: &Path,
-    query: &str,
-    options: &SearchOptions,
-) -> Vec<dohc_engine_runtime::SearchResult> {
     store
         .read_with(|conn| {
             search_workspace_page(
@@ -321,7 +307,7 @@ fn run_search_with(
                 999,
                 None,
                 None,
-                options,
+                &SearchOptions::default(),
             )
         })
         .expect("search")
@@ -437,6 +423,88 @@ fn secret_ignored_and_hidden_paths_never_appear() {
         })
         .expect("count");
     assert_eq!(env_indexed, 0, "secret path must not be indexed at all");
+}
+
+#[test]
+fn untitled_chat_uses_the_same_unicode_match_as_its_first_message() {
+    let scratch = ScratchDir::new().unwrap();
+    let mut store = open(&engine_db_path(&scratch).unwrap(), 1);
+    start_thread(&mut store, "chan", "topic", "École", 20);
+    ensure_index(&mut store, scratch.path(), 30);
+    let hits = run_search(&store, scratch.path(), "école");
+    assert_eq!(hits.len(), 1);
+    assert!(hits[0].line > 1);
+}
+
+#[test]
+fn chat_search_shows_the_automation_author() {
+    let scratch = ScratchDir::new().unwrap();
+    let mut store = open(&engine_db_path(&scratch).unwrap(), 1);
+    let mut chats = LinkedChatStore::new(&mut store);
+    chats.ensure_general_channel(WS, 10, &NO_FAULTS).unwrap();
+    let thread = StartChannelThread {
+        author_kind: ChatActorKind::Automation,
+        author_display_name: "Stamp".into(),
+        author_owner_display_name: Some("Ada".into()),
+        automation: Some(dohc_engine_domain::ChatMessageAutomation {
+            automation_id: "collection:object-tasks#stamp".into(),
+            chain_depth: 1,
+        }),
+        ..thread_input("channel-general", "topic", "Done", 20)
+    };
+    chats.start_channel_thread(&thread, &NO_FAULTS).unwrap();
+    ensure_index(&mut store, scratch.path(), 30);
+    let hits = run_search(&store, scratch.path(), "automation");
+    assert_eq!(hits.len(), 1);
+    assert!(hits[0].preview.contains("Stamp (automation)"));
+}
+
+#[test]
+fn a_one_hit_page_resumes_within_files_and_chat_messages() {
+    let scratch = ScratchDir::new().unwrap();
+    let mut store = open(&engine_db_path(&scratch).unwrap(), 1);
+    write_file(&mut store, "doc", "story.md", "zig one\nzig two", 10);
+    start_thread(
+        &mut store,
+        "chan",
+        "topic",
+        "Heading\nzig three\nzig four",
+        20,
+    );
+    ensure_index(&mut store, scratch.path(), 30);
+
+    for (query, regex) in [("zi", false), ("zig", false), ("^zig", true)] {
+        let options = SearchOptions::new(query, false, false, regex, None, None).unwrap();
+        let mut after = None;
+        for (surface, line) in [
+            (SearchSurface::File, 1),
+            (SearchSurface::File, 2),
+            (SearchSurface::Chat, 8),
+            (SearchSurface::Chat, 9),
+        ] {
+            let page = store
+                .read_with(|conn| {
+                    search_workspace_page(
+                        conn,
+                        scratch.path(),
+                        WS,
+                        V,
+                        query,
+                        Some(1),
+                        999,
+                        None,
+                        after,
+                        &options,
+                    )
+                })
+                .unwrap();
+            assert_eq!(page.results.len(), 1, "{query}");
+            let result = &page.results[0].result;
+            assert_eq!((result.surface, result.line), (surface, line), "{query}");
+            assert_eq!(page.has_more, line != 9, "{query}");
+            after = page.continuation;
+        }
+    }
 }
 
 #[test]
