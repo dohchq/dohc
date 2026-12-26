@@ -15,6 +15,8 @@ import {
 } from "@dohc/ydoc-projection/named-live-provider";
 import type { RemovedText } from "@dohc/ydoc-projection/removed-text";
 import {
+  exact,
+  record,
   parseNamedLiveBrowserLimits,
   type NamedLiveBrowserLimits,
 } from "@dohc/ydoc-projection/named-live-browser-limits";
@@ -91,10 +93,6 @@ interface Options<Selection extends LiveSelection> {
 type Provider = ReturnType<typeof createNamedLiveProvider>;
 type Route = ReturnType<Provider["connect"]>;
 type Override = Pick<NamedLiveBrowserState, "status" | "reason">;
-const record = (value: unknown): value is Record<string, unknown> =>
-  value !== null && typeof value === "object" && !Array.isArray(value);
-const exact = (value: unknown, keys: string): value is Record<string, unknown> =>
-  record(value) && Object.keys(value).sort().join(",") === keys;
 class Refused extends Error {}
 /** The server answered and would not authorize this document. The connection works. */
 export class LiveAuthorityUnavailableError extends Error {}
@@ -752,9 +750,9 @@ export function createNamedLiveBrowserTransport<
         if (closed) return;
         closed = true;
         override = { status: "closed", reason: null };
+        unsubscribe();
         stop();
         provider.close();
-        unsubscribe();
         notify();
         listeners.clear();
         removedListeners.clear();

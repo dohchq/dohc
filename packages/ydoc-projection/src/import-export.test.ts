@@ -14,6 +14,7 @@ import {
   plainTextToYDoc,
   serializeRichdocBody,
 } from "./import-export.js";
+import { DeletedText, findUnsentText } from "./removedText.js";
 import { writeNewBody } from "./bodySequenceWriter.js";
 import { placedBoundaries, readBodySequence } from "./bodySequenceYjs.js";
 import { FRONTMATTER_EDIT_REFUSED_MESSAGE, loadMarkdownFrontmatter } from "./frontmatter.js";
@@ -654,6 +655,34 @@ describe("Y.Doc markdown import/export", () => {
 
   // The image is inline. Tiptap's paragraph hands back a lone image bare, which
   // left an invalid document that an editor rewrote when it bound the body.
+  it("keeps inline content in image descriptions", () => {
+    const image = parseRichdocMarkdown("![Math $x$ and ==hello== {{atom:time now}}](a.png)")
+      .content?.[0]?.content?.[0];
+    expect(image?.attrs?.alt).toBe("Math x and hello {{atom:time now}}");
+  });
+
+  it("writes unsent images with the note's escaping and title", () => {
+    const markdown = '![a\\]b](<my file.png> "title")';
+    const doc = markdownToYDoc(markdown);
+    expect(findUnsentText(doc, Y.encodeStateAsUpdate(doc), new DeletedText()).text).toBe(markdown);
+  });
+
+  it("keeps bold on just the first adjacent inline code run", () => {
+    const body = serializeRichdocBody({
+      type: "doc",
+      content: [
+        {
+          type: "paragraph",
+          content: [
+            { type: "text", text: "a", marks: [{ type: "bold" }, { type: "code" }] },
+            { type: "text", text: "b", marks: [{ type: "code" }] },
+          ],
+        },
+      ],
+    });
+    expect(body.trim()).toBe("**`a`**`b`");
+  });
+
   it("keeps a standalone image in a paragraph", () => {
     const markdown = '![alt text](assets/pic.png "Title")\n';
     const doc = markdownToYDoc(markdown);

@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { beforeAll, describe, expect, it, vi } from "vitest";
+import { DOMParser, DOMSerializer } from "@tiptap/pm/model";
 import * as Y from "yjs";
 import {
   mountLiveBodyEditor,
@@ -8,7 +9,12 @@ import {
   type LiveEditorToolbarState,
 } from "./browser-editor.js";
 import { oldFormatNote } from "./bodySequenceTestSupport.js";
-import { markdownToYDoc, readNote, yDocToMarkdown } from "./import-export.js";
+import {
+  getDohcProseMirrorSchema,
+  markdownToYDoc,
+  readNote,
+  yDocToMarkdown,
+} from "./import-export.js";
 import { liveEditRefusal } from "./liveDocumentValidation.js";
 
 beforeAll(() => {
@@ -166,7 +172,67 @@ function setup(
   };
 }
 
+it("keeps note attributes when editor HTML is copied and pasted", () => {
+  const schema = getDohcProseMirrorSchema();
+  const original = schema.nodeFromJSON({
+    type: "doc",
+    content: [
+      {
+        type: "paragraph",
+        content: [
+          { type: "wikilink", attrs: { target: "notes/one", label: "01" } },
+          {
+            type: "inlineAtom",
+            attrs: { atomId: "time", params: "now", source: "atom:time  now" },
+          },
+          { type: "mathInline", attrs: { tex: "x + 1" } },
+          { type: "image", attrs: { src: "pic.png", alt: "001", title: "false" } },
+        ],
+      },
+      {
+        type: "callout",
+        attrs: { calloutType: "tip", title: "true", fold: "-" },
+        content: [{ type: "paragraph", content: [{ type: "text", text: "Details" }] }],
+      },
+      { type: "mathBlock", attrs: { tex: "\nx^2\n" } },
+    ],
+  });
+  const holder = document.createElement("div");
+  holder.append(DOMSerializer.fromSchema(schema).serializeFragment(original.content));
+  expect(DOMParser.fromSchema(schema).parse(holder).toJSON()).toEqual(original.toJSON());
+});
+
 describe("mountLiveBodyEditor", () => {
+  it.each([
+    ["```ts", "Enter", "pre code"],
+    ["---", "Enter", "hr + p"],
+    ["---", "Space", "hr + p"],
+  ])(
+    "types after the %s %s shortcut at the start of a list item",
+    async (prefix, key, selector) => {
+      const ctx = setup("- first\n");
+      try {
+        const paragraph = ctx.textbox.querySelector("li p")!;
+        ctx.setCaretAt(paragraph.firstChild!, 5);
+        ctx.dispatchKey("Enter");
+        const empty = ctx.textbox.querySelector("li:last-child p")!;
+        ctx.setCaretAt(empty, 0);
+        ctx.paste(prefix);
+        if (key === "Enter") ctx.dispatchKey("Enter");
+        else {
+          const last = empty.lastChild!;
+          last.textContent += " ";
+          ctx.setCaretAt(last, last.textContent!.length);
+          await new Promise((resolve) => setTimeout(resolve, 10));
+        }
+        ctx.paste("next");
+        expect(ctx.textbox.querySelector("li:last-child " + selector)?.textContent).toBe("next");
+      } finally {
+        ctx.cleanup();
+      }
+    },
+  );
+
   it("applies formatting commands and updates toolbar state", () => {
     const ctx = setup("Hello");
     const observed: LiveEditorToolbarState[] = [];

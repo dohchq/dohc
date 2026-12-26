@@ -1,3 +1,4 @@
+import { same } from "./bodySequenceWriter.js";
 import {
   baseKeymap,
   chainCommands,
@@ -87,8 +88,7 @@ export interface LiveEditorToolbarState {
   canRedo: boolean;
 }
 
-function hasMark(state: EditorState, markType: MarkType | undefined): boolean {
-  if (!markType) return false;
+function hasMark(state: EditorState, markType: MarkType): boolean {
   if (state.selection.empty) {
     return Boolean(markType.isInSet(state.storedMarks || state.selection.$from.marks()));
   }
@@ -103,8 +103,7 @@ function activeBlock(state: EditorState): { node: ProseMirrorNode; $pos: Resolve
   return { node: $from.parent, $pos: $from };
 }
 
-function inAncestor(state: EditorState, nodeType: NodeType | undefined): boolean {
-  if (!nodeType) return false;
+function inAncestor(state: EditorState, nodeType: NodeType): boolean {
   const { $pos } = activeBlock(state);
   for (let depth = $pos.depth; depth > 0; depth -= 1) {
     if ($pos.node(depth).type === nodeType) return true;
@@ -147,31 +146,9 @@ function readToolbarState(
   };
 }
 
-function sameToolbarState(left: LiveEditorToolbarState, right: LiveEditorToolbarState): boolean {
-  return (
-    left.outline?.moveUp === right.outline?.moveUp &&
-    left.outline?.moveDown === right.outline?.moveDown &&
-    left.outline?.list === right.outline?.list &&
-    left.outline?.checked === right.outline?.checked &&
-    left.bold === right.bold &&
-    left.italic === right.italic &&
-    left.strike === right.strike &&
-    left.code === right.code &&
-    left.heading === right.heading &&
-    left.bulletList === right.bulletList &&
-    left.orderedList === right.orderedList &&
-    left.taskList === right.taskList &&
-    left.blockquote === right.blockquote &&
-    left.codeBlock === right.codeBlock &&
-    left.canUndo === right.canUndo &&
-    left.canRedo === right.canRedo
-  );
-}
-
 function setHeadingCommand(schema: Schema, level: 0 | 1 | 2 | 3): Command {
   const { heading, paragraph } = schema.nodes;
   return (state, dispatch, view) => {
-    if (!heading || !paragraph) return false;
     const { node } = activeBlock(state);
     if (level === 0 || (node.type === heading && Number(node.attrs.level) === level)) {
       return setBlockType(paragraph)(state, dispatch, view);
@@ -286,7 +263,6 @@ export function toggleListCommand(
 function toggleBlockquoteCommand(schema: Schema): Command {
   const blockquote = schema.nodes.blockquote;
   return (state, dispatch, view) => {
-    if (!blockquote) return false;
     if (inAncestor(state, blockquote)) return lift(state, dispatch);
     return wrapIn(blockquote)(state, dispatch, view);
   };
@@ -295,7 +271,6 @@ function toggleBlockquoteCommand(schema: Schema): Command {
 function toggleCodeBlockCommand(schema: Schema): Command {
   const { codeBlock, paragraph } = schema.nodes;
   return (state, dispatch, view) => {
-    if (!codeBlock || !paragraph) return false;
     if (state.selection.$from.parent.type === codeBlock) {
       return setBlockType(paragraph)(state, dispatch, view);
     }
@@ -306,7 +281,6 @@ function toggleCodeBlockCommand(schema: Schema): Command {
 function insertHardBreakCommand(schema: Schema): Command {
   const hardBreak = schema.nodes.hardBreak;
   return (state, dispatch) => {
-    if (!hardBreak) return false;
     if (dispatch) {
       dispatch(state.tr.replaceSelectionWith(hardBreak.create()).scrollIntoView());
     }
@@ -318,33 +292,33 @@ function enterShortcutCommand(schema: Schema): Command {
   const { codeBlock, horizontalRule, paragraph } = schema.nodes;
   return (state, dispatch) => {
     const { $from, empty } = state.selection;
-    if (!empty || !paragraph || $from.parent.type !== paragraph) return false;
+    if (!empty || $from.parent.type !== paragraph) return false;
     if ($from.parentOffset !== $from.parent.content.size) return false;
     const text = $from.parent.textContent;
     const fence = /^```([a-z0-9_-]*)$/i.exec(text);
-    if (fence && codeBlock) {
+    if (fence || /^(?:---|___|\*\*\*)$/.test(text)) {
       if (dispatch) {
-        const from = $from.before();
-        const to = $from.after();
-        const node = codeBlock.create({ language: fence[1] || null });
-        const tr = state.tr.replaceWith(from, to, node);
-        tr.setSelection(TextSelection.near(tr.doc.resolve(from + 1)));
-        dispatch(tr.scrollIntoView());
-      }
-      return true;
-    }
-    if (/^(?:---|___|\*\*\*)$/.test(text) && horizontalRule) {
-      if (dispatch) {
-        const from = $from.before();
-        const to = $from.after();
-        const tr = state.tr.replaceWith(from, to, [horizontalRule.create(), paragraph.create()]);
-        tr.setSelection(TextSelection.near(tr.doc.resolve(from + 2)));
-        dispatch(tr.scrollIntoView());
+        const replacement = fence
+          ? codeBlock.create({ language: fence[1] || null })
+          : [horizontalRule.create(), paragraph.create()];
+        dispatch(replaceShortcut(state, $from, replacement).scrollIntoView());
       }
       return true;
     }
     return false;
   };
+}
+
+// A list item must start with a paragraph. ProseMirror may insert one before
+// the replacement, so place the caret inside the last block it actually fitted.
+function replaceShortcut(
+  state: EditorState,
+  position: ResolvedPos,
+  replacement: ProseMirrorNode | ProseMirrorNode[],
+) {
+  const end = position.after();
+  const tr = state.tr.replaceWith(position.before(), end, replacement);
+  return tr.setSelection(TextSelection.near(tr.doc.resolve(tr.mapping.map(end) - 1)));
 }
 
 function applyTaskChecked(
@@ -363,7 +337,6 @@ function applyTaskChecked(
 }
 
 function buildMarkdownInputRules(schema: Schema, canEdit: () => boolean) {
-  const rules: InputRule[] = [];
   const {
     blockquote,
     bulletList,
@@ -378,155 +351,103 @@ function buildMarkdownInputRules(schema: Schema, canEdit: () => boolean) {
   } = schema.nodes;
 
   const guard = (rule: InputRule): InputRule => {
-    const raw = rule as unknown as {
+    // InputRule normalizes string handlers to functions in its constructor.
+    const { match, handler } = rule as unknown as {
       match: RegExp;
-      handler:
-        | string
-        | ((
-            state: EditorState,
-            match: RegExpMatchArray,
-            start: number,
-            end: number,
-          ) => Transaction | null);
+      handler: (
+        state: EditorState,
+        match: RegExpMatchArray,
+        start: number,
+        end: number,
+      ) => Transaction | null;
     };
-    const original = raw.handler;
-    return new InputRule(raw.match, (state, match, start, end) => {
-      if (!canEdit()) return null;
-      return typeof original === "function"
-        ? original(state, match, start, end)
-        : state.tr.insertText(original, start, end);
-    });
+    return new InputRule(match, (state, match, start, end) =>
+      canEdit() ? handler(state, match, start, end) : null,
+    );
   };
 
-  if (heading) {
-    rules.push(
-      guard(
-        textblockTypeInputRule(/^(#{1,6})\s$/, heading, (match) => ({
-          level: match[1]!.length,
-        })),
-      ),
-    );
-  }
-
-  if (paragraph && taskList && taskItem) {
-    rules.push(
-      new InputRule(/^\s*[-+*]\s\[([ xX])\]\s$/, (state, match, start, end) => {
-        if (!canEdit()) return null;
-        const $start = state.doc.resolve(start);
-        if ($start.parent.type !== paragraph || $start.parentOffset !== 0) return null;
-        const checked = match[1]?.toLowerCase() === "x";
-        const tr = state.tr.delete(start, end);
-        const $pos = tr.doc.resolve(tr.mapping.map(start));
-        const range = $pos.blockRange();
-        if (!range) return null;
-        const wrapping = findWrapping(range, taskList);
-        if (!wrapping) return null;
-        tr.wrap(range, wrapping);
-        applyTaskChecked(tr, tr.mapping.map(start), taskItem, checked);
+  const rules = [
+    textblockTypeInputRule(/^(#{1,6})\s$/, heading, (match) => ({ level: match[1]!.length })),
+    new InputRule(/^\s*[-+*]\s\[([ xX])\]\s$/, (state, match, start, end) => {
+      const $start = state.doc.resolve(start);
+      if ($start.parent.type !== paragraph || $start.parentOffset !== 0) return null;
+      const checked = match[1]?.toLowerCase() === "x";
+      const tr = state.tr.delete(start, end);
+      const $pos = tr.doc.resolve(tr.mapping.map(start));
+      const range = $pos.blockRange();
+      if (!range) return null;
+      const wrapping = findWrapping(range, taskList);
+      if (!wrapping) return null;
+      tr.wrap(range, wrapping);
+      applyTaskChecked(tr, tr.mapping.map(start), taskItem, checked);
+      return tr;
+    }),
+    new InputRule(/^\[([ xX])\]\s$/, (state, match, start, end) => {
+      const $start = state.doc.resolve(start);
+      if ($start.parent.type !== paragraph || $start.parentOffset !== 0) return null;
+      const itemDepth = $start.depth - 1;
+      const listDepth = $start.depth - 2;
+      if (
+        itemDepth < 1 ||
+        listDepth < 1 ||
+        $start.node(itemDepth).type !== listItem ||
+        $start.node(listDepth).type !== bulletList ||
+        $start.index(itemDepth) !== 0
+      ) {
+        return null;
+      }
+      const checked = match[1]?.toLowerCase() === "x";
+      const tr = state.tr.delete(start, end);
+      const $pos = tr.doc.resolve(tr.mapping.map(start));
+      if ($pos.node(listDepth).childCount === 1) {
+        const listFrom = $pos.before(listDepth);
+        const listTo = $pos.after(listDepth);
+        const replacement = taskList.create(
+          null,
+          taskItem.create({ checked }, $pos.node(itemDepth).content),
+        );
+        tr.replaceWith(listFrom, listTo, replacement);
+        tr.setSelection(TextSelection.near(tr.doc.resolve(listFrom + 3)));
         return tr;
-      }),
-    );
-  }
+      }
+      const afterDelete = state.apply(tr);
+      let liftedTr: Transaction | null = null;
+      const lifted = liftListItem(listItem)(afterDelete, (stepTr) => {
+        liftedTr = stepTr;
+      });
+      if (!lifted || !liftedTr) return null;
+      for (const step of (liftedTr as Transaction).steps) tr.step(step);
+      const $lifted = tr.doc.resolve(tr.mapping.map(start));
+      const wrapRange = $lifted.blockRange();
+      if (!wrapRange) return null;
+      const wrapping = findWrapping(wrapRange, taskList);
+      if (!wrapping) return null;
+      tr.wrap(wrapRange, wrapping);
+      applyTaskChecked(tr, tr.mapping.map(start), taskItem, checked);
+      return tr;
+    }),
 
-  if (paragraph && bulletList && listItem && taskList && taskItem) {
-    rules.push(
-      new InputRule(/^\[([ xX])\]\s$/, (state, match, start, end) => {
-        if (!canEdit()) return null;
-        const $start = state.doc.resolve(start);
-        if ($start.parent.type !== paragraph || $start.parentOffset !== 0) return null;
-        const itemDepth = $start.depth - 1;
-        const listDepth = $start.depth - 2;
-        if (
-          itemDepth < 1 ||
-          listDepth < 1 ||
-          $start.node(itemDepth).type !== listItem ||
-          $start.node(listDepth).type !== bulletList ||
-          $start.index(itemDepth) !== 0
-        ) {
-          return null;
-        }
-        const checked = match[1]?.toLowerCase() === "x";
-        const tr = state.tr.delete(start, end);
-        const $pos = tr.doc.resolve(tr.mapping.map(start));
-        if ($pos.node(listDepth).childCount === 1) {
-          const listFrom = $pos.before(listDepth);
-          const listTo = $pos.after(listDepth);
-          const replacement = taskList.create(
-            null,
-            taskItem.create({ checked }, $pos.node(itemDepth).content),
-          );
-          tr.replaceWith(listFrom, listTo, replacement);
-          tr.setSelection(TextSelection.near(tr.doc.resolve(listFrom + 3)));
-          return tr;
-        }
-        const afterDelete = state.apply(tr);
-        let liftedTr: Transaction | null = null;
-        const lifted = liftListItem(listItem)(afterDelete, (stepTr) => {
-          liftedTr = stepTr;
-        });
-        if (!lifted || !liftedTr) return null;
-        for (const step of (liftedTr as Transaction).steps) tr.step(step);
-        const $lifted = tr.doc.resolve(tr.mapping.map(start));
-        const wrapRange = $lifted.blockRange();
-        if (!wrapRange) return null;
-        const wrapping = findWrapping(wrapRange, taskList);
-        if (!wrapping) return null;
-        tr.wrap(wrapRange, wrapping);
-        applyTaskChecked(tr, tr.mapping.map(start), taskItem, checked);
-        return tr;
-      }),
-    );
-  }
+    wrappingInputRule(/^\s*([-+*])\s$/, bulletList),
+    wrappingInputRule(
+      /^(\d+)\.\s$/,
+      orderedList,
+      (match) => ({ start: Number(match[1]) }),
+      (match, node) => node.childCount + Number(node.attrs.start ?? 1) === Number(match[1]),
+    ),
 
-  if (bulletList) {
-    rules.push(guard(wrappingInputRule(/^\s*([-+*])\s$/, bulletList)));
-  }
-
-  if (orderedList) {
-    rules.push(
-      guard(
-        wrappingInputRule(
-          /^(\d+)\.\s$/,
-          orderedList,
-          (match) => ({ start: Number(match[1]) }),
-          (match, node) => node.childCount + Number(node.attrs.start ?? 1) === Number(match[1]),
-        ),
-      ),
-    );
-  }
-
-  if (blockquote) {
-    rules.push(guard(wrappingInputRule(/^\s*>\s$/, blockquote)));
-  }
-
-  if (codeBlock) {
-    rules.push(
-      guard(
-        textblockTypeInputRule(/^```([a-z0-9_-]*)\s$/i, codeBlock, (match) => ({
-          language: match[1] || null,
-        })),
-      ),
-    );
-  }
-
-  if (horizontalRule && paragraph) {
-    rules.push(
-      new InputRule(/^(?:---|___|\*\*\*)\s$/, (state, _match, start, end) => {
-        if (!canEdit()) return null;
-        const $start = state.doc.resolve(start);
-        if ($start.parent.type !== paragraph || $start.parentOffset !== 0 || end !== $start.end()) {
-          return null;
-        }
-        const from = $start.before();
-        const to = $start.after();
-        const tr = state.tr.replaceWith(from, to, [horizontalRule.create(), paragraph.create()]);
-        tr.setSelection(TextSelection.near(tr.doc.resolve(from + 2)));
-        return tr;
-      }),
-    );
-  }
-
-  return inputRules({ rules });
+    wrappingInputRule(/^\s*>\s$/, blockquote),
+    textblockTypeInputRule(/^```([a-z0-9_-]*)\s$/i, codeBlock, (match) => ({
+      language: match[1] || null,
+    })),
+    new InputRule(/^(?:---|___|\*\*\*)\s$/, (state, _match, start, end) => {
+      const $start = state.doc.resolve(start);
+      if ($start.parent.type !== paragraph || $start.parentOffset !== 0 || end !== $start.end()) {
+        return null;
+      }
+      return replaceShortcut(state, $start, [horizontalRule.create(), paragraph.create()]);
+    }),
+  ];
+  return inputRules({ rules: rules.map(guard) });
 }
 
 /**
@@ -743,7 +664,7 @@ export function mountLiveBodyEditor(
   const notifyToolbar = (editorState?: EditorState) => {
     const currentState = editorState ?? view.state;
     const next = readToolbarState(currentState, schema, history, input.phone);
-    if (lastToolbar && sameToolbarState(lastToolbar, next)) return;
+    if (lastToolbar && same(lastToolbar, next)) return;
     lastToolbar = next;
     for (const listener of listeners) listener(next);
   };
@@ -764,37 +685,26 @@ export function mountLiveBodyEditor(
     (state, dispatch, editorView) =>
       input.canEdit() && command(state, dispatch, editorView);
 
+  const { taskItem, listItem } = schema.nodes;
   const formattingKeymap: Record<string, Command> = {
     "Mod-Alt-1": gated(setHeadingCommand(schema, 1)),
     "Mod-Alt-2": gated(setHeadingCommand(schema, 2)),
     "Mod-Alt-3": gated(setHeadingCommand(schema, 3)),
     "Shift-Enter": gated(chainCommands(exitCode, insertHardBreakCommand(schema))),
+    "Mod-b": gated(toggleMark(schema.marks.bold)),
+    "Mod-i": gated(toggleMark(schema.marks.italic)),
+    "Mod-Shift-x": gated(toggleMark(schema.marks.strike)),
+    "Mod-e": gated(toggleMark(schema.marks.code)),
+    Enter: gated(
+      chainCommands(
+        enterShortcutCommand(schema),
+        splitListItem(taskItem, { checked: false }),
+        splitListItem(listItem),
+      ),
+    ),
+    Tab: gated(chainCommands(sinkListItem(taskItem), sinkListItem(listItem))),
+    "Shift-Tab": gated(chainCommands(liftListItem(taskItem), liftListItem(listItem))),
   };
-  if (schema.marks.bold) formattingKeymap["Mod-b"] = gated(toggleMark(schema.marks.bold));
-  if (schema.marks.italic) formattingKeymap["Mod-i"] = gated(toggleMark(schema.marks.italic));
-  if (schema.marks.strike) {
-    formattingKeymap["Mod-Shift-x"] = gated(toggleMark(schema.marks.strike));
-  }
-  if (schema.marks.code) formattingKeymap["Mod-e"] = gated(toggleMark(schema.marks.code));
-
-  const enterCommands: Command[] = [enterShortcutCommand(schema)];
-  const tabCommands: Command[] = [];
-  const shiftTabCommands: Command[] = [];
-  if (schema.nodes.taskItem) {
-    enterCommands.push(splitListItem(schema.nodes.taskItem, { checked: false }));
-    tabCommands.push(sinkListItem(schema.nodes.taskItem));
-    shiftTabCommands.push(liftListItem(schema.nodes.taskItem));
-  }
-  if (schema.nodes.listItem) {
-    enterCommands.push(splitListItem(schema.nodes.listItem));
-    tabCommands.push(sinkListItem(schema.nodes.listItem));
-    shiftTabCommands.push(liftListItem(schema.nodes.listItem));
-  }
-  formattingKeymap.Enter = gated(chainCommands(...enterCommands));
-  if (tabCommands.length > 0) formattingKeymap.Tab = gated(chainCommands(...tabCommands));
-  if (shiftTabCommands.length > 0) {
-    formattingKeymap["Shift-Tab"] = gated(chainCommands(...shiftTabCommands));
-  }
 
   const view = new EditorView(element, {
     state: EditorState.create({
@@ -912,10 +822,6 @@ export function mountLiveBodyEditor(
         return true;
       }
       const paragraphType = schema.nodes.paragraph;
-      if (!paragraphType) {
-        view.dispatch(view.state.tr.insertText(normalized));
-        return true;
-      }
       const nodes = blocks.map((block) =>
         block.length > 0 ? paragraphType.create(null, schema.text(block)) : paragraphType.create(),
       );
