@@ -24,7 +24,7 @@ import { STEP, type Game } from "./game.ts";
 import { CHART_TILE, HEIGHT, SPOT_TILES, TILE, TOCK_TILE, WIDTH, type Tile } from "./map.ts";
 import type { Island, Light } from "./progress.ts";
 import type { Shown, Step } from "./scene.ts";
-import { LAND, LINES, kindOf, type Region, type World } from "./world.ts";
+import { LAND, LINES, isWater, kindOf, type Region, type World } from "./world.ts";
 
 // Where an unwritten bottle bobs, and crates wait their turn, in sight of each region's shore.
 const OFFSHORE: Readonly<Record<Region, Tile>> = {
@@ -121,10 +121,10 @@ export function effectsFor(step: Step, now: number): Effect[] {
     case "hop":
       // Out of your hands: a splash where it meets water, a little dust where it lands.
       if (write.kind !== "move" || write.from !== "pack") return [];
-      return [at(step.to, WATER.test(write.to) ? "splash" : "dust", end * LANDS, 500)];
+      return [at(step.to, isWater(write.to) ? "splash" : "dust", end * LANDS, 500)];
     case "toss":
     case "fall":
-      return write.kind === "move" && WATER.test(write.to) ? [at(step.to, "splash", end, 500)] : [];
+      return write.kind === "move" && isWater(write.to) ? [at(step.to, "splash", end, 500)] : [];
     case "sink":
       return [at(step.from, "ripple", 0, 700)];
     case "rise":
@@ -147,7 +147,6 @@ export function effectsFor(step: Step, now: number): Effect[] {
   }
 }
 
-const WATER = /^(stream|bay|strait-\d)$/;
 // A thing set down touches the ground three quarters of the way through, then settles with a bounce.
 const LANDS = 0.75;
 
@@ -506,7 +505,7 @@ function drawThing(
 ): void {
   const kind = kindOf(world, shown.word);
   const image = sprite(kind.art, light);
-  const floating = WATER.test(shown.where) && !shown.step;
+  const floating = isWater(shown.where) && !shown.step;
   const bob = floating ? Math.round(Math.sin(now / 420 + shown.line) * 1) : 0;
   let z = shown.z;
   let squash = 1;
@@ -519,7 +518,7 @@ function drawThing(
     step.write.from === "pack"
   ) {
     const t = progress(step, now);
-    const land = !WATER.test(step.write.to);
+    const land = !isWater(step.write.to);
     const arc = land ? Math.min(1, t / LANDS) : t;
     const e = arc * arc * (3 - 2 * arc);
     z = 14 * (1 - e) + 8 * Math.sin(Math.PI * arc);
@@ -1583,16 +1582,8 @@ export function tileAt(
   frame: { camera: { x: number; y: number }; scale: number; inset?: number },
   canvas: { readonly width: number; readonly height: number },
 ): Tile {
-  const { left, top } = viewOrigin(
-    frame.camera,
-    canvas.width / frame.scale,
-    canvas.height / frame.scale,
-    frame.inset,
-  );
-  return {
-    x: Math.floor((x / frame.scale + left) / TILE),
-    y: Math.floor((y / frame.scale + top) / TILE),
-  };
+  const point = worldPoint(x, y, frame, canvas);
+  return { x: Math.floor(point.x / TILE), y: Math.floor(point.y / TILE) };
 }
 
 export function worldPoint(

@@ -697,8 +697,6 @@ body {
 
 .island-page {
   inset: 0;
-  bottom: 0;
-  left: 0;
   transform: none;
   display: grid;
   place-content: center;

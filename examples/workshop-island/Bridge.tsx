@@ -85,9 +85,9 @@ export function BridgeCard(props: {
         answer adds a name to your list.
       </p>
       <p>
-        {AWAY ? "In dohc on your computer" : "In the Files sidebar"}, select the three dots next to{" "}
-        <strong>Apps</strong>. Choose <strong>New app</strong>, then{" "}
-        <strong>New list and form</strong>.
+        {AWAY ? "In dohc on your computer, open a canvas." : null} Select <strong>+</strong> at the
+        bottom of the canvas, then <strong>Table</strong> and <strong>New table</strong>. Name the
+        table and press Enter. Open its menu and choose <strong>Create form</strong>.
       </p>
       {!AWAY && (
         <details

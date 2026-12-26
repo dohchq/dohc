@@ -36,7 +36,6 @@ export type Sfx =
   | "bell"
   | "tick"
   | "blip"
-  | "purr"
   | "refused"
   | "crossing"
   | "beacon-lit"
@@ -58,12 +57,11 @@ export type Voice =
   | "parcel";
 export interface Scene {
   readonly light: Light;
-  readonly layers: 0 | 1 | 2;
+  readonly layers: 1 | 2;
   readonly region: Region;
 }
 export interface IslandAudio {
   unlock(): void;
-  readonly unlocked: boolean;
   muted: boolean;
   setHidden(hidden: boolean): void;
   setScene(scene: Scene): void;
@@ -104,14 +102,13 @@ const FAMILY: ReadonlyMap<string, Voice> = new Map<string, Voice>([
   ["kite", "paper"],
   ["feather", "paper"],
   ["ash", "paper"],
-  ["?", "parcel"],
   ["parcel", "parcel"],
 ]);
 
 // Built-in words by name; taught words by their strongest flag. A word the island doesn't know arrives with no
 // flags and an unfamiliar name, so it sounds like the "?" parcel it is.
 export function voiceOf(name: string, flags: Flags): Voice {
-  const known = FAMILY.get(name.trim().toLowerCase());
+  const known = FAMILY.get(name);
   if (known) return known;
   if (flags.hot) return "fire";
   if (flags.glows) return "light";
@@ -186,7 +183,6 @@ interface ToneOptions {
   readonly a?: number;
   readonly d: number;
   readonly peak: number;
-  readonly detune?: number;
 }
 
 interface NoiseOptions {
@@ -230,8 +226,7 @@ class Kit {
     return node;
   }
 
-  panner(dest: AudioNode, value: number): StereoPannerNode | undefined {
-    if (typeof this.ctx.createStereoPanner !== "function") return undefined;
+  panner(dest: AudioNode, value: number): StereoPannerNode {
     const node = this.ctx.createStereoPanner();
     node.pan.value = clamp(value, -1, 1);
     node.connect(dest);
@@ -240,7 +235,7 @@ class Kit {
 
   pan(dest: AudioNode, value: number): AudioNode {
     if (!value) return dest;
-    return this.panner(dest, value) ?? dest;
+    return this.panner(dest, value);
   }
 
   private track(src: AudioScheduledSourceNode): void {
@@ -269,10 +264,8 @@ class Kit {
     return node;
   }
 
-  noise(dest: AudioNode, start: number, stop: number, brown = false): AudioBufferSourceNode {
-    const node = this.loop(dest, brown, start);
-    node.stop(stop);
-    return node;
+  noise(dest: AudioNode, start: number, stop: number, brown = false): void {
+    this.loop(dest, brown, start).stop(stop);
   }
 
   loop(dest: AudioNode, brown: boolean, start: number): AudioBufferSourceNode {
@@ -298,31 +291,43 @@ class Kit {
     return node;
   }
 
-  tone(dest: AudioNode, t: number, o: ToneOptions): number {
+  hold(
+    dest: AudioNode,
+    start: number,
+    peak: number,
+    attackEnd: number,
+    release: number,
+    end: number,
+  ): GainNode {
+    const node = this.gain(dest, 0);
+    node.gain.setValueAtTime(SILENT, start);
+    node.gain.exponentialRampToValueAtTime(peak, attackEnd);
+    node.gain.setValueAtTime(peak, release);
+    node.gain.exponentialRampToValueAtTime(SILENT, end);
+    return node;
+  }
+
+  tone(dest: AudioNode, t: number, o: ToneOptions): void {
     const a = o.a ?? 0.005;
     const end = t + a + o.d;
     const osc = this.osc(this.env(dest, t, o.peak, a, o.d), o.type ?? "sine", o.f, t, end + 0.02);
-    if (o.detune) osc.detune.value = o.detune;
     if (o.to) osc.frequency.exponentialRampToValueAtTime(o.to, t + (o.glide ?? a + o.d));
-    return end;
   }
 
-  hiss(dest: AudioNode, t: number, o: NoiseOptions): number {
+  hiss(dest: AudioNode, t: number, o: NoiseOptions): void {
     const a = o.a ?? 0.005;
     const end = t + a + o.d;
     const filter = this.filter(this.env(dest, t, o.peak, a, o.d), o.type, o.f, o.q ?? 0.7);
     if (o.to) filter.frequency.exponentialRampToValueAtTime(o.to, end);
     this.noise(filter, t, end + 0.02, o.brown ?? false);
-    return end;
   }
 
   // A struck bell: a few partials, the high ones dying first.
-  bell(dest: AudioNode, t: number, f: number, peak: number, len: number): number {
+  bell(dest: AudioNode, t: number, f: number, peak: number, len: number): void {
     this.tone(dest, t, { f, a: 0.002, d: len, peak });
     this.tone(dest, t, { f: f * 2, a: 0.002, d: len * 0.45, peak: peak * 0.3 });
     this.tone(dest, t, { f: f * 3.01, a: 0.002, d: len * 0.22, peak: peak * 0.12 });
     if (f * 5.43 < 12000) this.tone(dest, t, { f: f * 5.43, a: 0.001, d: 0.08, peak: peak * 0.08 });
-    return t + len;
   }
 
   // A kalimba-ish tine: a round body and a bright click that dies at once.
@@ -811,7 +816,7 @@ function mixOf(scene: Scene): Mix {
     chirps: light.chirps,
     cut: light.cut * region.cut,
     warmth: light.warmth,
-    l1: layers >= 1 ? light.music : 0,
+    l1: light.music,
     l2: layers >= 2 ? light.music * 0.9 : 0,
     reverb: light.reverb * region.reverb,
     bpm: light.bpm,
@@ -819,9 +824,6 @@ function mixOf(scene: Scene): Mix {
     crickets: light.crickets * region.crickets,
   };
 }
-
-const sameScene = (a: Scene | undefined, b: Scene) =>
-  a !== undefined && a.light === b.light && a.layers === b.layers && a.region === b.region;
 
 // ---------------------------------------------------------------------------------------------------------------
 // Cues
@@ -927,11 +929,7 @@ function cadence(c: Cue, big: boolean): void {
   const tone = k.filter(c.out, "lowpass", big ? 320 : 1800, 0.5);
   tone.frequency.setValueAtTime(big ? 320 : 1800, t);
   tone.frequency.exponentialRampToValueAtTime(big ? 3400 : 2600, t + holdFor + 0.4);
-  const level = k.gain(tone, 0);
-  level.gain.setValueAtTime(SILENT, t);
-  level.gain.exponentialRampToValueAtTime(1, t + attack);
-  level.gain.setValueAtTime(1, t + holdFor + 0.5);
-  level.gain.exponentialRampToValueAtTime(SILENT, end);
+  const level = k.hold(tone, t, 1, t + attack, t + holdFor + 0.5, end);
   const notes = big ? [38, 50, 57, 62, 67, 69] : [50, 57, 62, 67];
   const each = big ? 0.03 : 0.035;
   for (const m of notes) {
@@ -1113,8 +1111,8 @@ const SOUNDS: Readonly<Record<Sfx, (c: Cue) => void>> = {
     const end = t + 1.7;
     const env = k.env(c.out, t, 0.2, 0.6, 1.1);
     const sweep = k.panner(env, -0.5);
-    sweep?.pan.linearRampToValueAtTime(0.5, end);
-    const band = k.filter(sweep ?? env, "bandpass", 300, 1.2);
+    sweep.pan.linearRampToValueAtTime(0.5, end);
+    const band = k.filter(sweep, "bandpass", 300, 1.2);
     band.frequency.exponentialRampToValueAtTime(1100, t + 0.6);
     band.frequency.exponentialRampToValueAtTime(420, end);
     k.noise(band, t, end + 0.05);
@@ -1130,8 +1128,8 @@ const SOUNDS: Readonly<Record<Sfx, (c: Cue) => void>> = {
     const end = t + 0.6;
     const env = k.env(c.out, t, 0.22, 0.22, 0.38);
     const sweep = k.panner(env, -0.8);
-    sweep?.pan.linearRampToValueAtTime(0.8, end);
-    const band = k.filter(sweep ?? env, "bandpass", 500, 2);
+    sweep.pan.linearRampToValueAtTime(0.8, end);
+    const band = k.filter(sweep, "bandpass", 500, 2);
     band.frequency.exponentialRampToValueAtTime(2400, t + 0.26);
     band.frequency.exponentialRampToValueAtTime(600, end);
     k.noise(band, t, end + 0.05);
@@ -1228,11 +1226,7 @@ const SOUNDS: Readonly<Record<Sfx, (c: Cue) => void>> = {
     [50, 57, 64].forEach((m, i) => {
       const at = t + 0.1 + i * 0.25;
       const end = at + 1.9 - i * 0.2;
-      const env = k.gain(tone, 0);
-      env.gain.setValueAtTime(SILENT, at);
-      env.gain.exponentialRampToValueAtTime(0.06, at + 0.3);
-      env.gain.setValueAtTime(0.06, end - 0.9);
-      env.gain.exponentialRampToValueAtTime(SILENT, end);
+      const env = k.hold(tone, at, 0.06, at + 0.3, end - 0.9, end);
       for (const detune of [-6, 6]) {
         const voice = k.osc(env, "sawtooth", mtof(m - 5), at, end + 0.05);
         voice.detune.value = detune;
@@ -1262,21 +1256,6 @@ const SOUNDS: Readonly<Record<Sfx, (c: Cue) => void>> = {
       d: 0.06,
       peak: 0.035,
     });
-  },
-  purr: (c) => {
-    const { k, t } = c;
-    for (const [d, len, peak] of [
-      [0, 0.7, 0.2],
-      [0.85, 0.6, 0.14],
-    ] as const) {
-      const at = t + d;
-      const env = k.env(c.out, at, peak, 0.15, len);
-      const low = k.filter(env, "lowpass", 380, 0.8);
-      const am = k.gain(low, 0.5);
-      const depth = k.gain(am.gain, 0.5);
-      k.osc(depth, "sine", 26 - d * 3, at, at + len + 0.2);
-      k.noise(am, at, at + len + 0.2, true);
-    }
   },
   refused: (c) => {
     const soft = c.k.filter(c.out, "lowpass", 1200, 0.7);
@@ -1357,11 +1336,7 @@ const SOUNDS: Readonly<Record<Sfx, (c: Cue) => void>> = {
     const { k, t } = c;
     c.duck(4);
     const tone = k.filter(c.out, "lowpass", 600, 0.5);
-    const env = k.gain(tone, 0);
-    env.gain.setValueAtTime(SILENT, t);
-    env.gain.exponentialRampToValueAtTime(1, t + 1.5);
-    env.gain.setValueAtTime(1, t + 2.8);
-    env.gain.exponentialRampToValueAtTime(SILENT, t + 5.2);
+    const env = k.hold(tone, t, 1, t + 1.5, t + 2.8, t + 5.2);
     for (const m of [50, 57, 62]) k.osc(k.gain(env, 0.05), "triangle", mtof(m), t, t + 5.3);
     k.tone(c.out, t + 1.4, { type: "triangle", f: mtof(50), a: 0.005, d: 1.2, peak: 0.08 });
   },
@@ -1443,10 +1418,7 @@ const VOICES: Readonly<Record<Voice, (c: Cue) => void>> = {
       c.k.tone(c.out, c.t + i * 0.05, { f: mtof(m), a: 0.08, d: 0.9, peak: 0.045 }),
     );
   },
-  parcel: (c) => {
-    rustle(c, c.t, 3, 0.06);
-    question(c, c.t + 0.12);
-  },
+  parcel: SOUNDS.parcel,
 };
 
 // What each motion sounds like. A fire that goes out is a rewrite to ash too, so its law picks a quieter sound.
@@ -1494,7 +1466,6 @@ const GAP: Readonly<Partial<Record<Sfx, number>>> = {
   bell: 0.4,
   tick: 0.3,
   blip: 0.3,
-  purr: 1,
   refused: 0.25,
   crossing: 0.6,
   "beacon-lit": 2,
@@ -1535,16 +1506,6 @@ interface SeaChannel {
   next: number;
 }
 
-type AudioContextClass = new () => AudioContext;
-
-function contextClass(): AudioContextClass | undefined {
-  const scope = globalThis as unknown as {
-    AudioContext?: AudioContextClass;
-    webkitAudioContext?: AudioContextClass;
-  };
-  return scope.AudioContext ?? scope.webkitAudioContext;
-}
-
 class Engine implements IslandAudio {
   private ctx: AudioContext | undefined;
   private kit: Kit | undefined;
@@ -1562,10 +1523,6 @@ class Engine implements IslandAudio {
   private chirpNext = Number.POSITIVE_INFINITY;
   private cricketNext = 0;
   private chimeAt = 0;
-
-  get unlocked(): boolean {
-    return this.ctx !== undefined;
-  }
 
   get muted(): boolean {
     return this.isMuted;
@@ -1588,11 +1545,10 @@ class Engine implements IslandAudio {
       this.sync();
       return;
     }
-    const Context = contextClass();
-    if (!Context) return;
+    if (typeof AudioContext === "undefined") return;
     let ctx: AudioContext;
     try {
-      ctx = new Context();
+      ctx = new AudioContext();
     } catch {
       return;
     }
@@ -1614,7 +1570,6 @@ class Engine implements IslandAudio {
   }
 
   setScene(scene: Scene): void {
-    if (sameScene(this.scene, scene)) return;
     this.scene = { light: scene.light, layers: scene.layers, region: scene.region };
     if (this.ctx) this.apply(this.scene, false);
   }
@@ -1958,7 +1913,7 @@ class Engine implements IslandAudio {
   private music(now: number, horizon: number): void {
     const mix = this.mix;
     const s = this.score;
-    if (!mix || mix.l1 === 0) {
+    if (!mix) {
       s.playing = false;
       return;
     }
@@ -2019,11 +1974,7 @@ class Engine implements IslandAudio {
     const filter = k.filter(this.graph!.layer1, "lowpass", cut * 0.7, 0.6);
     filter.frequency.setValueAtTime(cut * 0.7, t);
     filter.frequency.linearRampToValueAtTime(cut, t + dur);
-    const level = k.gain(filter, 0);
-    level.gain.setValueAtTime(SILENT, t);
-    level.gain.exponentialRampToValueAtTime(1, t + attack);
-    level.gain.setValueAtTime(1, t + dur);
-    level.gain.exponentialRampToValueAtTime(SILENT, end);
+    const level = k.hold(filter, t, 1, t + attack, t + dur, end);
     if (mix.hollow) {
       for (const m of [chord.root + 12, chord.root + 19, chord.root + 24]) {
         k.osc(k.gain(level, 0.07), "sine", mtof(m), t, end + 0.05);
