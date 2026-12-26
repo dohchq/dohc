@@ -114,7 +114,7 @@ impl ActorHandle {
                     store, &candidate, &key.workspace_id, &key.version_id, &dohc_engine_storage::NoFaults)?,
                 CollectionAdoptionExecution::DeclinedOversized => decline_oversized_collection_adoption(
                     store, &candidate, &key.workspace_id, &key.version_id, &dohc_engine_storage::NoFaults)?,
-                CollectionAdoptionExecution::Applied { .. } => return Ok(Ok("settled")),
+                CollectionAdoptionExecution::Applied(_) => return Ok(Ok("settled")),
                 CollectionAdoptionExecution::Held(error) => return Err(error),
                 CollectionAdoptionExecution::NeedsRichdocSeed => return Ok(Ok("declined")),
             }
@@ -180,7 +180,6 @@ impl ActorHandle {
         root_guard: Arc<dyn WorkspaceRootGuard>,
         committed: Option<CollectionCommitListener>,
     ) -> Result<CollectionReconciliation, RuntimeError> {
-        let root_guard: Option<Arc<dyn WorkspaceRootGuard>> = Some(root_guard);
         let token: CancellationToken = CancellationToken::new();
         let recovery = self.markdown_recovery.clone();
         let result = self.run_blocking(move |store, cache| {
@@ -190,7 +189,7 @@ impl ActorHandle {
                 &workspace_id,
                 &version_id,
                 &root_dir,
-                root_guard.as_deref(),
+                Some(root_guard.as_ref()),
                 &leases,
                 self_writes.as_ref(),
                 now_ms,
@@ -219,7 +218,6 @@ impl ActorHandle {
         faults: Arc<dyn FaultInjector>,
         token: CancellationToken,
     ) -> Result<CollectionReconciliation, RuntimeError> {
-        let root_guard: Option<Arc<dyn WorkspaceRootGuard>> = None;
         let recovery = self.markdown_recovery.clone();
         self.run_with_reader_retry(move |store, cache| {
             reconcile_collections_on_store(
@@ -228,7 +226,7 @@ impl ActorHandle {
                 &workspace_id,
                 &version_id,
                 &root_dir,
-                root_guard.as_deref(),
+                None,
                 &leases,
                 self_writes.as_ref(),
                 now_ms,
@@ -458,7 +456,7 @@ fn adoption_pending(error: &RuntimeError) -> bool {
 }
 
 enum CollectionAdoptionExecution {
-    Applied { changed_path: Option<String> },
+    Applied(String),
     Held(RuntimeError),
     Declined,
     DeclinedOversized,
@@ -651,6 +649,42 @@ mod collection_adoption_update_tests {
             None,
             5,
         )
+    }
+
+    #[test]
+    fn retrying_lossless_adoption_keeps_the_existing_id_and_lineage() {
+        let (_scratch, mut store, mut cache) = fixture();
+        let path = "tasks/retry.md";
+        let id = "rec_abcdefghijklmnopqrstuvwxyz";
+        let source = collection_record_markdown_with_id("A task\n", id).unwrap();
+        let key = seed(&mut store, &mut cache, path, &source);
+        let doc = Ydoc::wire();
+        doc.rewrite_content_to_markdown_preserving_source(ContentKind::Richdoc, &source)
+            .unwrap();
+        let before = dohc_engine_collab::read_marker(&store, &key)
+            .unwrap()
+            .unwrap();
+        let result = ensure_collection_record_id_on_store(
+            &mut store,
+            &mut cache,
+            &doc,
+            &key,
+            path,
+            Regime::LocalOnly,
+            id,
+            Some(&source),
+            before.lineage_claim_id.clone(),
+            7,
+            &dohc_engine_storage::NoFaults,
+            &CancellationToken::new(),
+        )
+        .expect("retry must reach settlement without an empty update");
+        assert_eq!(result, Some(before.lineage_claim_id.clone()));
+        let after = dohc_engine_collab::read_marker(&store, &key)
+            .unwrap()
+            .unwrap();
+        assert_eq!(after.head_update_seq, before.head_update_seq);
+        assert_eq!(after.lineage_claim_id, before.lineage_claim_id);
     }
 
     #[test]
@@ -863,20 +897,14 @@ fn ensure_collection_record_id_on_store(
     now_ms: i64,
     faults: &dyn FaultInjector,
     token: &CancellationToken,
-) -> Result<Option<(Option<String>, bool)>, RuntimeError> {
-    if doc
-        .frontmatter_json()
-        .get(RECORD_ID_FRONTMATTER_KEY)
-        .and_then(serde_json::Value::as_str)
-        == Some(record_id)
-        && preserved_markdown.is_none()
-    {
-        return Ok(Some((lineage_claim_id, false)));
-    }
-
+) -> Result<Option<Option<String>>, RuntimeError> {
     let Some(update) = collection_adoption_update(doc, record_id, preserved_markdown)? else {
         return Ok(None);
     };
+    // A previous attempt can commit the id and its source before settlement.
+    if update.is_empty() {
+        return Ok(Some(lineage_claim_id));
+    }
     let lineage_claim_id = ydoc_record_update_on_store(
         store,
         doc_cache,
@@ -898,7 +926,7 @@ fn ensure_collection_record_id_on_store(
         None,
     )?
     .lineage_claim_id;
-    Ok(Some((lineage_claim_id, true)))
+    Ok(Some(lineage_claim_id))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1023,7 +1051,7 @@ fn adopt_collection_record_on_store(
     else {
         return Ok(Some(CollectionAdoptionExecution::Declined));
     };
-    let Some((lineage_claim_id, _id_added)) = ensure_collection_record_id_on_store(
+    let Some(lineage_claim_id) = ensure_collection_record_id_on_store(
         store,
         doc_cache,
         &doc,
@@ -1087,13 +1115,12 @@ fn adopt_collection_record_on_store(
         Err(error) => return Err(error),
     };
     complete_collection_boundary(store, &owed, now_ms)?;
-    let changed_path = Some(settlement.path);
-    Ok(Some(CollectionAdoptionExecution::Applied { changed_path }))
+    Ok(Some(CollectionAdoptionExecution::Applied(settlement.path)))
 }
 
 enum CollectionRelationCleanupExecution {
     Applied(String),
-    Held(RuntimeError),
+    MarkdownWriteHeld,
     NoChange,
     Skipped,
     LeaseHeld,
@@ -1317,8 +1344,8 @@ fn cleanup_collection_relation_on_store(
     .and_then(super::ydoc::YdocSettleOutcome::into_settlement_for_internal_caller);
     let settlement = match settlement {
         Ok(settlement) => settlement,
-        Err(error @ RuntimeError::MarkdownWriteHeld { .. }) => {
-            return Ok(CollectionRelationCleanupExecution::Held(error));
+        Err(RuntimeError::MarkdownWriteHeld { .. }) => {
+            return Ok(CollectionRelationCleanupExecution::MarkdownWriteHeld);
         }
         Err(error) => return Err(error),
     };
@@ -1521,6 +1548,27 @@ fn reconcile_collections_on_store(
     let mut pending_seed_objects = HashSet::new();
     let mut lease_held = false;
     let mut held_documents = Vec::new();
+    let mut report_held = |key: DocKey, path: String| {
+        let held = (key, path);
+        if let Some(committed) = committed {
+            committed(&CollectionReconciliation {
+                held_documents: vec![held.clone()],
+                ..Default::default()
+            });
+        }
+        held_documents.push(held);
+    };
+    let mut report_changed = |path: String| {
+        if !changed_paths.contains(&path) {
+            if let Some(committed) = committed {
+                committed(&CollectionReconciliation {
+                    changed_paths: vec![path.clone()],
+                    ..Default::default()
+                });
+            }
+            changed_paths.push(path);
+        }
+    };
     let mut markdown_obligation_candidates = Vec::new();
     for candidate in &reconciliation.adoptions {
         markdown_obligation_candidates.push((
@@ -1582,33 +1630,13 @@ fn reconcile_collections_on_store(
             root_guard,
             None,
         ) {
-            Ok(Some(CollectionAdoptionExecution::Held(error))) => {
-                let held = (
+            Ok(Some(CollectionAdoptionExecution::Held(_))) => {
+                report_held(
                     DocKey::new(workspace_id, version_id, &candidate.object_id)?,
                     candidate.file_path.clone(),
                 );
-                if let Some(committed) = committed {
-                    committed(&CollectionReconciliation {
-                        held_documents: vec![held.clone()],
-                        ..Default::default()
-                    });
-                }
-                held_documents.push(held);
-                let _ = error;
             }
-            Ok(Some(CollectionAdoptionExecution::Applied { changed_path })) => {
-                if let Some(path) = changed_path
-                    && !changed_paths.contains(&path)
-                {
-                    if let Some(committed) = committed {
-                        committed(&CollectionReconciliation {
-                            changed_paths: vec![path.clone()],
-                            ..Default::default()
-                        });
-                    }
-                    changed_paths.push(path);
-                }
-            }
+            Ok(Some(CollectionAdoptionExecution::Applied(path))) => report_changed(path),
             Ok(Some(CollectionAdoptionExecution::Declined)) => {
                 delete_collection_adoption_binding(
                     store,
@@ -1679,31 +1707,13 @@ fn reconcile_collections_on_store(
             token,
             root_guard,
         ) {
-            Ok(CollectionRelationCleanupExecution::Held(error)) => {
-                let held = (
+            Ok(CollectionRelationCleanupExecution::MarkdownWriteHeld) => {
+                report_held(
                     DocKey::new(workspace_id, version_id, &candidate.source_object_id)?,
                     candidate.source_file_path.clone(),
                 );
-                if let Some(committed) = committed {
-                    committed(&CollectionReconciliation {
-                        held_documents: vec![held.clone()],
-                        ..Default::default()
-                    });
-                }
-                held_documents.push(held);
-                let _ = error;
             }
-            Ok(CollectionRelationCleanupExecution::Applied(path)) => {
-                if !changed_paths.contains(&path) {
-                    if let Some(committed) = committed {
-                        committed(&CollectionReconciliation {
-                            changed_paths: vec![path.clone()],
-                            ..Default::default()
-                        });
-                    }
-                    changed_paths.push(path);
-                }
-            }
+            Ok(CollectionRelationCleanupExecution::Applied(path)) => report_changed(path),
             Ok(
                 CollectionRelationCleanupExecution::NoChange
                 | CollectionRelationCleanupExecution::Skipped,

@@ -3,9 +3,6 @@ use dohc_engine_collab::{ContentKind, Lease, LocalAppend, Regime, Ydoc};
 
 impl Fixture {
     pub(super) async fn open_document(&self, object: &str) -> (Lease, Ydoc) {
-        self.open_document_with_elements(object, true).await
-    }
-    async fn open_document_with_elements(&self, object: &str, elements: bool) -> (Lease, Ydoc) {
         let key = DocKey::new(&self.ws, "main", object).unwrap();
         let lease = self.leases.acquire(&key).unwrap();
         let object = object.to_owned();
@@ -17,14 +14,7 @@ impl Fixture {
                     .read_text(&ws, "main", &format!("{object}.md"))?
                     .unwrap();
                 let doc = Ydoc::wire();
-                let seed = if elements {
-                    doc.richdoc_wikilinks_for_test(&head.text)?
-                } else {
-                    doc.rewrite_content_to_markdown_preserving_source(
-                        ContentKind::Richdoc,
-                        &head.text,
-                    )?
-                };
+                let seed = doc.richdoc_wikilinks_for_test(&head.text)?;
                 dohc_engine_collab::ensure_marker(
                     store,
                     &key,
@@ -146,7 +136,7 @@ impl Fixture {
     async fn undo_open_with_busy_retry(
         &self,
     ) -> Result<super::super::super::history_operations::HistoryUndoResult, RuntimeError> {
-        retry_undo(&self.ws, || self.undo_open()).await
+        retry_undo(|| self.undo_open()).await
     }
 }
 

@@ -47,12 +47,12 @@ impl ActorHandle {
                 let outcome = actor.run(move |store, _| {
                     let _gates = gates;
                     #[cfg(test)]
-                    let mut turn = tests::publication::Turn::start(&p.workspace);
+                    tests::publication::count_turn(&p.workspace);
                     let stopped = store.read_with(|conn| conn.query_row(
                         "SELECT EXISTS(SELECT 1 FROM history_undo_plans WHERE workspace_id=?1 AND operation_id=?2)",
                         params![p.workspace, p.operation], |r| r.get::<_, bool>(0))
                         .map_err(StorageError::corrupt_public))?;
-                    if !stopped && state.stops.lock().unwrap().contains_key(&p.operation) {
+                    if !stopped && state.stopped(&p.operation) {
                         return Ok(Some((0, false, prior_version, false)));
                     }
                     let version = VersionedTextStore::new(store).get_active_version(&p.workspace)?.version_id;
@@ -77,12 +77,6 @@ impl ActorHandle {
                     if state.deferred_placements.lock().unwrap().contains(&id) {
                         return Ok(Some((order, true, version, false)));
                     }
-                    #[cfg(test)]
-                    { turn.jobs = 1; turn.ready(); }
-                    #[cfg(not(test))]
-                    let faults: Arc<dyn FaultInjector> = Arc::new(dohc_engine_storage::NoFaults);
-                    #[cfg(test)]
-                    let faults = tests::publication::faults(&p.workspace);
                     // Reuse blockers until capture changes a hold. Unrelated
                     // actor writes must not reload the workspace snapshot.
                     let changes = store.read_with(dohc_engine_storage::capture_file_holds::generation_in).map_err(StorageError::corrupt_public)?;
@@ -93,7 +87,7 @@ impl ActorHandle {
                     let selected = HashSet::from([id.clone()]);
                     let summary = replay_publication_materializations(
                         store, &p.root, &p.workspace, &cached.as_ref().unwrap().1,
-                        p.recorder.as_ref(), crate::links::now_ms(), faults.as_ref(), &selected,
+                        p.recorder.as_ref(), crate::links::now_ms(), &dohc_engine_storage::NoFaults, &selected,
                     )?;
                     let hard_error = !summary.hard_errors.is_empty();
                     for (job, error) in summary.hard_errors {

@@ -1,7 +1,7 @@
 use super::ActorHandle;
 use super::journal::{
     journal_moment_outbound_in_tx, journal_moment_outbound_with_batch_in_tx,
-    journal_secret_delete_outbound_in_tx, journal_secret_put_outbound_in_tx,
+    journal_secret_delete_outbound_in_tx, journal_secret_moment_outbound_in_tx,
 };
 use super::materialization::SelfWriteRecorder;
 use super::versioned::{
@@ -2864,7 +2864,7 @@ fn capture_secret_on_store(
     ensure_no_pending_pulled_secret_removal(store, key, input)?;
     SecretFileStore::new(store, key)
         .capture_secret_with(input, faults, |tx, result| {
-            journal_secret_put_outbound_in_tx(tx, result)
+            journal_secret_moment_outbound_in_tx(tx, result.moment.as_ref())
         })
         .map_err(RuntimeError::from)
 }

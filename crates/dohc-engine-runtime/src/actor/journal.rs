@@ -1,8 +1,7 @@
 //! Transaction helpers for outbound replication journals.
 
 use dohc_engine_domain::{
-    DomainError, HOSTED_REPLICA_WRITE_REFUSED, SecretMomentRecord, SecretOp, SecretWriteResult,
-    VersionRecord,
+    DomainError, HOSTED_REPLICA_WRITE_REFUSED, SecretMomentRecord, SecretOp, VersionRecord,
 };
 use dohc_engine_storage::StorageError;
 use dohc_engine_sync::SyncError;
@@ -28,15 +27,8 @@ fn relay_enabled_in_tx(
         .map_err(outbound_domain)
 }
 
-/// File moments are the one kind a share view can carry, so this reads the
-/// wider `workspace_journals_file_moments_in_tx`. It is not the only site
-/// that does: `ydoc_recovery.rs` journals a recovered FILE moment and asks
-/// the same question, and the two must agree or a recovery would strand a
-/// change the recipient can see but never send.
-///
-/// Every sibling below stays on the owner-lane predicate: a share view
-/// creates no versions and writes no secrets, and journaling either would
-/// leave rows nothing drains.
+/// File moments and owner saves can travel through a share view. Secrets
+/// and version changes require the owner relay instead.
 pub(super) fn journal_moment_outbound_in_tx(
     tx: &rusqlite::Transaction<'_>,
     workspace_id: &str,
@@ -85,16 +77,6 @@ pub(super) fn journal_owner_save_outbound_in_tx(
         return Ok(());
     }
     dohc_engine_sync::journal_owner_save_in_tx(tx, key, moment_id).map_err(outbound_domain)
-}
-
-pub(super) fn journal_secret_put_outbound_in_tx(
-    tx: &rusqlite::Transaction<'_>,
-    result: &SecretWriteResult,
-) -> Result<(), DomainError> {
-    let Some(moment) = result.moment.as_ref() else {
-        return Ok(());
-    };
-    journal_secret_put_moment_outbound_in_tx(tx, moment)
 }
 
 pub(super) fn journal_secret_moment_outbound_in_tx(

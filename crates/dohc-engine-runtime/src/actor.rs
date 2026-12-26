@@ -203,6 +203,16 @@ impl LifecycleState {
     }
 }
 
+async fn lock_unless_cancelled(
+    gate: &Arc<tokio::sync::Mutex<()>>,
+    token: &tokio_util::sync::CancellationToken,
+) -> Result<tokio::sync::OwnedMutexGuard<()>, RuntimeError> {
+    tokio::select! {
+        () = token.cancelled() => Err(RuntimeError::Cancelled),
+        guard = Arc::clone(gate).lock_owned() => Ok(guard),
+    }
+}
+
 type ActorWork = Box<dyn FnOnce(&mut EngineStore, &mut WriterDocCache) + Send>;
 type RegistrationWork =
     Box<dyn FnOnce(&mut EngineStore, &mut WriterDocCache, &mut live_application::Registry) + Send>;
