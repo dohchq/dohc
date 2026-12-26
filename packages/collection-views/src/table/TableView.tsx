@@ -2692,7 +2692,10 @@ export function TableView({
           to?.closest("[data-starts-new-record]")
         )
           return;
-        const editorKeptRow = editingNew && !editingPickerWidth && newRow.row() !== null;
+        const editorKeptRow =
+          editingNew &&
+          newRow.row() !== null &&
+          (!editingPickerWidth || editorRef.current?.querySelector("[data-unsaved]"));
         if (hasDraft && (editorKeptRow || !leaveNewRow())) return;
         unpin();
       }}

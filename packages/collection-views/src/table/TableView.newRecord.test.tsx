@@ -154,6 +154,30 @@ function press(element: Element) {
 }
 
 describe("a new record's row", () => {
+  it("keeps a new row when an invalid date loses focus to another control", () => {
+    const { saves } = setup({
+      schema: makeSchema([
+        { name: "title", type: "text" },
+        { name: "due", type: "date" },
+      ]),
+    });
+    press(addRow());
+    type("Meet", "Tab");
+    key("F2");
+    const input = screen.getByLabelText<HTMLInputElement>("Date");
+    act(() => input.focus());
+    fireEvent.change(input, { target: { value: "2026-02-30" } });
+    const { getByText } = render(<button>Elsewhere</button>);
+    const outside = getByText("Elsewhere");
+    fireEvent.pointerDown(outside);
+    act(() => outside.focus());
+    fireEvent.pointerUp(outside);
+    expect(saves).toEqual([]);
+    expect(cells()[0]!.textContent).toBe("Meet");
+    expect(screen.getByLabelText<HTMLInputElement>("Date").value).toBe("2026-02-30");
+    expect(screen.getByRole("alert")).toBeTruthy();
+  });
+
   it("takes three records typed with no pause: each Enter hands its row to the host and the next key lands in a fresh row", () => {
     // The host takes each save and answers nothing more, as a save that is still out.
     const { saves } = setup();

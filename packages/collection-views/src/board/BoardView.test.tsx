@@ -236,6 +236,9 @@ describe("BoardView", () => {
       />,
     );
     expect(screen.getByText("Original title")).toBeTruthy();
+    set({ "rec-a:title": { state: "pending", value: null } });
+    expect(screen.getByRole("listitem", { name: "Untitled" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Open Untitled" })).toBeTruthy();
 
     set({ "rec-a:title": { state: "pending", value: "Optimistic title" } });
     expect(screen.getByText("Optimistic title")).toBeTruthy();

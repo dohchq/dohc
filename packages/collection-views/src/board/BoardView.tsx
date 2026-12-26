@@ -315,6 +315,24 @@ function indexValues(values: readonly CollectionIndexedValue[]) {
   return byField;
 }
 
+function cardHeading(
+  record: CollectionRecord,
+  field: FieldDefinition | undefined,
+  values: ReadonlyMap<string, CollectionIndexedValue>,
+  statuses: TableCellStatuses,
+  personLabel?: PersonLabel,
+  recordName?: RecordName,
+) {
+  const indexed = field && values.get(field.name);
+  const shown = field && shownValue(field.name, indexed, statuses.get(record.id, field.name));
+  const title = field ? fieldDisplayText(field, shown, personLabel) : "";
+  // A host's name can still reflect the old title until a clear reaches the index.
+  const name =
+    title ||
+    (shown?.value !== indexed?.value ? "Untitled" : (recordName?.(record) ?? recordLabel(record)));
+  return { title, name };
+}
+
 function BoardCardBody({
   record,
   valuesByField: providedValuesByField,
@@ -341,9 +359,14 @@ function BoardCardBody({
     (field) => statuses.get(record.id, field) ?? [],
   );
   const [titleField, ...rest] = fields;
-  const title = titleField
-    ? fieldDisplayText(titleField, shownAt(titleField.name), personLabel)
-    : "";
+  const { title, name } = cardHeading(
+    record,
+    titleField,
+    valuesByField,
+    statuses,
+    personLabel,
+    recordName,
+  );
   const shown = rest.flatMap((field) => {
     if (field.type === "button") return [];
     const indexed = shownAt(field.name);
@@ -353,7 +376,6 @@ function BoardCardBody({
   });
   const lines = shown.filter(({ field }) => field.type === "text");
   const chips = shown.filter(({ field }) => field.type !== "text");
-  const label = recordName?.(record) ?? recordLabel(record);
   return (
     <>
       <div className="flex items-start gap-2 pr-6">
@@ -370,7 +392,7 @@ function BoardCardBody({
         <span
           className={`min-w-0 break-words text-[13px] font-medium leading-5 ${title ? "text-ink" : "text-muted"}`}
         >
-          {title || (recordName ? label : "Untitled")}
+          {title || (recordName ? name : "Untitled")}
         </span>
         {marks.length > 0 ? (
           <span className="flex h-5 shrink-0 items-center">
@@ -383,7 +405,7 @@ function BoardCardBody({
       {interactive && onOpen ? (
         <button
           type="button"
-          aria-label={`Open ${title || label}`}
+          aria-label={`Open ${name}`}
           title="Open"
           className="absolute right-2 top-2 grid size-6 place-items-center rounded-md text-subtle opacity-0 transition-opacity duration-75 hover:bg-hover hover:text-ink focus-visible:opacity-100 group-hover/card:opacity-100"
           onClick={(event) => {
@@ -457,20 +479,7 @@ const BoardCard = memo(function BoardCard({
   const dragged = useRef(false);
   if (isDragging) dragged.current = true;
   const valuesByField = useMemo(() => indexValues(record.values), [record.values]);
-  const [titleField] = fields;
-  const title = titleField
-    ? fieldDisplayText(
-        titleField,
-        shownValue(
-          titleField.name,
-          valuesByField.get(titleField.name),
-          statuses.get(record.id, titleField.name),
-        ),
-        personLabel,
-      )
-    : "";
-  const label = recordName?.(record) ?? recordLabel(record);
-  const name = title || label;
+  const { name } = cardHeading(record, fields[0], valuesByField, statuses, personLabel, recordName);
   return (
     <div
       ref={canDrag ? ref : undefined}

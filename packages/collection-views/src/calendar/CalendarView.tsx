@@ -252,7 +252,14 @@ export function CalendarView({
             titleField,
             shownValue(titleField.name, titleEntry, statuses.get(record.id, titleField.name)),
             personLabel,
-          ) || recordLabel(record)
+          ) ||
+          recordLabel({
+            ...record,
+            values: record.values.map(
+              (entry) =>
+                shownValue(entry.field, entry, statuses.get(record.id, entry.field)) ?? entry,
+            ),
+          })
         : record.id;
       const dateStatus = statuses.get(record.id, dateField);
       const indexed = shownValue(dateField, dateEntry, dateStatus);
