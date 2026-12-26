@@ -1,5 +1,4 @@
 import { describe, expect, it, vi } from "vitest";
-import type { UndoAgentRunResult } from "@dohc/workspace-contracts/agent-run-undo";
 import {
   createAgentRunUndoActions,
   type AgentRunUndoActionDependencies,
@@ -7,24 +6,12 @@ import {
 
 const ATTACHMENT = Symbol("attachment");
 const PERSON = { kind: "human", humanId: "person-local" } as const;
-const RESTORED: UndoAgentRunResult = {
-  agentRunId: "run-1",
-  correlationId: null,
-  truncated: false,
-  restored: [{ path: "a.md", restored: "text", restoredMomentId: "m3" }],
-  skipped: [],
-  failed: [],
-};
 
-function setup(
-  options: { shareView?: unknown; restored?: boolean; current?: () => void; readOnly?: true } = {},
-) {
+function setup(options: { shareView?: unknown; current?: () => void; readOnly?: true } = {}) {
   const effects: string[] = [];
   const capture = {
-    planUndoAgentRun: vi.fn(async (agentRunId: string) => ({ agentRunId }) as never),
-    undoAgentRun: vi.fn(async (_agentRunId: string, _author: unknown, _options: unknown) =>
-      options.restored === false ? { ...RESTORED, restored: [] } : RESTORED,
-    ),
+    planUndoAgentRun: vi.fn(),
+    undoAgentRun: vi.fn(),
   };
   const deps: AgentRunUndoActionDependencies<string> = {
     requireEngineCapture: vi.fn(async () => ({ capture })),
@@ -33,11 +20,9 @@ function setup(
     },
     localPerson: async () => PERSON,
     localPersonId: () => "person-local",
-    savedAgentName: (agentId) => (agentId === "codex" ? "Codex" : undefined),
-    // Two windows show the workspace: "window-1" and "window-2".
-    windowShows: (_workspaceId, except) => ["window-1", "window-2"].some((w) => w !== except),
-    isCleanWindowSession: (sender, attachmentId, path) =>
-      sender === "window-1" && attachmentId === ATTACHMENT && path === "clean.md",
+    savedAgentName: () => undefined,
+    windowShows: () => false,
+    isCleanWindowSession: () => false,
     queueCloudSync: (id) => effects.push(`sync ${id}`),
     notifyRenderer: ({ workspaceId }) => effects.push(`repaint ${workspaceId}`),
     refreshPendingShare: (id) => effects.push(`pending ${id}`),

@@ -1,3 +1,4 @@
+import { emptyRendererRetirement } from "../testing/emptyRendererRetirement";
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -44,34 +45,19 @@ type Operation = ExactRendererWorkspaceOperation<
 
 async function harness() {
   const stateDirectory = await createTestScratch("settings-ipc-user-");
-  const roots = await Promise.all([
-    createTestScratch("settings-ipc-a-"),
-    createTestScratch("settings-ipc-b-"),
-  ]);
-  const entries = new Map<string, RegistryEntry>(
-    ["workspace-a", "workspace-b"].map((workspaceId, index) => [
-      workspaceId,
-      {
-        workspaceId,
-        rootPath: roots[index]!,
-        kind: "personal",
-        mode: "local-first",
-      },
-    ]),
-  );
+  const entry: RegistryEntry = {
+    workspaceId: "workspace-a",
+    rootPath: await createTestScratch("settings-ipc-a-"),
+    kind: "personal",
+    mode: "local-first",
+  };
   const authorities = createWorkspaceAuthorityOwner<RegistryEntry, object>({
-    findWorkspace: (id) => entries.get(id) ?? null,
+    findWorkspace: (id) => (id === entry.workspaceId ? entry : null),
     canonicalizeRoot: (root) => root,
     createState: () => ({}),
   });
   const sessions = new RendererWorkspaceSessionOwner<Sender>({
-    retirement: {
-      retireSender: () => ({
-        requiredForAdmission: Promise.resolve(),
-        detachedFromAdmission: Promise.resolve(),
-      }),
-      retireWorkspace: async () => undefined,
-    },
+    retirement: emptyRendererRetirement,
   });
   const first = sender(1);
   const workspace = await authorities.withOperation(
@@ -97,7 +83,7 @@ async function harness() {
     applyThemeMode: () => undefined,
     setSpellCheckerEnabled: () => undefined,
     refreshDispatchTray: async () => undefined,
-    openDispatchWorkspaces: () => [...entries.values()],
+    openDispatchWorkspaces: () => [entry],
     chatDispatchService: { scanWorkspace: async () => undefined },
     withRendererWorkspaceOperation,
     broadcastUserSettings,
@@ -105,7 +91,7 @@ async function harness() {
     notifyRenderer: () => undefined,
     openPath: async () => "",
     publishRunners: () => undefined,
-    knownWorkspaceIds: () => [...entries.keys()],
+    knownWorkspaceIds: () => [entry.workspaceId],
   });
   registerOperations<typeof settingsOperations, Event, Operation>(
     {
@@ -125,7 +111,7 @@ async function harness() {
     await authorities.close();
   });
   return {
-    entries,
+    entry,
     broadcastUserSettings,
     reload: capability.reloadUserSettings,
     stateDirectory: () => stateDirectory,
@@ -149,7 +135,7 @@ describe("registered workspace settings", () => {
   it("refuses setWorkspaceSettings in a shared view", async () => {
     const h = await harness();
     const save = vi.spyOn(workspaceSettingsFile, "saveWorkspaceSettingsFile");
-    const entry = h.entries.get("workspace-a")!;
+    const { entry } = h;
     (entry as { shareView?: unknown }).shareView = { shareId: "share-1" };
     await expect(
       h.invoke(settingsOperations.setWorkspaceSettings.channel, {
