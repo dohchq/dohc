@@ -2,7 +2,7 @@
 
 import { createServer } from "node:http";
 import { readFile, realpath, stat } from "node:fs/promises";
-import { extname, relative, resolve, sep } from "node:path";
+import { extname, isAbsolute, relative, resolve, sep } from "node:path";
 
 const CONTENT_TYPES = new Map([
   [".yml", "text/yaml; charset=utf-8"],
@@ -16,7 +16,7 @@ const CONTENT_TYPES = new Map([
 
 function isOutsideRoot(rootRealPath, targetRealPath) {
   const rel = relative(rootRealPath, targetRealPath);
-  return rel === ".." || rel.startsWith(`..${sep}`) || rel.startsWith("../");
+  return isAbsolute(rel) || rel === ".." || rel.startsWith(`..${sep}`) || rel.startsWith("../");
 }
 
 export async function resolveServablePath(root, requestUrl = "/") {
