@@ -703,6 +703,8 @@ export async function applyDocumentEffect(
     author: ChangeAuthor;
     signal: AbortSignal;
     ordinal: number;
+    automationName: string;
+    depth: number;
   },
   effect: Extract<PlannedEffect, { kind: "set" | "add" | "invoke" }>,
   mode: EffectMode,

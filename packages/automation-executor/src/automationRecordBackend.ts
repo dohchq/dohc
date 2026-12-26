@@ -1891,6 +1891,8 @@ export async function prepareRecordBackend(
           author,
           signal,
           ordinal: place.ordinal,
+          automationName: automation.name,
+          depth: claim.depth + 1,
         },
         effect,
         place.mode,
