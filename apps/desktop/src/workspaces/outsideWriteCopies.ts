@@ -689,7 +689,7 @@ export function outsideWriteCopies(workspace: LocalStateWorkspace) {
                 join(await directory(), row.name),
                 new Error("Invalid kept copy id."),
               );
-            const name = `switch-${hash(Buffer.from(target.path))}.${row.id}.json`;
+            const name = `switch-${sha256Hex(target.path)}.${row.id}.json`;
             if (row.name === name) continue;
             const dir = await directory();
             await rename(join(dir, row.name), join(dir, name));
