@@ -45,6 +45,8 @@ export const CollectionChangeRow = z.discriminatedUnion("kind", [
   row({ kind: z.literal("table-added"), table: name }),
   row({ kind: z.literal("table-removed"), table: name, records: count }),
   row({ kind: z.literal("table-renamed"), from: name, to: name }),
+  row({ kind: z.literal("table-primary-key"), table: name, from: name, to: name }),
+  row({ kind: z.literal("table-sql-name"), table: name, from: name, to: name }),
   row({
     kind: z.literal("field-added"),
     field: name,
@@ -79,7 +81,6 @@ export type CollectionChangeDraft = CollectionChangeRow extends infer Row
     ? Omit<Row, "source">
     : never
   : never;
-type Draft = CollectionChangeDraft;
 
 const json = (value: unknown) => JSON.stringify(value) ?? "";
 const button = (field: DatasetField) => field.type === "button";
@@ -91,6 +92,8 @@ const rank: Record<CollectionChangeRow["kind"], number> = {
   "field-added": 0,
   "collection-renamed": 1,
   "table-renamed": 1,
+  "table-primary-key": 1,
+  "table-sql-name": 1,
   "field-renamed": 1,
   "field-removed": 2,
   "table-removed": 2,
@@ -114,8 +117,8 @@ export function collectionDefinitionRows(
   previous: DatasetDefinition,
   next: DatasetDefinition,
   counts?: Counts,
-): Draft[] {
-  const rows: Draft[] = [];
+): CollectionChangeDraft[] {
+  const rows: CollectionChangeDraft[] = [];
   const summary = (sqlName: string) => counts?.find((table) => table.table === sqlName);
   if (previous.name !== next.name)
     rows.push({
@@ -138,6 +141,22 @@ export function collectionDefinitionRows(
         key: `table:${table.tableId}:name`,
         from: old.name,
         to: table.name,
+      });
+    if (old.primaryKey !== table.primaryKey)
+      rows.push({
+        kind: "table-primary-key",
+        key: `table:${table.tableId}:primaryKey`,
+        table: table.name,
+        from: old.primaryKey,
+        to: table.primaryKey,
+      });
+    if (old.sqlName !== table.sqlName)
+      rows.push({
+        kind: "table-sql-name",
+        key: `table:${table.tableId}:sqlName`,
+        table: table.name,
+        from: old.sqlName,
+        to: table.sqlName,
       });
     const was = summary(old.sqlName),
       now = old.sqlName === table.sqlName ? was : summary(table.sqlName);
@@ -295,7 +314,7 @@ export function collectionChangeRows(input: {
   migrationSql: string;
   migrationPath: string | null;
   counts?: Counts;
-}): Draft[] {
+}): CollectionChangeDraft[] {
   const rows = collectionDefinitionRows(
     input.previous.definition,
     input.next.definition,
@@ -332,7 +351,7 @@ export function collectionChangeRows(input: {
   return ordered(rows);
 }
 
-const ordered = <Row extends Draft>(rows: readonly Row[]): Row[] =>
+const ordered = <Row extends CollectionChangeDraft>(rows: readonly Row[]): Row[] =>
   rows
     .map((row, index) => ({ row, index }))
     .sort((a, b) => rank[a.row.kind] - rank[b.row.kind] || a.index - b.index)
@@ -344,10 +363,10 @@ const ordered = <Row extends Draft>(rows: readonly Row[]): Row[] =>
  * no row shows. Every changed file's changes then open from a row.
  */
 export function collectionReviewRows(
-  rows: readonly Draft[],
+  rows: readonly CollectionChangeDraft[],
   input: { files: readonly string[]; schemaPath: string; operationsPath: string },
-): Draft[] {
-  const added: Draft[] = [];
+): CollectionChangeDraft[] {
+  const added: CollectionChangeDraft[] = [];
   if (
     input.files.includes(input.operationsPath) &&
     !rows.some((row) => row.kind === "code-changed")
@@ -435,7 +454,7 @@ export interface CollectionChangeStep {
  * file's last author.
  */
 export function attributeCollectionChangeRows(
-  rows: readonly Draft[],
+  rows: readonly CollectionChangeDraft[],
   input: {
     definitionPath: string;
     steps: readonly CollectionChangeStep[];
@@ -547,19 +566,8 @@ export function historyCanUndoCollectionChange(rows: readonly CollectionChangeRo
   );
 }
 
-const TYPE_NAMES: Record<DatasetFieldType, string> = {
-  text: "text",
-  number: "number",
-  checkbox: "checkbox",
-  date: "date",
-  select: "select",
-  "multi-select": "multi-select",
-  url: "URL",
-  relation: "relation",
-  attachment: "attachment",
-  vector: "vector",
-  button: "button",
-};
+const typeName = (type: DatasetFieldType) => (type === "url" ? "URL" : type);
+
 export type CollectionChangeIcon = "add" | "rename" | "remove" | "code" | "rule" | "data";
 export interface CollectionChangeWords {
   icon: CollectionChangeIcon;
@@ -597,6 +605,14 @@ export function describeCollectionChangeRow(
         icon: "rename",
         text: `${verb("Renames", "Renamed")} ${row.kind === "table-renamed" ? "the table " : ""}${row.from} to ${row.to}`,
       };
+    case "table-primary-key":
+    case "table-sql-name": {
+      const what = row.kind === "table-primary-key" ? "record key" : "storage table";
+      return {
+        icon: "rule",
+        text: `${verb("Changes", "Changed")} the ${what} for ${row.table} from ${row.from} to ${row.to}`,
+      };
+    }
     case "field-renamed":
       return {
         icon: "rename",
@@ -633,7 +649,7 @@ export function describeCollectionChangeRow(
       return {
         icon: "add",
         text: `${verb("Adds", "Added")} the field ${row.field}`,
-        type: `(${TYPE_NAMES[row.type]})`,
+        type: `(${typeName(row.type)})`,
         ...(effect ? { effect } : {}),
       };
     }
@@ -650,7 +666,7 @@ export function describeCollectionChangeRow(
     case "field-type":
       return {
         icon: "rule",
-        text: `${verb("Changes", "Changed")} ${row.field} from ${TYPE_NAMES[row.from]} to ${TYPE_NAMES[row.to]}`,
+        text: `${verb("Changes", "Changed")} ${row.field} from ${typeName(row.from)} to ${typeName(row.to)}`,
         ...loss(row.lost, false),
       };
     case "field-changed":
