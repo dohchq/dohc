@@ -848,6 +848,27 @@ function normalizedEnginePath(path: string, kind: "addressable" | "storable"): s
   return validation.normalized;
 }
 
+export function fileResolveTarget(
+  target: JsonValue,
+): { path: string } | { objectId: string } | undefined {
+  if (
+    !target ||
+    typeof target !== "object" ||
+    Array.isArray(target) ||
+    Object.keys(target).length !== 1
+  )
+    return;
+  if (typeof target.path === "string") {
+    try {
+      return { path: normalizedEnginePath(target.path, "addressable") };
+    } catch {
+      return;
+    }
+  }
+  if (typeof target.objectId === "string" && target.objectId && utf8Length(target.objectId) <= 512)
+    return { objectId: target.objectId };
+}
+
 function normalizedSecretPath(path: string): string {
   validateRustPathFloor(path);
   const validation = validateUserWritePath(path);
@@ -881,7 +902,8 @@ function stableJsonStringify(value: JsonValue): string {
 }
 
 function comparePaths(left: string, right: string): number {
-  return left === right ? 0 : left > right ? 1 : -1;
+  // SQLite compares the UTF-8 bytes in both ORDER BY and cursor predicates.
+  return Buffer.compare(Buffer.from(left), Buffer.from(right));
 }
 
 export class VersionedLoopbackEngine implements EngineTransport {
@@ -1891,38 +1913,21 @@ export class VersionedLoopbackEngine implements EngineTransport {
     const versionId = optionalString(params, "versionId") ?? state.activeVersionId;
     if (versionId === undefined) throw new Error("workspace-not-found");
     const version = this.version(state, versionId);
-    const results = params.targets.map((target) => {
-      if (
-        !target ||
-        typeof target !== "object" ||
-        Array.isArray(target) ||
-        Object.keys(target).length !== 1
-      )
-        return { status: "invalid" };
+    const results = params.targets.map((raw) => {
+      const target = fileResolveTarget(raw);
+      if (!target) return { status: "invalid" };
       let entry: [string, LoopbackFile] | undefined;
-      if ("path" in target && typeof target.path === "string") {
-        let path: string;
-        try {
-          path = normalizedEnginePath(target.path, "addressable");
-        } catch {
-          return { status: "invalid" };
-        }
-        const file = version.files.get(path);
-        if (file) entry = [path, file];
-      } else if (
-        "objectId" in target &&
-        typeof target.objectId === "string" &&
-        target.objectId.length > 0 &&
-        utf8Length(target.objectId) <= 512
-      ) {
+      if ("path" in target) {
+        const file = version.files.get(target.path);
+        if (file) entry = [target.path, file];
+      } else {
         entry = [...version.files].find(([, file]) => file.objectId === target.objectId);
-      } else return { status: "invalid" };
+      }
       return entry
         ? { status: "found", objectId: entry[1].objectId, path: entry[0] }
         : { status: "absent" };
     });
-    const result = { versionId, results };
-    return result;
+    return { versionId, results };
   }
 
   private textList(state: WorkspaceState, params: JsonObject): JsonValue {
@@ -1930,7 +1935,7 @@ export class VersionedLoopbackEngine implements EngineTransport {
     const afterPath = optionalString(params, "afterPath");
     const limit = Math.min(500, Math.max(1, optionalNumber(params, "limit") ?? 200));
     const files = [...version.files.entries()]
-      .filter(([path]) => afterPath === undefined || path > afterPath)
+      .filter(([path]) => afterPath === undefined || comparePaths(path, afterPath) > 0)
       .sort(([left], [right]) => comparePaths(left, right));
     const page = files.slice(0, limit);
     return {
@@ -2356,7 +2361,7 @@ export class VersionedLoopbackEngine implements EngineTransport {
         ...(driftNamed?.mergeBase ? driftNamed.mergeBase.keys() : []),
       ]),
     ]
-      .filter((path) => afterPath === undefined || path > afterPath)
+      .filter((path) => afterPath === undefined || comparePaths(path, afterPath) > 0)
       .sort(comparePaths);
     const scannedPaths = paths.slice(0, COMPARE_PAGE_SIZE);
     const changes = scannedPaths.flatMap((path) => {
@@ -2437,7 +2442,7 @@ export class VersionedLoopbackEngine implements EngineTransport {
     const afterPath = optionalString(params, "afterPath");
     const limit = Math.min(500, Math.max(1, optionalNumber(params, "limit") ?? 200));
     const entries = [...version.secrets.entries()]
-      .filter(([path]) => afterPath === undefined || path > afterPath)
+      .filter(([path]) => afterPath === undefined || comparePaths(path, afterPath) > 0)
       .sort(([left], [right]) => comparePaths(left, right));
     const page = entries.slice(0, limit);
     return {
@@ -2525,13 +2530,13 @@ export class VersionedLoopbackEngine implements EngineTransport {
         ...(driftNamed?.secretMergeBase ? driftNamed.secretMergeBase.keys() : []),
       ]),
     ]
-      .filter((path) => after === undefined || path > after)
+      .filter((path) => after === undefined || comparePaths(path, after) > 0)
       .filter((path) => {
         const s = source.secrets.get(path);
         const t = target.secrets.get(path);
         return s !== t || (driftNamed !== undefined && s !== baseOf(path));
       })
-      .sort();
+      .sort(comparePaths);
     const page = paths.slice(0, limit);
     return {
       entries: page.map((path) => ({

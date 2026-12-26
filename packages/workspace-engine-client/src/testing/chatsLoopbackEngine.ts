@@ -10,6 +10,7 @@ import { hasIgnoredSegment, validateUserWritePath } from "@dohc/workspace-core";
 import type { Event, JsonValue, Request, Response } from "../protocol";
 import type { EngineTransport } from "../ydoc/ydocLiveAdapter";
 import { asObject, optionalString } from "./json";
+import { fileResolveTarget } from "./versionedLoopbackEngine";
 import type { ChatReportedAgent } from "@dohc/workspace-contracts/engine";
 import { OPEN_QUESTIONS_MAX } from "@dohc/workspace-contracts/open-questions";
 import {
@@ -78,6 +79,15 @@ interface WorkspaceState {
 
 type LedgerEntry = { fingerprint: string; result: JsonValue };
 
+function messageAuthorKind(params: ChatsJsonObject) {
+  const authorKind = requiredString(params, "authorKind", "invalid-sender");
+  // The engine's `parse_actor_kind`: only the relay writes a link message.
+  if (authorKind === "link") throw new Error("only the relay writes a link message");
+  if (authorKind !== "human" && authorKind !== "agent" && authorKind !== "automation")
+    throw new Error("unknown chat actor kind");
+  return authorKind;
+}
+
 /** The engine's rule: an automation message names its Collection automation, and only it does. */
 function messageAutomation(authorKind: string, value: unknown) {
   if (value === undefined || value === null) {
@@ -114,12 +124,14 @@ function messagePoll(params: ChatsJsonObject): Pick<ChatDecision, "options" | "o
   if (!Array.isArray(rawOptions) || !Array.isArray(rawDetails))
     throw new Error("invalid parameters");
   if (rawOptions.length > 12) throw new Error("A poll has at most twelve choices.");
-  const options = rawOptions.map(pollText);
-  for (const option of options) {
+  const options: string[] = [];
+  for (const raw of rawOptions) {
+    const option = pollText(raw);
     if (!option || option.length > 200 || /[\r\n]/u.test(option))
       throw new Error("Each choice is one line of at most 200 characters.");
+    if (options.includes(option)) throw new Error("Each choice appears once.");
+    options.push(option);
   }
-  if (new Set(options).size !== options.length) throw new Error("Each choice appears once.");
   if (rawDetails.length && rawDetails.length !== options.length)
     throw new Error("Give one explanation per choice, or none.");
   const optionDetails = rawDetails.map((raw) => {
@@ -1496,7 +1508,7 @@ export class ChatsLoopbackEngine implements EngineTransport {
       case CHATS_METHOD.messageSend: {
         optionalSafeInteger(params, "nowMs");
         const threadId = requiredString(params, "threadId");
-        const authorKind = requiredString(params, "authorKind", "invalid-sender");
+        const authorKind = messageAuthorKind(params);
         return JSON.stringify([
           method === CHATS_METHOD.threadStart
             ? [
@@ -2074,11 +2086,7 @@ export class ChatsLoopbackEngine implements EngineTransport {
     const needsDecision = optionalBoolean(params, "needsDecision") || poll.options !== undefined;
     const messageId = requiredString(params, "messageId", "invalid-message-body");
     if (state.messages.has(messageId)) throw new Error("target-exists");
-    const authorKind = requiredString(params, "authorKind", "invalid-sender");
-    // The engine's `parse_actor_kind`: only the relay writes a link message.
-    if (authorKind === "link") throw new Error("only the relay writes a link message");
-    if (authorKind !== "human" && authorKind !== "agent" && authorKind !== "automation")
-      throw new Error("unknown chat actor kind");
+    const authorKind = messageAuthorKind(params);
     const automation = messageAutomation(authorKind, params.automation);
     const { authorAgentId, wakeAgentIds } = messageAgents(params);
     const authorReported = messageReported(params);
@@ -2571,7 +2579,6 @@ export class ChatsLoopbackEngine implements EngineTransport {
       typeof scope !== "string" ||
       typeof sharedChannelRowsUncovered !== "number" ||
       !Number.isInteger(sharedChannelRowsUncovered) ||
-      subject === null ||
       (cursor !== undefined && typeof cursor !== "string")
     )
       throw new Error("invalid parameters");
@@ -2579,7 +2586,10 @@ export class ChatsLoopbackEngine implements EngineTransport {
       throw new Error("invalid mention scope");
     // The chat-only loopback has no file catalog. An attachment's path hint
     // cannot resolve a file, so a requested subject is missing.
-    if (subject !== undefined) return null;
+    if (subject !== undefined) {
+      if (!fileResolveTarget(subject)) throw new Error("workspace operation failed");
+      return null;
+    }
     if (cursor !== undefined) throw new Error("invalid-input");
     return {
       versionId: "main",
@@ -3606,6 +3616,10 @@ export class ChatsLoopbackEngine implements EngineTransport {
     workspace: string,
     params: ChatsJsonObject,
   ): JsonValue {
+    const exitCode =
+      params.exitCode === null
+        ? undefined
+        : optionalInteger(params, "exitCode", "invalid parameters");
     const runId = requiredString(params, "runId");
     const run = state.runs.get(runId);
     if (!run || run.workspaceId !== workspace) throw new Error("run-not-found");
@@ -3613,7 +3627,6 @@ export class ChatsLoopbackEngine implements EngineTransport {
     if (!dispatch || dispatch.runId !== runId || dispatch.state !== "running") {
       throw new Error("run-state-mismatch");
     }
-    const exitCode = optionalInteger(params, "exitCode", "invalid parameters");
     const reason = normalizeNonempty(requiredString(params, "reason"), "invalid-input");
     const atMs = this.tick(optionalSafeInteger(params, "nowMs"));
     run.endedAtMs = atMs;

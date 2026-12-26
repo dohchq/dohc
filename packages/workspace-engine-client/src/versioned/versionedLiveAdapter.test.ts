@@ -866,7 +866,8 @@ describe("VersionedLiveAdapter", () => {
   it("uses the same path order for secret pages and their cursors", async () => {
     const adapter = loopbackAdapter();
     const { id: versionId } = await adapter.ensureMainVersion({ workspaceId: WORKSPACE });
-    for (const path of ["a/.env", "Z/.env"]) {
+    const paths = ["Z/.env", "a/.env", "\uE000/.env", "😀/.env"];
+    for (const path of paths.toReversed()) {
       await adapter.writeSecretFile({
         workspaceId: WORKSPACE,
         versionId,
@@ -875,13 +876,17 @@ describe("VersionedLiveAdapter", () => {
         metadata: { origin: "api" },
       });
     }
-    const first = await adapter.request(VERSIONED_METHOD.secretsList, { versionId, limit: 1 });
-    expect(first.nextAfterPath).toBe("Z/.env");
-    const next = await adapter.request(VERSIONED_METHOD.secretsList, {
-      versionId,
-      afterPath: first.nextAfterPath!,
-    });
-    expect(next.secrets.map((row) => row.path)).toEqual(["a/.env"]);
+    let afterPath: string | undefined;
+    for (const path of paths) {
+      const page = await adapter.request(VERSIONED_METHOD.secretsList, {
+        versionId,
+        limit: 1,
+        ...(afterPath ? { afterPath } : {}),
+      });
+      expect(page.secrets.map((row) => row.path)).toEqual([path]);
+      afterPath = page.nextAfterPath ?? undefined;
+    }
+    expect(afterPath).toBeUndefined();
   });
 
   it("records the local author on the moment", async () => {
