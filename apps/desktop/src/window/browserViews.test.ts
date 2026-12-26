@@ -67,13 +67,9 @@ function fakeSession() {
     setPermissionCheckHandler: vi.fn((handler: Handler) => (handlers.check = handler)),
     setDevicePermissionHandler: vi.fn(),
     setDisplayMediaRequestHandler: vi.fn(),
-    getUserAgent: () =>
-      "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) dohc/0.4.0 Chrome/150.0.7871.212 Electron/43.3.0 Safari/537.36",
     setUserAgent: vi.fn(),
     webRequest: {
-      onBeforeSendHeaders: vi.fn((_filter: unknown, handler: Handler) => {
-        handlers.headers = handler;
-      }),
+      onBeforeSendHeaders: vi.fn(),
       onBeforeRequest: vi.fn((handler: Handler) => {
         handlers.request_ = handler;
       }),
@@ -697,13 +693,12 @@ it("closes a window's views when its page reloads, its workspace closes or its l
   f.manager.closeWorkspace("w");
   expect(two.guest!.close).toHaveBeenCalledOnce();
   const three = f.mount((await f.open("three")).partition);
+  const pending = await f.open("four");
   f.lifetime.abort();
   expect(three.guest!.close).toHaveBeenCalledOnce();
   // A closed view's launch admits nothing.
-  expect(
-    f.mount((await f.open("four").catch(() => ({ partition: "dohc-launch:x" }))).partition).event
-      .preventDefault,
-  ).toHaveBeenCalledOnce();
+  expect(f.mount(pending.partition).event.preventDefault).toHaveBeenCalledOnce();
+  await expect(f.open("five")).rejects.toBe(f.lifetime.signal.reason);
 });
 
 it("builds a page's right-click menu from what Chromium reported, never a password's text", () => {

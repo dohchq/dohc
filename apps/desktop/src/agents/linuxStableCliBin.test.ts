@@ -1,15 +1,14 @@
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { createTestScratchSync } from "../workspaces/testTemp";
 import {
   hasIntactStableCliBin,
   refreshLinuxStableCliBin,
   syncLinuxStableCliBin,
 } from "./linuxStableCliBin";
 
-const scratchDirs: string[] = [];
 let failLauncherPublish = false;
 const pinned = vi.hoisted(() => ({ sha256: "" }));
 
@@ -39,7 +38,6 @@ vi.mock("node:fs/promises", async (importOriginal) => {
 
 afterEach(() => {
   failLauncherPublish = false;
-  for (const dir of scratchDirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
 function referencedModuleName(targetDir: string): string {
@@ -59,15 +57,20 @@ function publishedModuleNames(targetDir: string): string[] {
 // can run with no Node.js on PATH.
 const RUNTIME = '#!/bin/sh\necho "runtime $*"\n';
 
-function x64Fixture() {
-  const root = mkdtempSync(join(tmpdir(), "dohc-linux-cli-bin-"));
-  scratchDirs.push(root);
+function cliBinFixture() {
+  const root = createTestScratchSync("dohc-linux-cli-bin-");
   const resourcesCliBinDir = join(root, "resources", "cli-bin");
   const targetDir = join(root, "state", "cli-bin");
   mkdirSync(resourcesCliBinDir, { recursive: true });
-  mkdirSync(join(root, "resources", "app-compiler"));
   writeFileSync(join(resourcesCliBinDir, "dohc-mcp.mjs"), "module-v1");
-  writeFileSync(join(root, "resources", "app-compiler", "node"), RUNTIME, { mode: 0o755 });
+  return { resourcesCliBinDir, targetDir };
+}
+
+function x64Fixture() {
+  const { resourcesCliBinDir, targetDir } = cliBinFixture();
+  const compiler = join(resourcesCliBinDir, "..", "app-compiler");
+  mkdirSync(compiler);
+  writeFileSync(join(compiler, "node"), RUNTIME, { mode: 0o755 });
   pinned.sha256 = createHash("sha256").update(RUNTIME).digest("hex");
   return { resourcesCliBinDir, targetDir, arch: "x64", nodeFileName: `node-${pinned.sha256}` };
 }
@@ -99,12 +102,7 @@ describe("refreshLinuxStableCliBin", () => {
     // with whether the last successful boot's launcher still works (a full
     // disk, a permissions hiccup) -- the config an already-configured agent
     // is holding must keep pointing at something real either way.
-    const root = mkdtempSync(join(tmpdir(), "dohc-linux-cli-bin-"));
-    scratchDirs.push(root);
-    const resourcesCliBinDir = join(root, "resources", "cli-bin");
-    const targetDir = join(root, "state", "cli-bin");
-    mkdirSync(resourcesCliBinDir, { recursive: true });
-    writeFileSync(join(resourcesCliBinDir, "dohc-mcp.mjs"), "module-v1");
+    const { resourcesCliBinDir, targetDir } = cliBinFixture();
     await refreshLinuxStableCliBin({ resourcesCliBinDir, targetDir, arch: "arm64" });
     const firstLauncher = readFileSync(join(targetDir, "dohc-mcp"), "utf8");
     const firstModule = referencedModuleName(targetDir);

@@ -14,8 +14,8 @@ vi.mock("node:fs", async (load) => ({
   writeFileSync: vi.fn(),
 }));
 vi.mock("electron", () => ({
-  app: { isPackaged: false, getGPUFeatureStatus: () => ({ gpu_compositing: "enabled" }) },
-  BrowserWindow: Object.assign(vi.fn(), { getAllWindows: vi.fn() }),
+  app: { isPackaged: false },
+  BrowserWindow: vi.fn(),
   nativeTheme: { shouldUseDarkColors: false },
   screen: { getAllDisplays: () => [] },
 }));
@@ -30,10 +30,6 @@ class TestWindow extends EventEmitter {
     isDestroyed: () => false,
     reload: vi.fn(),
   });
-  icon = "";
-  setIcon(icon: string) {
-    this.icon = icon;
-  }
   show = vi.fn();
   loadFile = vi.fn();
 }

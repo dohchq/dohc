@@ -110,11 +110,7 @@ function isRequireCallee(node: unknown): boolean {
   }
   return false;
 }
-const specifierCache = new Map<string, string[]>();
 function runtimeSpecifiers(file: string, source: string): string[] {
-  const key = `${file}\0${source}`;
-  const cached = specifierCache.get(key);
-  if (cached) return cached;
   const ast = parse(source, {
     sourceFilename: file,
     sourceType: "unambiguous",
@@ -156,7 +152,6 @@ function runtimeSpecifiers(file: string, source: string): string[] {
     }
   }
   visit(ast);
-  specifierCache.set(key, specifiers);
   return specifiers;
 }
 function imports(file: string, source: string): string[] {

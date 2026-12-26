@@ -3,33 +3,27 @@ import {
   type ShareHandoffIntent,
 } from "@dohc/workspace-contracts/deep-links";
 import { describe, expect, it, vi } from "vitest";
-import { createShareHandoffIntentSlot, type PendingShareIntent } from "./shareHandoffIngress";
+import { createShareHandoffIntentSlot } from "./shareHandoffIngress";
+import type { ShareHandoffCredentials } from "./shareHandoffRedemption";
 
 const CODE_A = "A".repeat(43);
 const RELAY_A = "https://relay-a.example";
-interface TestCredentials {
-  serverUrl: string;
-  relayUrl?: string;
-  email: string;
-  token: string;
-  userId: string;
-}
 
-const CREDENTIALS_A: TestCredentials = {
+const CREDENTIALS_A: ShareHandoffCredentials = {
   serverUrl: "https://cloud.example",
   relayUrl: "https://relay-a.example/",
   email: "account-a@dohc.test",
   token: "bearer-a",
   userId: "user-a",
 };
-const CREDENTIALS_B: TestCredentials = {
+const CREDENTIALS_B: ShareHandoffCredentials = {
   serverUrl: "https://cloud.example",
   relayUrl: "https://relay-b.example",
   email: "account-b@dohc.test",
   token: "bearer-b",
   userId: "user-b",
 };
-const CREDENTIALS_SAME_RELAY_B: TestCredentials = {
+const CREDENTIALS_SAME_RELAY_B: ShareHandoffCredentials = {
   ...CREDENTIALS_B,
   relayUrl: "https://relay-a.example",
 };
@@ -47,18 +41,12 @@ function response(status: number, body: unknown): Response {
   });
 }
 
-async function harness(options?: { credentials?: TestCredentials | null; fetch?: typeof fetch }) {
+async function harness(options?: {
+  credentials?: ShareHandoffCredentials | null;
+  fetch?: typeof fetch;
+}) {
   const module = await import("./shareHandoffRedemption");
-  const intentSlot = createShareHandoffIntentSlot();
-  const settledCodes: string[] = [];
-  const intent = {
-    ...intentSlot,
-    settle(value: PendingShareIntent) {
-      const settled = intentSlot.settle(value);
-      if (settled && "code" in value) settledCodes.push(value.code);
-      return settled;
-    },
-  };
+  const intent = createShareHandoffIntentSlot();
   let credentials = options?.credentials ?? null;
   let credentialGeneration = 0;
   const statuses: Array<{
@@ -69,33 +57,19 @@ async function harness(options?: { credentials?: TestCredentials | null; fetch?:
   }> = [];
   let nextStatusId = 0;
   const fetchImpl = options?.fetch ?? vi.fn<typeof fetch>();
-  const handleUnauthorized = vi.fn(async (requestCredentials: TestCredentials) => {
-    if (
-      credentials?.serverUrl !== requestCredentials.serverUrl ||
-      credentials.userId !== requestCredentials.userId ||
-      credentials.token !== requestCredentials.token
-    ) {
-      return false;
-    }
-    credentials = null;
-    credentialGeneration += 1;
-    return true;
-  });
   const coordinator = module.createShareHandoffRedemptionCoordinator({
     intent,
     createStatusId: () => `status-${++nextStatusId}`,
     credentialSnapshot: () => ({ credentials, generation: credentialGeneration }),
     fetch: fetchImpl,
-    handleUnauthorized,
+    handleUnauthorized: vi.fn(async () => false),
     publishStatus: (status) => statuses.push(status),
   });
   return {
     coordinator,
     fetchImpl,
     intent,
-    settledCodes,
     statuses,
-    handleUnauthorized,
     offer(value: string, relayUrl = RELAY_A) {
       intent.offer(intentFor(value, relayUrl));
       coordinator.pendingCodeChanged();
@@ -104,12 +78,11 @@ async function harness(options?: { credentials?: TestCredentials | null; fetch?:
       intent.offer({ shareId, serverUrl });
       coordinator.pendingCodeChanged();
     },
-    setCredentials(next: TestCredentials | null, settled = true) {
+    setCredentials(next: ShareHandoffCredentials | null, settled = true) {
       credentials = next;
       credentialGeneration += 1;
       coordinator.credentialsChanged(settled);
     },
-    credentials: () => credentials,
   };
 }
 

@@ -1,35 +1,9 @@
 import { spawn } from "node:child_process";
-import { rm, writeFile } from "node:fs/promises";
+import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import { killChildTreeWin32, resolveSpawnCommand } from "./windowsSpawn";
 import { createTestScratch } from "../workspaces/testTemp";
-
-// Teardown retries rmdir against asynchronously-released Windows handles, so the
-// hook needs room for the backoff.
-vi.setConfig({ hookTimeout: 20_000 });
-
-const tempRoots: string[] = [];
-
-afterEach(async () => {
-  // These tests kill real process trees, and Windows releases the dead
-  // processes' handles asynchronously — so the rmdir can land while a handle on
-  // the temp tree is still open and fail with EBUSY. `force` only swallows
-  // ENOENT, not EBUSY, so teardown failed the test even though the kill it was
-  // asserting had worked. maxRetries is fs.rm's own remedy for exactly
-  // this: it retries EBUSY/EPERM/ENOTEMPTY with a linear backoff.
-  await Promise.all(
-    tempRoots
-      .splice(0)
-      .map((root) => rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })),
-  );
-});
-
-async function tempDir(): Promise<string> {
-  const dir = await createTestScratch("dohc-windows-spawn-");
-  tempRoots.push(dir);
-  return dir;
-}
 
 describe("resolveSpawnCommand", () => {
   it("quotes every token on the cmd.exe line so metacharacters stay inert", () => {
@@ -103,7 +77,7 @@ const describeWin32 = process.platform === "win32" ? describe : describe.skip;
 
 describeWin32("real .cmd shim topology (win32)", () => {
   it("round-trips argv (including metacharacter tokens) and the exit code through a .cmd shim", async () => {
-    const dir = await tempDir();
+    const dir = await createTestScratch("dohc-windows-spawn-");
     await writeFile(
       join(dir, "echo-args.mjs"),
       "console.log(JSON.stringify(process.argv.slice(2)));\nprocess.exit(7);\n",
@@ -146,7 +120,7 @@ describeWin32("real .cmd shim topology (win32)", () => {
   });
 
   it("killChildTreeWin32 kills the grandchild behind a .cmd wrapper", async () => {
-    const dir = await tempDir();
+    const dir = await createTestScratch("dohc-windows-spawn-");
     const pidFile = join(dir, "grandchild.pid");
     await writeFile(
       join(dir, "daemon.mjs"),

@@ -7,7 +7,6 @@ import {
   closeTestStorages,
   testHandler,
   testStorage,
-  type HandlerOverrides,
 } from "@dohc/sync-relay/testing";
 import type { SyncRelayHandler } from "@dohc/sync-relay";
 import type { SyncRelayStorage } from "@dohc/sync-relay/storage";
@@ -95,28 +94,19 @@ interface Relay {
   online: boolean;
   // Answers 404 for every notice route, as a server older than the list does.
   outdated: boolean;
-  // Posts of notices fail in transit; marks still go.
-  failPosts: boolean;
-  // Posts of notices are refused, as the relay refuses a settled skipped notice.
-  refusePosts?: boolean;
-  losePostReplies?: boolean;
-  failPulls: boolean;
   // Runs, and is awaited, as each request leaves.
   onRequest?: (request: Request) => void | Promise<void>;
-  // Runs, and is awaited, after the relay answers and before the answer reaches the store.
-  onAnswer?: (request: Request) => void | Promise<void>;
 }
 
-async function relay(overrides: HandlerOverrides = {}): Promise<Relay> {
+async function relay(): Promise<Relay> {
   clock = 10_000;
   const storage = await testStorage();
   const handler = testHandler(storage, {
     nowMs: () => clock,
     lookupUserDisplayName: (userId) => `Name ${userId}`,
-    ...overrides,
   });
   await claimWorkspace(handler, "owner", WORKSPACE);
-  return { handler, storage, online: true, outdated: false, failPosts: false, failPulls: false };
+  return { handler, storage, online: true, outdated: false };
 }
 
 function account(server: Relay, userId: string): NoticeAccount {
@@ -130,28 +120,14 @@ function account(server: Relay, userId: string): NoticeAccount {
         const request = new Request(input, init);
         await server.onRequest?.(request);
         const path = new URL(request.url).pathname;
-        const failing =
-          request.method === "POST"
-            ? server.failPosts && path === "/sync/notices"
-            : server.failPulls;
-        if (!server.online || failing) throw new TypeError("fetch failed");
-        if (server.refusePosts && request.method === "POST" && path === "/sync/notices") {
-          return Response.json(
-            { ok: false, error: "refused", code: "notice_refused" },
-            { status: 403 },
-          );
-        }
+        if (!server.online) throw new TypeError("fetch failed");
         if (server.outdated && path.startsWith("/sync/notices")) {
           return Response.json(
             { ok: false, error: "not found", code: "not_found" },
             { status: 404 },
           );
         }
-        const answer = await server.handler(request);
-        await server.onAnswer?.(request);
-        if (server.losePostReplies && request.method === "POST" && path === "/sync/notices")
-          throw new TypeError("fetch failed");
-        return answer;
+        return server.handler(request);
       },
     },
   };
@@ -165,7 +141,6 @@ interface Computer {
   generation: number;
   reach: Map<string, NoticeReach>;
   onReach?: () => void;
-  onAccountRead?: () => void;
   onChanged?: () => void;
 }
 
@@ -179,7 +154,6 @@ async function computer(
   options: {
     directory?: string;
     installId?: string;
-    onPersonalAgentsRevision?: Parameters<typeof createNoticeStore>[0]["onPersonalAgentsRevision"];
     refusalNotices?: Parameters<typeof createNoticeStore>[0]["refusalNotices"];
     dismissRefusal?: Parameters<typeof createNoticeStore>[0]["dismissRefusal"];
     fileOperations?: Parameters<typeof createNoticeStore>[0]["fileOperations"];
@@ -200,10 +174,7 @@ async function computer(
       const generation = state.generation;
       if (!account) return null;
       return {
-        get account() {
-          state.onAccountRead?.();
-          return account;
-        },
+        account,
         isCurrent: () => state.generation === generation,
         reachFor: (workspaceId) => {
           state.onReach?.();
@@ -217,7 +188,6 @@ async function computer(
       state.onChanged?.();
     },
     nowMs: () => clock,
-    onPersonalAgentsRevision: options.onPersonalAgentsRevision,
     refusalNotices: options.refusalNotices,
     dismissRefusal: options.dismissRefusal,
     fileOperations: options.fileOperations,

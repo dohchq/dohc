@@ -86,23 +86,14 @@ const savedNoticeMeta = () =>
   JSON.parse(readFileSync(noticeMetaPath(), "utf8")) as Record<string, unknown>;
 const INSTALL_ID = "6f1c1c55-6a52-4a40-8d38-1b2d2e1c1f10";
 
-function telemetry(
-  reporting: Reporting | null = REPORTING,
-  overrides: Partial<
-    Pick<
-      Parameters<typeof createTelemetry>[0],
-      "facts" | "locate" | "statePath" | "serverKind" | "random"
-    >
-  > = {},
-) {
+function telemetry() {
   return createTelemetry({
-    reporting,
+    reporting: REPORTING,
     statePath: statePath(),
     facts: FACTS,
     locate: createCodeLocations([INSTALL], process.platform),
     readCode,
     random: () => 0.5,
-    ...overrides,
     fetch: (async (url: URL | RequestInfo, init?: RequestInit) => {
       const call = { url: String(url), init: init ?? {} };
       calls.push(call);
@@ -112,13 +103,10 @@ function telemetry(
   });
 }
 
-function shown(
-  reporting: Reporting | null = REPORTING,
-  overrides: Parameters<typeof telemetry>[1] = {},
-) {
+function shown() {
   writeFileSync(statePath(), JSON.stringify({ usage: { installId: INSTALL_ID }, errors: true }));
   writeFileSync(noticeMetaPath(), JSON.stringify({ usage: CURRENT_USAGE_NOTICE_VERSION }));
-  return telemetry(reporting, overrides);
+  return telemetry();
 }
 
 interface SentEvent {
@@ -195,15 +183,7 @@ describe("reports wait for the notice and the switches", () => {
     expect(reports.noticeDue(ON)).toEqual({ usage: false, errors: false });
     await vi.advanceTimersByTimeAsync(REPORT_LIMITS.usageFlushMs);
     expect(usageCalls()).toHaveLength(1);
-    const body = JSON.parse(String(usageCalls()[0]!.init.body)) as {
-      api_key: string;
-      batch: Array<{
-        event: string;
-        distinct_id: string;
-        uuid: string;
-        properties: Record<string, unknown>;
-      }>;
-    };
+    const body = sentBody(usageCalls()[0]!);
     expect(body.api_key).toBe("phc_abcdefghij0123");
     expect(body.batch).toHaveLength(1);
     expect(body.batch[0]!.event).toBe("app_launched");

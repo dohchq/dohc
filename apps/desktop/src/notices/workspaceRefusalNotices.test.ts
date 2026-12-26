@@ -1,7 +1,7 @@
 import { realpathSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
 import type { Request, Response } from "@dohc/workspace-engine-client";
-import { EngineRequestError, EngineWorkspaceSessions } from "@dohc/workspace-engine-client/daemon";
+import { EngineWorkspaceSessions } from "@dohc/workspace-engine-client/daemon";
 import { createWorkspaceAuthorityOwner } from "../workspaces/workspaceAuthorityOwner";
 import { createReceivedShareEngineAccess } from "../workspaces/receivedShareEngineAccess";
 import { createCaptureLiveStores } from "../workspaces/workspaceEngineCaptureLiveStore";
@@ -21,13 +21,12 @@ const notice = {
   document: null,
 };
 
-async function fixture(shareView?: RegistryEntry["shareView"]) {
+async function fixture() {
   const workspace: RegistryEntry = {
     workspaceId: "workspace",
     rootPath: await createTestScratch("refusal-attachment-"),
     kind: "personal",
     mode: "local-first",
-    ...(shareView ? { shareView } : {}),
   };
   const authorities = createWorkspaceAuthorityOwner({
     findWorkspace: (id) => (id === workspace.workspaceId ? workspace : null),
@@ -35,21 +34,7 @@ async function fixture(shareView?: RegistryEntry["shareView"]) {
     createState: () => ({}),
   });
   let pending = [notice];
-  // Set once the engine closed the copy for its access: it answers nothing
-  // but close.
-  let closedForAccess = false;
   const sendRequest = vi.fn(async (request: Request): Promise<Response> => {
-    if (closedForAccess && request.method !== "workspace.close") {
-      throw new EngineRequestError(
-        request.id,
-        {
-          code: "FORBIDDEN",
-          message: "share-view-updating-access",
-          retry: "no",
-        } as ConstructorParameters<typeof EngineRequestError>[1],
-        request.method,
-      );
-    }
     if (request.method === "sync.dismissRefusal") {
       const { noticeId, refusalCoordinates } = request.params as {
         noticeId: string;
@@ -114,7 +99,7 @@ async function fixture(shareView?: RegistryEntry["shareView"]) {
   const refusals = createWorkspaceRefusalNotices(deps);
   const directory = await createTestScratch("refusal-notices-");
   const onChanged = vi.fn();
-  let now = Date.now();
+  const now = Date.now();
   const createStore = () => {
     store = createNoticeStore({
       directory,
@@ -129,24 +114,15 @@ async function fixture(shareView?: RegistryEntry["shareView"]) {
   };
   return {
     ...refusals,
-    deps,
     sendRequest,
-    sessions,
-    authorities,
     createStore,
     onChanged,
-    closeForAccess: () => {
-      closedForAccess = true;
-    },
     arriveRefusal: () => {
       pending.push({
         ...notice,
         originSeq: 2,
         refusalCoordinates: [{ originId: "peer", originSeq: 2, reasonSha256: REASON_SHA256 }],
       });
-    },
-    advanceYear: () => {
-      now += 365 * 24 * 60 * 60_000;
     },
     closeEditor: () =>
       authorities.withOperation(workspace.workspaceId, (operation) =>
