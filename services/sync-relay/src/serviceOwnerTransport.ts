@@ -185,7 +185,6 @@ export function serviceOwnerTransport(options: {
       request.method === "liveApplication.ownerState" ||
       request.method === "liveApplication.ownerOutbox"
     ) {
-      configRecord(request.params, ["registrationId"]);
       const state = await readState(request, signal);
       if (request.method === "liveApplication.ownerOutbox") {
         if (!adopted) throw new Error("Native adoption must finish before outbox delivery.");

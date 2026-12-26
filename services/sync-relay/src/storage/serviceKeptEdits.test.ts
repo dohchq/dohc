@@ -9,11 +9,6 @@ afterEach(async () => {
 });
 const document = { workspaceId: scope.workspaceId, objectId: binding.objectId };
 const identity = { replicationEpoch: "epoch-1", streamIdentity: "stream-1" };
-const queue = (outboxId: string, of = identity) => ({
-  workspaceId: scope.workspaceId,
-  identity: of,
-  outboxId,
-});
 
 it("keeps a server-held refusal and its copy across a relay restart, and refuses a changed table", async () => {
   const f = await ticketFixture();
@@ -29,7 +24,11 @@ it("keeps a server-held refusal and its copy across a relay restart, and refuses
       nowMs: 5,
     });
   refuse("refusal-1");
-  const first = f.storage.readServiceKeptEdits(queue("outbox-1"))!.generation;
+  const first = f.storage.readServiceKeptEdits({
+    workspaceId: scope.workspaceId,
+    identity,
+    outboxId: "outbox-1",
+  })!.generation;
   expect(f.storage.serviceKeptEditsHeld(document, identity)).toBe(true);
   expect(() =>
     f.storage.recordServiceKeptEdits({

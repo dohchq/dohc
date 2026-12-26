@@ -68,8 +68,6 @@ function fixture(predecessorActivationId?: string) {
   return {
     binding,
     capture,
-    storage,
-    host,
     transport,
     sendRequest,
     sendLiveOwnerAdoption,

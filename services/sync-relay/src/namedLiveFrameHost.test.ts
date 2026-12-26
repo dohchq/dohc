@@ -22,15 +22,6 @@ import type { LiveUpdateJournalCut, LiveUpdateJournalCommitInput } from "./stora
 import { queueLiveHostRequests } from "./liveHostRequests.js";
 
 const hash = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
-function deferred<T>() {
-  let resolve!: (value: T) => void;
-  return {
-    promise: new Promise<T>((done) => {
-      resolve = done;
-    }),
-    resolve: (value: T) => resolve(value),
-  };
-}
 const cleanup: (() => Promise<void>)[] = [];
 afterEach(async () => {
   for (const close of cleanup.splice(0).reverse()) await close();
@@ -131,7 +122,8 @@ const ack = {
   localYDocSequence: 3,
   applicationReplayed: true,
 };
-async function setup(maxListeners = 4, reserveBytes?: (size: number) => () => void) {
+async function setup() {
+  const maxListeners = 4;
   const state = await fixture();
   cleanup.push(() => state.close());
   const tickets = createLiveTickets({
@@ -172,7 +164,6 @@ async function setup(maxListeners = 4, reserveBytes?: (size: number) => () => vo
     retire: () => invalidated.abort(),
   });
   let requestId = 0;
-  const drain = vi.fn(async () => {});
   const nativeBinding = { ...binding, selectorPaths: [binding.currentPath] };
   peer.response = (request) => {
     if (request.method === "liveApplication.syncOpen")
@@ -187,12 +178,6 @@ async function setup(maxListeners = 4, reserveBytes?: (size: number) => () => vo
         },
         Buffer.from([0, 0, 0]),
       );
-    else if (request.method === "liveApplication.appliedRead")
-      peer.send({
-        type: "response",
-        id: request.id,
-        result: { status: "empty", after: (request.params as { after: JsonValue }).after },
-      });
     else if (request.method === "liveApplication.ack")
       peer.send({ type: "response", id: request.id, result: { status: "applied", ack } });
   };
@@ -211,7 +196,7 @@ async function setup(maxListeners = 4, reserveBytes?: (size: number) => () => vo
     changes,
     deadlineMs: 5000,
     nextRequestId: () => ++requestId,
-    drain,
+    drain: async () => {},
     takeAppliedAck: vi.fn((): typeof ack | undefined => undefined),
   };
   const bounds = {
@@ -228,15 +213,11 @@ async function setup(maxListeners = 4, reserveBytes?: (size: number) => () => vo
     validate,
     native,
     bounds,
-    reserveBytes,
-    validationBudget: reserveBytes
-      ? { reserve: () => () => {}, maxBytes: Number.MAX_SAFE_INTEGER, reserveBytes }
-      : undefined,
   });
   cleanup.push(async () => {
     capture.close();
   });
-  return { ...state, peer, client, changes, invalidated, drain, capture, validate, native, bounds };
+  return { ...state, peer, capture, validate, native, bounds };
 }
 it("shows each named recipient its own share's selector on one binding and one native registration", async () => {
   const f = await setup();
@@ -441,8 +422,8 @@ it("saves a room's edits on the owner's capture, stored under the sender's acces
 it("rechecks revocation after asynchronous validation and never commits its stale result", async () => {
   const f = await setup(),
     commit = journal(f),
-    waiting = deferred<void>(),
-    entered = deferred<void>();
+    waiting = Promise.withResolvers<void>(),
+    entered = Promise.withResolvers<void>();
   const capture = captureNamedLiveFrameHost({
     ticket: f.capture.ticket,
     actor: liveBrowserActor(scope),

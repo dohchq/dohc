@@ -138,6 +138,15 @@ it("uses an existing client for bounded owner adoption and refuses ordinary remo
   try {
     await started;
     await peer!.ready();
+    const binding = {
+      workspaceId: "workspace",
+      mainVersionId: "main",
+      objectId: "object",
+      lineageClaimId: "a".repeat(64),
+      currentPath: "a.md",
+      selectorPaths: ["a.md"],
+      restoreFenceGeneration: 1,
+    };
     const discovery = await peer!.sendRequest({
       id: 1,
       method: "liveApplication.hosts",
@@ -148,17 +157,7 @@ it("uses an existing client for bounded owner adoption and refuses ordinary remo
       id: 2,
       method: "liveApplication.register",
       workspace: "ws-ordinary",
-      params: {
-        binding: {
-          workspaceId: "workspace",
-          mainVersionId: "main",
-          objectId: "object",
-          lineageClaimId: "a".repeat(64),
-          currentPath: "a.md",
-          selectorPaths: ["a.md"],
-          restoreFenceGeneration: 1,
-        },
-      },
+      params: { binding },
     });
     owner.prepareHandoff.mockRejectedValueOnce(new Error("renderer refused"));
     await expect(
@@ -267,15 +266,7 @@ it("uses an existing client for bounded owner adoption and refuses ordinary remo
               journalCursor: 1,
               acceptingHostEpoch: parseHostEpoch(1),
             },
-            binding: {
-              workspaceId: "workspace",
-              mainVersionId: "main",
-              objectId: "object",
-              lineageClaimId: "a".repeat(64),
-              currentPath: "a.md",
-              selectorPaths: ["a.md"],
-              restoreFenceGeneration: 1,
-            },
+            binding,
             authority: {
               principalKind: "owner",
               principalId: "owner",
@@ -296,15 +287,6 @@ it("uses an existing client for bounded owner adoption and refuses ordinary remo
     const received = singleton.sendLiveApplication.mock.calls[0]![1] as { updateBytes: Uint8Array };
     expect(owner.remoteApplied.mock.calls[0]![0]).toBe(received.updateBytes);
     expect(Buffer.from(received.updateBytes).equals(Buffer.from(updateBytes))).toBe(true);
-    const binding = {
-      workspaceId: "workspace",
-      mainVersionId: "main",
-      objectId: "object",
-      lineageClaimId: "a".repeat(64),
-      currentPath: "a.md",
-      selectorPaths: ["a.md"],
-      restoreFenceGeneration: 1,
-    };
     const durableOwner = {
       adoptionId: "adoption",
       expectedLocalSequence: 0,
@@ -314,6 +296,13 @@ it("uses an existing client for bounded owner adoption and refuses ordinary remo
       outboxState: null,
       retryDeliveryId: null,
     };
+    const resume = (id: number, target = binding) =>
+      peer!.sendRequest({
+        id,
+        method: "liveApplication.register",
+        workspace: "ws-ordinary",
+        params: { binding: target, resumeAdoptionId: "adoption" },
+      });
     const handoffs = owner.prepareHandoff.mock.calls.length;
     singleton.sendRequest.mockResolvedValueOnce({ result: durableOwner });
     await expect(
@@ -325,33 +314,11 @@ it("uses an existing client for bounded owner adoption and refuses ordinary remo
       }),
     ).rejects.toThrow();
     singleton.sendRequest.mockResolvedValueOnce({ result: durableOwner });
-    expect(
-      (
-        await peer!.sendRequest({
-          id: 10,
-          method: "liveApplication.register",
-          workspace: "ws-ordinary",
-          params: { binding, resumeAdoptionId: "adoption" },
-        })
-      ).result,
-    ).toEqual({ registrationId: 9 });
+    expect((await resume(10)).result).toEqual({ registrationId: 9 });
     expect(owner.prepareHandoff).toHaveBeenCalledTimes(handoffs);
     expect(singleton.forwardLiveOwnerAdoption).toHaveBeenCalledTimes(1);
-    const pending = await peer!.sendRequest({
-      id: 14,
-      method: "liveApplication.register",
-      workspace: "ws-ordinary",
-      params: { binding, resumeAdoptionId: "adoption" },
-    });
-    expect(pending.result).toMatchObject({ status: "pending" });
+    expect((await resume(14)).result).toMatchObject({ status: "pending" });
     expect(singleton.forwardLiveOwnerAdoption).toHaveBeenCalledTimes(1);
-    const resume = (id: number, target = binding) =>
-      peer!.sendRequest({
-        id,
-        method: "liveApplication.register",
-        workspace: "ws-ordinary",
-        params: { binding: target, resumeAdoptionId: "adoption" },
-      });
     expect((await resume(15)).result).toMatchObject({ status: "pending" });
     const nativeRegisters = () =>
       singleton.sendRequest.mock.calls.filter(
@@ -419,18 +386,7 @@ it("uses an existing client for bounded owner adoption and refuses ordinary remo
     // A refusal carries the head it refused and its key, so native records it once.
     const refused = { deliveryId: "delivery-1", refusalKey: "refusal-1" },
       refusal = { deliveryId: "delivery-1", key: "refusal-1" };
-    singleton.sendRequest.mockResolvedValueOnce({ result: { state: "quarantined" } });
-    await peer!.sendRequest({
-      id: 31,
-      method: "liveApplication.quarantineOwnerOutbox",
-      workspace: "ws-ordinary",
-      params: { registrationId: 9, reason: "provenance-refused", ...refused },
-    });
-    expect(singleton.sendRequest.mock.lastCall?.[0]).toMatchObject({
-      method: "ydoc.ownerOutbox.quarantine",
-      params: { outboxId: "outbox", reason: "provenance-refused", refusal },
-    });
-    for (const reason of ["capacity-refused", "invalid-update"]) {
+    for (const reason of ["provenance-refused", "capacity-refused", "invalid-update"]) {
       singleton.sendRequest.mockResolvedValueOnce({ result: { state: "quarantined" } });
       await peer!.sendRequest({
         id: 32,

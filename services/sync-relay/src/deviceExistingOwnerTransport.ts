@@ -350,6 +350,33 @@ export function startExistingOwnerDeviceTransport(options: {
         workspace: operation.workspace,
         deadlineMs: config.requestDeadlineMs,
       };
+      const nativeOwnerState = (
+        session: ExistingOwnerSession,
+        registrationId: number,
+        id = request.id,
+      ) => {
+        return config.client.sendRequest(
+          {
+            ...request,
+            id,
+            method: "liveApplication.ownerState",
+            params: { registrationId, sessionId: session.nativeSessionId },
+          },
+          signal,
+        );
+      };
+      const checkedState = (session: ExistingOwnerSession, response: { result?: unknown }) => {
+        session.assertCurrent();
+        return configRecord(response.result, [
+          "adoptionId",
+          "expectedLocalSequence",
+          "throughCursor",
+          "outboxId",
+          "pendingBytes",
+          "outboxState",
+          "retryDeliveryId",
+        ]);
+      };
       if (operation.method === "liveApplication.hosts") {
         if (operation.workspace || Object.keys(operation.params).length)
           throw new Error("Invalid owner discovery.");
@@ -443,25 +470,7 @@ export function startExistingOwnerDeviceTransport(options: {
           owner.assertCurrent();
           if (resumeAdoptionId !== undefined) {
             if (existing?.handoffTimer) throw new Error("Owner handoff is already active.");
-            const response = await config.client.sendRequest(
-              {
-                ...request,
-                id: next(),
-                method: "liveApplication.ownerState",
-                params: { registrationId: nativeId, sessionId: owner.nativeSessionId },
-              },
-              signal,
-            );
-            owner.assertCurrent();
-            const state = configRecord(response.result, [
-              "adoptionId",
-              "expectedLocalSequence",
-              "throughCursor",
-              "outboxId",
-              "pendingBytes",
-              "outboxState",
-              "retryDeliveryId",
-            ]);
+            const state = checkedState(owner, await nativeOwnerState(owner, nativeId, next()));
             if (state.throughCursor === null) {
               await send(
                 {
@@ -579,24 +588,7 @@ export function startExistingOwnerDeviceTransport(options: {
           armedHandoff = true;
           await owner.prepareHandoff(signal);
           owner.assertCurrent();
-          const response = await config.client.sendRequest(
-            {
-              ...request,
-              method: operation.method,
-              params: { registrationId: registration.nativeId, sessionId: owner.nativeSessionId },
-            },
-            signal,
-          );
-          owner.assertCurrent();
-          const state = configRecord(response.result, [
-            "adoptionId",
-            "expectedLocalSequence",
-            "throughCursor",
-            "outboxId",
-            "pendingBytes",
-            "outboxState",
-            "retryDeliveryId",
-          ]);
+          const state = checkedState(owner, await nativeOwnerState(owner, registration.nativeId));
           result = {
             adoptionId: state.adoptionId,
             expectedLocalSequence: state.expectedLocalSequence,
@@ -607,24 +599,7 @@ export function startExistingOwnerDeviceTransport(options: {
         } else if (operation.method === "liveApplication.ownerOutbox") {
           configRecord(operation.params, ["registrationId"]);
           if (!registration.adopted) throw new Error("Owner adoption must finish first.");
-          const response = await config.client.sendRequest(
-            {
-              ...request,
-              method: "liveApplication.ownerState",
-              params: { registrationId: registration.nativeId, sessionId: owner.nativeSessionId },
-            },
-            signal,
-          );
-          owner.assertCurrent();
-          const state = configRecord(response.result, [
-            "adoptionId",
-            "expectedLocalSequence",
-            "throughCursor",
-            "outboxId",
-            "pendingBytes",
-            "outboxState",
-            "retryDeliveryId",
-          ]);
+          const state = checkedState(owner, await nativeOwnerState(owner, registration.nativeId));
           registration.outboxId = state.outboxId === null ? undefined : string(state.outboxId);
           result = {
             outboxId: registration.outboxId ?? null,

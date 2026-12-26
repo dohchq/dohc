@@ -3,15 +3,6 @@ import { type EngineClient } from "@dohc/workspace-engine-client/daemon";
 import { HeldReadBusyError, heldReadLane, queueLiveHostRequests } from "./liveHostRequests.js";
 import { stopRelayMainThreadTiming } from "./relayMainThreadTiming.js";
 
-function deferred<T>() {
-  let resolve!: (value: T) => void;
-  return {
-    promise: new Promise<T>((done) => {
-      resolve = done;
-    }),
-    resolve: (value: T) => resolve(value),
-  };
-}
 const request = (id: number) => ({
   id,
   method: "liveApplication.settle",
@@ -44,9 +35,6 @@ function fixture(maxPending = 4, maxRetainedInputBytes = 1_000_000) {
       _limit: number,
       signal?: AbortSignal,
     ) => invoke(input, signal),
-    readLiveApplicationAck(input: { id: number }, _identity: unknown, signal?: AbortSignal) {
-      return this.sendRequest(input, signal);
-    },
   };
   const retire = vi.fn(() => lifetime.abort(new Error("retired")));
   const client = queueLiveHostRequests(native as unknown as EngineClient, {
@@ -68,7 +56,7 @@ afterEach(() => {
 it("expires a queued wait without cancelling another caller's active request", async () => {
   vi.useFakeTimers();
   const f = fixture(),
-    release = deferred<unknown>();
+    release = Promise.withResolvers<unknown>();
   f.invoke.mockImplementationOnce(() => release.promise);
   const active = f.client.sendRequest(request(1));
   const pending = expect(f.client.readNextLiveApplied(request(2), position, 100)).rejects.toThrow(
@@ -133,7 +121,7 @@ function heldLane() {
 
 it("refuses a different held read for a workspace that has one, and lets an identical one join it", async () => {
   const l = heldLane(),
-    answer = deferred<unknown>(),
+    answer = Promise.withResolvers<unknown>(),
     work = vi.fn(l.work(answer.promise));
   const first = l.read("workspace", "read", undefined, work),
     joined = l.read("workspace", "read", undefined, work);

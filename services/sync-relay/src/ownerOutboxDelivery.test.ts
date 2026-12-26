@@ -1,6 +1,4 @@
 import { createHash } from "node:crypto";
-import { liveValidation } from "./liveValidation.js";
-import { afterAll } from "vitest";
 import { expect, it, vi } from "vitest";
 import { OwnerKnownRefusals } from "@dohc/workspace-engine-client/owner-ydoc-drainer";
 import { drainOwnerOutbox, type OwnerOutboxAdmission } from "./ownerOutboxDelivery.js";
@@ -66,29 +64,10 @@ function fixture(
     sequence,
     offset,
   });
-  const methods: Record<string, string> = {
-    "ydoc.ownerOutbox.acknowledge": "liveApplication.acknowledgeOwnerOutbox",
-    "ydoc.ownerOutbox.readPending": "liveApplication.readOwnerOutbox",
-  };
   const client = {
     sendRequest: vi.fn(
       async (request: { id: number; method: string; params: Record<string, unknown> }) => {
-        const method = methods[request.method] ?? request.method;
-        if (method === "liveApplication.register")
-          return { id: request.id, result: { registrationId: 1 } };
-        if (method === "liveApplication.ownerState")
-          return {
-            id: request.id,
-            result: {
-              adoptionId: "adoption",
-              expectedLocalSequence: 7,
-              throughCursor: 0,
-              outboxId: "outbox",
-              pendingBytes: pendingBytes(),
-              outboxState: state.value,
-              retryDeliveryId: state.retryDeliveryId,
-            },
-          };
+        const { method } = request;
         if (method === "liveApplication.ownerOutbox")
           return {
             id: request.id,
@@ -158,13 +137,11 @@ function fixture(
             }),
           );
           following = cursor(snapshot, "base");
-        } else if (current.part === "base") {
-          bytes = base;
-          following = firstEntryCursor;
         } else if (current.part === "entryHeader") {
           bytes = Buffer.from(JSON.stringify(entry));
           following = cursor(snapshot, "update", current.sequence);
         } else {
+          expect(current.part).toBe("update");
           bytes = Buffer.from(update(current.sequence));
           const next = entries.find((row) => row.sequence > current.sequence);
           following = next ? cursor(snapshot, "entryHeader", next.sequence) : null;
@@ -281,29 +258,27 @@ it("proves the adoption's seed applied only from the host's verified ACK, before
   expect(f.receipts).toMatchObject([{ deliveryId: "delivery-1" }]);
 });
 
-it.each([{ agentId: "trip-agent", onBehalfOf: null, depth: 0 }])(
-  "uses authenticated account names and refuses another account's metadata (%j)",
-  async (declared) => {
-    const f = fixture(1, 10_000, declared);
-    f.admission.trustedAccount = vi.fn(async (accountId) => ({ accountId, name: "Owner name" }));
-    await f.run();
-    expect(f.admission.trustedAccount).toHaveBeenCalledWith("owner");
-    expect(f.storage.commitLiveUpdateJournal.mock.calls[0]![0]).toMatchObject({
-      trustedAccount: { accountId: "owner", name: "Owner name" },
-      metadata: {
-        authorContext: {
-          kind: "account",
-          accountId: "owner",
-          ...(declared ? { agent: { agentId: "trip-agent", depth: 0 } } : {}),
-        },
+it("uses authenticated account names and refuses another account's metadata", async () => {
+  const declared = { agentId: "trip-agent", onBehalfOf: null, depth: 0 };
+  const f = fixture(1, 10_000, declared);
+  f.admission.trustedAccount = vi.fn(async (accountId) => ({ accountId, name: "Owner name" }));
+  await f.run();
+  expect(f.admission.trustedAccount).toHaveBeenCalledWith("owner");
+  expect(f.storage.commitLiveUpdateJournal.mock.calls[0]![0]).toMatchObject({
+    trustedAccount: { accountId: "owner", name: "Owner name" },
+    metadata: {
+      authorContext: {
+        kind: "account",
+        accountId: "owner",
+        agent: { agentId: "trip-agent", depth: 0 },
       },
-    });
-    const changed = fixture(1, 10_000, declared);
-    changed.admission.trustedAccount = () => ({ accountId: "another", name: "Another" });
-    await expect(changed.run()).rejects.toThrow("Owner account changed.");
-    expect(changed.storage.commitLiveUpdateJournal).not.toHaveBeenCalled();
-  },
-);
+    },
+  });
+  const changed = fixture(1, 10_000, declared);
+  changed.admission.trustedAccount = () => ({ accountId: "another", name: "Another" });
+  await expect(changed.run()).rejects.toThrow("Owner account changed.");
+  expect(changed.storage.commitLiveUpdateJournal).not.toHaveBeenCalled();
+});
 
 it("quarantines a terminal capacity refusal without acknowledging or retrying it", async () => {
   const f = fixture(3);
@@ -427,12 +402,9 @@ const store = { replicationEpoch: "epoch", streamIdentity: "stream" };
 // The key of a queue's row in the store of `identity`.
 const at = (outboxId: string, identity: Store = store) =>
   JSON.stringify([identity.replicationEpoch, identity.streamIdentity, outboxId]);
-function keptOnServer(
-  f: ReturnType<typeof fixture>,
-  rows = new Map<string, KeptRow>(),
-  identity: Store = store,
-) {
-  Object.assign(f.admission, { keptOnServer: identity });
+function keptOnServer(f: ReturnType<typeof fixture>) {
+  const rows = new Map<string, KeptRow>();
+  Object.assign(f.admission, { keptOnServer: store });
   Object.assign(f.storage, {
     recordServiceKeptEdits: vi.fn((input: KeptRow) => {
       const key = at(input.outboxId, input.identity);
@@ -488,8 +460,4 @@ it("leaves no server-held quarantine without its record, whatever is lost betwee
   Object.assign(healed.admission, { refusals: new OwnerKnownRefusals() });
   expect(await healed.run()).toEqual({ admittedEntries: 3, hasMore: false });
   expect(kept.size).toBe(0);
-});
-
-afterAll(async () => {
-  await liveValidation.close();
 });
