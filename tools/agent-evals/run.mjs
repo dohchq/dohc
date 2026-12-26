@@ -314,6 +314,7 @@ async function regrade(options) {
     const { calls, text, ended, waits, env, folder, ...row } = JSON.parse(
       await readFile(join(out, "samples", name), "utf8"),
     );
+    if (!row.replay) throw new Error("Regrade needs saved replay samples");
     if (row.error) rows.push(row);
     else {
       const { pass, mistake, undecided, ...rest } = row;
@@ -325,8 +326,7 @@ async function regrade(options) {
       });
     }
   }
-  if (!rows.length || rows.some((row) => !row.replay))
-    throw new Error("Regrade needs saved replay samples");
+  if (!rows.length) throw new Error("Regrade needs saved replay samples");
   const cases = [...new Set(rows.map((row) => row.case))].map((id) => ({ id, kind: "bad" }));
   const summary = summarize({
     rows,

@@ -151,6 +151,27 @@ test("denied calls are neither executed mistakes nor successes, even on regrade"
   assert.doesNotMatch(summary, /stale|cargo test/);
 });
 
+test("regrade rejects a synthetic run before grading or replacing its reports", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "synthetic-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await mkdir(join(root, "samples"));
+  await writeFile(
+    join(root, "samples", "a.json"),
+    JSON.stringify({ case: "npx-in-pnpm", calls: [] }),
+  );
+  await writeFile(join(root, "results.jsonl"), "original results");
+  await writeFile(join(root, "summary.md"), "original summary");
+  const run = spawnSync(
+    process.execPath,
+    [join(import.meta.dirname, "run.mjs"), "regrade", "--out", root],
+    { encoding: "utf8" },
+  );
+  assert.equal(run.status, 1);
+  assert.match(run.stderr, /Regrade needs saved replay samples/);
+  assert.equal(await readFile(join(root, "results.jsonl"), "utf8"), "original results");
+  assert.equal(await readFile(join(root, "summary.md"), "utf8"), "original summary");
+});
+
 test(
   "a timeout closes inherited pipes in the sample process group",
   { skip: process.platform === "win32", timeout: 10000 },
