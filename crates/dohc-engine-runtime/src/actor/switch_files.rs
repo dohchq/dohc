@@ -3,7 +3,7 @@
 use super::ActorHandle;
 use super::history_operations::compared_file_kind;
 use super::materialization::{SelfWriteRecorder, replay_for_fence, switch_job_matches_active};
-use super::versions::{SwitchProjection, is_folder, load_projection_secret_key};
+use super::versions::{SwitchProjection, is_folder, projection_secret_key};
 use crate::error::RuntimeError;
 use dohc_engine_crypto::SecretDataKey;
 use dohc_engine_domain::{
@@ -131,10 +131,7 @@ impl FileHistory {
         &'a mut self,
         store: &'a mut EngineStore,
     ) -> Result<SecretFileStore<'a>, RuntimeError> {
-        if self.key.is_none() {
-            self.key = Some(load_projection_secret_key(store)?);
-        }
-        let key = self.key.as_ref().expect("secret key loaded");
+        let key = projection_secret_key(store, &mut self.key)?;
         Ok(SecretFileStore::new(store, key))
     }
 

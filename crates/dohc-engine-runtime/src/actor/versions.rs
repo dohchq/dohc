@@ -324,6 +324,7 @@ struct SwitchSnapshotMeta {
     updated_at_ms: i64,
     content_sha256: String,
     captured: bool,
+    binary_with_text_copy: bool,
 }
 
 fn list_switch_snapshot_metadata(
@@ -336,7 +337,8 @@ fn list_switch_snapshot_metadata(
             let mut stmt = conn
                 .prepare_cached(
                     "SELECT s.path, s.updated_at_ms, COALESCE(s.content_kind, 'text'), \
-                     b.sha256, bb.sha256, s.metadata_origin = 'capture' \
+                     b.sha256, bb.sha256, s.metadata_origin = 'capture', \
+                     EXISTS(SELECT 1 FROM blobs WHERE sha256 = s.binary_sha256) \
                      FROM snapshots s \
                      LEFT JOIN blobs b ON b.sha256 = s.blob_sha256 \
                      LEFT JOIN binary_blobs bb ON bb.sha256 = s.binary_sha256 \
@@ -353,13 +355,21 @@ fn list_switch_snapshot_metadata(
                         row.get::<_, Option<String>>(3)?,
                         row.get::<_, Option<String>>(4)?,
                         row.get::<_, bool>(5)?,
+                        row.get::<_, bool>(6)?,
                     ))
                 })
                 .map_err(StorageError::corrupt_public)?;
             let mut out = Vec::new();
             for row in rows {
-                let (path, updated_at_ms, content_kind, text_sha, binary_sha, captured) =
-                    row.map_err(StorageError::corrupt_public)?;
+                let (
+                    path,
+                    updated_at_ms,
+                    content_kind,
+                    text_sha,
+                    binary_sha,
+                    captured,
+                    binary_with_text_copy,
+                ) = row.map_err(StorageError::corrupt_public)?;
                 let content_sha256 = match content_kind.as_str() {
                     "text" => text_sha.ok_or(DomainError::StateCorrupt {
                         reason: "text snapshot is missing its blob",
@@ -378,6 +388,7 @@ fn list_switch_snapshot_metadata(
                     updated_at_ms,
                     content_sha256,
                     captured,
+                    binary_with_text_copy,
                 });
             }
             Ok::<_, DomainError>(out)
@@ -393,22 +404,16 @@ fn stage_empty_blob_if_deleting(
         .iter()
         .any(|projection| projection.operation == MaterializationOperation::Delete)
     {
-        let stored_sha = put_binary_blob(tx, &[])?;
-        if stored_sha != hex_sha256(&[]) {
-            return Err(StorageError::corrupt_public(rusqlite::Error::InvalidQuery));
-        }
+        put_binary_blob(tx, &[])?;
     }
     Ok(())
 }
 
-fn verify_text_blob_in_conn(conn: &rusqlite::Connection, sha: &str) -> Result<(), StorageError> {
-    let row: Option<(i64, String)> = dohc_engine_storage::text::with_length(conn, sha)
-        .optional()
-        .map_err(StorageError::corrupt_public)?;
-    if let Some((byte_length, text)) = row
-        && (usize::try_from(byte_length).ok() != Some(text.len())
-            || text.len() > dohc_engine_storage::MAX_BLOB_BYTES
-            || hex_sha256(text.as_bytes()) != sha)
+// A text copy can share a binary head's digest. Verify the binary itself
+// when that copy could satisfy the text-first materialization read.
+fn verify_binary_head(conn: &rusqlite::Connection, sha: &str) -> Result<(), StorageError> {
+    if !dohc_engine_storage::is_stored_in_parts(conn, sha)?
+        && dohc_engine_storage::get_binary_blob(conn, sha)?.is_none()
     {
         return Err(StorageError::BlobIntegrity {
             sha256: sha.to_owned(),
@@ -417,34 +422,46 @@ fn verify_text_blob_in_conn(conn: &rusqlite::Connection, sha: &str) -> Result<()
     Ok(())
 }
 
-/// Verify the distinct text blobs referenced by scheduled write projections
+fn verify_inline_blob(conn: &rusqlite::Connection, sha: &str) -> Result<(), StorageError> {
+    // The large-file writer verifies part-backed content while streaming it.
+    if !dohc_engine_storage::is_large_content(conn, sha)?
+        && dohc_engine_storage::blob::get_materialization_blob(conn, sha)?.is_none()
+    {
+        return Err(StorageError::BlobIntegrity {
+            sha256: sha.to_owned(),
+        });
+    }
+    Ok(())
+}
+
+/// Verify the distinct inline blobs referenced by scheduled write projections
 /// before committing any write/delete jobs or active-version updates, so a
-/// corrupt text payload can never let a paired delete commit and unlink the
+/// corrupt inline payload can never let a paired delete commit and unlink the
 /// intact source before write replay detects the integrity failure.
-fn verify_scheduled_text_blobs_in_tx(
+fn verify_scheduled_blobs_in_tx(
     tx: &rusqlite::Transaction<'_>,
     projections: &[SwitchProjection],
 ) -> Result<(), StorageError> {
     let mut checked: HashSet<&str> = HashSet::new();
     for projection in projections {
-        if projection.operation != MaterializationOperation::Write {
+        if projection.operation != MaterializationOperation::Write || projection.is_secret() {
             continue;
         }
         let sha = projection.spec.content_sha256.as_str();
         if !checked.insert(sha) {
             continue;
         }
-        verify_text_blob_in_conn(tx, sha)?;
+        verify_inline_blob(tx, sha)?;
     }
     Ok(())
 }
 
-/// Preflight the distinct text blobs referenced by writes in a sync page that
+/// Preflight the distinct inline blobs referenced by writes in a sync page that
 /// also contains deletes, before any earlier delete batch commits and replays.
 /// This covers dependent cross-batch pairs such as case-only renames
 /// (`old.md` -> `Old.md`) and file/folder replacements while streaming one
-/// text payload at a time.
-fn preflight_relay_page_text_blobs(
+/// inline payload at a time.
+fn preflight_relay_page_blobs(
     store: &EngineStore,
     workspace_id: &str,
     version_id: &str,
@@ -459,24 +476,24 @@ fn preflight_relay_page_text_blobs(
     if !has_delete
         || !page
             .iter()
-            .any(|(_, change, has_head)| *has_head && change.content_kind == "text")
+            .any(|(_, change, has_head)| *has_head && change.content_kind != "secret")
     {
         return Ok(());
     }
     store.read_with(|conn| {
         let mut checked: HashSet<String> = HashSet::new();
         for (_, change, has_head) in page {
-            if !*has_head || change.content_kind != "text" {
+            if !*has_head || change.content_kind == "secret" {
                 continue;
             }
             if token.is_cancelled() {
                 return Err(RuntimeError::Cancelled);
             }
             if let Some(sha) =
-                relay_text_head_sha_in_conn(conn, workspace_id, version_id, &change.path)?
+                relay_ordinary_head_sha_in_conn(conn, workspace_id, version_id, &change.path)?
                 && !checked.contains(&sha)
             {
-                verify_text_blob_in_conn(conn, &sha)?;
+                verify_inline_blob(conn, &sha)?;
                 checked.insert(sha);
             }
         }
@@ -516,12 +533,6 @@ fn path_key(path: &str) -> Vec<String> {
 
 fn is_inside(path: &[String], ancestor: &[String]) -> bool {
     path.len() > ancestor.len() && path.starts_with(ancestor)
-}
-
-/// Whether a delete at the path keyed `path` must run before one of the
-/// page's writes, keyed `writes`: it lies inside that write's folder.
-fn relay_delete_precedes_write(path: &[String], writes: &[Vec<String>]) -> bool {
-    writes.iter().any(|write| is_inside(path, write))
 }
 
 /// Whether a real folder, not a link to one, stands at `path`.
@@ -698,7 +709,7 @@ fn run_relay_batch(
         complete_held_switch_jobs(tx, workspace_id, holds, now_ms, |_, path| {
             targets.contains(&path_collision_key(path))
         })?;
-        verify_scheduled_text_blobs_in_tx(tx, &batch)?;
+        verify_scheduled_blobs_in_tx(tx, &batch)?;
         stage_empty_blob_if_deleting(tx, &batch)?;
         for projection in &batch {
             upsert_projection_job(tx, &projection.spec, projection.operation)?;
@@ -1191,184 +1202,199 @@ fn plan_plaintext_switch(
     )?;
     let mut previous_inner = PreviousPaths::new(workspace_id, previous_version_id);
     let mut projections = Vec::new();
-    if !policy.is_degraded() {
-        for snapshot in &target {
-            if token.is_cancelled() {
-                return Err(RuntimeError::Cancelled);
+    for snapshot in &target {
+        if token.is_cancelled() {
+            return Err(RuntimeError::Cancelled);
+        }
+        // This computer made a captured file, so its short name is taken
+        // only while it reaches another file.
+        let unfit = !name_fits(root_dir, &snapshot.path)
+            && (!snapshot.captured
+                || name_is_impossible(&snapshot.path)
+                || root_dir.join(&snapshot.path).symlink_metadata().is_ok());
+        if unfit {
+            aside.push((snapshot.path.clone(), SetAsideReason::Name));
+            continue;
+        }
+        if !is_access_marker(&snapshot.path)
+            && !resolve_effective_policy(
+                &snapshot.path,
+                policy.files_policy.as_deref(),
+                policy.visibility_policy.as_deref(),
+            )
+            .tracked
+        {
+            // The folder lacks what another computer put here, and capture
+            // must not read that as a deletion.
+            if !snapshot.captured {
+                aside.push((snapshot.path.clone(), SetAsideReason::Rules));
             }
-            // This computer made a captured file, so its short name is taken
-            // only while it reaches another file.
-            let unfit = !name_fits(root_dir, &snapshot.path)
-                && (!snapshot.captured
-                    || name_is_impossible(&snapshot.path)
-                    || root_dir.join(&snapshot.path).symlink_metadata().is_ok());
-            if unfit {
-                aside.push((snapshot.path.clone(), SetAsideReason::Name));
+            continue;
+        }
+        if let Some(reason) = leaves.keeps_out(root_dir, &snapshot.path) {
+            aside.push((snapshot.path.clone(), reason));
+            continue;
+        }
+        let Some(SwitchTarget {
+            state, preimage, ..
+        }) = switch_target(holds, &snapshot.path, target_version_id, || {
+            probe_target(probe, &snapshot.path, kind(&snapshot.path))
+        })
+        else {
+            continue;
+        };
+        let preimage = match preimage {
+            Some(preimage) => preimage,
+            None if replaces_folder(
+                store,
+                root_dir,
+                &snapshot.path,
+                previous_paths.iter().map(|(path, _)| path.as_str()),
+                &mut previous_inner,
+            )? =>
+            {
+                Preimage::Absent
+            }
+            None => {
+                if !already_has(
+                    probe,
+                    &snapshot.path,
+                    &snapshot.content_sha256,
+                    &previous_content,
+                ) && !stayed.stays(
+                    probe,
+                    (workspace_id, &snapshot.path),
+                    kind(&snapshot.path),
+                    &snapshot.content_sha256,
+                ) {
+                    skipped.push(SkippedFile {
+                        path: snapshot.path.clone(),
+                        operation: MaterializationOperation::Write,
+                        kind: kind(&snapshot.path),
+                        unreadable: state == ProjectionTargetState::Unreadable,
+                    });
+                }
                 continue;
             }
-            if !is_access_marker(&snapshot.path)
+        };
+        let desired_sha256 = &snapshot.content_sha256;
+        if projection_matches(&state, desired_sha256)
+            && !spelling_differs(probe, &spelling_aliases, &snapshot.path)
+        {
+            continue;
+        }
+        if snapshot.binary_with_text_copy {
+            store.read_with(|conn| verify_binary_head(conn, desired_sha256))?;
+        }
+        projections.push(planned_projection(
+            workspace_id,
+            target_version_id,
+            snapshot.path.clone(),
+            MaterializationOperation::Write,
+            desired_sha256.clone(),
+            preimage,
+            snapshot.updated_at_ms,
+            now_ms,
+            false,
+        ));
+    }
+    let empty_sha = hex_sha256(&[]);
+    for (path, target_generation) in previous_paths {
+        if token.is_cancelled() {
+            return Err(RuntimeError::Cancelled);
+        }
+        if leaves.own(root_dir, &path)
+            || !name_fits(root_dir, &path)
+            || holds
+                .get(&path)
+                .is_some_and(|(path, _)| target_holds.contains(path))
+            || projection_target_contains(root_dir, &path, &target_paths, &mut target_case_paths)
+            || !is_access_marker(&path)
                 && !resolve_effective_policy(
-                    &snapshot.path,
+                    &path,
                     policy.files_policy.as_deref(),
                     policy.visibility_policy.as_deref(),
                 )
                 .tracked
-            {
-                // The folder lacks what another computer put here, and capture
-                // must not read that as a deletion.
-                if !snapshot.captured {
-                    aside.push((snapshot.path.clone(), SetAsideReason::Rules));
-                }
-                continue;
-            }
-            if let Some(reason) = leaves.keeps_out(root_dir, &snapshot.path) {
-                aside.push((snapshot.path.clone(), reason));
-                continue;
-            }
-            let held = holds.get(&snapshot.path);
-            if held.is_some_and(|(_, hold)| hold.source_version_id == target_version_id) {
-                continue;
-            }
-            let state = if held.is_some() {
-                ProjectionTargetState::UntrackedContent
-            } else {
-                probe_target(probe, &snapshot.path, kind(&snapshot.path))
-            };
-            let preimage = match held
-                .map(|(_, hold)| hold.preimage.clone())
-                .or_else(|| projection_preimage(&state))
-            {
-                Some(preimage) => preimage,
-                None if replaces_folder(
-                    store,
-                    root_dir,
-                    &snapshot.path,
-                    previous_paths.iter().map(|(path, _)| path.as_str()),
-                    &mut previous_inner,
-                )? =>
-                {
-                    Preimage::Absent
-                }
-                None => {
-                    if !already_has(
-                        probe,
-                        &snapshot.path,
-                        &snapshot.content_sha256,
-                        &previous_content,
-                    ) && !stayed.stays(
-                        probe,
-                        (workspace_id, &snapshot.path),
-                        kind(&snapshot.path),
-                        &snapshot.content_sha256,
-                    ) {
-                        skipped.push(SkippedFile {
-                            path: snapshot.path.clone(),
-                            operation: MaterializationOperation::Write,
-                            kind: kind(&snapshot.path),
-                            unreadable: state == ProjectionTargetState::Unreadable,
-                        });
-                    }
-                    continue;
-                }
-            };
-            let desired_sha256 = &snapshot.content_sha256;
-            if projection_matches(&state, desired_sha256)
-                && !spelling_differs(probe, &spelling_aliases, &snapshot.path)
-            {
-                continue;
-            }
-            projections.push(planned_projection(
-                workspace_id,
-                target_version_id,
-                snapshot.path.clone(),
-                MaterializationOperation::Write,
-                desired_sha256.clone(),
-                preimage,
-                snapshot.updated_at_ms,
-                now_ms,
-                false,
-            ));
+        {
+            continue;
         }
-    }
-    if !policy.is_degraded() {
-        let empty_sha = hex_sha256(&[]);
-        for (path, target_generation) in previous_paths {
-            if token.is_cancelled() {
-                return Err(RuntimeError::Cancelled);
+        let Some(SwitchTarget {
+            state,
+            preimage,
+            held,
+        }) = switch_target(holds, &path, target_version_id, || {
+            probe_target(probe, &path, kind(&path))
+        })
+        else {
+            continue;
+        };
+        let Some(preimage) = preimage else {
+            if state == ProjectionTargetState::Unreadable {
+                skipped.push(SkippedFile {
+                    kind: kind(&path),
+                    path,
+                    operation: MaterializationOperation::Delete,
+                    unreadable: true,
+                });
+            } else if !held && let Some(older) = previous_content.get(&path) {
+                stayed.leave(probe, (workspace_id, &path), kind(&path), older);
             }
-            if leaves.own(root_dir, &path)
-                || !name_fits(root_dir, &path)
-                || holds
-                    .get(&path)
-                    .is_some_and(|(path, _)| target_holds.contains(path))
-                || projection_target_contains(
-                    root_dir,
-                    &path,
-                    &target_paths,
-                    &mut target_case_paths,
-                )
-                || !is_access_marker(&path)
-                    && !resolve_effective_policy(
-                        &path,
-                        policy.files_policy.as_deref(),
-                        policy.visibility_policy.as_deref(),
-                    )
-                    .tracked
-            {
-                continue;
-            }
-            let held = holds.get(&path);
-            if held.is_some_and(|(_, hold)| hold.source_version_id == target_version_id) {
-                continue;
-            }
-            let state = if held.is_some() {
-                ProjectionTargetState::UntrackedContent
-            } else {
-                probe_target(probe, &path, kind(&path))
-            };
-            let Some(preimage) = held
-                .map(|(_, hold)| hold.preimage.clone())
-                .or_else(|| projection_preimage(&state))
-            else {
-                if state == ProjectionTargetState::Unreadable {
-                    skipped.push(SkippedFile {
-                        kind: kind(&path),
-                        path,
-                        operation: MaterializationOperation::Delete,
-                        unreadable: true,
-                    });
-                } else if held.is_none()
-                    && let Some(older) = previous_content.get(&path)
-                {
-                    stayed.leave(probe, (workspace_id, &path), kind(&path), older);
-                }
-                continue;
-            };
-            if held.is_none() && matches!(preimage, Preimage::Absent) {
-                continue;
-            }
-            projections.push(planned_projection(
-                workspace_id,
-                target_version_id,
-                path,
-                MaterializationOperation::Delete,
-                empty_sha.clone(),
-                preimage,
-                target_generation,
-                now_ms,
-                false,
-            ));
+            continue;
+        };
+        if !held && matches!(preimage, Preimage::Absent) {
+            continue;
         }
+        projections.push(planned_projection(
+            workspace_id,
+            target_version_id,
+            path,
+            MaterializationOperation::Delete,
+            empty_sha.clone(),
+            preimage,
+            target_generation,
+            now_ms,
+            false,
+        ));
     }
     Ok(projections)
 }
 
-fn secret_ciphertext_sha(
+struct SwitchTarget {
+    state: ProjectionTargetState,
+    preimage: Option<Preimage>,
+    held: bool,
+}
+
+/// A hold supplies the preimage without touching disk. Returning to its
+/// own version leaves the held file alone.
+fn switch_target(
+    holds: &PlacementHolds,
+    path: &str,
+    version: &str,
+    probe: impl FnOnce() -> ProjectionTargetState,
+) -> Option<SwitchTarget> {
+    if let Some((_, hold)) = holds.get(path) {
+        return (hold.source_version_id != version).then(|| SwitchTarget {
+            state: ProjectionTargetState::UntrackedContent,
+            preimage: Some(hold.preimage.clone()),
+            held: true,
+        });
+    }
+    let state = probe();
+    Some(SwitchTarget {
+        preimage: projection_preimage(&state),
+        state,
+        held: false,
+    })
+}
+
+pub(super) fn secret_ciphertext_sha(
     store: &EngineStore,
     workspace_id: &str,
     version_id: &str,
     path: &str,
-) -> Result<String, RuntimeError> {
+) -> Result<Option<String>, RuntimeError> {
     let ciphertext_base64: Option<String> = store.read_with(|connection| {
         connection
             .query_row(
@@ -1380,23 +1406,41 @@ fn secret_ciphertext_sha(
             .optional()
             .map_err(StorageError::corrupt_public)
     })?;
-    let ciphertext_base64 = ciphertext_base64.ok_or(DomainError::StateCorrupt {
-        reason: "secret tip has no ciphertext identity",
-    })?;
-    let ciphertext = dohc_engine_crypto::base64::forgiving_decode(&ciphertext_base64);
-    Ok(hex_sha256(&ciphertext))
+    Ok(ciphertext_base64.map(|ciphertext_base64| {
+        let ciphertext = dohc_engine_crypto::base64::forgiving_decode(&ciphertext_base64);
+        hex_sha256(&ciphertext)
+    }))
 }
 
-pub(super) fn load_projection_secret_key(
+fn required_secret_sha(
     store: &EngineStore,
-) -> Result<SecretDataKey, RuntimeError> {
-    load_key_file(super::store_folder(store.database_path()))
+    workspace_id: &str,
+    version_id: &str,
+    path: &str,
+) -> Result<String, RuntimeError> {
+    secret_ciphertext_sha(store, workspace_id, version_id, path)?.ok_or_else(|| {
+        DomainError::StateCorrupt {
+            reason: "secret tip has no ciphertext identity",
+        }
+        .into()
+    })
+}
+
+pub(super) fn projection_secret_key<'a>(
+    store: &EngineStore,
+    cached: &'a mut Option<SecretDataKey>,
+) -> Result<&'a SecretDataKey, RuntimeError> {
+    if let Some(key) = cached {
+        return Ok(key);
+    }
+    let key = load_key_file(super::store_folder(store.database_path()))
         .map_err(DomainError::from)?
         .ok_or_else(|| {
             RuntimeError::from(DomainError::StateCorrupt {
                 reason: "workspace secret key is unavailable",
             })
-        })
+        })?;
+    Ok(cached.insert(key))
 }
 
 #[allow(
@@ -1451,19 +1495,15 @@ fn plan_secret_switch(
             aside.push((stat.path.clone(), reason));
             continue;
         }
-        let held = holds.get(&stat.path);
-        if held.is_some_and(|(_, hold)| hold.source_version_id == target_version_id) {
-            continue;
-        }
-        let state = if held.is_some() {
-            ProjectionTargetState::UntrackedContent
-        } else {
+        let Some(SwitchTarget {
+            state, preimage, ..
+        }) = switch_target(holds, &stat.path, target_version_id, || {
             probe_target(probe, &stat.path, ProjectionTargetKind::Secret)
+        })
+        else {
+            continue;
         };
-        let preimage = match held
-            .map(|(_, hold)| hold.preimage.clone())
-            .or_else(|| projection_preimage(&state))
-        {
+        let preimage = match preimage {
             Some(preimage) => preimage,
             None if replaces_folder(
                 store,
@@ -1476,10 +1516,7 @@ fn plan_secret_switch(
                 Preimage::Absent
             }
             None => {
-                if secret_key.is_none() {
-                    *secret_key = Some(load_projection_secret_key(store)?);
-                }
-                let key = secret_key.as_ref().expect("secret key loaded");
+                let key = projection_secret_key(store, secret_key)?;
                 let mut text = |version_id: &str| {
                     SecretFileStore::new(store, key).materialize_secret_file(
                         workspace_id,
@@ -1498,15 +1535,12 @@ fn plan_secret_switch(
                 continue;
             }
         };
-        if secret_key.is_none() {
-            *secret_key = Some(load_projection_secret_key(store)?);
-        }
-        let plaintext =
-            SecretFileStore::new(store, secret_key.as_ref().expect("secret key loaded"))
-                .materialize_secret_file(workspace_id, target_version_id, &stat.path)?
-                .ok_or(DomainError::StateCorrupt {
-                    reason: "secret tip could not be materialized",
-                })?;
+        let key = projection_secret_key(store, secret_key)?;
+        let plaintext = SecretFileStore::new(store, key)
+            .materialize_secret_file(workspace_id, target_version_id, &stat.path)?
+            .ok_or(DomainError::StateCorrupt {
+                reason: "secret tip could not be materialized",
+            })?;
         let desired_plaintext_sha = hex_sha256(plaintext.as_bytes());
         let already_equal = matches!(
             &state,
@@ -1517,7 +1551,7 @@ fn plan_secret_switch(
             continue;
         }
         let ciphertext_sha =
-            secret_ciphertext_sha(store, workspace_id, target_version_id, &stat.path)?;
+            required_secret_sha(store, workspace_id, target_version_id, &stat.path)?;
         projections.push(planned_projection(
             workspace_id,
             target_version_id,
@@ -1549,19 +1583,17 @@ fn plan_secret_switch(
         {
             continue;
         }
-        let held = holds.get(&stat.path);
-        if held.is_some_and(|(_, hold)| hold.source_version_id == target_version_id) {
-            continue;
-        }
-        let state = if held.is_some() {
-            ProjectionTargetState::UntrackedContent
-        } else {
+        let Some(SwitchTarget {
+            state,
+            preimage,
+            held,
+        }) = switch_target(holds, &stat.path, target_version_id, || {
             probe_target(probe, &stat.path, ProjectionTargetKind::Secret)
-        };
-        let Some(preimage) = held
-            .map(|(_, hold)| hold.preimage.clone())
-            .or_else(|| projection_preimage(&state))
+        })
         else {
+            continue;
+        };
+        let Some(preimage) = preimage else {
             if state == ProjectionTargetState::Unreadable {
                 skipped.push(SkippedFile {
                     path: stat.path,
@@ -1572,7 +1604,7 @@ fn plan_secret_switch(
             }
             continue;
         };
-        if held.is_none() && matches!(preimage, Preimage::Absent) {
+        if !held && matches!(preimage, Preimage::Absent) {
             continue;
         }
         projections.push(planned_projection(
@@ -1644,7 +1676,7 @@ pub(super) fn reconcile_active_plaintext_projection_on_store(
         complete_held_switch_jobs(tx, workspace_id, &holds, now_ms, |id, _| {
             id.starts_with("version-switch-mat_")
         })?;
-        verify_scheduled_text_blobs_in_tx(tx, &projections)?;
+        verify_scheduled_blobs_in_tx(tx, &projections)?;
         stage_empty_blob_if_deleting(tx, &projections)?;
         for projection in &projections {
             upsert_projection_job(tx, &projection.spec, projection.operation)?;
@@ -1795,7 +1827,7 @@ pub(super) fn switch_active_version_on_store(
     };
     // Files change right after this commit, so a power cut must not undo it.
     let outcome = store.write_durable_with(faults, |tx| {
-        verify_scheduled_text_blobs_in_tx(tx, &projections)?;
+        verify_scheduled_blobs_in_tx(tx, &projections)?;
         tx.execute(
             "INSERT INTO active_versions (workspace_id, version_id) VALUES (?1, ?2) \
              ON CONFLICT(workspace_id) DO UPDATE SET version_id = excluded.version_id",
@@ -1902,7 +1934,6 @@ pub(super) fn ensure_mutation_version_on_store(
 
 impl ActorHandle {
     /// Materialize only paths owned by one native ordinary pull page.
-    #[allow(clippy::too_many_arguments)]
     pub async fn materialize_relay_page(
         &self,
         workspace_id: String,
@@ -2327,7 +2358,7 @@ fn materialize_page_on_store(
         .collect();
     let mut alias_order = HashMap::new();
     for (key, change, has_head) in &page {
-        let first = !has_head && relay_delete_precedes_write(key, &writes);
+        let first = !has_head && writes.iter().any(|write| is_inside(key, write));
         let depth = key.len();
         let order = alias_order
             .entry(key.clone())
@@ -2345,7 +2376,7 @@ fn materialize_page_on_store(
             .then_with(|| a_head.cmp(b_head))
     });
     if approved.is_none() {
-        preflight_relay_page_text_blobs(store, workspace_id, &active, &page, token)?;
+        preflight_relay_page_blobs(store, workspace_id, &active, &page, token)?;
     }
     let mut projections: Vec<SwitchProjection> = Vec::new();
     let mut batch_aliases = HashSet::new();
@@ -2651,17 +2682,13 @@ fn end_page_projection_writes(
 struct RelayHead {
     sha: String,
     file_sha: String,
-    #[cfg(test)]
-    _held: tests::HeldHead,
 }
 
 impl RelayHead {
-    fn new(sha: String, file_sha: String) -> Self {
+    fn ordinary(sha: String) -> Self {
         Self {
+            file_sha: sha.clone(),
             sha,
-            file_sha,
-            #[cfg(test)]
-            _held: tests::HeldHead::new(),
         }
     }
 
@@ -2675,50 +2702,39 @@ impl RelayHead {
     }
 }
 
-fn relay_text_head_sha_in_conn(
+fn relay_ordinary_head_sha_in_conn(
     conn: &rusqlite::Connection,
     workspace_id: &str,
     version_id: &str,
     path: &str,
 ) -> Result<Option<String>, DomainError> {
     let path = validate_addressable_plaintext_path(path)?;
-    let exists: bool = conn
+    let row = conn
         .prepare_cached(
-            "SELECT EXISTS(SELECT 1 FROM versions WHERE workspace_id = ?1 AND version_id = ?2)",
+            "SELECT CASE WHEN s.object_id IS NOT NULL THEN COALESCE(s.content_kind, 'text') END, \
+                    b.sha256, bb.sha256 \
+             FROM versions v \
+             LEFT JOIN path_aliases a ON a.workspace_id=v.workspace_id \
+                 AND a.version_id=v.version_id AND a.path=?3 \
+             LEFT JOIN snapshots s ON s.workspace_id=a.workspace_id \
+                 AND s.version_id=a.version_id AND s.object_id=a.object_id \
+             LEFT JOIN blobs b ON b.sha256=s.blob_sha256 \
+             LEFT JOIN binary_blobs bb ON bb.sha256=s.binary_sha256 \
+             WHERE v.workspace_id=?1 AND v.version_id=?2",
         )
-        .map_err(StorageError::corrupt_public)?
-        .query_row(params![workspace_id, version_id], |row| row.get(0))
-        .map_err(StorageError::corrupt_public)?;
-    if !exists {
-        return Err(DomainError::VersionNotFound);
-    }
-    let object_id: Option<String> = conn
-        .prepare_cached(
-            "SELECT object_id FROM path_aliases \
-             WHERE workspace_id = ?1 AND version_id = ?2 AND path = ?3",
-        )
-        .map_err(StorageError::corrupt_public)?
-        .query_row(params![workspace_id, version_id, path], |row| row.get(0))
-        .optional()
-        .map_err(StorageError::corrupt_public)?;
-    let Some(object_id) = object_id else {
-        return Ok(None);
-    };
-    let row: Option<(String, Option<String>, Option<String>)> = conn
-        .prepare_cached(
-            "SELECT COALESCE(s.content_kind, 'text'), b.sha256, bb.sha256 \
-             FROM snapshots s \
-             LEFT JOIN blobs b ON b.sha256 = s.blob_sha256 \
-             LEFT JOIN binary_blobs bb ON bb.sha256 = s.binary_sha256 \
-             WHERE s.workspace_id = ?1 AND s.version_id = ?2 AND s.object_id = ?3",
-        )
-        .map_err(StorageError::corrupt_public)?
-        .query_row(params![workspace_id, version_id, object_id], |row| {
-            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+        .and_then(|mut stmt| {
+            stmt.query_row(params![workspace_id, version_id, path], |row| {
+                Ok((
+                    row.get::<_, Option<String>>(0)?,
+                    row.get::<_, Option<String>>(1)?,
+                    row.get::<_, Option<String>>(2)?,
+                ))
+            })
         })
         .optional()
-        .map_err(StorageError::corrupt_public)?;
-    let Some((content_kind, text_sha, binary_sha)) = row else {
+        .map_err(StorageError::corrupt_public)?
+        .ok_or(DomainError::VersionNotFound)?;
+    let (Some(content_kind), text_sha, binary_sha) = row else {
         return Ok(None);
     };
     match content_kind.as_str() {
@@ -2729,13 +2745,12 @@ fn relay_text_head_sha_in_conn(
             Ok(Some(sha))
         }
         "binary" => {
-            if binary_sha.is_none() {
-                Err(DomainError::StateCorrupt {
-                    reason: "binary snapshot is missing its blob",
-                })
-            } else {
-                Err(DomainError::BinaryHeadNotText)
-            }
+            let sha = binary_sha.ok_or(DomainError::StateCorrupt {
+                reason: "binary snapshot is missing its blob",
+            })?;
+            // Check the live kind before duplicate digests are skipped.
+            verify_binary_head(conn, &sha)?;
+            Ok(Some(sha))
         }
         _ => Err(DomainError::StateCorrupt {
             reason: "snapshot has an unknown content kind",
@@ -2743,14 +2758,14 @@ fn relay_text_head_sha_in_conn(
     }
 }
 
-fn relay_text_head_sha(
+fn relay_ordinary_head_sha(
     store: &EngineStore,
     workspace_id: &str,
     version_id: &str,
     path: &str,
 ) -> Result<Option<String>, RuntimeError> {
     store
-        .read_with(|conn| relay_text_head_sha_in_conn(conn, workspace_id, version_id, path))
+        .read_with(|conn| relay_ordinary_head_sha_in_conn(conn, workspace_id, version_id, path))
         .map_err(RuntimeError::from)
 }
 
@@ -2765,10 +2780,7 @@ fn relay_head(
     let path = change.path.as_str();
     Ok(match change.content_kind {
         "secret" => {
-            if secret_key.is_none() {
-                *secret_key = Some(load_projection_secret_key(store)?);
-            }
-            let key = secret_key.as_ref().expect("secret key loaded");
+            let key = projection_secret_key(store, secret_key)?;
             let Some(plaintext) = SecretFileStore::new(store, key).materialize_secret_file(
                 workspace_id,
                 active,
@@ -2779,51 +2791,17 @@ fn relay_head(
             };
             let file_sha = hex_sha256(plaintext.as_bytes());
             drop(plaintext);
-            Some(RelayHead::new(
-                secret_ciphertext_sha(store, workspace_id, active, path)?,
+            Some(RelayHead {
+                sha: required_secret_sha(store, workspace_id, active, path)?,
                 file_sha,
-            ))
+            })
         }
-        // The write reads content in parts once, and checks it then.
-        "binary" => match head_in_parts(store, workspace_id, active, path)? {
-            Some(sha) => Some(RelayHead::new(sha.clone(), sha)),
-            None => VersionedTextStore::new(store)
-                .read_binary(workspace_id, active, path)?
-                .map(|head| RelayHead::new(head.sha256.clone(), head.sha256)),
-        },
-        "text" => relay_text_head_sha(store, workspace_id, active, path)?
-            .map(|sha| RelayHead::new(sha.clone(), sha)),
+        // A redelivered page can predate a change between text and binary.
+        "binary" | "text" => {
+            relay_ordinary_head_sha(store, workspace_id, active, path)?.map(RelayHead::ordinary)
+        }
         _ => return Err(invalid_relay_kind()),
     })
-}
-
-/// The digest of the head at `path`, if its content is stored in parts.
-fn head_in_parts(
-    store: &EngineStore,
-    workspace_id: &str,
-    version_id: &str,
-    path: &str,
-) -> Result<Option<String>, RuntimeError> {
-    Ok(store.read_with(|conn| {
-        let sha: Option<String> = conn
-            .prepare_cached(
-                "SELECT s.binary_sha256 FROM path_aliases a JOIN snapshots s \
-                 ON s.workspace_id = a.workspace_id AND s.version_id = a.version_id \
-                 AND s.object_id = a.object_id \
-                 WHERE a.workspace_id = ?1 AND a.version_id = ?2 AND a.path = ?3",
-            )
-            .and_then(|mut query| {
-                query
-                    .query_row(params![workspace_id, version_id, path], |row| row.get(0))
-                    .optional()
-            })
-            .map_err(StorageError::corrupt_public)?
-            .flatten();
-        match sha {
-            Some(sha) if dohc_engine_storage::is_stored_in_parts(conn, &sha)? => Ok(Some(sha)),
-            _ => Ok::<_, StorageError>(None),
-        }
-    })?)
 }
 
 /// Whether [`relay_head`] finds a head at `change`'s path in `active`, read
@@ -2934,37 +2912,14 @@ pub(super) mod tests {
     use dohc_engine_domain::{VersionedTextStore, WriteText};
     use dohc_engine_storage::{FaultInjector, NoFaults};
     use dohc_engine_sync::MomentMaterializationChange;
-    use std::cell::{Cell, RefCell};
+    use std::cell::RefCell;
     use std::sync::Arc;
     use tokio_util::sync::CancellationToken;
 
     thread_local! {
-        /// How many relay heads are loaded on this thread, and the most at once.
-        static HEADS_HELD: Cell<(usize, usize)> = const { Cell::new((0, 0)) };
         /// The faults relay pages on this thread write their files under.
         pub(in crate::actor) static RELAY_FAULTS: RefCell<Option<Arc<dyn FaultInjector>>> =
             const { RefCell::new(None) };
-    }
-
-    pub(super) struct HeldHead;
-
-    impl HeldHead {
-        pub(super) fn new() -> Self {
-            HEADS_HELD.with(|held| {
-                let (now, most) = held.get();
-                held.set((now + 1, most.max(now + 1)));
-            });
-            Self
-        }
-    }
-
-    impl Drop for HeldHead {
-        fn drop(&mut self) {
-            HEADS_HELD.with(|held| {
-                let (now, most) = held.get();
-                held.set((now - 1, most));
-            });
-        }
     }
 
     /// The caller approved what each file held when it checked. A file
@@ -3026,15 +2981,7 @@ pub(super) mod tests {
                 .iter()
                 .map(|(path, preimage)| ((*path).to_owned(), preimage.clone()))
                 .collect();
-            let changes = approved
-                .keys()
-                .map(|path| MomentMaterializationChange {
-                    version_id: "main".to_owned(),
-                    path: path.clone(),
-                    operation: "write",
-                    content_kind: "text",
-                })
-                .collect();
+            let changes = approved.keys().map(|path| change(path, "write")).collect();
             materialize_page_on_store(
                 &mut store,
                 "ws",
@@ -3121,12 +3068,7 @@ pub(super) mod tests {
             &mut store,
             "ws",
             &scratch,
-            vec![MomentMaterializationChange {
-                version_id: "main".to_owned(),
-                path: "copy.md".to_owned(),
-                operation: "write",
-                content_kind: "text",
-            }],
+            vec![change("copy.md", "write")],
             &(),
             20,
             &CancellationToken::new(),
@@ -3144,6 +3086,15 @@ pub(super) mod tests {
             })
             .unwrap();
         assert!(pending.is_empty(), "{pending:?}");
+    }
+
+    fn change(path: &str, operation: &'static str) -> MomentMaterializationChange {
+        MomentMaterializationChange {
+            version_id: "main".into(),
+            path: path.into(),
+            operation,
+            content_kind: "text",
+        }
     }
 
     fn write_head(
@@ -3200,36 +3151,12 @@ pub(super) mod tests {
     fn a_page_skips_a_change_at_an_ignored_path() {
         let (scratch, _, mut store) = dohc_engine_testkit::open_store();
         ensure_mutation_version_on_store(&mut store, "ws", "main", 1, &NoFaults).unwrap();
-        VersionedTextStore::new(&mut store)
-            .write_text(
-                &WriteText {
-                    workspace_id: "ws".to_owned(),
-                    version_id: "main".to_owned(),
-                    object_id: "notes".to_owned(),
-                    path: "notes.md".to_owned(),
-                    text: "body\n".to_owned(),
-                    moment_id: "moment-notes".to_owned(),
-                    metadata_origin: "test".to_owned(),
-                    metadata_summary: None,
-                    metadata_correlation_id: None,
-                    author_json: None,
-                    now_ms: 2,
-                    request_id: None,
-                },
-                &NoFaults,
-            )
-            .unwrap();
-        let change = |path: &str| MomentMaterializationChange {
-            version_id: "main".to_owned(),
-            path: path.to_owned(),
-            operation: "write",
-            content_kind: "text",
-        };
+        write_head(&mut store, "notes", "notes.md", "body\n", 2);
         materialize_relay_page_on_store(
             &mut store,
             "ws",
             &scratch,
-            vec![change(".DS_Store"), change("notes.md")],
+            vec![change(".DS_Store", "write"), change("notes.md", "write")],
             &(),
             20,
             &CancellationToken::new(),
@@ -3253,7 +3180,7 @@ pub(super) mod tests {
 
     #[test]
     fn plaintext_switch_reuses_text_blobs_and_relay_head_preserves_error_semantics() {
-        use super::{StayedFiles, relay_text_head_sha, switch_active_version_on_store};
+        use super::{StayedFiles, relay_ordinary_head_sha, switch_active_version_on_store};
         use dohc_engine_domain::DomainError;
         use dohc_engine_storage::StorageError;
         use rusqlite::params;
@@ -3362,25 +3289,42 @@ pub(super) mod tests {
             "gone in v2\n"
         );
 
-        // relay_text_head_sha preserves VersionNotFound, absent None, and BinaryHeadNotText.
+        // Distinguish a missing version, a missing head and each ordinary kind.
         assert!(matches!(
-            relay_text_head_sha(&store, "ws", "missing-version", "same.md"),
+            relay_ordinary_head_sha(&store, "ws", "missing-version", "same.md"),
             Err(crate::error::RuntimeError::Domain(
                 DomainError::VersionNotFound
             ))
         ));
         assert_eq!(
-            relay_text_head_sha(&store, "ws", "main", "absent.md").unwrap(),
+            relay_ordinary_head_sha(&store, "ws", "main", "absent.md").unwrap(),
             None
         );
         assert_eq!(
-            relay_text_head_sha(&store, "ws", "main", "same.md")
+            relay_ordinary_head_sha(&store, "ws", "main", "same.md")
                 .unwrap()
                 .as_deref(),
             Some(same_sha.as_str())
         );
 
-        let bin_sha = store.put_binary_blob(b"\x89PNG\r\n").unwrap();
+        let sha = binary_head(&mut store, "main", b"\x89PNG\r\n");
+        assert_eq!(
+            relay_ordinary_head_sha(&store, "ws", "main", "pic.png").unwrap(),
+            Some(sha)
+        );
+        assert!(matches!(
+            VersionedTextStore::new(&mut store).read_text("ws", "main", "pic.png"),
+            Err(DomainError::BinaryHeadNotText)
+        ));
+    }
+
+    fn binary_head(
+        store: &mut dohc_engine_storage::EngineStore,
+        version: &str,
+        bytes: &[u8],
+    ) -> String {
+        use dohc_engine_storage::StorageError;
+        let bin_sha = store.put_binary_blob(bytes).unwrap();
         store
             .write_with(&NoFaults, |tx| {
                 tx.execute(
@@ -3393,25 +3337,218 @@ pub(super) mod tests {
                     "INSERT INTO snapshots \
                      (workspace_id, version_id, object_id, path, content_kind, binary_sha256, \
                       updated_at_ms, latest_moment_id, metadata_origin) \
-                     VALUES ('ws', 'main', 'doc-bin', 'pic.png', 'binary', ?1, 7, 'm-bin', 'test')",
-                    params![&bin_sha],
+                     VALUES ('ws', ?2, 'doc-bin', 'pic.png', 'binary', ?1, 7, 'm-bin', 'test')",
+                    rusqlite::params![&bin_sha, version],
                 )
                 .map_err(StorageError::persist_public)?;
                 tx.execute(
                     "INSERT INTO path_aliases (workspace_id, version_id, path, object_id) \
-                     VALUES ('ws', 'main', 'pic.png', 'doc-bin')",
-                    [],
+                     VALUES ('ws', ?1, 'pic.png', 'doc-bin')",
+                    [version],
                 )
                 .map_err(StorageError::persist_public)?;
                 Ok::<_, StorageError>(())
             })
             .unwrap();
-        assert!(matches!(
-            relay_text_head_sha(&store, "ws", "main", "pic.png"),
-            Err(crate::error::RuntimeError::Domain(
-                DomainError::BinaryHeadNotText
-            ))
-        ));
+        bin_sha
+    }
+
+    #[test]
+    fn relay_uses_the_current_file_kind_on_redelivery() {
+        let (scratch, _, mut store) = dohc_engine_testkit::open_store();
+        ensure_mutation_version_on_store(&mut store, "ws", "main", 1, &NoFaults).unwrap();
+        binary_head(&mut store, "main", b"\x89PNG\r\n");
+        write_head(&mut store, "text", "note.md", "current", 2);
+        for (path, content_kind) in [("pic.png", "text"), ("note.md", "binary")] {
+            materialize_relay_page_on_store(
+                &mut store,
+                "ws",
+                &scratch,
+                vec![MomentMaterializationChange {
+                    version_id: "main".into(),
+                    path: path.into(),
+                    operation: "write",
+                    content_kind,
+                }],
+                &(),
+                3,
+                &CancellationToken::new(),
+            )
+            .unwrap();
+        }
+        assert_eq!(
+            std::fs::read(scratch.join("pic.png")).unwrap(),
+            b"\x89PNG\r\n"
+        );
+        assert_eq!(std::fs::read(scratch.join("note.md")).unwrap(), b"current");
+    }
+
+    #[test]
+    fn a_stale_text_event_still_verifies_the_current_binary() {
+        check_damaged_binary_head(false);
+    }
+
+    #[test]
+    fn a_matching_text_blob_cannot_mask_a_damaged_binary_before_rename() {
+        check_damaged_binary_head(true);
+    }
+
+    fn check_damaged_binary_head(rename: bool) {
+        use dohc_engine_storage::StorageError;
+
+        let (scratch, _, mut store) = dohc_engine_testkit::open_store();
+        ensure_mutation_version_on_store(&mut store, "ws", "main", 1, &NoFaults).unwrap();
+        write_head(&mut store, "note", "a.md", "original", 2);
+        let sha = binary_head(&mut store, "main", b"original");
+        damage_binary(&mut store, &sha);
+        let source = if rename { "Pic.png" } else { "pic.png" };
+        std::fs::write(scratch.join(source), b"original").unwrap();
+        let page = if rename {
+            vec![
+                change("a.md", "write"),
+                MomentMaterializationChange {
+                    content_kind: "binary",
+                    ..change(source, "delete")
+                },
+                MomentMaterializationChange {
+                    content_kind: "binary",
+                    ..change("pic.png", "write")
+                },
+            ]
+        } else {
+            // The current binary is already on disk and the page still calls it text.
+            vec![change("pic.png", "write")]
+        };
+        let result = materialize_relay_page_on_store(
+            &mut store,
+            "ws",
+            &scratch,
+            page,
+            &(),
+            30,
+            &CancellationToken::new(),
+        );
+        assert_eq!(std::fs::read(scratch.join(source)).unwrap(), b"original");
+        assert!(
+            matches!(
+                result,
+                Err(RuntimeError::Domain(DomainError::Storage(
+                    StorageError::BlobIntegrity { .. }
+                ))) | Err(RuntimeError::Storage(StorageError::BlobIntegrity { .. }))
+            ),
+            "rename={rename}: {result:?}"
+        );
+        assert!(
+            store
+                .list_pending_materialization_jobs()
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    fn damage_binary(store: &mut dohc_engine_storage::EngineStore, sha: &str) {
+        store
+            .write_with(&NoFaults, |tx| {
+                tx.execute(
+                    "UPDATE binary_blobs SET bytes = zeroblob(byte_length) WHERE sha256 = ?1",
+                    [sha],
+                )
+                .map_err(dohc_engine_storage::StorageError::persist_public)
+            })
+            .unwrap();
+    }
+
+    #[test]
+    fn a_damaged_binary_blocks_a_switch_before_a_paired_delete() {
+        check_damaged_switch_target(b"\x89PNG\r\n");
+    }
+
+    #[test]
+    fn a_matching_text_blob_cannot_mask_a_damaged_switch_target() {
+        check_damaged_switch_target(b"only copy");
+    }
+
+    fn check_damaged_switch_target(bytes: &[u8]) {
+        use dohc_engine_storage::StorageError;
+        let (scratch, _, mut store) = dohc_engine_testkit::open_store();
+        ensure_mutation_version_on_store(&mut store, "ws", "main", 1, &NoFaults).unwrap();
+        write_head(&mut store, "only", "main.md", "only copy", 2);
+        std::fs::write(scratch.join("main.md"), b"only copy").unwrap();
+        store
+            .write_with(&NoFaults, |tx| {
+                tx.execute(
+                    "INSERT INTO versions (workspace_id, version_id, kind, name, created_at_ms) \
+                 VALUES ('ws', 'v2', 'named', 'V2', 5)",
+                    [],
+                )
+                .map_err(StorageError::persist_public)
+            })
+            .unwrap();
+        let sha = binary_head(&mut store, "v2", bytes);
+        assert!(store.holds_whole_content(&sha, false).unwrap());
+        damage_binary(&mut store, &sha);
+        let result = super::switch_active_version_on_store(
+            &mut store,
+            "ws",
+            "v2",
+            &scratch,
+            &mut super::StayedFiles::default(),
+            &(),
+            30,
+            &NoFaults,
+            &CancellationToken::new(),
+        );
+        assert_eq!(
+            std::fs::read(scratch.join("main.md")).unwrap(),
+            b"only copy"
+        );
+        assert!(
+            matches!(
+                result,
+                Err(RuntimeError::Storage(StorageError::BlobIntegrity { .. }))
+            ),
+            "{result:?}"
+        );
+        assert_eq!(
+            VersionedTextStore::new(&mut store)
+                .get_active_version("ws")
+                .unwrap()
+                .version_id,
+            "main"
+        );
+        assert!(
+            store
+                .list_pending_materialization_jobs()
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn damaged_inline_bytes_do_not_count_as_a_whole_copy() {
+        let (_scratch, _, mut store) = dohc_engine_testkit::open_store();
+        let sha = store.put_binary_blob(b"original").unwrap();
+        damage_binary(&mut store, &sha);
+        assert!(!store.holds_whole_content(&sha, false).unwrap());
+    }
+
+    #[test]
+    fn damaged_inline_text_does_not_count_as_a_whole_copy() {
+        let (_scratch, _, mut store) = dohc_engine_testkit::open_store();
+        ensure_mutation_version_on_store(&mut store, "ws", "main", 1, &NoFaults).unwrap();
+        write_head(&mut store, "note", "note.md", "original", 2);
+        let sha = dohc_engine_storage::hex_sha256(b"original");
+        assert!(store.holds_whole_content(&sha, false).unwrap());
+        store
+            .write_with(&NoFaults, |tx| {
+                tx.execute(
+                    "UPDATE blobs SET text = 'replaced' WHERE sha256 = ?1",
+                    [&sha],
+                )
+                .map_err(dohc_engine_storage::StorageError::persist_public)
+            })
+            .unwrap();
+        assert!(!store.holds_whole_content(&sha, false).unwrap());
     }
 
     #[test]
@@ -3453,20 +3590,7 @@ pub(super) mod tests {
             &mut store,
             "ws",
             &scratch,
-            vec![
-                MomentMaterializationChange {
-                    version_id: "main".into(),
-                    path: "old.md".into(),
-                    operation: "delete",
-                    content_kind: "text",
-                },
-                MomentMaterializationChange {
-                    version_id: "main".into(),
-                    path: "new.md".into(),
-                    operation: "write",
-                    content_kind: "text",
-                },
-            ],
+            vec![change("old.md", "delete"), change("new.md", "write")],
             &(),
             20,
             &CancellationToken::new(),
@@ -3496,18 +3620,8 @@ pub(super) mod tests {
             "ws",
             &scratch,
             vec![
-                MomentMaterializationChange {
-                    version_id: "main".into(),
-                    path: "case-old.md".into(),
-                    operation: "delete",
-                    content_kind: "text",
-                },
-                MomentMaterializationChange {
-                    version_id: "main".into(),
-                    path: "Case-Old.md".into(),
-                    operation: "write",
-                    content_kind: "text",
-                },
+                change("case-old.md", "delete"),
+                change("Case-Old.md", "write"),
             ],
             &(),
             25,

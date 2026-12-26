@@ -807,21 +807,7 @@ impl EngineStore {
 
     /// Read a materialization payload from its existing text or binary blob.
     pub fn get_materialization_blob(&self, sha256: &str) -> Result<Option<Vec<u8>>, StorageError> {
-        let row: Option<(i64, String)> = crate::text::with_length(&self.conn, sha256)
-            .optional()
-            .map_err(StorageError::corrupt)?;
-        if let Some((byte_length, text)) = row {
-            if byte_length as usize != text.len()
-                || text.len() > crate::limits::MAX_BLOB_BYTES
-                || blob::hex_sha256(text.as_bytes()) != sha256
-            {
-                return Err(StorageError::BlobIntegrity {
-                    sha256: sha256.to_owned(),
-                });
-            }
-            return Ok(Some(text.into_bytes()));
-        }
-        crate::get_binary_blob(&self.conn, sha256)
+        blob::get_materialization_blob(&self.conn, sha256)
     }
 
     /// Whether a binary blob with this key exists.
@@ -1073,17 +1059,20 @@ impl EngineStore {
         materialize::holds_content(&self.conn, sha256)
     }
 
-    /// [`Self::holds_content`], and a large file reads back whole. For a caller
+    /// Whether the stored bytes read back whole and match their hash. For a caller
     /// about to remove what may be the only other copy. `is_large` says that
     /// the other copy is a large file, whatever length is recorded here.
     pub fn holds_whole_content(&self, sha256: &str, is_large: bool) -> Result<bool, StorageError> {
-        if !is_large && !crate::large_file::is_large_content(&self.conn, sha256)? {
-            return self.holds_content(sha256);
-        }
-        match crate::copy_binary_blob(&self.conn, sha256, &mut std::io::sink()) {
-            Ok(length) => Ok(length.is_some()),
+        let verified = if is_large || crate::large_file::is_large_content(&self.conn, sha256)? {
+            crate::copy_binary_blob(&self.conn, sha256, &mut std::io::sink())
+                .map(|length| length.is_some())
+        } else {
+            self.get_materialization_blob(sha256)
+                .map(|bytes| bytes.is_some())
+        };
+        match verified {
             Err(StorageError::BlobIntegrity { .. }) => Ok(false),
-            Err(error) => Err(error),
+            result => result,
         }
     }
 
