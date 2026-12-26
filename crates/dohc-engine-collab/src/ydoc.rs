@@ -9585,6 +9585,13 @@ fn render_inline(
         }
     }
 
+    // Code already holds punctuation literally. Match the editor's literalView.
+    fn code_marks(run: &TextRun) -> impl Iterator<Item = &MarkdownMark> {
+        run.marks
+            .iter()
+            .filter(|mark| mark.kind != MarkKind::LiteralPunctuation)
+    }
+
     fn share_marks_equal_to_the_run_before(parts: &mut [InlinePart<'_>]) {
         let mut before: Vec<MarkdownMark> = Vec::new();
         for part in parts {
@@ -10145,7 +10152,7 @@ fn render_inline(
         let mut value = ProjectionBuffer::new();
         let mut end = source_index;
         while let Some(SourceInlinePart::Text(candidate)) = source_parts.get(end) {
-            if candidate.marks != run.marks {
+            if !code_marks(candidate).eq(code_marks(run)) {
                 break;
             }
             if has_mark(&candidate.marks, MarkKind::Highlight) {
@@ -10162,7 +10169,9 @@ fn render_inline(
             held_characters::escape_markers(render_inline_code(&value.into_string())?),
             held_characters::OPAQUE_CLOSE
         ))?;
-        prepared.marks.retain(|mark| mark.kind != MarkKind::Code);
+        prepared
+            .marks
+            .retain(|mark| !matches!(mark.kind, MarkKind::Code | MarkKind::LiteralPunctuation));
         parts.push(InlinePart::Text {
             run: prepared,
             literal_markdown: true,
@@ -11373,6 +11382,13 @@ mod projection_tests {
     fn mixed_formatting_and_typed_markers_are_written_so_they_read_back() {
         let plain = Attrs::new;
         let cases: Vec<(Vec<(&str, Attrs)>, &str)> = vec![
+            (
+                vec![
+                    ("*", marks(&["code", "literalPunctuation"])),
+                    ("a", marks(&["code"])),
+                ],
+                "`*a`\n",
+            ),
             (
                 vec![
                     ("un", plain()),
