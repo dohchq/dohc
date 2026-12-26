@@ -4,24 +4,10 @@ use dohc_engine_domain::{DomainError, NoFaults, VersionedTextStore, WriteText};
 use dohc_engine_storage::MAX_IDENTIFIER_BYTES;
 use dohc_engine_testkit::open_main_store;
 
-const NO_FAULTS: NoFaults = NoFaults;
 const WS: &str = "ws-identifier-bounds";
 
 fn write(object: &str, moment: &str) -> WriteText {
-    WriteText {
-        workspace_id: WS.to_owned(),
-        version_id: "main".to_owned(),
-        object_id: object.to_owned(),
-        path: "notes/a.md".to_owned(),
-        text: "body".to_owned(),
-        moment_id: moment.to_owned(),
-        metadata_origin: "user".to_owned(),
-        metadata_summary: None,
-        metadata_correlation_id: None,
-        author_json: None,
-        now_ms: 1_000,
-        request_id: None,
-    }
+    super::versioning::write(WS, "main", "notes/a.md", "body", moment, object, 1_000)
 }
 
 #[test]
@@ -34,7 +20,7 @@ fn an_over_long_identifier_is_refused_with_its_measurements() {
         ("moment_id", write("object-1", &over_cap)),
     ] {
         let error = VersionedTextStore::new(&mut store)
-            .write_text(&input, &NO_FAULTS)
+            .write_text(&input, &NoFaults)
             .expect_err("an identifier past the bound is refused");
         assert!(
             matches!(error, DomainError::IdentifierTooLong { .. }),

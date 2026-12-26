@@ -9,7 +9,6 @@ use dohc_engine_testkit::{EngineDbScan, ScratchDir, decode_hex, engine_db_path};
 use rusqlite::params;
 use std::path::Path;
 
-const NO_FAULTS: NoFaults = NoFaults;
 const WS: &str = "ws-secret";
 
 fn key() -> SecretDataKey {
@@ -19,7 +18,7 @@ fn key() -> SecretDataKey {
 fn seed_version(db: &Path, workspace: &str) {
     let mut store = EngineStore::open(db, 1).expect("open");
     let mut vt = VersionedTextStore::new(&mut store);
-    vt.ensure_main_version(workspace, "main", 1, &NO_FAULTS)
+    vt.ensure_main_version(workspace, "main", 1, &NoFaults)
         .expect("main");
 }
 
@@ -48,7 +47,7 @@ fn write(
             SecretDiskIntent::Materialize {
                 check: &|_, _, _, _| Ok(Some(Preimage::Absent)),
             },
-            &NO_FAULTS,
+            &NoFaults,
         )
         .expect("write secret")
 }
@@ -79,7 +78,7 @@ fn restoring_before_the_first_write_queues_a_delete_for_the_outgoing_tip() {
         None,
         20,
         &|_, _, _, _| Ok(Some(preimage.clone())),
-        &NO_FAULTS,
+        &NoFaults,
         |_, _| Ok(()),
     )
     .unwrap();
@@ -129,7 +128,7 @@ fn secret_write_and_delete_refuse_non_secret_paths() {
             SecretDiskIntent::Materialize {
                 check: &|_, _, _, _| Ok(Some(Preimage::Absent)),
             },
-            &NO_FAULTS,
+            &NoFaults,
         )
         .expect_err("ordinary path must not enter the secret store");
     assert_eq!(write_err.code(), "not-secret-path");
@@ -147,7 +146,7 @@ fn secret_write_and_delete_refuse_non_secret_paths() {
                 now_ms: 11,
             },
             &|_, _, _, _| Ok(Some(Preimage::Absent)),
-            &NO_FAULTS,
+            &NoFaults,
         )
         .expect_err("ordinary path delete must fail at the store door");
     assert_eq!(delete_err.code(), "not-secret-path");
@@ -376,7 +375,7 @@ fn capture_secret_ownership_is_enforced_in_both_directions() {
             now_ms: 20,
             claim_foreign_head: false,
         },
-        &NO_FAULTS,
+        &NoFaults,
     );
     assert!(
         matches!(
@@ -398,7 +397,7 @@ fn capture_secret_ownership_is_enforced_in_both_directions() {
             now_ms: 30,
             only_if_own_origin: true,
         },
-        &NO_FAULTS,
+        &NoFaults,
         |_, _| Ok(()),
     )
     .expect("keyless retire");
@@ -426,7 +425,7 @@ fn capture_secret_ownership_is_enforced_in_both_directions() {
                 now_ms: 40,
                 claim_foreign_head: true,
             },
-            &NO_FAULTS,
+            &NoFaults,
         )
         .expect("an observed edit is authoritative");
     assert!(claimed.changed);
@@ -447,7 +446,7 @@ fn capture_secret_ownership_is_enforced_in_both_directions() {
             now_ms: 50,
             only_if_own_origin: true,
         },
-        &NO_FAULTS,
+        &NoFaults,
         |_, _| Ok(()),
     )
     .expect("keyless retire");
@@ -466,7 +465,7 @@ fn finding_a_protected_file_that_was_set_aside_ends_that_with_the_capture() {
     let key = key();
     write(&mut store, &key, ".env", "TOKEN=synced", "sm-synced", 10);
     store
-        .write_with(&NO_FAULTS, |tx| {
+        .write_with(&NoFaults, |tx| {
             tx.execute("UPDATE secret_moments SET metadata_origin = 'sync'", [])
                 .expect("mark the tip foreign");
             set_aside_in_tx(tx, WS, "main", ".env", "name")
@@ -485,7 +484,7 @@ fn finding_a_protected_file_that_was_set_aside_ends_that_with_the_capture() {
                 now_ms: 20,
                 claim_foreign_head: false,
             },
-            &NO_FAULTS,
+            &NoFaults,
         );
         let aside = store
             .read_with(|conn| is_set_aside_in(conn, WS, "main", ".env"))
@@ -531,7 +530,7 @@ fn capture_ownership_never_crosses_a_workspace_boundary() {
     // A replicated tip in another workspace carrying the same moment id: no
     // materialization job, because its plaintext never reaches local disk.
     store
-        .write_with(&NO_FAULTS, |tx| {
+        .write_with(&NoFaults, |tx| {
             tx.execute(
                 "INSERT INTO secret_moments (workspace_id, moment_order, moment_id, version_id, \
                  path, recorded_at_ms, operation, metadata_origin, after_present, \
@@ -566,7 +565,7 @@ fn capture_ownership_never_crosses_a_workspace_boundary() {
                 now_ms: 20,
                 claim_foreign_head: true,
             },
-            &NO_FAULTS,
+            &NoFaults,
         )
         .expect("verified dedupe");
 

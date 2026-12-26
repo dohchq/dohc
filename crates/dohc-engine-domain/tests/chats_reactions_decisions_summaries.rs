@@ -8,7 +8,6 @@ use dohc_engine_testkit::{ScriptedFaults, open_store};
 use rusqlite::{OptionalExtension, params};
 
 const WS: &str = "b2-round3";
-const NO_FAULTS: NoFaults = NoFaults;
 
 fn seed_channel(store: &mut EngineStore) {
     LinkedChatStore::new(store)
@@ -18,7 +17,7 @@ fn seed_channel(store: &mut EngineStore) {
             "General",
             ChatChannelKind::Channel,
             10,
-            &NO_FAULTS,
+            &NoFaults,
         )
         .expect("channel");
 }
@@ -45,7 +44,7 @@ fn start(
                     at_ms,
                 )
             },
-            &NO_FAULTS,
+            &NoFaults,
         )
         .expect("start");
 }
@@ -66,7 +65,7 @@ fn react_as(
             author_display_name: "Ada".to_owned(),
             ..keyed_reaction(request_id, "ada", state, now_ms)
         },
-        &NO_FAULTS,
+        &NoFaults,
     )
 }
 
@@ -172,7 +171,7 @@ fn reaction_rejects_mismatched_relay_author_before_writing() {
                 30,
             )
         },
-        &NO_FAULTS,
+        &NoFaults,
     );
     assert!(matches!(
         result,
@@ -229,7 +228,7 @@ fn decision_resolution_omits_a_local_only_resolver_from_relay_payload() {
                     30,
                 )
             },
-            &NO_FAULTS,
+            &NoFaults,
         )
         .expect("local resolver");
 
@@ -239,7 +238,7 @@ fn decision_resolution_omits_a_local_only_resolver_from_relay_payload() {
                 message_id: "decision".to_owned(),
                 ..keyed_resolve("resolve-local", "local-resolver", 40)
             },
-            &NO_FAULTS,
+            &NoFaults,
         )
         .expect("resolve");
     assert_eq!(
@@ -412,14 +411,14 @@ fn each_keyed_chat_write_commits_its_receipt_with_the_write() {
         stages.iter().map(|stage| receipt(&store, stage)).collect();
     let mut chats = receipted(&mut store);
     chats
-        .start_channel_thread(&post, &NO_FAULTS)
+        .start_channel_thread(&post, &NoFaults)
         .expect("post retry");
-    chats.send_message(&reply, &NO_FAULTS).expect("reply retry");
+    chats.send_message(&reply, &NoFaults).expect("reply retry");
     chats
-        .resolve_decision(&answer, &NO_FAULTS)
+        .resolve_decision(&answer, &NoFaults)
         .expect("answer retry");
     chats
-        .set_reaction(&reaction, &NO_FAULTS)
+        .set_reaction(&reaction, &NoFaults)
         .expect("reaction retry");
     assert_eq!(
         local_journal(&store),

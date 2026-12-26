@@ -8,22 +8,12 @@ use dohc_engine_testkit::{ScratchDir, engine_db_path};
 
 fn write(moment: &str, text: &str) -> WriteText {
     WriteText {
-        workspace_id: "ws".into(),
-        version_id: "main".into(),
-        object_id: "note".into(),
-        path: "trip.md".into(),
-        text: text.into(),
-        moment_id: moment.into(),
         metadata_origin: "restore".into(),
-        metadata_summary: None,
-        metadata_correlation_id: None,
-        author_json: None,
-        now_ms: 1,
-        request_id: None,
+        ..super::versioning::write("ws", "main", "trip.md", text, moment, "note", 1)
     }
 }
 
-fn setup(store: &mut EngineStore, absent_current: bool) -> TextConflict {
+fn keep_synced_deletion(store: &mut EngineStore) {
     let mut files = VersionedTextStore::new(store);
     files
         .ensure_main_version("ws", "main", 1, &NoFaults)
@@ -36,10 +26,7 @@ fn setup(store: &mut EngineStore, absent_current: bool) -> TextConflict {
         .unwrap();
     let present =
         ConflictFileState::text("trip.md", files.read_text("ws", "main", "trip.md").unwrap());
-    let absent = ConflictFileState::text("trip.md", None);
-    if absent_current {
-        delete(&mut files);
-    }
+    delete(&mut files);
     let conflict = TextConflict {
         conflict_id: "conflict".into(),
         workspace_id: "ws".into(),
@@ -53,26 +40,25 @@ fn setup(store: &mut EngineStore, absent_current: bool) -> TextConflict {
         resolution: None,
         metadata: ConflictMetadata::origin("sync"),
         base: present.clone(),
-        current: if absent_current {
-            absent.clone()
-        } else {
-            present.clone()
-        },
-        incoming: if absent_current { present } else { absent },
+        current: ConflictFileState::text("trip.md", None),
+        incoming: present,
     };
     store
         .write_with(&NoFaults, |tx| {
             insert_text_conflict_if_absent(tx, &conflict)
         })
         .unwrap();
-    conflict
+    VersionedTextStore::new(store)
+        .resolve_text_conflict_with(
+            &keep_current(),
+            &NoFaults,
+            |_, _, _| Ok(()),
+            |_, _, _| Ok(()),
+        )
+        .unwrap();
 }
 
 fn delete(files: &mut VersionedTextStore<'_>) {
-    delete_as(files, "user");
-}
-
-fn delete_as(files: &mut VersionedTextStore<'_>, origin: &str) {
     files
         .delete_text_file(
             &DeleteTextFile {
@@ -81,7 +67,7 @@ fn delete_as(files: &mut VersionedTextStore<'_>, origin: &str) {
                 path: "trip.md".into(),
                 moment_id: "delete".into(),
                 request_id: None,
-                metadata_origin: origin.into(),
+                metadata_origin: "user".into(),
                 metadata_summary: None,
                 metadata_correlation_id: None,
                 author_json: None,
@@ -92,11 +78,11 @@ fn delete_as(files: &mut VersionedTextStore<'_>, origin: &str) {
         .unwrap();
 }
 
-fn choice(resolution: ResolveConflictKind) -> ResolveTextConflict {
+fn keep_current() -> ResolveTextConflict {
     ResolveTextConflict {
         workspace_id: "ws".into(),
         conflict_id: "conflict".into(),
-        resolution,
+        resolution: ResolveConflictKind::KeepCurrent,
         object_id: "fresh".into(),
         write_moment_id: "choice-write".into(),
         delete_moment_id: "choice-delete".into(),
@@ -110,88 +96,47 @@ fn choice(resolution: ResolveConflictKind) -> ResolveTextConflict {
     }
 }
 
-fn resolve(store: &mut EngineStore, resolution: ResolveConflictKind) -> Result<(), DomainError> {
-    VersionedTextStore::new(store)
-        .resolve_text_conflict_with(
-            &choice(resolution),
-            &NoFaults,
-            |_, _, _| Ok(()),
-            |_, _, _| Ok(()),
-        )
-        .map(|_| ())
+fn counts(store: &EngineStore) -> [i64; 4] {
+    [
+        "moments",
+        "engine_requests",
+        "blobs",
+        "materialization_jobs",
+    ]
+    .map(|table| store.table_row_count(table).unwrap())
 }
 
-fn counts(store: &mut EngineStore) -> (i64, i64, i64, i64) {
-    store
-        .read_with(|conn| {
-            Ok::<_, DomainError>((
-                conn.query_row("SELECT COUNT(*) FROM moments", [], |r| r.get(0))
-                    .unwrap(),
-                conn.query_row("SELECT COUNT(*) FROM engine_requests", [], |r| r.get(0))
-                    .unwrap(),
-                conn.query_row("SELECT COUNT(*) FROM blobs", [], |r| r.get(0))
-                    .unwrap(),
-                conn.query_row("SELECT COUNT(*) FROM materialization_jobs", [], |r| {
-                    r.get(0)
-                })
-                .unwrap(),
-            ))
-        })
-        .unwrap()
-}
-
-fn refuse_restore(store: &mut EngineStore, source: &str, text: &str) {
-    let before = counts(store);
-    let mut input = write("restore", text);
+#[test]
+fn synced_deletion_restore_after_keeping_absent_current() {
+    let dir = ScratchDir::new().unwrap();
+    let db = engine_db_path(&dir).unwrap();
+    let mut store = EngineStore::open(&db, 1).unwrap();
+    keep_synced_deletion(&mut store);
+    drop(store);
+    let mut store = EngineStore::open(&db, 5).unwrap();
+    let before = counts(&store);
+    let mut input = write("restore", "Tokyo");
     input.request_id = Some("restore-request".into());
-    let result = store.write_with(&NoFaults, |tx| write_history_text_in_tx(tx, &input, source));
+    let result = store.write_with(&NoFaults, |tx| {
+        write_history_text_in_tx(tx, &input, "delete")
+    });
     assert_eq!(
         result.unwrap_err().code(),
         "synced-deletion-revival-refused"
     );
     assert_eq!(
-        counts(store),
+        counts(&store),
         before,
         "refusal must leave no write, blob, job, or receipt"
     );
     assert!(
-        VersionedTextStore::new(store)
+        VersionedTextStore::new(&mut store)
             .read_text("ws", "main", "trip.md")
             .unwrap()
             .is_none()
     );
-}
 
-fn restore_after_restart(absent_current: bool, older: bool) {
-    let dir = ScratchDir::new().unwrap();
-    let db = engine_db_path(&dir).unwrap();
-    let mut store = EngineStore::open(&db, 1).unwrap();
-    setup(&mut store, absent_current);
-    resolve(
-        &mut store,
-        if absent_current {
-            ResolveConflictKind::KeepCurrent
-        } else {
-            ResolveConflictKind::ApplyIncoming
-        },
-    )
-    .unwrap();
-    drop(store);
-    let mut store = EngineStore::open(&db, 5).unwrap();
-    if older {
-        refuse_restore(&mut store, "edit", "Paris");
-    } else {
-        refuse_restore(
-            &mut store,
-            if absent_current {
-                "delete"
-            } else {
-                "choice-delete"
-            },
-            "Tokyo",
-        );
-    }
-    let mut new_note = write("new-note", if older { "Paris" } else { "Tokyo" });
+    let mut new_note = write("new-note", "Tokyo");
     new_note.object_id = "new-object".into();
     new_note.metadata_origin = "user".into();
     assert_eq!(
@@ -205,11 +150,6 @@ fn restore_after_restart(absent_current: bool, older: bool) {
 }
 
 #[test]
-fn synced_deletion_restore_after_keeping_absent_current() {
-    restore_after_restart(true, false);
-}
-
-#[test]
 fn deletion_evidence_is_scoped_to_sync_version_and_object() {
     for change in [
         "metadata_origin='merge'",
@@ -218,8 +158,7 @@ fn deletion_evidence_is_scoped_to_sync_version_and_object() {
     ] {
         let dir = ScratchDir::new().unwrap();
         let mut store = EngineStore::open(&engine_db_path(&dir).unwrap(), 1).unwrap();
-        setup(&mut store, true);
-        resolve(&mut store, ResolveConflictKind::KeepCurrent).unwrap();
+        keep_synced_deletion(&mut store);
         store
             .write_with(&NoFaults, |tx| {
                 tx.execute(&format!("UPDATE conflicts SET {change}"), [])

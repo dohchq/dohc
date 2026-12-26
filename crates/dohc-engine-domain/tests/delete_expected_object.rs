@@ -5,20 +5,7 @@ use dohc_engine_storage::EngineStore;
 use dohc_engine_testkit::{ScratchDir, engine_db_path};
 
 fn write(object: &str, path: &str, moment: &str) -> WriteText {
-    WriteText {
-        workspace_id: "ws".into(),
-        version_id: "main".into(),
-        object_id: object.into(),
-        path: path.into(),
-        text: "response".into(),
-        moment_id: moment.into(),
-        metadata_origin: "user".into(),
-        metadata_summary: None,
-        metadata_correlation_id: None,
-        author_json: None,
-        now_ms: 1,
-        request_id: None,
-    }
+    super::versioning::write("ws", "main", path, "response", moment, object, 1)
 }
 
 fn delete(path: &str) -> DeleteTextFile {

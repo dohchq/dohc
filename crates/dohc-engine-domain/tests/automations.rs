@@ -15,7 +15,6 @@ use dohc_engine_storage::EngineStore;
 use dohc_engine_testkit::open_store;
 
 const WS: &str = "ws-automations";
-const NO_FAULTS: NoFaults = NoFaults;
 const ADDED_AND_CHANGED: &[AutomationChangeKind] =
     &[AutomationChangeKind::Added, AutomationChangeKind::Changed];
 
@@ -39,7 +38,7 @@ fn subscribe(store: &mut EngineStore, automation_id: &str, prefix: &str) -> bool
         WS,
         &subscription(automation_id, prefix, ADDED_AND_CHANGED, None),
         10,
-        &NO_FAULTS,
+        &NoFaults,
     )
     .expect("subscribe")
 }
@@ -89,7 +88,7 @@ fn claim_for(
     now_ms: i64,
 ) -> Vec<AutomationClaim> {
     match store
-        .write_with(&NO_FAULTS, |tx| {
+        .write_with(&NoFaults, |tx| {
             claim_automation_triggers_in_tx(tx, workspace_id, facts_value, now_ms)
         })
         .expect("claim triggers")
@@ -107,7 +106,7 @@ fn claimed_ids(claims: &[AutomationClaim]) -> Vec<&str> {
 }
 
 fn claim_next(store: &mut EngineStore, prefix: &str, now_ms: i64) -> Option<AutomationClaim> {
-    claim_next_pending_automation(store, WS, prefix, now_ms, &NO_FAULTS)
+    claim_next_pending_automation(store, WS, prefix, now_ms, &NoFaults)
         .expect("claim next")
         .map(|(claim, _)| claim)
 }
@@ -176,8 +175,7 @@ fn a_crash_requeue_keeps_the_run_and_a_retried_run_that_crashes_is_exhausted() {
     let claims = claim_for(&mut store, WS, &field_change(1, &["status"]), 20);
     let claim_id = claims[0].claim_id.clone();
     let reclaim = |store: &mut EngineStore, now_ms| {
-        reclaim_running_automations(store, WS, None, 2, now_ms, now_ms, &NO_FAULTS)
-            .expect("reclaim")
+        reclaim_running_automations(store, WS, None, 2, now_ms, now_ms, &NoFaults).expect("reclaim")
     };
 
     // Run 1 crashes: the reaper requeues it, and the next serve is the same
@@ -198,7 +196,7 @@ fn a_crash_requeue_keeps_the_run_and_a_retried_run_that_crashes_is_exhausted() {
             error: "threw".to_owned(),
         },
         60,
-        &NO_FAULTS,
+        &NoFaults,
     )
     .expect("settle failed");
 
@@ -206,7 +204,7 @@ fn a_crash_requeue_keeps_the_run_and_a_retried_run_that_crashes_is_exhausted() {
     // across runs, so a crash in the retried run already meets the attempt
     // bound: the reaper fails it instead of requeueing it, and the owner can
     // retry again.
-    retry_automation_claim(&mut store, WS, &claim_id, 70, &NO_FAULTS).expect("retry");
+    retry_automation_claim(&mut store, WS, &claim_id, 70, &NoFaults).expect("retry");
     let retried = claim_next(&mut store, "collection:", 80).expect("served");
     assert_eq!((retried.attempts, retried.run), (3, 2));
     let exhausted = reclaim(&mut store, 90);
@@ -220,7 +218,7 @@ fn a_crash_requeue_keeps_the_run_and_a_retried_run_that_crashes_is_exhausted() {
         2
     );
     let AutomationRetry::Requeued(third) =
-        retry_automation_claim(&mut store, WS, &claim_id, 100, &NO_FAULTS).expect("retry")
+        retry_automation_claim(&mut store, WS, &claim_id, 100, &NoFaults).expect("retry")
     else {
         panic!("an exhausted claim can be retried");
     };
@@ -294,7 +292,7 @@ fn ask_agent(
     }
     let mut chats = LinkedChatStore::new(store);
     chats
-        .start_channel_thread(&request, &NO_FAULTS)
+        .start_channel_thread(&request, &NoFaults)
         .expect("message");
     chats
         .enqueue_dispatch(
@@ -303,7 +301,7 @@ fn ask_agent(
             "default",
             &request.thread_id,
             now_ms,
-            &NO_FAULTS,
+            &NoFaults,
         )
         .expect("queue the agent");
     chats
@@ -314,7 +312,7 @@ fn ask_agent(
             "agent",
             None,
             now_ms,
-            &NO_FAULTS,
+            &NoFaults,
         )
         .expect("claim the run")
         .expect("a run")
@@ -334,18 +332,18 @@ fn an_automation_and_the_agent_it_wakes_stop_each_other_at_the_cap() {
                 Some(&[field]),
             ),
             10,
-            &NO_FAULTS,
+            &NoFaults,
         )
         .expect("subscribe");
     }
     LinkedChatStore::new(&mut store)
-        .ensure_agent_channel(WS, "default", "My agent", 5, &NO_FAULTS)
+        .ensure_agent_channel(WS, "default", "My agent", 5, &NoFaults)
         .expect("My agent");
 
     let asked = ask_agent(&mut store, "m-person", None, 10);
     assert_eq!(asked.chain_depth, 0);
     LinkedChatStore::new(&mut store)
-        .complete_dispatch(WS, &asked.run.run_id, 0, 11, &NO_FAULTS)
+        .complete_dispatch(WS, &asked.run.run_id, 0, 11, &NoFaults)
         .expect("the person's run ends");
 
     let stamp = claim_for(&mut store, WS, &changed_by(1, "Status", None), 20);
