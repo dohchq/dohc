@@ -109,7 +109,10 @@ export function PersonalControlTower() {
       (entry) => entry.value > 0,
     );
   }, [expenseRows]);
-  const workoutTrend = workoutRows.slice(0, 14).reverse().map((row) => Number(row.minutes || 0));
+  const workoutTrend = workoutRows
+    .slice(0, 14)
+    .reverse()
+    .map((row) => Number(row.minutes || 0));
 
   const submitExpense = async (event: FormEvent) => {
     event.preventDefault();
@@ -237,7 +240,13 @@ export function PersonalControlTower() {
             title="Spending by category"
             subtitle={expenseRows.length >= 200 ? "From latest 200 expenses" : "From Expenses"}
           >
-            {!expenses.data ? (expenses.error ? "Unavailable" : "Loading…") : spendByCategory.length > 0 ? (
+            {!expenses.data ? (
+              expenses.error ? (
+                "Unavailable"
+              ) : (
+                "Loading…"
+              )
+            ) : spendByCategory.length > 0 ? (
               <BarChart
                 data={spendByCategory}
                 formatValue={(value) => formatCurrency(value)}
@@ -256,7 +265,13 @@ export function PersonalControlTower() {
             )}
           </Card>
           <Card title="Recent workout duration" subtitle="Minutes per session">
-            {!workouts.data ? (workouts.error ? "Unavailable" : "Loading…") : workoutTrend.length > 0 ? (
+            {!workouts.data ? (
+              workouts.error ? (
+                "Unavailable"
+              ) : (
+                "Loading…"
+              )
+            ) : workoutTrend.length > 0 ? (
               <Sparkline
                 values={workoutTrend}
                 width={280}
@@ -285,110 +300,112 @@ export function PersonalControlTower() {
               {
                 id: "expenses",
                 label: expenses.data ? `Expenses (${expenseRows.length})` : "Expenses",
-                content: expenses.error && !expenses.data ? null : (
-                  <DataTable
-                    rows={expenseRows}
-                    outsideChanges={expenses.outsideChanges}
-                    rowKey={(row) => row.id}
-                    loading={expenses.loading && expenseRows.length === 0}
-                    emptyTitle="No expenses logged"
-                    emptyDescription="Use Add expense to record your first transaction."
-                    columns={[
-                      { key: "date", header: "Date", render: (row) => row.date },
-                      { key: "merchant", header: "Merchant", render: (row) => row.merchant },
-                      {
-                        key: "category",
-                        header: "Category",
-                        render: (row) => <Badge>{row.category}</Badge>,
-                      },
-                      {
-                        key: "amount",
-                        header: "Amount",
-                        align: "right",
-                        render: (row) => formatCurrency(Number(row.amount || 0)),
-                      },
-                      {
-                        key: "actions",
-                        header: "",
-                        align: "right",
-                        render: (row) => (
-                          <Button
-                            variant="ghost"
-                            size="sm"
-                            onClick={() => {
-                              void deleteExpense
-                                .mutate({ id: row.id })
-                                .then(() => expenses.reload())
-                                .catch(() => undefined);
-                            }}
-                          >
-                            Remove
-                          </Button>
-                        ),
-                      },
-                    ]}
-                  />
-                ),
+                content:
+                  expenses.error && !expenses.data ? null : (
+                    <DataTable
+                      rows={expenseRows}
+                      outsideChanges={expenses.outsideChanges}
+                      rowKey={(row) => row.id}
+                      loading={expenses.loading && expenseRows.length === 0}
+                      emptyTitle="No expenses logged"
+                      emptyDescription="Use Add expense to record your first transaction."
+                      columns={[
+                        { key: "date", header: "Date", render: (row) => row.date },
+                        { key: "merchant", header: "Merchant", render: (row) => row.merchant },
+                        {
+                          key: "category",
+                          header: "Category",
+                          render: (row) => <Badge>{row.category}</Badge>,
+                        },
+                        {
+                          key: "amount",
+                          header: "Amount",
+                          align: "right",
+                          render: (row) => formatCurrency(Number(row.amount || 0)),
+                        },
+                        {
+                          key: "actions",
+                          header: "",
+                          align: "right",
+                          render: (row) => (
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              onClick={() => {
+                                void deleteExpense
+                                  .mutate({ id: row.id })
+                                  .then(() => expenses.reload())
+                                  .catch(() => undefined);
+                              }}
+                            >
+                              Remove
+                            </Button>
+                          ),
+                        },
+                      ]}
+                    />
+                  ),
               },
               {
                 id: "workouts",
                 label: workouts.data ? `Workouts (${workoutRows.length})` : "Workouts",
-                content: workouts.error && !workouts.data ? null : (
-                  <DataTable
-                    rows={workoutRows}
-                    outsideChanges={workouts.outsideChanges}
-                    rowKey={(row) => row.id}
-                    loading={workouts.loading && workoutRows.length === 0}
-                    emptyTitle="No workouts logged"
-                    emptyDescription="Use Log workout to record your first session."
-                    columns={[
-                      { key: "date", header: "Date", render: (row) => row.date },
-                      { key: "activity", header: "Activity", render: (row) => row.activity },
-                      {
-                        key: "effort",
-                        header: "Effort",
-                        render: (row) => (
-                          <Badge
-                            tone={
-                              row.effort === "Hard"
-                                ? "warning"
-                                : row.effort === "Moderate"
-                                  ? "success"
-                                  : "neutral"
-                            }
-                          >
-                            {row.effort}
-                          </Badge>
-                        ),
-                      },
-                      {
-                        key: "minutes",
-                        header: "Duration",
-                        align: "right",
-                        render: (row) => `${row.minutes} min`,
-                      },
-                      {
-                        key: "actions",
-                        header: "",
-                        align: "right",
-                        render: (row) => (
-                          <Button
-                            variant="ghost"
-                            size="sm"
-                            onClick={() => {
-                              void deleteWorkout
-                                .mutate({ id: row.id })
-                                .then(() => workouts.reload())
-                                .catch(() => undefined);
-                            }}
-                          >
-                            Remove
-                          </Button>
-                        ),
-                      },
-                    ]}
-                  />
-                ),
+                content:
+                  workouts.error && !workouts.data ? null : (
+                    <DataTable
+                      rows={workoutRows}
+                      outsideChanges={workouts.outsideChanges}
+                      rowKey={(row) => row.id}
+                      loading={workouts.loading && workoutRows.length === 0}
+                      emptyTitle="No workouts logged"
+                      emptyDescription="Use Log workout to record your first session."
+                      columns={[
+                        { key: "date", header: "Date", render: (row) => row.date },
+                        { key: "activity", header: "Activity", render: (row) => row.activity },
+                        {
+                          key: "effort",
+                          header: "Effort",
+                          render: (row) => (
+                            <Badge
+                              tone={
+                                row.effort === "Hard"
+                                  ? "warning"
+                                  : row.effort === "Moderate"
+                                    ? "success"
+                                    : "neutral"
+                              }
+                            >
+                              {row.effort}
+                            </Badge>
+                          ),
+                        },
+                        {
+                          key: "minutes",
+                          header: "Duration",
+                          align: "right",
+                          render: (row) => `${row.minutes} min`,
+                        },
+                        {
+                          key: "actions",
+                          header: "",
+                          align: "right",
+                          render: (row) => (
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              onClick={() => {
+                                void deleteWorkout
+                                  .mutate({ id: row.id })
+                                  .then(() => workouts.reload())
+                                  .catch(() => undefined);
+                              }}
+                            >
+                              Remove
+                            </Button>
+                          ),
+                        },
+                      ]}
+                    />
+                  ),
               },
             ]}
           />

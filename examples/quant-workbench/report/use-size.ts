@@ -1,6 +1,10 @@
 import { useEffect, useEffectEvent, useState, type RefObject } from "react";
 
-export function useOutsidePress(active: boolean, ref: RefObject<Element | null>, close: () => void) {
+export function useOutsidePress(
+  active: boolean,
+  ref: RefObject<Element | null>,
+  close: () => void,
+) {
   const dismiss = useEffectEvent((event: PointerEvent) => {
     if (event.target instanceof Node && ref.current?.contains(event.target)) return;
     close();

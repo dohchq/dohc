@@ -116,7 +116,11 @@ function ReportPage() {
             </p>
           )}
           {report.error && (
-            <QueryError message="Could not load this report" error={report.error} reload={report.reload} />
+            <QueryError
+              message="Could not load this report"
+              error={report.error}
+              reload={report.reload}
+            />
           )}
           {data === null && <p className="report-empty">No report is linked</p>}
           {data && snapshot && (

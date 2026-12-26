@@ -169,12 +169,7 @@ export function Notes({
       link.update({ id: selected, grant: value, version }, saved?.title ?? ""),
     );
   return (
-    <aside
-      className="drawer"
-      role="dialog"
-      aria-modal={modal}
-      aria-labelledby="notes-title"
-    >
+    <aside className="drawer" role="dialog" aria-modal={modal} aria-labelledby="notes-title">
       <header className="drawer-head">
         <h2 id="notes-title" className="sb-sr">
           {mode === "share" ? "Share a report" : "Research notes"}
@@ -219,7 +214,8 @@ export function Notes({
                 report.
               </li>
               <li>
-                On the canvas, open the report widget’s … menu and choose Publish app. Select the same link, review and approve the report, then choose Copy app link.
+                On the canvas, open the report widget’s … menu and choose Publish app. Select the
+                same link, review and approve the report, then choose Copy app link.
               </li>
             </ol>
           </section>

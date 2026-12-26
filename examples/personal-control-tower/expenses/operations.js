@@ -14,7 +14,11 @@ globalThis.operations = {
     const amount = Math.round(rawAmount * 100) / 100;
     const note = typeof input?.note === "string" ? input.note.trim() : "";
     const day = Date.parse(date);
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !Number.isFinite(day) || !new Date(day).toISOString().startsWith(date))
+    if (
+      !/^\d{4}-\d{2}-\d{2}$/.test(date) ||
+      !Number.isFinite(day) ||
+      !new Date(day).toISOString().startsWith(date)
+    )
       ctx.refuse("invalid_date", "Enter a date as YYYY-MM-DD.");
     if (!merchant || merchant.length > 120)
       ctx.refuse("invalid_merchant", "Enter a merchant name.");

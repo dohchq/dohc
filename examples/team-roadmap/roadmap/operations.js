@@ -126,10 +126,13 @@ function importedItem(ctx, raw, index, milestones) {
   const area = oneOf(ctx, raw.area, AREAS, `an area for ${item}`);
   const triaged = status !== "new";
   const planned = triaged && status !== "triaged";
-  const estimate = triaged ? whole(ctx, raw.estimateDays, 1, 60, `Estimated days for ${item}`) : null;
+  const estimate = triaged
+    ? whole(ctx, raw.estimateDays, 1, 60, `Estimated days for ${item}`)
+    : null;
   const priority = planned ? whole(ctx, raw.priority, 0, 3, `Priority for ${item}`) : null;
   const milestone = planned ? milestones.get(raw.milestone) : null;
-  if (planned && !milestone) ctx.refuse("invalid_input", `Choose a milestone from this roadmap for ${item}.`);
+  if (planned && !milestone)
+    ctx.refuse("invalid_input", `Choose a milestone from this roadmap for ${item}.`);
   return {
     id: `${ctx.requestId}-${index}`,
     title,

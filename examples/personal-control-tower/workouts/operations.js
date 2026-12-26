@@ -13,7 +13,11 @@ globalThis.operations = {
     const effort = typeof input?.effort === "string" ? input.effort.trim() : "";
     const notes = typeof input?.notes === "string" ? input.notes.trim() : "";
     const day = Date.parse(date);
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !Number.isFinite(day) || !new Date(day).toISOString().startsWith(date))
+    if (
+      !/^\d{4}-\d{2}-\d{2}$/.test(date) ||
+      !Number.isFinite(day) ||
+      !new Date(day).toISOString().startsWith(date)
+    )
       ctx.refuse("invalid_date", "Enter a date as YYYY-MM-DD.");
     if (!activity || activity.length > 120)
       ctx.refuse("invalid_activity", "Enter an activity name.");

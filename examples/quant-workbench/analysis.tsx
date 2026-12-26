@@ -81,9 +81,7 @@ export function Correlation({
               aria-valuetext={`${lag} days`}
               onChange={(event) => setLag(Number(event.target.value))}
             />
-            <output htmlFor="lag">
-              {lagText(lag)}
-            </output>
+            <output htmlFor="lag">{lagText(lag)}</output>
           </div>
           <dl className="stats">
             <div>
