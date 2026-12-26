@@ -8,7 +8,24 @@ import { createHash } from "node:crypto";
 import { RECOVERED_AUTOMATION_PREFIX, touched } from "./dataset-automation-claims.js";
 import type { RecoveryRole } from "./recovery-record.js";
 
-export const historyStatement = preparedStatement;
+export { preparedStatement as historyStatement };
+
+export function catalogRevision(
+  db: JournalDb,
+  scope: DatasetScope,
+  hash: string,
+  includeArtifacts = false,
+) {
+  const columns = includeArtifacts ? "revision_json,artifacts_json" : "revision_json";
+  const key = [scope.workspaceId, scope.datasetId, hash];
+  return preparedStatement(
+    db,
+    `SELECT ${columns} FROM dohc_dataset_catalog
+    WHERE workspace_id=? AND dataset_id=? AND json_extract(revision_json,'$.revisionSha256')=?
+    UNION ALL SELECT ${columns} FROM dohc_dataset_catalog_history
+    WHERE workspace_id=? AND dataset_id=? AND json_extract(revision_json,'$.revisionSha256')=? LIMIT 1`,
+  ).get(...key, ...key);
+}
 
 /** Latest dated journal revision, using each table's workspace/dataset/revision index. */
 export const historyActivitySql = `(SELECT recorded_at_ms FROM (
@@ -57,13 +74,7 @@ function changedTables(db: JournalDb, scope: DatasetScope) {
   const definitions = new Map<string, DatasetRevision["definition"] | undefined>();
   const definitionOf = (hash: string) => {
     if (!definitions.has(hash)) {
-      const row = historyStatement(
-        db,
-        `SELECT revision_json FROM dohc_dataset_catalog
-    WHERE workspace_id=? AND dataset_id=? AND json_extract(revision_json,'$.revisionSha256')=?
-    UNION ALL SELECT revision_json FROM dohc_dataset_catalog_history
-    WHERE workspace_id=? AND dataset_id=? AND json_extract(revision_json,'$.revisionSha256')=? LIMIT 1`,
-      ).get(...key, hash, ...key, hash);
+      const row = catalogRevision(db, scope, hash);
       definitions.set(
         hash,
         row && parseDatasetRevision(JSON.parse(String(row.revision_json))).definition,
@@ -72,7 +83,7 @@ function changedTables(db: JournalDb, scope: DatasetScope) {
     return definitions.get(hash);
   };
   return (revision: number, approvedRevisionHash: string): string[] | undefined => {
-    const row = historyStatement(
+    const row = preparedStatement(
       db,
       "SELECT changeset FROM dohc_dataset_events WHERE workspace_id=? AND dataset_id=? AND revision=?",
     ).get(...key, revision);
@@ -100,7 +111,7 @@ export function readDatasetHistory(
   const part = [scope.workspaceId, scope.datasetId, before];
   // Each part stops at the changes a page can use instead of sorting all of History. Rule
   // checkpoints that changed nothing are still read on the way.
-  const rows = historyStatement(
+  const rows = preparedStatement(
     db,
     `WITH changes AS (
     SELECT * FROM (SELECT e.revision,e.operation,e.caller_key,e.recorded_at_ms,e.approved_revision_hash,
@@ -129,7 +140,7 @@ export function readDatasetHistory(
   if (metadataOnly && rows[0]?.recorded_at_ms === null && olderRecordedAtMs === null)
     // Rule changes start from their times, so ones without a time are never read.
     olderRecordedAtMs =
-      historyStatement(
+      preparedStatement(
         db,
         `SELECT recorded_at_ms FROM (
     SELECT * FROM (SELECT revision,recorded_at_ms FROM dohc_dataset_events
@@ -166,7 +177,7 @@ export function readDatasetHistory(
     const approval =
       row.previous_hash === null
         ? undefined
-        : historyStatement(
+        : preparedStatement(
             db,
             "SELECT agent_json FROM dohc_dataset_approval_provenance WHERE workspace_id=? AND dataset_id=? AND revision=? AND approved_revision_hash=?",
           ).get(
@@ -242,19 +253,7 @@ export function readDatasetHistoryRevision(
 ) {
   if (!/^[a-f0-9]{64}$/.test(revisionSha256))
     throw new Error("Choose a saved Collection revision.");
-  const row = db
-    .prepare(`SELECT revision_json,artifacts_json FROM dohc_dataset_catalog
-    WHERE workspace_id=? AND dataset_id=? AND json_extract(revision_json,'$.revisionSha256')=?
-    UNION ALL SELECT revision_json,artifacts_json FROM dohc_dataset_catalog_history
-    WHERE workspace_id=? AND dataset_id=? AND json_extract(revision_json,'$.revisionSha256')=? LIMIT 1`)
-    .get(
-      scope.workspaceId,
-      scope.datasetId,
-      revisionSha256,
-      scope.workspaceId,
-      scope.datasetId,
-      revisionSha256,
-    );
+  const row = catalogRevision(db, scope, revisionSha256, true);
   if (!row)
     throw new Error("This saved revision is unavailable. Choose another change from History.");
   const revision = parseDatasetRevision(JSON.parse(String(row.revision_json)));
@@ -278,7 +277,7 @@ export function readDatasetHistoryRevision(
 }
 
 export function datasetHistoryLineage(db: JournalDb, key: DatasetScope): string {
-  const row = historyStatement(
+  const row = preparedStatement(
     db,
     "SELECT checkpoint_digest AS digest FROM dohc_dataset_journals WHERE workspace_id=? AND dataset_id=? AND checkpoint_revision=0 UNION ALL SELECT json_extract(cursor_json,'$.digest') AS digest FROM dohc_dataset_checkpoint_history WHERE workspace_id=? AND dataset_id=? AND revision=0 LIMIT 1",
   ).get(key.workspaceId, key.datasetId, key.workspaceId, key.datasetId);
@@ -315,17 +314,17 @@ export function readDatasetHistoryHeads(
     "SELECT c.dataset_id,json_extract(c.revision_json,'$.definition.name') AS name,j.revision FROM dohc_dataset_catalog c JOIN dohc_dataset_journals j ON j.workspace_id=c.workspace_id AND j.dataset_id=c.dataset_id LEFT JOIN dohc_dataset_lifecycle l ON l.workspace_id=c.workspace_id AND l.dataset_id=c.dataset_id WHERE c.workspace_id=? AND COALESCE(l.archived,0)=0";
   const rows = positions
     ? [...positions.keys()].flatMap((datasetId) => {
-        const row = historyStatement(db, select + " AND c.dataset_id=?").get(
+        const row = preparedStatement(db, select + " AND c.dataset_id=?").get(
           workspaceId,
           datasetId,
         );
         return row ? [row] : [];
       })
-    : historyStatement(
+    : preparedStatement(
         db,
         select + ` ORDER BY ${historyActivitySql} DESC,c.dataset_id LIMIT ?`,
       ).all(workspaceId, raw.maxSources ?? 129);
-  const pages = rows
+  return rows
     .filter(
       (row) =>
         !skip.has(String(row.dataset_id)) && (!positions || positions.has(String(row.dataset_id))),
@@ -344,5 +343,4 @@ export function readDatasetHistoryHeads(
         ...readDatasetHistory(db, key, undefined, before, limit, true),
       };
     });
-  return pages;
 }
