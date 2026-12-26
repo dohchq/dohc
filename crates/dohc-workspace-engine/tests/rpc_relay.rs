@@ -282,9 +282,9 @@ fn handle_request(state: &Arc<Mutex<RelayState>>, request: TestRequest) -> TestR
     {
         if let Some(file) = state.large_files.as_ref().and_then(|all| all.get(sha256)) {
             let part = request
-                .target
-                .contains("part=")
-                .then(|| usize::try_from(request.query_i64("part")).expect("part"));
+                .query("part")
+                .first()
+                .map(|part| part.parse::<usize>().expect("part"));
             return match part.map(|part| &file["partSha256s"][part]) {
                 Some(part) => {
                     TestResponse::bytes(state.workspace_blobs[part.as_str().expect("part")].clone())

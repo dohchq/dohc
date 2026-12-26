@@ -48,7 +48,7 @@ impl TestRequest {
 
 pub(crate) struct TestResponse {
     status: u16,
-    content_type: &'static str,
+    headers: Vec<(&'static str, &'static str)>,
     body: Vec<u8>,
 }
 
@@ -60,15 +60,20 @@ impl TestResponse {
     pub(crate) fn json_with_status(status: u16, body: Value) -> Self {
         Self {
             status,
-            content_type: "application/json",
+            headers: vec![("content-type", "application/json")],
             body: serde_json::to_vec(&body).expect("response JSON"),
         }
+    }
+
+    pub(crate) fn with_header(mut self, name: &'static str, value: &'static str) -> Self {
+        self.headers.push((name, value));
+        self
     }
 
     pub(crate) fn bytes(bytes: impl Into<Vec<u8>>) -> Self {
         Self {
             status: 200,
-            content_type: "application/octet-stream",
+            headers: vec![("content-type", "application/octet-stream")],
             body: bytes.into(),
         }
     }
@@ -123,11 +128,13 @@ pub(crate) fn write_response(
     stream: &mut TcpStream,
     response: TestResponse,
 ) -> std::io::Result<()> {
+    write!(stream, "HTTP/1.1 {} OK\r\n", response.status)?;
+    for (name, value) in response.headers {
+        write!(stream, "{name}: {value}\r\n")?;
+    }
     write!(
         stream,
-        "HTTP/1.1 {} OK\r\ncontent-type: {}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
-        response.status,
-        response.content_type,
+        "content-length: {}\r\nconnection: close\r\n\r\n",
         response.body.len()
     )?;
     stream.write_all(&response.body)?;
