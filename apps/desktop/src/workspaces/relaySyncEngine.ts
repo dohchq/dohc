@@ -36,7 +36,7 @@ function blockedFilesWords(error: unknown): string | null {
 export interface RelaySyncOperations {
   claim(): Promise<void>;
   push(): Promise<PushWorkspaceToRelayResult>;
-  sendLargeFiles(): Promise<LargeFilesSent>;
+  sendLargeFiles?(): Promise<LargeFilesSent>;
   pull(
     runBatch: RunRelayPullBatch,
     filesArriving: () => Promise<void>,
@@ -734,7 +734,8 @@ export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyn
     // sent. They never hold up or fail the pass. Whoever waits for this pass
     // waits for the rest only.
     const sendLargeFiles = async () => {
-      if (pushed || guard || uploadRefused || pushHasMore || stopped) return;
+      if (!operations.sendLargeFiles || pushed || guard || uploadRefused || pushHasMore || stopped)
+        return;
       if (largeFilesTimer !== undefined && !retrying && beforePending === 0) return;
       clearTimeout(largeFilesTimer);
       largeFilesTimer = undefined;

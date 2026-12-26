@@ -3825,7 +3825,11 @@ function engineForWorkspace(
         await daemonRelay.claim();
       },
       push: () => daemonRelay.push(),
-      sendLargeFiles: () => daemonRelay.sendLargeFiles(),
+      // Until rollout, a server advertising support must not start uploads
+      // of files that were added as local-only.
+      ...(process.env.DOHC_DESKTOP_TEST === "1" && !app.isPackaged
+        ? { sendLargeFiles: () => daemonRelay.sendLargeFiles() }
+        : {}),
       // Each page's files, once written, go to the Collection automation
       // executor: a pull need not leave a watcher batch.
       pull: async (runBatch, filesArriving) => {
