@@ -1,11 +1,6 @@
 // Words both apps show for a document (page). From the desktop's FileInspector, MarkdownView, fileInspectorUi
 // and StateMark; phone-only sentences are marked. Change them here, never in a copy.
 
-const couldNotOpenForEditing =
-  "dohc could not open this document for editing. You can still read it.";
-const setAsideReadOnly =
-  "This document became read-only before your edit saved. Copy your text to keep it.";
-
 const listed = (names: readonly string[]) =>
   names.length < 2 ? names.join("") : `${names.slice(0, -1).join(", ")} and ${names.at(-1)!}`;
 
@@ -54,7 +49,6 @@ export const documentWords = {
   /** In a question about two copies of a note, whose changes dohc joined. */
   ownTextInHistory: "Your own text from before is in History.",
   openHistory: "Open History",
-  couldNotOpenForEditing,
   documentActions: "Document actions",
   copyAsMarkdown: "Copy as Markdown",
   exportMarkdown: "Export as Markdown",
@@ -79,7 +73,6 @@ export const documentWords = {
   refusedLiveActive: "Someone is editing this page right now. Close it everywhere, then try again.",
   refusedLiveUnsettled: "Recent edits are still saving. Wait a moment, then try again.",
   copied: "Copied",
-  couldntCopy: "Could not copy",
   /** The save mark. Calm states (saved, saving) draw nothing. */
   mark: {
     couldntSave: {
@@ -101,7 +94,10 @@ export const documentWords = {
       explanation: "Your server hasn't confirmed your latest edits yet. Keep this page open.",
     },
     /** Phone: the server didn't open the page for editing, or the open failed. */
-    readOnlyRefused: { label: "Read-only", explanation: couldNotOpenForEditing },
+    readOnlyRefused: {
+      label: "Read-only",
+      explanation: "dohc could not open this document for editing. You can still read it.",
+    },
     /** Phone: the server edits only pages a computer has opened live. */
     readOnlyNeedsComputer: {
       label: "Read-only",
@@ -120,7 +116,11 @@ export const documentWords = {
         "Too many pages are open for live editing right now. Close another open page, then try again.",
     },
     /** Phone: the server refused an edit, which stays on screen to copy. */
-    readOnlySetAside: { label: "Read-only", explanation: setAsideReadOnly },
+    readOnlySetAside: {
+      label: "Read-only",
+      explanation:
+        "This document became read-only before your edit saved. Copy your text to keep it.",
+    },
     /** The server refused an edit because the file is full. */
     readOnlyFull: {
       label: "Read-only",
@@ -136,29 +136,14 @@ export const documentWords = {
   /** A file whose bytes aren't UTF-8, such as an older Windows format: it opens read-only, and no save writes it. */
   notUtf8:
     "This file uses a text format dohc can't save without changing some characters. To edit it here, save it as UTF-8 in another app first.",
-  lossy: "dohc can't edit this note yet without changing parts it can't show.",
-  lossyHeld: "dohc held a change to this note. Saving it would also change parts dohc can't show.",
-  editAnyway: "Edit anyway",
-  editAnywayTitle: "Edit this note anyway?",
-  editAnywayBody: "Saving rewrites the parts dohc can't show.",
-  historyKeeps: "History keeps the original.",
-  historyDoesNotTrack: "History does not track this file, so dohc can't restore the original.",
-  historyUnconfirmed: "dohc could not confirm that History can restore the original.",
   /** Phone: the server refuses a file over the editor's limit before reading any of it, so nothing shows. */
   tooLargeToOpen: "This file is too large to open on a phone. Open it on a computer.",
   /** Phone: a page in a note format only a newer dohc opens. The desktop's sentence, said of the page. */
   needsNewerDohc: "This page needs a newer version of dohc. Update dohc to open it.",
-  /** Phone: the desktop's button opens the full file in another app; the phone points to a computer. */
-  largeFile: "Showing the start of a large file. Open it on a computer to see all of it.",
-  setAsideReadOnly,
   /** Phone: leaving a page whose edits the server hasn't applied. */
   unsentTitle: "Your server hasn't saved your latest edits",
   unsentBody: "Copy the page to keep them, or discard them.",
   discardEdits: "Discard edits",
-  /** Phone: a file chat's header button and its way back. */
-  openPage: (name: string) => `Open ${name}`,
-  /** Phone only: the page header's button back to the file's chat. */
-  openChat: (name: string) => `Chat about ${name}`,
   /** A change to a live note that dohc did not save, and put back. From the desktop's MarkdownEditor. */
   unwrittenOvertaken:
     "Someone else's change reached the note first, so dohc put it back as it was. Make your change again.",

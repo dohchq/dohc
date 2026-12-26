@@ -6,7 +6,6 @@ export const noticesWords = {
   markAllRead: "Mark all read",
   allClear: "All clear",
   noOtherNotices: "No other notices.",
-  sentToYou: "Sent to you",
   unread: "Unread",
   tryAgain: "Try again",
   open: "Open",
@@ -17,8 +16,6 @@ export const noticesWords = {
   dismissWorkspaceError: "Dismiss workspace error",
   dismissWorkspaceNotice: "Dismiss workspace notice",
   fromSender: { person: "From a person", agent: "From an agent", automation: "From an automation" },
-  unreadCount: (count: number) => `Notices, ${count} unread`,
-  showMore: (count: number) => `Show ${count} more`,
 
   // The phone's.
   markRead: "Mark read",

@@ -1,4 +1,4 @@
-import React, { type CSSProperties } from "react";
+import React from "react";
 
 /** Master viewBox aspect ratio (96 x 104). */
 const MARK_RATIO = 104 / 96;
@@ -41,74 +41,4 @@ export function DohcMark({
       <circle cx={DOHC_DOT.cx} cy={DOHC_DOT.cy} r={DOHC_DOT.r} fill="currentColor" />
     </svg>
   );
-}
-
-/**
- * Lowercase wordmark. Sans by default; never uppercased in the lockup.
- */
-export function DohcWordmark({
-  fontSize = 28,
-  className = "",
-  style,
-}: {
-  fontSize?: number;
-  className?: string;
-  style?: CSSProperties;
-}) {
-  return (
-    <span
-      className={`select-none ${className}`}
-      style={{
-        fontFamily: "var(--font-sans)",
-        fontWeight: 780,
-        fontSize,
-        lineHeight: 1,
-        letterSpacing: 0,
-        ...style,
-      }}
-    >
-      dohc
-    </span>
-  );
-}
-
-/**
- * Mark + wordmark. `orientation="horizontal"` for app chrome,
- * `"stacked"` for brand moments (sign-in, empty states, onboarding).
- */
-export function DohcLockup({
-  orientation = "horizontal",
-  size = 32,
-  className = "",
-}: {
-  orientation?: "horizontal" | "stacked";
-  size?: number;
-  className?: string;
-}) {
-  if (orientation === "stacked") {
-    return (
-      <span className={`inline-flex flex-col items-center gap-3 ${className}`} aria-label="dohc">
-        <DohcMark size={size} title="" />
-        <DohcWordmark fontSize={Math.round(size * 1.4)} />
-      </span>
-    );
-  }
-  return (
-    <span className={`inline-flex items-center gap-2 ${className}`} aria-label="dohc">
-      <DohcMark size={size} title="" />
-      <DohcWordmark fontSize={Math.round(size * 0.82)} />
-    </span>
-  );
-}
-
-type Size = "sm" | "md" | "lg";
-const LOCKUP_SIZE: Record<Size, number> = { sm: 18, md: 28, lg: 48 };
-
-/**
- * Convenience brand lockup used for brand moments. Stacked mark over
- * wordmark, sized by token. Preserves the `size` API the app used
- * before the rebrand.
- */
-export function DohcLogo({ size = "md", className = "" }: { size?: Size; className?: string }) {
-  return <DohcLockup orientation="stacked" size={LOCKUP_SIZE[size]} className={className} />;
 }
