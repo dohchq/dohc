@@ -159,11 +159,6 @@ function liveSteps(folder) {
   };
 }
 
-/** A running attempt's live view. */
-function progress(root, id, n) {
-  return liveSteps(queuePaths(root).attempt(id, n));
-}
-
 /**
  * The T3 thread behind a branch or checkout, when T3 runs on this host. T3 keeps its
  * threads in a local database, read here read-only once a minute. A thread is found by
@@ -440,7 +435,7 @@ export function monitorState(
               ? {
                   phase: live.phase,
                   moved: noteOf(entry.status),
-                  ...progress(root, entry.id, row.n),
+                  ...liveSteps(queuePaths(root).attempt(entry.id, row.n)),
                 }
               : {}),
           },
@@ -478,36 +473,21 @@ export function monitorState(
   const events = history(days, now);
   const tests = new Map();
   const steps = new Map();
+  const testFor = ({ step, test }) => {
+    const key = `${step}\n${test}`;
+    if (!tests.has(key))
+      tests.set(key, { step, test, flaky: 0, passedAlone: 0, slow: [], last: null });
+    return tests.get(key);
+  };
   for (const event of events) {
     for (const row of event.flaky ?? []) {
-      const key = `${row.step}\n${row.test}`;
-      const item = tests.get(key) ?? {
-        step: row.step,
-        test: row.test,
-        flaky: 0,
-        passedAlone: 0,
-        slow: [],
-        last: null,
-      };
+      const item = testFor(row);
       // A test that passed only alone failed both tries, so before the isolated retry it would have failed the gate.
       if (row.passedAlone) item.passedAlone += 1;
       else item.flaky += 1;
       item.last = event.at;
-      tests.set(key, item);
     }
-    for (const row of event.slowest ?? []) {
-      const key = `${row.step}\n${row.test}`;
-      const item = tests.get(key) ?? {
-        step: row.step,
-        test: row.test,
-        flaky: 0,
-        passedAlone: 0,
-        slow: [],
-        last: null,
-      };
-      item.slow.push(row.seconds);
-      tests.set(key, item);
-    }
+    for (const row of event.slowest ?? []) testFor(row).slow.push(row.seconds);
     if (event.outcome === "passed")
       for (const [name, seconds] of Object.entries(event.steps ?? {}))
         steps.set(name, [...(steps.get(name) ?? []), seconds]);
