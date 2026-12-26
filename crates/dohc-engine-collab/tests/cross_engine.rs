@@ -5,8 +5,7 @@ use crate::common;
 
 use common::*;
 use dohc_engine_collab::{
-    apply_remote_update, load_persisted, maybe_compact, record_local_update, CollabError,
-    CompactOutcome, ContentKind, LocalAppend, Regime, RemoteUpdate, WriterDocCache, Ydoc,
+    load_persisted, maybe_compact, CollabError, CompactOutcome, ContentKind, Regime, Ydoc,
 };
 use dohc_engine_storage::{NoFaults, TxnOutcome};
 
@@ -46,17 +45,8 @@ fn ingest(fx: &Fixture) -> (TempStore, dohc_engine_collab::DocKey, i64) {
     let mut landed = 0i64;
     for (i, u) in fx.updates.iter().enumerate() {
         let bytes = decode_b64(u);
-        let outcome = record_local_update(
-            &mut ts.store,
-            &mut ts.cache,
-            &key,
-            &bytes,
-            LocalAppend::default(),
-            &NoFaults,
-            1_000 + i as i64,
-            |_tx, _outcome, _update_sha| Ok(()),
-        )
-        .expect("record");
+        let outcome = append_local(&mut ts.store, &mut ts.cache, &key, &bytes, 1_000 + i as i64)
+            .expect("record");
         if let TxnOutcome::Committed(app) = outcome {
             if !app.deduped {
                 landed += 1;
@@ -235,38 +225,12 @@ fn replay_parity_rejects_parked_interior_split_on_dependency_arrival() {
     let dependency = decode_b64(&fx.updates[0]);
     let split = decode_b64(&fx.updates[1]);
 
-    apply_remote_update(
-        &mut ts.store,
-        &mut WriterDocCache::new(),
-        &key,
-        &RemoteUpdate {
-            origin_id: "split-peer".to_owned(),
-            origin_seq: 1,
-            bytes: split,
-        },
-        None,
-        None,
-        &NoFaults,
-        1_001,
-    )
-    .expect("missing emoji dependency must park the split update");
+    apply_remote(&mut ts.store, &key, "split-peer", 1, split, 1_001)
+        .expect("missing emoji dependency must park the split update");
     assert_eq!(count(&ts.store, "ydoc_updates", &key), 1);
 
-    let error = apply_remote_update(
-        &mut ts.store,
-        &mut WriterDocCache::new(),
-        &key,
-        &RemoteUpdate {
-            origin_id: "dependency-peer".to_owned(),
-            origin_seq: 1,
-            bytes: dependency,
-        },
-        None,
-        None,
-        &NoFaults,
-        1_002,
-    )
-    .expect_err("dependency arrival must reject the newly integrated split");
+    let error = apply_remote(&mut ts.store, &key, "dependency-peer", 1, dependency, 1_002)
+        .expect_err("dependency arrival must reject the newly integrated split");
     assert!(matches!(error, CollabError::ReplayParityViolation { .. }));
     assert_eq!(count(&ts.store, "ydoc_updates", &key), 1);
     let persisted = load_persisted(&ts.store, &key)
@@ -284,21 +248,8 @@ fn compaction_preserves_parked_updates_until_dependency_arrives() {
     origin_b.apply(&dependency).expect("seed dependent peer");
     let dependent = origin_b.plaintext_insert(1, "b");
 
-    apply_remote_update(
-        &mut ts.store,
-        &mut WriterDocCache::new(),
-        &key,
-        &RemoteUpdate {
-            origin_id: "origin-b".to_owned(),
-            origin_seq: 1,
-            bytes: dependent,
-        },
-        None,
-        None,
-        &NoFaults,
-        1_001,
-    )
-    .expect("missing dependency must park");
+    apply_remote(&mut ts.store, &key, "origin-b", 1, dependent, 1_001)
+        .expect("missing dependency must park");
     assert_eq!(count(&ts.store, "ydoc_updates", &key), 1);
 
     let skipped = maybe_compact(&mut ts.store, &key, 0, &NoFaults, 1_002)
@@ -310,21 +261,8 @@ fn compaction_preserves_parked_updates_until_dependency_arrives() {
     assert_eq!(count(&ts.store, "ydoc_updates", &key), 1);
     assert_eq!(count(&ts.store, "ydoc_snapshots", &key), 0);
 
-    apply_remote_update(
-        &mut ts.store,
-        &mut WriterDocCache::new(),
-        &key,
-        &RemoteUpdate {
-            origin_id: "origin-a".to_owned(),
-            origin_seq: 1,
-            bytes: dependency,
-        },
-        None,
-        None,
-        &NoFaults,
-        1_003,
-    )
-    .expect("dependency arrival must resolve the parked update");
+    apply_remote(&mut ts.store, &key, "origin-a", 1, dependency, 1_003)
+        .expect("dependency arrival must resolve the parked update");
     assert_eq!(count(&ts.store, "ydoc_updates", &key), 2);
     let resolved = load_persisted(&ts.store, &key)
         .expect("load")
@@ -433,28 +371,10 @@ fn replay_parity_rejects_cross_type_redefinition_on_both_paths() {
 
         let (mut local, lkey) =
             setup_parity_store(&format!("xtype-{name}-local"), Regime::LocalOnly);
-        record_local_update(
-            &mut local.store,
-            &mut local.cache,
-            &lkey,
-            &base,
-            LocalAppend::default(),
-            &NoFaults,
-            1_001,
-            |_tx, _outcome, _update_sha| Ok(()),
-        )
-        .expect("string base accepted");
-        let err = record_local_update(
-            &mut local.store,
-            &mut local.cache,
-            &lkey,
-            &candidate,
-            LocalAppend::default(),
-            &NoFaults,
-            1_002,
-            |_tx, _outcome, _update_sha| Ok(()),
-        )
-        .expect_err(&format!("{name} local must reject the kind change"));
+        append_local(&mut local.store, &mut local.cache, &lkey, &base, 1_001)
+            .expect("string base accepted");
+        let err = append_local(&mut local.store, &mut local.cache, &lkey, &candidate, 1_002)
+            .expect_err(&format!("{name} local must reject the kind change"));
         assert!(
             matches!(err, CollabError::ReplayParityViolation { .. }),
             "{name} local: {err:?}"
@@ -471,33 +391,14 @@ fn replay_parity_rejects_cross_type_redefinition_on_both_paths() {
 
         let (mut remote, rkey) =
             setup_parity_store(&format!("xtype-{name}-remote"), Regime::Replicated);
-        apply_remote_update(
+        apply_remote(&mut remote.store, &rkey, "peer", 1, base.clone(), 1_001)
+            .expect("remote string base accepted");
+        let rerr = apply_remote(
             &mut remote.store,
-            &mut WriterDocCache::new(),
             &rkey,
-            &RemoteUpdate {
-                origin_id: "peer".to_owned(),
-                origin_seq: 1,
-                bytes: base.clone(),
-            },
-            None,
-            None,
-            &NoFaults,
-            1_001,
-        )
-        .expect("remote string base accepted");
-        let rerr = apply_remote_update(
-            &mut remote.store,
-            &mut WriterDocCache::new(),
-            &rkey,
-            &RemoteUpdate {
-                origin_id: "peer".to_owned(),
-                origin_seq: 2,
-                bytes: candidate.clone(),
-            },
-            None,
-            None,
-            &NoFaults,
+            "peer",
+            2,
+            candidate.clone(),
             1_002,
         )
         .expect_err(&format!("{name} remote must reject the kind change"));

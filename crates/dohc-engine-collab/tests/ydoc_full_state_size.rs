@@ -20,8 +20,8 @@
 //! [`full_size_measurement_harness`] is the recorded evidence itself, at the
 //! real `MAX_TEXT_BYTES`. It is `#[ignore]`d because it runs for minutes; it is
 //! not a check, and the check above does not depend on it. Re-run it with
-//! `cargo test -p dohc-engine-collab --release --test ydoc_full_state_size --
-//! --ignored --nocapture` to reproduce the table in `limits.rs`.
+//! `cargo test -p dohc-engine-collab --release --test integration --
+//! --ignored --nocapture ydoc_full_state_size::full_size_measurement_harness` to reproduce the table in `limits.rs`.
 
 use dohc_engine_collab::limits::MAX_YDOC_UPDATE_BYTES;
 use dohc_engine_collab::{ContentKind, Ydoc};
