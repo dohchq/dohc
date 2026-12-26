@@ -30,13 +30,29 @@ fn paths(listing: &ScanListing) -> Vec<&str> {
 #[cfg(unix)]
 #[test]
 fn literal_backslashes_do_not_alias_directory_separators() {
+    use dohc_engine_files::{ReconcileController, ReconcileRun};
+
     let ws = Scratch::new();
     ws.write("a/b.md", b"nested");
     ws.write(r"a\b.md", b"literal");
     ws.write(r"a\b/c.md", b"folder");
+    ws.write(r"a\b/.dohc-access", b"marker");
     let scanner = Scanner::new(ScanBounds::default()).unwrap();
     let listing = scan(&scanner, ws.path());
-    assert_eq!(paths(&listing), ["a/b.md", r"a\b.md", r"a\b/c.md"]);
+    assert_eq!(
+        paths(&listing),
+        ["a/b.md", r"a\b.md", r"a\b/.dohc-access", r"a\b/c.md"]
+    );
+    let ReconcileRun::Completed(plan) = ReconcileController::new()
+        .reconcile(&scanner, ws.path(), &CancellationToken::new())
+        .unwrap()
+    else {
+        panic!("expected a fresh plan");
+    };
+    assert_eq!(
+        plan.ops.iter().map(|op| op.path()).collect::<Vec<_>>(),
+        [r"a\b/.dohc-access", "a/b.md", r"a\b.md", r"a\b/c.md"]
+    );
 }
 
 #[test]

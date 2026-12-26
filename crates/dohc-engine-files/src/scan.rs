@@ -1609,10 +1609,14 @@ fn canonical_dir(root: &Path) -> Result<PathBuf, FilesError> {
     Ok(root.to_path_buf())
 }
 
-fn display(path: &Path) -> String {
+pub(crate) fn display(path: &Path) -> String {
     let text = path.to_string_lossy();
     #[cfg(windows)]
-    return text.replace('\\', "/");
+    {
+        text.replace('\\', "/")
+    }
     #[cfg(not(windows))]
-    text.into_owned()
+    {
+        text.into_owned()
+    }
 }

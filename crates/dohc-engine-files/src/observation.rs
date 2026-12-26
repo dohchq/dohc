@@ -29,18 +29,10 @@ pub struct ObservedEntry {
 }
 
 impl ObservedEntry {
-    /// Folded keys group spellings of one name. A macOS volume can hold
-    /// several, such as names that differ only in a zero-width character, and
-    /// each keeps its own entry. Windows keeps one per key.
+    /// Group by folded key but keep distinct disk spellings. Even on Windows
+    /// a verbatim path can distinguish folders such as `notes` and `notes.`.
     fn order(&self, other: &Self) -> std::cmp::Ordering {
-        #[cfg(windows)]
-        {
-            self.key().cmp(other.key())
-        }
-        #[cfg(not(windows))]
-        {
-            (self.key(), &self.path).cmp(&(other.key(), &other.path))
-        }
+        (self.key(), &self.path).cmp(&(other.key(), &other.path))
     }
 
     fn key(&self) -> &str {
@@ -1541,12 +1533,26 @@ mod tests {
     fn listing_keys_match_hints_under_windows_folder_aliases() {
         let f = Fixture::new();
         let root = std::fs::canonicalize(f.root.path()).unwrap();
-        std::fs::create_dir(root.join("notes.")).unwrap();
-        std::fs::write(root.join("notes.").join("a"), b"x").unwrap();
+        let folders = ["notes", "notes."];
+        for folder in folders {
+            std::fs::create_dir(root.join(folder)).unwrap();
+            std::fs::write(root.join(folder).join("a"), b"x").unwrap();
+        }
         f.scanner.observe(&root, &CancellationToken::new()).unwrap();
-        let state = f.feed.state();
-        assert_eq!(state.listing.len(), 1);
-        assert_eq!(state.listing[0].key(), entry_key("notes./a", true));
+        {
+            let state = f.feed.state();
+            assert_eq!(state.listing.len(), 2);
+            assert!(state.listing.iter().all(|entry| entry.key() == "notes/a"));
+        }
+        for folder in folders {
+            let cursor = f.cursor();
+            std::fs::write(root.join(folder).join("a"), b"xx").unwrap();
+            f.scanner.observe(&root, &CancellationToken::new()).unwrap();
+            assert_eq!(
+                f.feed.changes_since(Some(&cursor)).facts,
+                vec![fact(&format!("{folder}/a"), FileChangeKind::Changed)]
+            );
+        }
     }
 
     #[test]

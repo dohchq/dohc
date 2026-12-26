@@ -389,7 +389,7 @@ fn include_disk_markers(
                 let Some(name) = name.to_str().filter(|name| is_access_marker(name)) else {
                     continue;
                 };
-                let path = folder.join(name).to_string_lossy().replace('\\', "/");
+                let path = crate::scan::display(&folder.join(name));
                 if !entry.file_type().map_err(io)?.is_file()
                     || listing
                         .files
