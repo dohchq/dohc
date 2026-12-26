@@ -1,6 +1,7 @@
 //! Wire-level bounds. Every frame, string, collection, batch, blob chunk,
 //! and JSON tree on the wire is bounded; violations are typed errors.
 
+use crate::error::{LimitKind, LimitViolation};
 use serde::{Deserialize, Serialize};
 
 /// Largest integer representable exactly by a JavaScript `number`
@@ -36,21 +37,33 @@ pub struct WireLimits {
     pub max_json_depth: u32,
 }
 
-impl WireLimits {
-    /// Spike defaults. Real values are frozen with the protocol at Gate 0.
-    pub const SPIKE_DEFAULTS: WireLimits = WireLimits {
-        // A 10 MiB authored text blob fits as base64 plus its RPC envelope.
-        max_frame_bytes: 14 * 1024 * 1024,
-        max_blob_chunk_bytes: 256 * 1024,
-        max_string_bytes: 14 * 1024 * 1024,
-        max_collection_len: 16_384,
-        max_batch_len: 64,
-        max_json_depth: 32,
-    };
-}
-
 impl Default for WireLimits {
     fn default() -> Self {
-        Self::SPIKE_DEFAULTS
+        Self {
+            // A 10 MiB authored text blob fits as base64 plus its RPC envelope.
+            max_frame_bytes: 14 * 1024 * 1024,
+            max_blob_chunk_bytes: 256 * 1024,
+            max_string_bytes: 14 * 1024 * 1024,
+            max_collection_len: 16_384,
+            max_batch_len: 64,
+            max_json_depth: 32,
+        }
     }
+}
+
+pub(crate) fn check_max(
+    limit: LimitKind,
+    field: &'static str,
+    actual: u64,
+    max: u64,
+) -> Result<(), LimitViolation> {
+    if actual > max {
+        return Err(LimitViolation {
+            limit,
+            field,
+            actual,
+            max,
+        });
+    }
+    Ok(())
 }

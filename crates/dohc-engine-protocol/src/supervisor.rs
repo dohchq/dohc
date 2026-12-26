@@ -1,4 +1,4 @@
-//! Bounded request supervisor skeleton (tokio).
+//! Bounded Tokio request supervisor.
 //!
 //! Properties (each covered by a test):
 //!
@@ -29,9 +29,7 @@
 //! semaphore queues waiters fairly); strict FIFO is not a protocol
 //! guarantee — concurrent requests are unordered, only events are ordered.
 //!
-//! Skeleton scope: single session, no event stream, no blob scheduling, no
-//! per-workspace actors. Those live in `dohc-engine-runtime`. This exists to
-//! prove the dispatch shape and its bounds.
+//! Each supervisor dispatches requests for a single session.
 
 use crate::cancel::CancelSignal;
 use crate::error::{ErrorCode, WireError};
@@ -45,7 +43,7 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tokio::sync::{OwnedSemaphorePermit, Semaphore, oneshot};
+use tokio::sync::{Semaphore, oneshot};
 use tokio::time::Instant;
 
 /// Tuning knobs for a supervisor instance.
@@ -112,40 +110,20 @@ impl<S: EngineService + 'static> Supervisor<S> {
         &self,
         request: Request,
     ) -> Result<oneshot::Receiver<RequestOutcome>, WireError> {
-        self.try_submit_with(
+        self.try_submit_input(
             request,
             Arc::from([]),
-            crate::limits::WireLimits::SPIKE_DEFAULTS.max_frame_bytes,
+            crate::limits::WireLimits::default().max_frame_bytes,
+            None,
+            None,
+            ProgressSink::default(),
             |_| {},
         )
     }
 
-    /// Submit with connection capabilities and a synchronous completion hook.
-    /// The hook runs while the request remains in the supervisor cancellation
-    /// registry, allowing a transport to hand cancellation ownership to a
-    /// response stream without a gap.
-    pub fn try_submit_with<F>(
-        &self,
-        request: Request,
-        capabilities: Arc<[String]>,
-        max_frame_bytes: u32,
-        before_cancel_release: F,
-    ) -> Result<oneshot::Receiver<RequestOutcome>, WireError>
-    where
-        F: FnOnce(&RequestOutcome) + Send + 'static,
-    {
-        self.try_submit_input(
-            request,
-            capabilities,
-            max_frame_bytes,
-            None,
-            None,
-            ProgressSink::default(),
-            before_cancel_release,
-        )
-    }
-
-    /// Move a service attachment through the same bounded request queue.
+    /// Move a service attachment through the bounded request queue.
+    /// The completion hook runs before the cancellation registration ends
+    /// so the transport can hand cancellation to a response stream.
     /// `progress` reaches the handler as `ctx.progress`.
     #[allow(clippy::too_many_arguments)]
     pub fn try_submit_input<F>(
@@ -294,36 +272,6 @@ async fn acquire_and_run<S: EngineService, F: FnOnce(&RequestOutcome)>(
             Err(_) => return Err(WireError::new(ErrorCode::Internal, "supervisor is shut down")),
         },
     };
-    run_job(
-        service,
-        request,
-        cancel,
-        deadline,
-        permit,
-        capabilities,
-        max_frame_bytes,
-        connection,
-        input,
-        progress,
-        early,
-    )
-    .await
-}
-
-#[allow(clippy::too_many_arguments)]
-async fn run_job<S: EngineService, F: FnOnce(&RequestOutcome)>(
-    service: &S,
-    request: &Request,
-    cancel: &CancelSignal,
-    deadline: Instant,
-    permit: OwnedSemaphorePermit,
-    capabilities: Arc<[String]>,
-    max_frame_bytes: u32,
-    connection: Option<ConnectionHandle>,
-    input: Option<S::Input>,
-    progress: ProgressSink,
-    early: &mut Option<Answer<F>>,
-) -> RequestOutcome {
     if cancel.is_cancelled() {
         return Err(WireError::new(
             ErrorCode::Cancelled,

@@ -11,7 +11,7 @@ use std::path::Path;
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/envelopes.json");
     let mut document: Value = serde_json::from_str(&std::fs::read_to_string(&path)?)?;
-    let limits = WireLimits::SPIKE_DEFAULTS;
+    let limits = WireLimits::default();
 
     let entries = document
         .get_mut("entries")
