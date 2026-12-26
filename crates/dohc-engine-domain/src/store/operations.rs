@@ -1,8 +1,7 @@
 use super::history::imported;
 use super::{
-    alias_object_id, blob_text, get_moment, get_snapshot, hash_fields, lookup_request,
-    rename_text_in_tx, validate_identifier, validate_plaintext_storable_path,
-    write_history_text_in_tx,
+    alias_object_id, blob_text, get_moment, get_snapshot, hash_fields, rename_text_in_tx,
+    validate_identifier, validate_plaintext_storable_path, write_history_text_in_tx,
 };
 use crate::{DomainError, MomentRecord, RenameTextFile, WriteText};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
@@ -89,7 +88,7 @@ pub fn preflight_undo_operation_in(
 ) -> Result<Vec<OperationMoment>, DomainError> {
     validate_operation_id(operation)?;
     ensure_operation_published_in(conn, ws, version, operation)?;
-    let originals = operation_moments_in(conn, ws, version, operation)?;
+    let originals = raw_operation_moments_in(conn, ws, version, operation)?;
     preflight_originals_in(conn, ws, version, operation, originals)
 }
 
@@ -174,7 +173,6 @@ fn preflight_originals_in(
                 reason: "old path occupied",
             });
         }
-        let current = get_snapshot(conn, ws, version, &effect.object_id)?;
         match effect.operation.as_str() {
             "rename"
                 if current
@@ -314,24 +312,6 @@ fn without_agent_name(author: &str) -> std::borrow::Cow<'_, str> {
     }
 }
 
-fn checked_undo_request_in(
-    conn: &Connection,
-    ws: &str,
-    operation: &str,
-    request: &str,
-    author: Option<&str>,
-) -> Result<Option<super::request_ledger::RecordedRequest>, DomainError> {
-    validate_operation_id(operation)?;
-    validate_identifier(request, "request_id")?;
-    let Some(recorded) = lookup_request(conn, request)? else {
-        return Ok(None);
-    };
-    if recorded.payload_hash != undo_request_fingerprint(conn, ws, operation, author)? {
-        return Err(DomainError::IdempotencyKeyReuseMismatch);
-    }
-    Ok(Some(recorded))
-}
-
 pub fn replayed_undo_operation_in(
     conn: &Connection,
     ws: &str,
@@ -339,16 +319,24 @@ pub fn replayed_undo_operation_in(
     request: &str,
     author: Option<&str>,
 ) -> Result<Option<(String, Vec<OperationMoment>)>, DomainError> {
-    if checked_undo_request_in(conn, ws, operation, request, author)?.is_none() {
-        return Ok(None);
-    }
-    let kind: String = conn
+    validate_operation_id(operation)?;
+    validate_identifier(request, "request_id")?;
+    let Some((payload_hash, kind)) = conn
         .query_row(
-            "SELECT kind FROM engine_requests WHERE request_id=?1",
+            "SELECT payload_hash, kind FROM engine_requests WHERE request_id=?1",
             [request],
-            |r| r.get(0),
+            |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1))),
         )
-        .map_err(DomainError::sql_corrupt)?;
+        .optional()
+        .map_err(DomainError::sql_corrupt)?
+    else {
+        return Ok(None);
+    };
+    if payload_hash != undo_request_fingerprint(conn, ws, operation, author)? {
+        return Err(DomainError::IdempotencyKeyReuseMismatch);
+    }
+    // Other requests may have a NULL kind. Report key reuse first.
+    let kind = kind.map_err(DomainError::sql_corrupt)?;
     if kind == "history-undo-pending" {
         return Ok(None);
     }
@@ -360,10 +348,8 @@ pub fn replayed_undo_operation_in(
                 |r| r.get(0),
             )
             .map_err(DomainError::sql_corrupt)?;
-        return Ok(Some((
-            version.clone(),
-            undo_compensation_moments_in(conn, ws, &version, operation, request)?,
-        )));
+        let moments = undo_compensation_moments_in(conn, ws, &version, operation, request)?;
+        return Ok(Some((version, moments)));
     }
     Err(DomainError::StateCorrupt {
         reason: "Undo request kind",
