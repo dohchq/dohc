@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { deniedReadCode, denyRead, restoreRead } from "./testing";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { scanWorkspaceFiles, scanWorkspaceFilesTolerant } from "./scan";
+import { scanWorkspaceFilesTolerant } from "./scan";
 
 let root: string;
 
@@ -45,8 +45,6 @@ describe("scanWorkspaceFilesTolerant", () => {
         expect(scan.failures).toEqual([
           { path: "locked", reason: expect.stringContaining(deniedReadCode) },
         ]);
-
-        await expect(scanWorkspaceFiles(root)).rejects.toThrow(new RegExp(deniedReadCode));
       } finally {
         await restoreRead(join(root, "locked"), 0o755);
       }

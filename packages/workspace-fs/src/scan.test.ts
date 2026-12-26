@@ -2,7 +2,8 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { scanWorkspaceFiles } from "./scan";
+import { mediaTypeForPath } from "./metadata";
+import { scanWorkspaceFilesTolerant } from "./scan";
 
 let root: string;
 
@@ -20,7 +21,7 @@ async function writeFixture(path: string, text = "content\n") {
   await writeFile(absolute, text, "utf8");
 }
 
-describe("scanWorkspaceFiles", () => {
+describe("scanWorkspaceFilesTolerant", () => {
   it("skips shared ignored segments and database sidecars", async () => {
     await writeFixture("notes/keep.md");
     await writeFixture("notes/today.md", "# Today\n");
@@ -40,7 +41,8 @@ describe("scanWorkspaceFiles", () => {
     await writeFixture("finance/archive.sqlite-wal/keep.md");
     await writeFixture("scripts/run.sh", "#!/bin/sh\ntrue\n");
 
-    const files = await scanWorkspaceFiles(root);
+    const { files, failures } = await scanWorkspaceFilesTolerant(root);
+    expect(failures).toEqual([]);
 
     expect(files.map((file) => file.path)).toEqual([
       "finance/archive.sqlite-wal/keep.md",
@@ -50,6 +52,15 @@ describe("scanWorkspaceFiles", () => {
       "notes/today.md",
       "scripts/run.sh",
     ]);
-    expect(files.find((file) => file.path === "scripts/run.sh")?.mediaType).toBe("text/plain");
   });
+
+  it("reports the missing root without returning partial paths", async () => {
+    const scan = await scanWorkspaceFilesTolerant(join(root, "missing"));
+    expect(scan.files).toEqual([]);
+    expect(scan.failures).toEqual([{ path: ".", reason: expect.stringContaining("ENOENT") }]);
+  });
+});
+
+it("treats shell scripts as plain text", () => {
+  expect(mediaTypeForPath("scripts/run.sh")).toBe("text/plain");
 });
