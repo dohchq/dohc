@@ -94,6 +94,25 @@ it("keeps exact 64-bit integers and distinguishes previews from literal text", a
   });
 });
 
+it.each([
+  ["UTF-8", "80", "EFBFBD"],
+  ["UTF-16le", "00D86100", "00D861DC"],
+])("marks only the lossy %s primary key as a preview", async (encoding, invalid, valid) => {
+  const path = join(await createTestScratch("dohc-text-key-"), "data.sqlite");
+  const db = new DatabaseSync(path);
+  try {
+    db.exec(`PRAGMA encoding='${encoding}';
+      CREATE TABLE pairs (k TEXT PRIMARY KEY, v) WITHOUT ROWID;
+      INSERT INTO pairs VALUES (CAST(X'${invalid}' AS TEXT), 1), (CAST(X'${valid}' AS TEXT), 2)`);
+    const rows = readDatabaseSnapshotAtPath(path, "data.sqlite").tables[0]!.rows;
+    const exact = rows.find((row) => row.v === 2)!.k;
+    expect(typeof exact).toBe("string");
+    expect(rows.find((row) => row.v === 1)!.k).toEqual({ preview: exact });
+  } finally {
+    db.close();
+  }
+});
+
 it("uses an unshadowed row key even when a generated column takes the old alias", async () => {
   const { input } = await fixture();
   const db = new DatabaseSync(input.absolutePath);

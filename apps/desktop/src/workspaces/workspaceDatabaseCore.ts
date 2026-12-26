@@ -85,8 +85,20 @@ function rawTableRows(db: DatabaseSync, table: string, offset: number) {
       rowIdColumn = undefined; // WITHOUT ROWID
     }
   }
+  // A malformed text key can decode to the same string as another row's
+  // valid key. Keep the original bytes for comparison in this DB's encoding.
+  const keys = rowIdColumn ? [] : tableColumns(db, table).filter((column) => column.primaryKey);
+  const key = keys.length === 1 ? keys[0]!.name : undefined;
+  let bytesColumn = "__key_bytes";
+  if (key) {
+    while (names.has(bytesColumn)) bytesColumn += "_";
+    const id = quoteIdent(key);
+    statement = db.prepare(
+      `SELECT *, CASE WHEN typeof(${id}) = 'text' THEN CAST(${id} AS BLOB) END AS ${bytesColumn} ${from}`,
+    );
+  }
   statement.setReadBigInts(true);
-  return { rawRows: statement.all(offset), rowIdColumn };
+  return { rawRows: statement.all(offset), rowIdColumn, key, bytesColumn };
 }
 
 function hasTableRowAtOffset(db: DatabaseSync, table: string, offset: number): boolean {
@@ -102,13 +114,22 @@ function tablePage(
   if (!Number.isSafeInteger(offset) || offset < 0) {
     throw new Error("Database page offset must be a non-negative integer.");
   }
-  const { rawRows, rowIdColumn } = rawTableRows(db, table, offset);
+  const { rawRows, rowIdColumn, key, bytesColumn } = rawTableRows(db, table, offset);
+  const exact = key && db.prepare("SELECT CAST(? AS BLOB) = ? AS matches");
   const rows: Array<Record<string, unknown>> = [];
   let bytes = 0;
   for (const rawRow of rawRows) {
+    const original = rawRow[bytesColumn];
+    if (key) delete rawRow[bytesColumn];
     const row = Object.fromEntries(
       Object.entries(rawRow).map(([key, value]) => [key, displayCell(value)]),
     );
+    if (key && exact && original instanceof Uint8Array) {
+      const value = row[key];
+      if (typeof value === "string" && !exact.get(value, original)?.matches) {
+        row[key] = { preview: value };
+      }
+    }
     const rowBytes = displayedRowBytes(row);
     if (rows.length > 0 && bytes + rowBytes > DATABASE_PAGE_MAX_BYTES) break;
     rows.push(row);

@@ -99,7 +99,7 @@ describe("DatabaseStudioView", () => {
   it("does not use a possibly lossy decoded text key to select a row", async () => {
     const user = userEvent.setup();
     const snapshot = structuredClone(baseSnapshot);
-    snapshot.tables[0]!.rows[0]!.id = "\uFFFD";
+    snapshot.tables[0]!.rows[0]!.id = { preview: "\uFFFD" };
     bridgeMock.readWorkspaceDatabase.mockResolvedValueOnce(snapshot);
     renderStudio();
     await user.click(await screen.findByText("Food"));

@@ -56,15 +56,15 @@ function editKeyFor(table: Table, row: Row): EditKey | null {
     if (typeof rowId === "number" && Number.isSafeInteger(rowId)) {
       return { pkColumn: table.rowIdColumn, rowId };
     }
+    return null;
   }
   const declared = table.columns.filter((c) => c.primaryKey);
   if (declared.length !== 1) return null;
   const pkColumn = declared[0]!.name;
   const rowId = row[pkColumn];
-  // Invalid SQLite text and a literal replacement character decode identically.
   if (
     (typeof rowId === "number" && Number.isFinite(rowId)) ||
-    (typeof rowId === "string" && rowId.trim() && !rowId.includes("\uFFFD"))
+    (typeof rowId === "string" && rowId.trim())
   ) {
     return { pkColumn, rowId };
   }
