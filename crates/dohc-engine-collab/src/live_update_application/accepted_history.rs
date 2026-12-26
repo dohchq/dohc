@@ -944,7 +944,7 @@ mod tests {
         for row in rows {
             let case = &row["case"];
             let metadata = parse_admitted_metadata(row["metadata"].clone()).unwrap();
-            let binding = metadata.accepted.binding.clone();
+            let binding = &metadata.accepted.binding;
             let document = &row["document"];
             assert_eq!(document["workspaceId"], binding.workspace_id, "{case}");
             assert_eq!(document["mainVersionId"], binding.main_version_id, "{case}");
@@ -953,20 +953,7 @@ mod tests {
                 document["lineageClaimId"], binding.lineage_claim_id,
                 "{case}"
             );
-            let held = Registration {
-                workspace_id: binding.workspace_id.clone(),
-                namespace: row["namespace"].as_str().unwrap().into(),
-                coordinate: ApplicationHostCoordinate {
-                    host_id: "host".into(),
-                    host_epoch: 1,
-                    instance_id: "instance".into(),
-                    connection_id: "connection".into(),
-                },
-                binding,
-                activation_id: None,
-                live: true,
-            };
-            let initial = initial_digest(&held.namespace, &held.binding).unwrap();
+            let initial = initial_digest(row["namespace"].as_str().unwrap(), binding).unwrap();
             assert_eq!(initial, row["initialDigest"].as_str().unwrap(), "{case}");
             assert_eq!(
                 serde_json::to_string(&metadata).unwrap(),

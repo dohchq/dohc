@@ -742,7 +742,7 @@ async fn daemon_ydoc_sessions_settle_suppress_capture_and_roundtrip() {
     );
     let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
     let mut id = 2_000_000;
-    let flushed = loop {
+    loop {
         id += 1;
         let flushed = call(&transport, &handle, id, "capture.flush", json!({})).await;
         id += 1;
@@ -761,15 +761,14 @@ async fn daemon_ydoc_sessions_settle_suppress_capture_and_roundtrip() {
             .any(|file| file["path"] == json!("notes/scan-confirmed.md"))
             && flushed["settled"] == json!(true)
         {
-            break flushed;
+            break;
         }
         assert!(
             tokio::time::Instant::now() < deadline,
             "capture never settled after observing the post-settle sibling"
         );
         tokio::task::yield_now().await;
-    };
-    assert_eq!(flushed["settled"], json!(true));
+    }
     let after_moments = moment_count_for_object(&transport, &handle, 10, object_id).await;
     assert_eq!(after_moments, before_moments + 1);
     // Without settlement's suppression registration, the live lease defers

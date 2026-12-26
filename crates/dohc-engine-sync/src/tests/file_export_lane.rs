@@ -410,6 +410,7 @@ fn lane_prune_reenrollment_and_epoch_reset_never_leak_intermediate_settles() {
     .unwrap();
     hydrate(&source, &mut peer);
     apply(&mut peer, &selected[0]);
+    assert_eq!(count(&peer, "moments"), 1);
     for epoch in ["epoch-1", "epoch-reset"] {
         source
             .write_with(&NoFaults, |tx| {
@@ -439,7 +440,6 @@ fn lane_prune_reenrollment_and_epoch_reset_never_leak_intermediate_settles() {
         )
         .unwrap();
         assert_eq!(exports(&source).len(), 1);
-        assert_eq!(count(&peer, "moments"), 1);
     }
 }
 

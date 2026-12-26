@@ -245,7 +245,6 @@ fn prepared_pull_restart_replays_before_apply_during_apply_and_before_cursor_com
             assert_eq!(head.text, format!("remote {seq}\n"));
             assert!(!scratch.path().join(path).exists());
         }
-        assert_eq!(read_relay_cursor(&engine, "ws").unwrap(), None);
         commit(&offline, &mut engine, &cursor);
         drop(engine);
         let engine = EngineStore::open(&path, 4_000).unwrap();

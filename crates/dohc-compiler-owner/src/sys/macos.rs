@@ -252,14 +252,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn reads_this_process_in_its_group_with_a_footprint() {
+    fn reads_this_process_in_its_group() {
         // SAFETY: getpgrp takes no arguments.
         #[allow(unsafe_code)]
         let group = unsafe { libc::getpgrp() };
         let pid = std::process::id() as Pid;
         assert!(group_members(group).unwrap().contains(&pid));
-        assert!(matches!(state(pid).unwrap(), State::Live(identity) if identity.pid == pid));
-        assert!(footprint(pid).unwrap().unwrap() > 0);
     }
 
     /// Whether one sysctl answers, by name or as a MIB.

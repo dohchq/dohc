@@ -1013,14 +1013,6 @@ async fn assert_open_document_artifact_recovery_inner(
     let mut a_id = 1;
     seed_main(&a_transport, &a, &mut a_id, workspace).await;
     seed_sync_identity(&a_transport, &a, &mut a_id, workspace).await;
-    call(
-        &a_transport,
-        &a,
-        &mut a_id,
-        "sync.claim",
-        json!({"workspaceId":workspace}),
-    )
-    .await;
     pull_materialize_and_commit(&a_transport, &a, &mut a_id, workspace).await;
     let session_a = call(
         &a_transport,
@@ -1132,14 +1124,6 @@ async fn assert_open_document_artifact_recovery_inner(
     let mut c_id = 1;
     seed_main(&c_transport, &c, &mut c_id, workspace).await;
     seed_sync_identity(&c_transport, &c, &mut c_id, workspace).await;
-    call(
-        &c_transport,
-        &c,
-        &mut c_id,
-        "sync.claim",
-        json!({"workspaceId":workspace}),
-    )
-    .await;
     pull_materialize_and_commit(&c_transport, &c, &mut c_id, workspace).await;
     let remote_text = std::fs::read_to_string(c_scratch.path().join(path)).unwrap();
     assert_eq!(

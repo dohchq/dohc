@@ -124,6 +124,10 @@ mod tests {
             assert_eq!(actual, expected, "accepted vector differed: {}", row.name);
         }
 
+        assert!(vectors
+            .refused
+            .iter()
+            .any(|row| row.name == "refuses-authority-shaped-grant-field"));
         for row in vectors.refused {
             assert!(
                 parse_normalized(row.input).is_err(),
@@ -131,19 +135,5 @@ mod tests {
                 row.name
             );
         }
-    }
-
-    #[test]
-    fn authority_shaped_unknown_field_is_refused() {
-        let vectors: BindingVectors = serde_json::from_str(include_str!(
-            "../../../packages/live-session-contract/src/liveObjectBinding.vectors.json"
-        ))
-        .expect("shared LiveObjectBinding vectors");
-        let row = vectors
-            .refused
-            .into_iter()
-            .find(|row| row.name == "refuses-authority-shaped-grant-field")
-            .expect("authority-shaped refusal vector");
-        assert!(parse_normalized(row.input).is_err());
     }
 }

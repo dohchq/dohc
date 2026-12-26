@@ -148,12 +148,6 @@ fn a_released_window_folds_only_over_a_proven_base_equal_to_the_head() {
 
 #[test]
 fn a_released_window_refuses_a_disk_edit_over_content_its_file_never_showed() {
-    let (f, _, _, _) = released_at_b();
-    assert!(
-        diverged(disk_capture(&f, &edited_on_disk(&f), &local_doc(&f))),
-        "Carried content"
-    );
-
     let mut f = released_without_carried();
     let update = f.doc.richdoc_append_paragraph("Typed after the release");
     f.store

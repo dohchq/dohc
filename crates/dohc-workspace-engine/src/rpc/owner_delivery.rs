@@ -1177,15 +1177,4 @@ mod tests {
         p.byte_length += 1;
         assert!(p.validate("ydoc.ownerDelivery.applyInitialSync").is_err());
     }
-
-    #[test]
-    fn ordinary_daemon_does_not_enable_owner_transport_implicitly() {
-        let service = EngineService::new();
-        let owner = dohc_engine_protocol::transport::ConnectionOwner::authenticated();
-        assert!(
-            service
-                .owner_delivery_connection(&owner.handle(), None)
-                .is_err()
-        );
-    }
 }

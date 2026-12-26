@@ -64,7 +64,6 @@ fn construction_as_proof_refuses_body_deletions() {
     body.remove_range(&mut clone.transact_mut(), 0, length);
     let delta = clone.transact().encode_state_as_update_v1(&vector);
     assert!(!crate::replay_parity::reader_metadata_only(&before, &delta).unwrap());
-    assert_eq!(live.encode_full_state(), before);
 }
 
 #[test]
@@ -101,12 +100,6 @@ fn construction_as_proof_cannot_change_content_or_unknown_metadata() {
     element.insert_attribute(&mut raw.transact_mut(), "foreign", "value");
     let delta = raw.transact().encode_state_as_update_v1(&vector);
     assert!(!crate::replay_parity::reader_metadata_only(&before, &delta).unwrap());
-    // The body edit above belongs only to this local test document. Proof
-    // construction receives immutable checkpoint bytes, never that document.
-    let (_, _, live, _, _) = fixture();
-    let unchanged = live.encode_full_state();
-    assert!(!crate::replay_parity::reader_metadata_only(&before, &delta).unwrap());
-    assert_eq!(live.encode_full_state(), unchanged);
 }
 
 #[test]

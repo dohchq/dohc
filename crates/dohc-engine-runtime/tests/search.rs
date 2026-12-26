@@ -502,7 +502,9 @@ fn bounds_query_length_and_limit() {
     let db = engine_db_path(&scratch).expect("db");
     let mut store = open(&db, 1);
 
-    write_file(&mut store, "obj-ok", "a.md", "needle needle needle", 10);
+    let long = "n".repeat(dohc_engine_runtime::search::MAX_QUERY_CHARS + 1);
+    let text = format!("needle\nneedle\n{long}");
+    write_file(&mut store, "obj-ok", "a.md", &text, 10);
     ensure_index(&mut store, &root, 20);
 
     assert!(
@@ -511,7 +513,6 @@ fn bounds_query_length_and_limit() {
             .any(|result| result.path == "a.md")
     );
 
-    let long = "n".repeat(50_000);
     assert!(run_search(&store, &root, &long).is_empty());
     let overlong = store
         .read_with(|conn| candidates(conn, &root, &long))

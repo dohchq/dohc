@@ -579,7 +579,6 @@ fn explore_sequences(
     conn: &Connection,
     state: &ModelState,
     sequence: &mut Vec<Event>,
-    visited: &mut usize,
     covered_events: &mut HashSet<Event>,
 ) -> Result<(), DomainError> {
     if sequence.len() == MAX_SEQUENCE_LENGTH {
@@ -601,10 +600,9 @@ fn explore_sequences(
         apply_event(conn, &mut next, event, sequence.len())?;
         let result = reconcile_collections_in_tx(conn, WORKSPACE_ID, VERSION_ID)?;
         sequence.push(event);
-        *visited += 1;
         covered_events.insert(event);
         assert_invariants(conn, &mut next, &result, sequence)?;
-        explore_sequences(conn, &next, sequence, visited, covered_events)?;
+        explore_sequences(conn, &next, sequence, covered_events)?;
         sequence.pop();
 
         conn.execute_batch(&format!("ROLLBACK TO {savepoint}; RELEASE {savepoint}"))
@@ -671,22 +669,20 @@ fn bounded_reconciliation_event_sequences_preserve_collection_invariants() {
             let mut state = ModelState::initial();
             assert_invariants(tx, &mut state, &CollectionReconcileResult::default(), &[])?;
             let mut sequence = Vec::new();
-            let mut visited = 0;
             let mut covered_events = HashSet::new();
-            explore_sequences(tx, &state, &mut sequence, &mut visited, &mut covered_events)?;
+            explore_sequences(tx, &state, &mut sequence, &mut covered_events)?;
             assert!(
                 Event::ALL
                     .into_iter()
                     .all(|event| covered_events.contains(&event)),
                 "every reconciliation event must be reachable: {covered_events:?}"
             );
-            Ok::<_, DomainError>(visited)
+            Ok::<_, DomainError>(())
         })
         .expect("enumerate reconciliation event sequences");
-    let TxnOutcome::Committed(visited) = explored else {
+    let TxnOutcome::Committed(()) = explored else {
         panic!("reconciliation state model crashed");
     };
-    assert!(visited >= Event::ALL.len());
 }
 
 #[test]

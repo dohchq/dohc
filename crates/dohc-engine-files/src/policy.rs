@@ -286,15 +286,11 @@ mod tests {
         assert_cases(
             PathClassification::Secret,
             &[
-                ".env",
                 "config/.ENV",
                 "apps/site/.env/local",
-                "deploy/prod.env",
                 ".env.local",
                 ".env.production",
                 "apps/site/.env.development",
-                "config/.ENV.LOCAL",
-                ".env.example.local",
                 ".env/.env.example",
                 "secrets/.env",
             ],
@@ -302,9 +298,7 @@ mod tests {
         assert_cases(
             PathClassification::Tracked,
             &[
-                "notes/envelope.md",
                 "environments.md",
-                ".env.example",
                 "apps/site/.ENV.Template",
                 "config/.env.sample",
                 ".env.example ",

@@ -292,18 +292,17 @@ async fn markdown_hold_link_rename_reports_unchecked_and_undo_completes_safe_and
     }
     let undone = rpc(&transport, &handle, "history.undo", "undo-held").await;
     assert_eq!(undone["notRestored"], json!([]));
-    let undone = tokio::time::timeout(std::time::Duration::from_secs(30), async {
+    tokio::time::timeout(std::time::Duration::from_secs(30), async {
         loop {
             let result = rpc(&transport, &handle, "history.undo", "undo-held").await;
             if result["materialized"] == true {
-                break result;
+                break;
             }
             tokio::task::yield_now().await;
         }
     })
     .await
     .expect("committed Undo placement must finish");
-    assert_eq!(undone["materialized"], true);
     for (path, expected) in [
         ("held.md", nested.as_str()),
         ("pristine.md", nested.as_str()),
@@ -695,18 +694,17 @@ async fn pending_rewrite_proof(sources: usize, later_edit: bool, publisher_in_ga
     );
     probe.release_undo_placement();
     // A committed Undo can defer placement after a lock refusal.
-    let placed = tokio::time::timeout(std::time::Duration::from_secs(60), async {
+    tokio::time::timeout(std::time::Duration::from_secs(60), async {
         loop {
             let result = rpc(&transport, &handle, "history.undo", "undo").await;
             if result["materialized"] == true {
-                break result;
+                break;
             }
             tokio::task::yield_now().await;
         }
     })
     .await
     .expect("committed Undo placement must finish");
-    assert_eq!(placed["materialized"], true);
     assert_eq!(
         std::fs::read_to_string(root.join("source-0000.md")).unwrap(),
         restored

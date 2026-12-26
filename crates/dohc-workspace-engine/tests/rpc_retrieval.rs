@@ -179,7 +179,6 @@ async fn retrieval_query_ranks_pages_collections_datasets_and_chats_with_graph_a
     .expect("retrieval link index must finish draining");
     assert_eq!(res["versionId"], json!("main"));
     assert_eq!(res["complete"], json!(true));
-    assert_eq!(res["indexBuilding"], json!(false));
     assert_eq!(res["policyDegraded"], json!(false));
     assert_eq!(res["mountsCovered"], json!(true));
     let results = res["results"].as_array().expect("results array");

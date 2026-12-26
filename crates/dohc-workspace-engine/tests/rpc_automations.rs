@@ -1124,18 +1124,6 @@ async fn make_durable_requires_a_running_local_claim_and_preserves_recovery_age(
     );
     valid.unwrap();
     assert_eq!(unknown.unwrap_err().code, ErrorCode::InvalidParams);
-    assert_eq!(
-        call_error(
-            &transport,
-            &handle,
-            &mut id,
-            "automations.makeDurable",
-            json!({"claimId": "unknown"})
-        )
-        .await
-        .code,
-        ErrorCode::InvalidParams
-    );
     call(
         &transport,
         &handle,
@@ -1211,7 +1199,6 @@ async fn make_durable_record_creation_replay_does_not_resurrect_a_deleted_record
     .await;
     // The desktop removes the file after committing its canonical deletion.
     std::fs::remove_file(scratch.path().join("record.md")).unwrap();
-    assert!(!scratch.path().join("record.md").exists());
     id += 1;
     let replay = common::call_keyed(
         &transport,

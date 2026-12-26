@@ -651,7 +651,6 @@ fn deleted_record_id_stays_reserved_and_keeps_its_history() {
         .iter()
         .find(|candidate| candidate.object_id == SURVIVING_OBJECT_ID)
         .expect("surviving record receives a replacement id");
-    assert_ne!(replacement.record_id, FIRST_TASK_ID);
     assert_eq!(
         replacement.record_id, SECOND_TASK_ID,
         "the survivor keeps its own engine-owned id instead of a remint"

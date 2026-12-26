@@ -153,11 +153,7 @@ fn every_fixture_converges_before_and_after_compaction() {
             .expect("marker present");
         assert_matches_expectation(fx, &persisted.doc);
         if fx.updates.len() >= 2 {
-            let before = load_persisted(&ts.store, &key)
-                .expect("load")
-                .expect("marker")
-                .doc
-                .canonical_content_sha256();
+            let before = persisted.doc.canonical_content_sha256();
 
             let outcome = maybe_compact(&mut ts.store, &key, 1, &NoFaults, 5_000).expect("compact");
             assert!(

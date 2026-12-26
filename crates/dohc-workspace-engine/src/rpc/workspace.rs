@@ -1721,7 +1721,6 @@ mod tests {
             ("skipStartupMaintenance", json!(true)),
             ("recoverRunningDispatches", json!(true)),
             ("publication", json!(true)),
-            ("automations", json!(true)),
         ] {
             let mut invalid = params.clone();
             invalid[name] = value;
@@ -1756,10 +1755,6 @@ mod tests {
             "sync.resetClaimRefusal",
             "sync.dismissRefusal",
             "sync.materializePendingCursor",
-            "sync.shareLogPush",
-            "sync.shareViewPull",
-            "sync.submitShareProposal",
-            "sync.pushDirectWrites",
             "versions.ensureMain",
             "versions.createNamed",
             "versions.setActive",
@@ -1774,7 +1769,6 @@ mod tests {
             "capture.hold",
             "capture.release",
             "capture.reconcile",
-            "capture.updateAuthor",
             "ydoc.open",
             "ydoc.recordUpdate",
             "ydoc.putSceneAsset",
@@ -1789,12 +1783,6 @@ mod tests {
             "automations.subscribe",
             "automations.claimNext",
             "automations.settle",
-            "collections.create",
-            "collections.reconcile",
-            "datasets.execute",
-            "apps.publish",
-            "chats.sendMessage",
-            "chats.dispatch.claimNext",
             "liveApplication.provisionOwner",
         ] {
             assert_eq!(

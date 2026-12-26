@@ -9,7 +9,6 @@ use dohc_engine_domain::VersionedTextStore;
 use dohc_engine_storage::{NoFaults, put_binary_blob};
 use dohc_engine_testkit::{ScratchDir, open_store};
 use serde_json::json;
-mod apply_performance;
 mod held;
 mod passive;
 mod publication;
@@ -462,34 +461,26 @@ fn relay_pull_live_audit_missing_chunk_retries_without_ack() {
 }
 
 #[test]
-#[ignore = "manual valid live audit import measurement"]
-fn relay_pull_live_audit_valid_import_measurement() {
-    for sample in 0..21 {
-        let (_scratch, mut receiver, client, _) = length_claim_pull(LengthClaim::Valid);
-        let started = std::time::Instant::now();
-        let result = client
-            .pull_chat_workspace(
-                &mut receiver,
-                &mut WriterDocCache::new(),
-                "ws",
-                &NoFaults,
-                &NoLiveLeases,
-                302,
-            )
-            .unwrap();
-        let micros = started.elapsed().as_micros();
-        assert!(matches!(
-            result,
-            crate::SyncPassOutcome::Complete {
-                applied: 2,
-                refused: 0,
-                ..
-            }
-        ));
-        if sample > 0 {
-            println!("AUDITSTALL valid_import sample={sample} micros={micros}");
+fn relay_pull_live_audit_imports_both_valid_operations() {
+    let (_scratch, mut receiver, client, _) = length_claim_pull(LengthClaim::Valid);
+    let result = client
+        .pull_chat_workspace(
+            &mut receiver,
+            &mut WriterDocCache::new(),
+            "ws",
+            &NoFaults,
+            &NoLiveLeases,
+            302,
+        )
+        .unwrap();
+    assert!(matches!(
+        result,
+        crate::SyncPassOutcome::Complete {
+            applied: 2,
+            refused: 0,
+            ..
         }
-    }
+    ));
 }
 
 fn accept_enrollment_event(f: &mut Fixture, cursor: i64) {

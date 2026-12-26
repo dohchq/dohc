@@ -3276,20 +3276,6 @@ mod tests {
         )).unwrap()
     }
 
-    fn link_frame(delivery: &str, cursor: i64, bytes: Vec<u8>) -> AdmittedLiveUpdate {
-        let mut update = account_frame(delivery, cursor, bytes, false);
-        update.metadata.accepted.authority = ServerDerivedLiveUpdateAuthority::Link {
-            principal_id: "private-holder-1".into(),
-            grant_id: "link-1".into(),
-            grant_generation: 2,
-        };
-        update.metadata.author_snapshot = Some(vec![LiveAuthorEntry::Link {
-            public_principal_id: "public-holder-1".into(),
-            label: "Self claimed".into(),
-        }]);
-        update
-    }
-
     fn removals_merging(
         order: &[&str],
         line: Vec<u8>,
@@ -3392,34 +3378,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "manual per-frame timing, 30 accepted link field edits"]
-    fn field_history_link_frame_cost() {
-        let (_dir, mut store, mut cache, _owner, handle) = field_history_fixture();
-        let source = Ydoc::wire();
-        let mut samples = Vec::new();
-        for cursor in 1..=35 {
-            let update = link_frame(
-                &format!("cost-{cursor}"),
-                cursor,
-                source
-                    .frontmatter_set("status", &format!("value-{cursor}"))
-                    .unwrap(),
-            );
-            let start = std::time::Instant::now();
-            ack(apply(&mut store, &mut cache, &handle, update));
-            if cursor > 5 {
-                samples.push(start.elapsed().as_nanos());
-            }
-        }
-        samples.sort_unstable();
-        println!(
-            "field_history_link_frame_cost: n={} median_ns={}",
-            samples.len(),
-            (samples[14] + samples[15]) / 2
-        );
-    }
-
-    #[test]
     fn field_history_without_a_confirmed_account_stays_unattributed() {
         for kind in [
             "wrong-person",
@@ -3471,34 +3429,5 @@ mod tests {
             ack(apply(&mut store, &mut cache, &handle, update));
             assert_eq!(newest_field_author(&store), (None, None, None), "{kind}");
         }
-    }
-
-    #[test]
-    #[ignore = "manual per-frame timing, 30 accepted field edits"]
-    fn field_history_frame_cost() {
-        let (_dir, mut store, mut cache, _owner, handle) = field_history_fixture();
-        let source = Ydoc::wire();
-        let mut samples = Vec::new();
-        for cursor in 1..=35 {
-            let update = account_frame(
-                &format!("cost-{cursor}"),
-                cursor,
-                source
-                    .frontmatter_set("status", &format!("value-{cursor}"))
-                    .unwrap(),
-                true,
-            );
-            let start = std::time::Instant::now();
-            ack(apply(&mut store, &mut cache, &handle, update));
-            if cursor > 5 {
-                samples.push(start.elapsed().as_nanos());
-            }
-        }
-        samples.sort_unstable();
-        println!(
-            "field_history_frame_cost: n={} median_ns={}",
-            samples.len(),
-            (samples[14] + samples[15]) / 2
-        );
     }
 }

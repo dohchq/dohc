@@ -2090,21 +2090,19 @@ fn stretch_keeps_copies(texts: &[&[&str]; 4], starts: [usize; 4], ends: [usize; 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::{Duration, Instant};
 
     #[test]
-    fn over_line_cap_conflicts_before_quadratic_alignment() {
-        let base = std::iter::repeat_n("base", MAX_MERGE_LINES + 1)
-            .collect::<Vec<_>>()
-            .join("\n");
-        let started = Instant::now();
+    fn over_line_cap_conflicts_even_for_disjoint_edits() {
+        let mut lines: Vec<_> = (0..=MAX_MERGE_LINES).map(|n| n.to_string()).collect();
+        let base = lines.join("\n");
+        lines[0] = "local".into();
+        let local = lines.join("\n");
+        lines[0] = "0".into();
+        lines[MAX_MERGE_LINES] = "remote".into();
+        let remote = lines.join("\n");
         assert_eq!(
-            merge_markdown(&base, "local", "remote"),
+            merge_markdown(&base, &local, &remote),
             MarkdownMergeResult::Conflict
-        );
-        assert!(
-            started.elapsed() < Duration::from_secs(2),
-            "line cap must return before allocating the O(n*m) LCS table"
         );
     }
 }

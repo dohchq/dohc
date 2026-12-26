@@ -697,17 +697,15 @@ mod collection_adoption_update_tests {
                 .unwrap()
                 .conflicted
         );
-        for _ in 0..3 {
-            let pending = store
-                .read_with(|conn| {
-                    list_pending_collection_adoptions(conn, "workspace", None, None, 100, None)
-                })
-                .unwrap();
-            assert!(
-                pending.adoptions.is_empty(),
-                "health polls must have nothing to drain"
-            );
-        }
+        let pending = store
+            .read_with(|conn| {
+                list_pending_collection_adoptions(conn, "workspace", None, None, 100, None)
+            })
+            .unwrap();
+        assert!(
+            pending.adoptions.is_empty(),
+            "health polls must have nothing to drain"
+        );
         store
             .write_with(&dohc_engine_storage::NoFaults, |tx| {
                 dohc_engine_sync::fold_resolution_into_ydoc_in_tx(

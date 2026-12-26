@@ -1480,15 +1480,6 @@ async fn a_file_named_as_the_disk_does_is_the_file_history_has() {
     );
     assert_eq!(text(&home, "Docs/a.md"), "saved\n");
     // Undoing the move puts the file back in the folder.
-    call_keyed(
-        &home.transport,
-        &home.handle,
-        20_000,
-        "history.undo",
-        "undo-move",
-        json!({"operationId": operation}),
-    )
-    .await;
     wait_for_undo_placement(&home.transport, &home.handle, operation, "undo-move").await;
     look(&home).await;
     assert_recorded(&home, "main", "docs/b.md", "docs/b.md\n");

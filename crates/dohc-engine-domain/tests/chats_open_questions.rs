@@ -5,7 +5,6 @@ use dohc_engine_domain::{
 use dohc_engine_storage::{EngineStore, StorageError};
 use dohc_engine_testkit::{ScratchDir, engine_db_path};
 use rusqlite::Connection;
-use std::time::{Duration, Instant};
 
 const WS: &str = "home";
 const OWNER: &str = "owner";
@@ -505,65 +504,4 @@ fn a_read_stopped_at_the_decision_limit_says_so() {
     assert!(!read(&mut store, None).truncated);
     sql(&mut store, &decisions(100_001, 100_001));
     assert!(read(&mut store, None).truncated);
-}
-
-/// Puts each seeded question on its own file, in a home of `files` files.
-fn seed_files(store: &mut EngineStore, files: i64, folder: &str) {
-    sql(
-        store,
-        &format!(
-            "INSERT INTO versioned_workspaces (workspace_id, main_version_id) \
-               VALUES ('home', 'main'); \
-             INSERT INTO versions (workspace_id, version_id, kind, name, created_at_ms) \
-               VALUES ('home', 'main', 'main', 'Main', 1); \
-             WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<{files}) \
-             INSERT INTO file_objects (workspace_id, object_id, created_at_ms) \
-             SELECT 'home', printf('file-%07d', i), 1 FROM n; \
-             WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<{files}) \
-             INSERT INTO path_aliases (workspace_id, version_id, path, object_id) \
-             SELECT 'home', 'main', printf('{folder}/%07d.md', i), printf('file-%07d', i) FROM n; \
-             UPDATE chat_threads SET channel_id=NULL, \
-               linked_object_id=replace(thread_id, 'seed-thread-', 'file-');"
-        ),
-    );
-}
-
-/// Run with `--ignored --nocapture` to measure the read on a large history.
-#[test]
-#[ignore = "manual measurement of the open question read"]
-fn measure_open_questions_on_a_large_history() {
-    for (decisions, open, files) in [
-        (1_000, 100, None),
-        (10_000, 1_000, None),
-        (100_000, 200, None),
-        (100_000, 10_000, None),
-        (100_001, 200, None),
-        (1_000, 200, Some((50_000, "notes"))),
-        // None is listed, so every file is looked up.
-        (10_000, 10_000, Some((50_000, ".dohc"))),
-    ] {
-        let (_scratch, mut store) = store();
-        seed(&mut store, decisions, open, "agent");
-        if let Some((files, folder)) = files {
-            seed_files(&mut store, files, folder);
-        }
-        let mut taken: Vec<Duration> = Vec::new();
-        let mut found = None;
-        for _ in 0..21 {
-            let started = Instant::now();
-            found = Some(read(&mut store, None));
-            taken.push(started.elapsed());
-        }
-        let first = taken[0];
-        taken.sort();
-        let found = found.expect("read");
-        println!(
-            "decisions={decisions} open={open} files={files:?} listed={} truncated={} \
-             first={first:?} p50={:?} max={:?}",
-            found.questions.len(),
-            found.truncated,
-            taken[10],
-            taken[20],
-        );
-    }
 }

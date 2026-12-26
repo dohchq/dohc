@@ -11843,17 +11843,12 @@ mod workspace_origins_tests {
     /// `DOHC_MEASURE_LOG_ROWS` rows, 500,000 without it, in a server's copy
     /// and in a desktop's store, for the old statement and the new one.
     #[test]
-    #[ignore = "a measurement; run it with --ignored --nocapture"]
-    fn workspace_origins_cost_on_a_sized_log() {
+    #[ignore = "large replication logs"]
+    fn workspace_origins_returns_only_local_origins_on_large_logs() {
         let rows: i64 = std::env::var("DOHC_MEASURE_LOG_ROWS")
             .ok()
             .and_then(|rows| rows.parse().ok())
             .unwrap_or(500_000);
-        const BEFORE: &str = "SELECT DISTINCT origin_id FROM replication_log \
-            INDEXED BY sqlite_autoindex_replication_log_1 \
-            WHERE workspace_id=?1 AND imported=0 ORDER BY origin_id";
-        const DISTINCT: &str = "SELECT DISTINCT origin_id FROM replication_log \
-            WHERE workspace_id=?1 AND imported=0 ORDER BY origin_id";
         // A server's copy wrote a few rows of its own. A desktop wrote most of its log.
         for (shape, own_of_five) in [("a server's copy", 0), ("a desktop", 4)] {
             let (_scratch, _path, mut store) = dohc_engine_testkit::open_store();
@@ -11877,31 +11872,14 @@ mod workspace_origins_tests {
                     Ok::<_, SyncError>(())
                 })
                 .unwrap();
-            for (label, sql) in [
-                ("as a push asked before", BEFORE),
-                ("the same question on the new index", DISTINCT),
-                ("one seek for each origin", WORKSPACE_ORIGINS),
-            ] {
-                let mut took: Vec<_> = (0..15)
-                    .map(|_| {
-                        let started = std::time::Instant::now();
-                        let found: Vec<String> = store
-                            .read_with(|conn| {
-                                conn.prepare(sql)?
-                                    .query_map(["ws"], |row| row.get(0))?
-                                    .collect::<Result<Vec<_>, _>>()
-                            })
-                            .unwrap();
-                        assert_eq!(found, ["own"]);
-                        started.elapsed()
-                    })
-                    .collect();
-                took.sort();
-                println!(
-                    "{rows} rows, {shape}, {label}: median {:.2} ms",
-                    took[7].as_secs_f64() * 1000.0
-                );
-            }
+            let found: Vec<String> = store
+                .read_with(|conn| {
+                    conn.prepare(WORKSPACE_ORIGINS)?
+                        .query_map(["ws"], |row| row.get(0))?
+                        .collect::<Result<Vec<_>, _>>()
+                })
+                .unwrap();
+            assert_eq!(found, ["own"], "{shape}");
         }
     }
 }
