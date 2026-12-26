@@ -1,12 +1,12 @@
 import type { LegendListRef } from "@legendapp/list/react-native";
-import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
+import { useCallback, useEffect, useRef, type RefObject } from "react";
 import { KeyboardController, KeyboardEvents } from "react-native-keyboard-controller";
 import type { PhoneNotice } from "./phoneNotice";
 
 // A row's open free answer kept above the keyboard on Notices. Its field and Send sit in the row, not docked, so the
 // list itself moves: once the keyboard has shown, when the answer opens with the keyboard already up, and when the
 // row, or one before it, changes size. Each move is one frame's bottom alignment of the row, just above the list's
-// bottom inset, which the sample's list sets to the keyboard's height and the signed-in list's keyboard view keeps.
+// bottom inset, which the list's keyboard view keeps.
 
 /** The row whose free answer's field is open, by its visit, or null. A poll's answer has no field. */
 export function freeAnswer(
@@ -22,7 +22,7 @@ export function freeAnswer(
 }
 
 /**
- * The keyboard's height, 0 while it's hidden, and the list's `onItemSizeChanged`. `visit` is the open free answer's,
+ * The list's `onItemSizeChanged`. `visit` is the open free answer's,
  * `index` its row's in the list's data, and nothing moves unless the screen is `focused`.
  */
 export function useAnswerReveal(options: {
@@ -32,11 +32,10 @@ export function useAnswerReveal(options: {
   readonly focused: boolean;
 }) {
   const { list, visit, index, focused } = options;
-  const [height, setHeight] = useState(() =>
-    KeyboardController.isVisible() ? KeyboardController.state().height : 0,
-  );
-  const latest = useRef({ visit, index, focused, height });
-  latest.current = { visit, index, focused, height };
+  const height = useRef<number | null>(null);
+  height.current ??= KeyboardController.isVisible() ? KeyboardController.state().height : 0;
+  const latest = useRef({ visit, index, focused });
+  latest.current = { visit, index, focused };
   const frame = useRef<number | null>(null);
 
   const cancel = useCallback(() => {
@@ -45,12 +44,13 @@ export function useAnswerReveal(options: {
   }, []);
   const reveal = useCallback(() => {
     const asked = latest.current;
-    if (frame.current !== null || asked.visit === null || !asked.focused || asked.height === 0)
+    if (frame.current !== null || asked.visit === null || !asked.focused || height.current === 0)
       return;
     frame.current = requestAnimationFrame(() => {
       frame.current = null;
       const now = latest.current;
-      if (now.visit !== asked.visit || now.index < 0 || !now.focused || now.height === 0) return;
+      if (now.visit !== asked.visit || now.index < 0 || !now.focused || height.current === 0)
+        return;
       void list.current?.scrollToIndex({
         index: now.index,
         viewPosition: 1,
@@ -62,8 +62,7 @@ export function useAnswerReveal(options: {
 
   useEffect(() => {
     const shown = (next: number) => {
-      latest.current = { ...latest.current, height: next };
-      setHeight(next);
+      height.current = next;
     };
     const subscriptions = [
       KeyboardEvents.addListener("keyboardWillShow", (event) => shown(event.height)),
@@ -96,5 +95,5 @@ export function useAnswerReveal(options: {
     },
     [reveal],
   );
-  return { keyboardHeight: height, onItemSizeChanged };
+  return { onItemSizeChanged };
 }

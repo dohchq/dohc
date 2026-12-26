@@ -159,17 +159,14 @@ const newest = (read: CollectionRecord, held: CollectionRecord | undefined): Col
   held && (held.version ?? 0) > (read.version ?? 0) ? held : read;
 
 /** Undo's change: the prior value, at the saved version, under the rules the edit ran under, with a new key. */
-export function undoChange(
-  last: RecordChange,
-  newKey: () => string = () => crypto.randomUUID(),
-): FieldChange | null {
+export function undoChange(last: RecordChange): FieldChange | null {
   const { state } = last;
   if (!canUndo(last) || state.kind !== "saved") return null;
   return {
     ...last.change,
     value: state.priorValue ?? null,
     expectedVersion: state.version,
-    idempotencyKey: newKey(),
+    idempotencyKey: crypto.randomUUID(),
   };
 }
 
@@ -245,8 +242,9 @@ function supportsWidget(table: CollectionTable, target: TableTarget) {
   return true;
 }
 
+const NO_ROWS = { rows: [], files: {}, relations: {}, next: null } as const;
+
 export interface WorkspaceCollections {
-  readonly signIn: object;
   readonly workspaceId: string;
   view(): CollectionView | null;
   subscribe(listener: () => void): () => void;
@@ -329,8 +327,8 @@ export interface WorkspaceCollections {
     agreed?: string,
   ): Promise<Created>;
   remove(): void;
-  retryAction(key: string): Promise<boolean>;
-  discardAction(key: string): Promise<boolean>;
+  retryAction(key: string): Promise<void>;
+  discardAction(key: string): void;
   /** The workspace's edits and new records that haven't saved, in every Collection. */
   unsent(): readonly KeptChange[];
   /** The phone couldn't read every change it kept. */
@@ -349,7 +347,6 @@ export interface WorkspaceCollections {
 
 interface PrefetchedCollection {
   readonly datasetId: string;
-  readonly signal: AbortSignal;
   readonly own: AbortController;
   readonly done: Promise<void>;
   readonly promise: Promise<{
@@ -508,7 +505,6 @@ export function createWorkspaceCollections(
     view = null;
     held.clear();
     latestRead.clear();
-    prefetched?.own.abort();
     prefetched = null;
     changes = new Map();
     actions = new Map();
@@ -531,7 +527,7 @@ export function createWorkspaceCollections(
       new Map([...map].filter(([key]) => (JSON.parse(key) as unknown[])[0] !== datasetId));
     changes = others(changes);
     actions = others(actions);
-    update(datasetId, { rows: [], files: {}, relations: {}, next: null, opened: null });
+    update(datasetId, { ...NO_ROWS, opened: null });
   };
   const saved = (
     { datasetId, tableId, recordId, fieldId, value, history }: FieldChange,
@@ -613,17 +609,17 @@ export function createWorkspaceCollections(
   async function act(
     key: string,
     entry: Extract<RecordAction, { readonly kind: "delete" }>,
-  ): Promise<boolean> {
-    if (!isLive() || busy(key)) return false;
+  ): Promise<void> {
+    if (!isLive() || busy(key)) return;
     const sent = { ...entry, state: { kind: "saving" as const } };
     setAction(key, sent);
     const lands = () => isLive() && actions.get(key) === sent;
     try {
       const { datasetId, tableId, recordId } = sent.request;
       const answer = await operations.remove(sent.request);
-      if (!lands()) return false;
+      if (!lands()) return;
       setAction(key, { ...sent, state: answer });
-      if (answer.kind !== "saved") return false;
+      if (answer.kind !== "saved") return;
       setChange(key, null);
       const edit = all().changes.get(key)?.kept;
       if (edit) void kept.discard(place, edit.id);
@@ -632,12 +628,10 @@ export function createWorkspaceCollections(
         update(datasetId, { rows: now.rows.filter((row) => row.id !== recordId) });
         readAgain(now.reading);
       }
-      return true;
     } catch (error) {
       const problem = shownProblem(error);
       if (lands() && problem !== null)
         setAction(key, { ...sent, state: { kind: "failed", problem } });
-      return false;
     }
   }
 
@@ -764,8 +758,7 @@ export function createWorkspaceCollections(
       describe &&
       now.search === "" &&
       now.sort === null &&
-      prefetched?.datasetId === datasetId &&
-      prefetched.signal === controller.signal
+      prefetched?.datasetId === datasetId
         ? prefetched.promise
         : null;
     if (reuse) prefetched = null;
@@ -829,10 +822,7 @@ export function createWorkspaceCollections(
           description,
           tableId: table?.tableId ?? null,
           sort: now.sort,
-          rows: [],
-          files: {},
-          relations: {},
-          next: null,
+          ...NO_ROWS,
           refused: false,
           queryUnsupported: true,
           opened: null,
@@ -898,10 +888,7 @@ export function createWorkspaceCollections(
         ...(refused
           ? {
               description: null,
-              rows: [],
-              files: {},
-              relations: {},
-              next: null,
+              ...NO_ROWS,
               queryUnsupported: false,
               opened: null,
             }
@@ -959,7 +946,6 @@ export function createWorkspaceCollections(
   }
 
   return {
-    signIn,
     workspaceId,
     view: () => view,
     subscribe(listener) {
@@ -969,8 +955,7 @@ export function createWorkspaceCollections(
     prefetch(datasetId) {
       if (!isLive() || view?.datasetId === datasetId) return Promise.resolve();
       const signal = controller.signal;
-      if (prefetched && prefetched.datasetId === datasetId && prefetched.signal === signal)
-        return prefetched.done;
+      if (prefetched?.datasetId === datasetId) return prefetched.done;
       prefetched?.own.abort();
       const readId = nextRead(datasetId);
       const own = new AbortController();
@@ -985,34 +970,21 @@ export function createWorkspaceCollections(
         const page = table ? await ops.records(datasetId, table, null) : null;
         return { description, table, page };
       })();
+      const settle = (refused: boolean) => {
+        signal.removeEventListener("abort", abort);
+        if (prefetched === entry) prefetched = null;
+        if (refused && !own.signal.aborted && isLive() && latestRead.get(datasetId) === readId)
+          held.delete(datasetId);
+      };
       const done = promise.then(
-        ({ page }) => {
-          signal.removeEventListener("abort", abort);
-          if (prefetched === entry) prefetched = null;
-          if (
-            !own.signal.aborted &&
-            !signal.aborted &&
-            isLive() &&
-            latestRead.get(datasetId) === readId &&
-            page?.status === "refused"
-          )
-            held.delete(datasetId);
-        },
-        (error: unknown) => {
-          signal.removeEventListener("abort", abort);
-          if (prefetched === entry) prefetched = null;
-          if (
-            !own.signal.aborted &&
-            !signal.aborted &&
-            isLive() &&
-            latestRead.get(datasetId) === readId &&
+        ({ page }) => settle(page?.status === "refused"),
+        (error: unknown) =>
+          settle(
             shownProblem(error) === "refused" &&
-            !(error instanceof ServerError && error.status === 413)
-          )
-            held.delete(datasetId);
-        },
+              !(error instanceof ServerError && error.status === 413),
+          ),
       );
-      const entry: PrefetchedCollection = { datasetId, signal, own, promise, done };
+      const entry: PrefetchedCollection = { datasetId, own, promise, done };
       prefetched = entry;
       return done;
     },
@@ -1028,7 +1000,7 @@ export function createWorkspaceCollections(
       view = last
         ? {
             ...last,
-            ...(queried ? { rows: [], files: {}, relations: {}, next: null } : {}),
+            ...(queried ? NO_ROWS : {}),
             search: "",
             sort: null,
             queryUnsupported: false,
@@ -1040,10 +1012,7 @@ export function createWorkspaceCollections(
             target,
             description: null,
             tableId: target?.tableId ?? previous?.tableId ?? null,
-            rows: [],
-            files: {},
-            relations: {},
-            next: null,
+            ...NO_ROWS,
             search: target?.search ?? "",
             sort: target?.sort ?? null,
             reading: null,
@@ -1071,10 +1040,7 @@ export function createWorkspaceCollections(
       if (!view || view.target?.kind || view.tableId === tableId) return Promise.resolve();
       update(view.datasetId, {
         tableId,
-        rows: [],
-        files: {},
-        relations: {},
-        next: null,
+        ...NO_ROWS,
         search: "",
         sort: null,
         refused: false,
@@ -1097,7 +1063,7 @@ export function createWorkspaceCollections(
         sort,
         next: null,
         queryUnsupported: false,
-        ...(view.target?.kind ? { rows: [], files: {}, relations: {} } : {}),
+        ...(view.target?.kind ? NO_ROWS : {}),
       });
       return read("first", false);
     },
@@ -1423,14 +1389,11 @@ export function createWorkspaceCollections(
       const last = actions.get(key);
       return last?.kind === "delete" && last.state.kind === "failed"
         ? act(key, last)
-        : Promise.resolve(false);
+        : Promise.resolve();
     },
     discardAction(key) {
-      const last = all().actions.get(key);
-      if (last?.kind === "create" && last.kept) return kept.discard(place, last.kept.id);
-      const kind = last?.state.kind;
+      const kind = actions.get(key)?.state.kind;
       if (kind !== undefined && kind !== "saving" && kind !== "saved") setAction(key, null);
-      return Promise.resolve(true);
     },
     unsent,
     unsentUnread: () => kept.loaded(place) === "unread",

@@ -1,3 +1,4 @@
+import { confirmWords } from "@dohc/interface-words/confirmations";
 import { useEffect, useRef, useState } from "react";
 import { Modal, Pressable, ScrollView, StyleSheet, Text, useWindowDimensions } from "react-native";
 import Animated, { FadeIn, ReduceMotion, SlideInDown } from "react-native-reanimated";
@@ -50,7 +51,7 @@ export function ChoiceSheetHost() {
     setAsked(null);
     asked.answer(index);
   };
-  const { title, message, options, cancel } = asked.choices;
+  const { title, message, options } = asked.choices;
   return (
     <Modal
       transparent
@@ -68,7 +69,7 @@ export function ChoiceSheetHost() {
           style={StyleSheet.absoluteFill}
           onPress={() => answer(null)}
           accessibilityRole="button"
-          accessibilityLabel={cancel}
+          accessibilityLabel={confirmWords.cancel}
         />
       </Animated.View>
       <Animated.View

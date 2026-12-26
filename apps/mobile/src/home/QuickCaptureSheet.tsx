@@ -36,7 +36,7 @@ import {
   type QueuedCapture,
 } from "../server/captureQueue";
 import { newFileRequestId } from "../server/fileWrites";
-import { askDiscardEdits, choose, dismissChoices } from "../confirm";
+import { useAskDiscardEdits, choose, dismissChoices } from "../confirm";
 import { ENTER_MS } from "../motion";
 import { sampleBuild } from "../sampleBuild";
 import { SpringPressable } from "../SpringPressable";
@@ -74,6 +74,7 @@ export function useQuickCaptureSheet(props: CaptureProps) {
 
 /** Capture on its own, as the app icon's shortcut opens it (app/capture.tsx). */
 export function CaptureScreen() {
+  const askDiscardEdits = useAskDiscardEdits();
   const router = useRouter();
   const [leaving, setLeaving] = useState<(() => void) | null>(null);
   const leave = () => {

@@ -32,7 +32,7 @@ import { FeedNotice } from "../src/workspace/FeedNotice";
 import { AndroidHeader } from "../src/AndroidHeader";
 import { UploadProvider } from "../src/home/UploadProvider";
 import { CanvasSession } from "../src/canvas/CanvasSession";
-import { NoticesProvider, useOptionalNoticesActions } from "../src/notices/NoticesState";
+import { NoticesProvider, useNoticesActions } from "../src/notices/NoticesState";
 import {
   HideToast,
   NO_TOAST_DOCK,
@@ -83,17 +83,17 @@ const sampleToast: ToastMessage | null =
     : null;
 
 function WorkspaceToasts({ clearWorkspace }: { clearWorkspace(): void }) {
-  const { currentWorkspaceId, captureQueue, workspaces } = useAccount();
+  const { currentWorkspaceId, captureQueue, workspaces, data } = useAccount();
   const show = useShowToast();
   const router = useRouter();
-  const notices = useOptionalNoticesActions();
-  const prevWorkspace = useRef(currentWorkspaceId);
+  const notices = useNoticesActions();
+  const prevWorkspace = useRef(data?.instance);
   useEffect(() => {
-    if (prevWorkspace.current !== currentWorkspaceId) {
-      prevWorkspace.current = currentWorkspaceId;
+    if (prevWorkspace.current !== data?.instance) {
+      prevWorkspace.current = data?.instance;
       clearWorkspace();
     }
-  }, [currentWorkspaceId, clearWorkspace]);
+  }, [data?.instance, clearWorkspace]);
   const captureState = useSyncExternalStore(captureQueue.subscribe, captureQueue.state);
   const seenSeq = useRef(captureState.lastEvent?.seq ?? 0);
   useEffect(() => {
@@ -107,7 +107,7 @@ function WorkspaceToasts({ clearWorkspace }: { clearWorkspace(): void }) {
       ({ path, objectId }) => router.push(fileRoute("page", ev.workspaceId, path, { objectId })),
     );
     if (toast) show(toast);
-    if (notice) notices?.add(notice);
+    if (notice) notices.add(notice);
   }, [captureState.lastEvent, currentWorkspaceId, workspaces, notices, show, router]);
   return null;
 }

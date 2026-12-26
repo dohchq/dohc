@@ -71,6 +71,21 @@ const actionFor = (record: NoticeRecord, read: TargetRead) =>
   });
 
 describe("which Notice offers Reply", () => {
+  it("does not label phone targets as computer-only when the workspace list failed", () => {
+    const context = {
+      list: { status: "failed", problem: "offline" } as const,
+      signIn: null,
+      reads: new Map(),
+    };
+    expect(noticeAction(mention, context).kind).toBe("pending");
+    expect(noticeAction({ ...mention, target: { path: "notes.md" } }, context).kind).toBe(
+      "pending",
+    );
+    expect(noticeAction({ ...mention, target: { path: "archive.zip" } }, context).kind).toBe(
+      "elsewhere",
+    );
+  });
+
   it("checks the exact message ID and thread, never another message or its author", () => {
     // Another message in the thread, even by the same author, isn't the one the Notice names.
     expect(actionFor(mention, readOf(thread([message({ id: "m2" })]))).kind).toBe("open");
@@ -104,6 +119,7 @@ function harness(isCurrent = () => true) {
   }[] = [];
   const targets = createNoticeTargets({
     signIn: { isCurrent },
+    readChats: async () => ({ value: [], cursor: "0.0.0" }),
     read: (workspaceId, threadId, signal) => {
       const next = deferred<Read<ChatThread | MissingChat>>();
       calls.push({ workspaceId, threadId, signal, answer: next });

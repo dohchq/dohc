@@ -1,4 +1,4 @@
-import { noticesWords } from "@dohc/interface-words/notices";
+import { noticesWords, relativeTime } from "@dohc/interface-words/notices";
 import { haptics } from "../haptics";
 import { CircleCheck, Mail, X } from "../icons";
 import { memo, useEffect, useRef, useState } from "react";
@@ -19,7 +19,6 @@ import { ActionPill } from "./ActionPill";
 import { WakeState } from "../conversation/WakeState";
 import { AnswerStatus, NoticeAnswer } from "./NoticeAnswer";
 import {
-  ageMinutes,
   dismissLabel,
   isExpanded,
   marksRead,
@@ -27,7 +26,6 @@ import {
   noticeMeta,
   noticeRowAccessibility,
   noticeRowHandlers,
-  shortAgo,
   swipesUnread,
   wordedLabel,
 } from "./rowAccessibility";
@@ -88,9 +86,6 @@ export const NoticeRow = memo(function NoticeRow({
   // Open goes where the phone can go, Reply opens a mention's thread with its message chosen, Answer opens the row's
   // answer, and Try again does what the notice says failed.
   const handlers = noticeRowHandlers(notice, {
-    open: notice.onOpen,
-    retry: notice.onRetry,
-    retryTarget: notice.retryTarget,
     setRead: onSetRead ? setRead : undefined,
     copy: () => copyText(noticeDetails(notice)),
     dismiss,
@@ -192,7 +187,7 @@ export const NoticeRow = memo(function NoticeRow({
           </View>
         ) : null}
         <Text style={[styles.meta, { color: theme.subtle }]}>
-          {noticeMeta(notice, shortAgo(ageMinutes(notice)))}
+          {noticeMeta(notice, relativeTime(notice.atMs))}
         </Text>
       </View>
     </View>

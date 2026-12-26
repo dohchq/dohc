@@ -1,3 +1,4 @@
+import { HeaderIcon } from "./HeaderIcon";
 import { useMounted } from "../useMounted";
 import { collectionWords } from "@dohc/interface-words/collections";
 import { confirmWords } from "@dohc/interface-words/confirmations";
@@ -16,7 +17,6 @@ import {
   SectionList,
   StyleSheet,
   Text,
-  TextInput,
   View,
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -24,9 +24,9 @@ import { useAccountStores, useSignIn } from "../account/AccountProvider";
 import { ProblemLine } from "../account/ProblemLine";
 import { useShownWorkspaces } from "../chats/Workspaces";
 import { choose } from "../confirm";
-import { SheetModal, useFileLifecycle } from "../home/FileNameSheet";
+import { NameSheet, SheetModal, useFileLifecycle } from "../home/FileNameSheet";
 import { shownProblem } from "../server/client";
-import { buildTargetPath, canWriteFiles, newFileRequestId } from "../server/fileWrites";
+import { buildTargetPath, canWriteFiles } from "../server/fileWrites";
 import type { RecordCursor, RecordId, RecordValue } from "../server/phoneCollections";
 import {
   coerceDocumentFieldValue,
@@ -79,11 +79,6 @@ import {
 import { FieldInput, type FieldInputSpec } from "./FieldInput";
 import { RelationPicker } from "./RelationPicker";
 import { SpringPressable } from "../SpringPressable";
-
-function openedDraft(field: FieldDefinition, value: RecordValue): Draft {
-  const spec = fieldSpec(field);
-  return draftOf({ type: spec.type, relation: spec.relation }, value, { emptyDate: false });
-}
 
 function fieldSpec(field: FieldDefinition): FieldInputSpec {
   return {
@@ -146,8 +141,7 @@ function DocumentRecords({ collectionPath }: { collectionPath: string }) {
   const [relationPaths, setRelationPaths] = useState<Readonly<Record<string, string>>>({});
   const [truncated, setTruncated] = useState(false);
   const [nextPath, setNextPath] = useState<string | null>(null);
-  const nextPathRef = useRef(nextPath);
-  nextPathRef.current = nextPath;
+  const nextPathRef = useLatest(nextPath);
   const [missing, setMissing] = useState(false);
   const [reading, setReading] = useState<"first" | "refresh" | "changed" | "more" | null>("first");
   // The read on its way, as soon as it starts: a change from the feed can come before the screen draws it.
@@ -190,8 +184,7 @@ function DocumentRecords({ collectionPath }: { collectionPath: string }) {
   // already drawn keep their old offsets when the list scrolls as days are added above them, and cover records.
   const [calendarTurn, setCalendarTurn] = useState(0);
   const mounted = useMounted();
-  const recordsRef = useRef(records);
-  recordsRef.current = records;
+  const recordsRef = useLatest(records);
   useEffect(() => () => abortRef.current?.abort(), []);
 
   const listed = useView(views.documentCollections).state.value;
@@ -299,8 +292,7 @@ function DocumentRecords({ collectionPath }: { collectionPath: string }) {
         showReading(null);
         return { records: found, labels };
       } catch (error) {
-        if (!mounted.current || abort.signal.aborted || !signIn.isCurrent() || !active.isOpen())
-          return;
+        if (!lands()) return;
         const cause = shownProblem(error);
         if (cause) setProblem({ cause, more: Boolean(after) });
         showReading(null);
@@ -416,8 +408,7 @@ function DocumentRecords({ collectionPath }: { collectionPath: string }) {
   };
   useEffect(scrollToToday);
   // The list can lay out before it measures today's rows: a failed scroll tries again, a few times at most.
-  const latestScrollToToday = useRef(scrollToToday);
-  latestScrollToToday.current = scrollToToday;
+  const latestScrollToToday = useLatest(scrollToToday);
   const pickView = useCallback(
     (next: PhoneView) => {
       // The view showing stays as it is: its list doesn't lay out again to scroll.
@@ -524,8 +515,7 @@ function DocumentRecords({ collectionPath }: { collectionPath: string }) {
     });
   };
   // The rows' callbacks keep one identity, so a read or a delete re-renders only the rows it changes.
-  const removeRef = useRef(removeRecord);
-  removeRef.current = removeRecord;
+  const removeRef = useLatest(removeRecord);
   const openPath = useCallback(
     (path: string) => {
       if (workspaceId !== undefined) router.push(fileRoute("page", workspaceId, path));
@@ -699,12 +689,8 @@ function DocumentRecords({ collectionPath }: { collectionPath: string }) {
           ? () => (
               <View style={styles.headerButtons}>
                 {showSort ? (
-                  <SpringPressable
+                  <HeaderIcon
                     onPress={() => void pickSort.current()}
-                    hitSlop={8}
-                    android_ripple={ripple(theme, true)}
-                    style={({ pressed }) => [styles.iconBtn, pressOpacity(pressed, 0.7)]}
-                    accessibilityRole="button"
                     accessibilityLabel={sortLabel}
                   >
                     <ArrowUpDown
@@ -712,19 +698,15 @@ function DocumentRecords({ collectionPath }: { collectionPath: string }) {
                       color={sorted ? theme.accent : theme.ink}
                       strokeWidth={2}
                     />
-                  </SpringPressable>
+                  </HeaderIcon>
                 ) : null}
                 {canEdit ? (
-                  <SpringPressable
+                  <HeaderIcon
                     onPress={() => setCreating(true)}
-                    hitSlop={8}
-                    android_ripple={ripple(theme, true)}
-                    style={({ pressed }) => [styles.iconBtn, pressOpacity(pressed, 0.7)]}
-                    accessibilityRole="button"
                     accessibilityLabel={collectionWords.newRecord}
                   >
                     <Plus size={24} color={theme.ink} strokeWidth={2} />
-                  </SpringPressable>
+                  </HeaderIcon>
                 ) : null}
               </View>
             )
@@ -1019,108 +1001,43 @@ function CreateNameSheet(props: {
   readonly onClose: () => void;
   readonly onCreated: (path: string) => void;
 }) {
-  const theme = useTheme();
   const { data } = useAccountStores();
   const signIn = useSignIn();
   const problemText = useProblemText();
   const mounted = useMounted();
-  const [name, setName] = useState("");
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const requestId = useRef<string | null>(null);
-  useEffect(() => {
-    if (!props.open) return;
-    setName("");
-    setSaving(false);
-    setError(null);
-    requestId.current = null;
-  }, [props.open]);
-
-  const run = async () => {
-    if (saving || !data) return;
-    const checked = props.validate(name);
-    if (!checked.ok) {
-      setError(checked.error);
-      haptics.refused();
-      return;
-    }
-    const active = data;
-    requestId.current ??= newFileRequestId();
-    setSaving(true);
-    setError(null);
-    try {
-      const res = await props.submit(active, signIn.client, checked.value, requestId.current);
-      if (!mounted.current || !signIn.isCurrent() || !active.isOpen()) return;
-      if (!res.ok) {
-        setError(props.refusalText(res));
-        haptics.refused();
-        return;
-      }
-      requestId.current = null;
-      props.invalidate(active, res.path);
-      props.onCreated(res.path);
-    } catch (cause) {
-      if (!mounted.current || !signIn.isCurrent() || !active.isOpen()) return;
-      const prob = shownProblem(cause);
-      setError(prob ? problemText(prob) : props.fallbackError);
-      haptics.refused();
-    } finally {
-      if (mounted.current) setSaving(false);
-    }
-  };
-
   return (
-    <SheetModal
+    <NameSheet
       open={props.open}
       title={props.title}
-      saving={saving}
+      placeholder={props.placeholder}
+      initialName=""
       savingLabel={collectionWords.creating}
       actionLabel={collectionWords.create}
-      dirty={name !== ""}
-      avoidKeyboard
       onClose={props.onClose}
-      onAction={() => void run()}
-    >
-      <ScrollView
-        contentContainerStyle={styles.form}
-        keyboardShouldPersistTaps="handled"
-        automaticallyAdjustKeyboardInsets
-      >
-        <TextInput
-          value={name}
-          onChangeText={(next) => {
-            setName(next);
-            setError(null);
-            requestId.current = null;
-          }}
-          placeholder={props.placeholder}
-          placeholderTextColor={theme.subtle}
-          editable={!saving}
-          autoFocus
-          returnKeyType="done"
-          onSubmitEditing={() => void run()}
-          accessibilityLabel={props.title}
-          style={[
-            styles.input,
-            {
-              color: theme.ink,
-              backgroundColor: theme.panel,
-              borderColor: error ? theme.danger : theme.line,
-            },
-          ]}
-        />
-        {error ? (
-          <Text style={[styles.fieldError, { color: theme.danger }]} accessibilityRole="alert">
-            {error}
-          </Text>
-        ) : null}
-      </ScrollView>
-    </SheetModal>
+      validate={props.validate}
+      onSubmit={async (value, requestId) => {
+        if (!data) return { ok: false, error: props.fallbackError };
+        const live = () => mounted.current && signIn.isCurrent() && data.isOpen();
+        try {
+          const res = await props.submit(data, signIn.client, value, requestId);
+          if (live()) {
+            if (!res.ok) return { ok: false, error: props.refusalText(res) };
+            props.invalidate(data, res.path);
+            props.onCreated(res.path);
+          }
+        } catch (cause) {
+          if (live()) {
+            const problem = shownProblem(cause);
+            return { ok: false, error: problem ? problemText(problem) : props.fallbackError };
+          }
+        }
+        return { ok: true };
+      }}
+    />
   );
 }
 
-export function PropertyEditorSheet(props: {
-  readonly open: boolean;
+interface PropertyEditorProps {
   readonly field: FieldDefinition | null;
   readonly value: RecordValue;
   readonly saving: boolean;
@@ -1129,31 +1046,23 @@ export function PropertyEditorSheet(props: {
   readonly relationLabels?: Readonly<Record<string, string>>;
   readonly onClose: () => void;
   readonly onSave: (value: RecordValue, labels?: Readonly<Record<string, string>>) => void;
-}) {
-  const { open, field, value } = props;
-  if (!open || !field) return null;
+}
+
+export function PropertyEditorSheet(props: PropertyEditorProps) {
+  const { field, value } = props;
+  if (!field) return null;
   return (
     <PropertyEditorBody key={`${field.name}:${JSON.stringify(value)}`} {...props} field={field} />
   );
 }
 
-function PropertyEditorBody(props: {
-  readonly open: boolean;
-  readonly field: FieldDefinition;
-  readonly value: RecordValue;
-  readonly saving: boolean;
-  readonly allowDismissWhileSaving?: boolean;
-  readonly error: string | null;
-  readonly relationLabels?: Readonly<Record<string, string>>;
-  readonly onClose: () => void;
-  readonly onSave: (value: RecordValue, labels?: Readonly<Record<string, string>>) => void;
-}) {
-  const { open, field, value, saving, allowDismissWhileSaving, error, onClose, onSave } = props;
+function PropertyEditorBody(props: PropertyEditorProps & { readonly field: FieldDefinition }) {
+  const { field, value, saving, allowDismissWhileSaving, error, onClose, onSave } = props;
   const theme = useTheme();
   const { data } = useAccountStores();
   const signIn = useSignIn();
-  const [draft, setDraft] = useState<Draft>(() => openedDraft(field, value));
-  const [opened] = useState(() => JSON.stringify(openedDraft(field, value)));
+  const [draft, setDraft] = useState<Draft>(() => draftOf(fieldSpec(field), value));
+  const [opened] = useState(() => JSON.stringify(draft));
   const [localError, setLocalError] = useState<string | null>(null);
   const [labels, setLabels] = useState<Readonly<Record<string, string>>>(() =>
     toJsonKeyLabels(props.relationLabels),
@@ -1215,7 +1124,7 @@ function PropertyEditorBody(props: {
 
   return (
     <SheetModal
-      open={open}
+      open
       title={field.name}
       saving={saving}
       allowDismissWhileSaving={allowDismissWhileSaving}
@@ -1307,15 +1216,6 @@ const styles = StyleSheet.create({
   recordTitle: { fontSize: 17 },
   recordDetail: { fontSize: 15 },
   form: { padding: 16, gap: 16, paddingBottom: 48 },
-  input: {
-    fontSize: 17,
-    minHeight: TOUCH,
-    paddingHorizontal: 14,
-    paddingVertical: 10,
-    borderRadius: 10,
-    borderWidth: StyleSheet.hairlineWidth,
-  },
-  fieldError: { fontSize: 14, lineHeight: 20 },
   sortCap: {
     flexDirection: "row",
     flexWrap: "wrap",

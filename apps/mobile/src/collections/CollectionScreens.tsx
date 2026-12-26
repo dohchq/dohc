@@ -1,3 +1,4 @@
+import { HeaderIcon } from "./HeaderIcon";
 import { supportsDatasetSort } from "@dohc/security-contract/dataset-sort";
 import { collectionWords } from "@dohc/interface-words/collections";
 import { chatWords, noticesWords } from "@dohc/interface-words/notices";
@@ -58,7 +59,7 @@ import { RowPressable } from "../useRowPress";
 import { EmptyLine, HoldRow, ScreenFailure } from "../workspace/ListStates";
 import { useProblemText } from "../workspace/useView";
 import {
-  editorKind,
+  hasFieldEditor,
   leadField,
   fieldEditorRoute,
   recordName,
@@ -84,7 +85,6 @@ import {
 import type { KeptChange } from "./keptChanges";
 import { addRecord, KeptChangeLine, tryAgain } from "./KeptChangeLine";
 import { NewRecordSheet } from "./NewRecordSheet";
-import { SpringPressable } from "../SpringPressable";
 import { RipplePressable } from "../RipplePressable";
 
 // A Collection's records, from Home, and one record. The list reads its first table, or the one chosen, 50 records at
@@ -410,12 +410,8 @@ function Records({
           ? () => (
               <View style={styles.headerButtons}>
                 {showSort ? (
-                  <SpringPressable
+                  <HeaderIcon
                     onPress={() => headerActions.current.pickSort()}
-                    hitSlop={8}
-                    android_ripple={ripple(theme, true)}
-                    style={({ pressed }) => [styles.headerButton, pressOpacity(pressed, 0.7)]}
-                    accessibilityRole="button"
                     accessibilityLabel={sortLabel}
                   >
                     <ArrowUpDown
@@ -423,24 +419,20 @@ function Records({
                       color={sorted ? theme.accent : theme.ink}
                       strokeWidth={2}
                     />
-                  </SpringPressable>
+                  </HeaderIcon>
                 ) : null}
                 {!showCreate ? null : savingNew ? (
                   <View style={styles.headerButton}>
                     <ActivityIndicator accessibilityLabel={collectionWords.saving} />
                   </View>
                 ) : (
-                  <SpringPressable
+                  <HeaderIcon
                     onPress={() => headerActions.current.create()}
                     disabled={createDisabled}
-                    hitSlop={8}
-                    android_ripple={ripple(theme, true)}
-                    style={({ pressed }) => [styles.headerButton, pressOpacity(pressed, 0.7)]}
-                    accessibilityRole="button"
                     accessibilityLabel={collectionWords.newRecord}
                   >
                     <Plus size={24} color={theme.ink} strokeWidth={2} />
-                  </SpringPressable>
+                  </HeaderIcon>
                 )}
               </View>
             )
@@ -825,11 +817,11 @@ export function RecordScreen() {
           onRetry={() => void collections.retryAction(key)}
           blocked={last?.state.kind === "saving"}
           onReload={() =>
-            void collections
-              .reloadRecord()
-              .then((read) => (read ? collections.discardAction(key) : false))
+            void collections.reloadRecord().then((read) => {
+              if (read) collections.discardAction(key);
+            })
           }
-          onDiscard={() => void collections.discardAction(key)}
+          onDiscard={() => collections.discardAction(key)}
         />
       ) : null}
       {/* A field the rules dropped can't show its change, which still holds the other fields back. Reload has no editor
@@ -846,7 +838,7 @@ export function RecordScreen() {
           : record;
         const editable =
           field.editable &&
-          editorKind(field) !== null &&
+          hasFieldEditor(field) &&
           record.version !== null &&
           !changeBlocks(last, field.fieldId) &&
           !deleting;
@@ -894,7 +886,7 @@ export function RecordScreen() {
             {pending
               ? changeLine(
                   pending,
-                  field.editable && editorKind(field) ? () => void reload(pending) : undefined,
+                  field.editable && hasFieldEditor(field) ? () => void reload(pending) : undefined,
                 )
               : null}
           </View>
@@ -1080,33 +1072,25 @@ function RecordHeader({
           ? () => (
               <View style={styles.headerButtons}>
                 {undo ? (
-                  <SpringPressable
+                  <HeaderIcon
                     onPress={() => headerActions.current.undo()}
-                    hitSlop={8}
-                    android_ripple={ripple(theme, true)}
-                    style={({ pressed }) => [styles.headerButton, pressOpacity(pressed, 0.7)]}
-                    accessibilityRole="button"
                     accessibilityLabel={collectionWords.undoLastEdit}
                   >
                     <Undo2 size={22} color={theme.ink} strokeWidth={2} />
-                  </SpringPressable>
+                  </HeaderIcon>
                 ) : null}
                 {!canDelete ? null : deleting ? (
                   <View style={styles.headerButton}>
                     <ActivityIndicator accessibilityLabel={collectionWords.saving} />
                   </View>
                 ) : (
-                  <SpringPressable
+                  <HeaderIcon
                     onPress={() => void headerActions.current.askDelete()}
                     disabled={deleteBlocked}
-                    hitSlop={8}
-                    android_ripple={ripple(theme, true)}
-                    style={({ pressed }) => [styles.headerButton, pressOpacity(pressed, 0.7)]}
-                    accessibilityRole="button"
                     accessibilityLabel={collectionWords.deleteRecord}
                   >
                     <Trash2 size={22} color={theme.danger} strokeWidth={2} />
-                  </SpringPressable>
+                  </HeaderIcon>
                 )}
               </View>
             )

@@ -1,15 +1,14 @@
 import { useMounted } from "../useMounted";
 import { confirmWords } from "@dohc/interface-words/confirmations";
 import { documentWords } from "@dohc/interface-words/documents";
-import { noticesWords } from "@dohc/interface-words/notices";
 import { haptics } from "../haptics";
 import { useIsFocused } from "expo-router";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import {
   ActivityIndicator,
-  Alert,
   Modal,
   Platform,
+  ScrollView,
   StyleSheet,
   Text,
   TextInput,
@@ -21,8 +20,7 @@ import { useAccountStores, useSignIn } from "../account/AccountProvider";
 import { useHoldsLinks } from "../captureLink";
 import { useBackCloses } from "../backCloses";
 import type { PhoneWorkspace } from "../chats/types";
-import { askDiscardEdits, choose, confirm } from "../confirm";
-import { useOptionalNoticesActions } from "../notices/NoticesState";
+import { useAskDiscardEdits, choose, confirm } from "../confirm";
 import { useHideToast, useShowToast } from "../notices/Toast";
 import { shownProblem } from "../server/client";
 import {
@@ -37,7 +35,7 @@ import {
 import { views, type WorkspaceData } from "../server/workspaceData";
 import { useTheme } from "../theme";
 import { pressOpacity, ripple, TOUCH } from "../touch";
-import { useProblemText } from "../workspace/useView";
+import { useFailureReport, useProblemText } from "../workspace/useView";
 import { SpringPressable } from "../SpringPressable";
 import { beginRestore, tellRestoreEnded } from "./restores";
 
@@ -71,10 +69,10 @@ export function useFileLifecycle(
   const signIn = useSignIn();
   const showToast = useShowToast();
   const hideToast = useHideToast();
-  const notices = useOptionalNoticesActions();
+  const { report: reportFailure, clear } = useFailureReport(data);
   const problemText = useProblemText();
   const focused = useIsFocused();
-  const [sheetState, setSheetState] = useState<SheetState | null>(null);
+  const [sheetState, setSheet] = useState<SheetState | null>(null);
   const [deletingPath, setDeletingPath] = useState<string | null>(null);
   const mountedRef = useMounted();
   const focusedRef = useRef(focused);
@@ -82,9 +80,6 @@ export function useFileLifecycle(
   // Read by the action callbacks, so starting or finishing a delete keeps their identity and every Home row's props.
   const deletingRef = useRef(deletingPath);
   deletingRef.current = deletingPath;
-  useEffect(() => {
-    setSheetState(null);
-  }, [data?.workspaceId]);
   const alive = useCallback(
     (active: WorkspaceData) => signIn.isCurrent() && active.isOpen(),
     [signIn],
@@ -97,39 +92,15 @@ export function useFileLifecycle(
     [problemText],
   );
 
-  const reportFailure = useCallback(
-    (id: string, title: string, body: string, retry?: () => void, alertFallback = true) => {
-      if (!notices) {
-        if (!alertFallback || !mountedRef.current) return;
-        Alert.alert(title, body, [
-          ...(retry ? [{ text: noticesWords.tryAgain, onPress: retry }] : []),
-          { text: confirmWords.cancel, style: "cancel" },
-        ]);
-        return;
-      }
-      showToast({
-        id,
-        tone: "failure",
-        title,
-        body,
-        ...(retry ? { action: { label: noticesWords.tryAgain, onPress: retry } } : {}),
-      });
-      notices.add({
-        id,
-        senderKind: null,
-        senderLabel: "",
-        title,
-        body,
-        minutesAgo: 0,
-        atMs: Date.now(),
-        read: false,
-        ...(retry ? { retry: true, onRetry: retry } : {}),
-        dismissible: true,
-        failed: true,
-      });
-    },
-    [showToast, notices],
-  );
+  // A retry may finish after another sheet opened or the name changed.
+  const currentRequest = useRef<string | null>(null);
+  const currentSheet = useRef<SheetState | null>(null);
+  const setSheetState = useCallback((next: SheetState | null) => {
+    currentRequest.current = null;
+    currentSheet.current = next;
+    setSheet(next);
+  }, []);
+  useEffect(() => setSheetState(null), [data?.instance, setSheetState]);
 
   const runCreate = useCallback(
     async (
@@ -151,11 +122,10 @@ export function useFileLifecycle(
           if (!fromSheet) reportFailure(noticeId, documentWords.couldntCreate, msg);
           return { ok: false, error: msg };
         }
-        hideToast(noticeId);
-        notices?.dismiss(noticeId);
+        clear(noticeId);
         active.invalidate(views.files);
         active.invalidate(views.page(result.path), true);
-        if (mountedRef.current) {
+        if (mountedRef.current && (!currentSheet.current || currentRequest.current === requestId)) {
           setSheetState(null);
           if (focusedRef.current) onCreated?.(result.path);
         }
@@ -163,26 +133,20 @@ export function useFileLifecycle(
       } catch (error) {
         if (!alive(active)) return { ok: true };
         const msg = errorText(error, documentWords.couldntCreate);
-        reportFailure(
-          noticeId,
-          documentWords.couldntCreate,
-          msg,
-          () => {
-            if (!alive(active)) return;
-            void runCreate(
-              active,
-              targetPath,
-              requestId,
-              mountedRef.current ? onCreated : undefined,
-              false,
-            );
-          },
-          !fromSheet,
-        );
+        reportFailure(noticeId, documentWords.couldntCreate, msg, () => {
+          if (!alive(active)) return;
+          void runCreate(
+            active,
+            targetPath,
+            requestId,
+            mountedRef.current ? onCreated : undefined,
+            false,
+          );
+        });
         return { ok: false, error: msg };
       }
     },
-    [alive, errorText, hideToast, notices, reportFailure, signIn],
+    [alive, errorText, clear, reportFailure, signIn],
   );
 
   const runRename = useCallback(
@@ -214,13 +178,12 @@ export function useFileLifecycle(
           }
           return { ok: false, error: msg };
         }
-        hideToast(noticeId);
-        notices?.dismiss(noticeId);
+        clear(noticeId);
         active.invalidate(views.files);
         const view = fileExtension(target.path) === ".excalidraw" ? views.sketch : views.page;
         active.invalidate(view(target.path), true);
         active.invalidate(view(result.path), true);
-        if (mountedRef.current) {
+        if (mountedRef.current && (!currentSheet.current || currentRequest.current === requestId)) {
           setSheetState(null);
           if (focusedRef.current) target.onDone?.(result.path);
         }
@@ -229,26 +192,20 @@ export function useFileLifecycle(
         if (!alive(active)) return { ok: true };
         if (!fromSheet && mountedRef.current) target.onCancel?.();
         const msg = errorText(error, documentWords.couldntRename);
-        reportFailure(
-          noticeId,
-          documentWords.couldntRename,
-          msg,
-          () => {
-            if (!alive(active)) return;
-            void runRename(
-              active,
-              mountedRef.current ? target : { path: target.path, objectId: target.objectId },
-              targetPath,
-              requestId,
-              false,
-            );
-          },
-          !fromSheet,
-        );
+        reportFailure(noticeId, documentWords.couldntRename, msg, () => {
+          if (!alive(active)) return;
+          void runRename(
+            active,
+            mountedRef.current ? target : { path: target.path, objectId: target.objectId },
+            targetPath,
+            requestId,
+            false,
+          );
+        });
         return { ok: false, error: msg };
       }
     },
-    [alive, errorText, hideToast, notices, reportFailure, signIn],
+    [alive, errorText, clear, reportFailure, signIn],
   );
 
   const runRestore = useCallback(
@@ -290,8 +247,7 @@ export function useFileLifecycle(
           );
           return;
         }
-        hideToast(noticeId);
-        notices?.dismiss(noticeId);
+        clear(noticeId);
         active.invalidate(views.files);
         active.invalidate(views.page(target.path), true);
         active.invalidate(views.documentCollections);
@@ -315,7 +271,7 @@ export function useFileLifecycle(
         restore.end();
       }
     },
-    [alive, errorText, hideToast, inDeletedList, notices, reportFailure, showToast, signIn],
+    [alive, errorText, hideToast, inDeletedList, clear, reportFailure, showToast, signIn],
   );
 
   const runDelete = useCallback(
@@ -341,8 +297,7 @@ export function useFileLifecycle(
           if (mountedRef.current) target.onCancel?.();
           return;
         }
-        hideToast(noticeId);
-        notices?.dismiss(noticeId);
+        clear(noticeId);
         active.invalidate(views.files);
         active.invalidate(views.page(target.path), true);
         if (mountedRef.current && focusedRef.current) target.onDone?.(target.path);
@@ -381,7 +336,7 @@ export function useFileLifecycle(
         if (mountedRef.current) setDeletingPath((cur) => (cur === target.path ? null : cur));
       }
     },
-    [alive, errorText, hideToast, notices, reportFailure, runRestore, showToast, signIn],
+    [alive, errorText, hideToast, clear, reportFailure, runRestore, showToast, signIn],
   );
 
   const confirmDelete = useCallback(
@@ -404,23 +359,20 @@ export function useFileLifecycle(
 
   const openCreate = useCallback(
     (onCreated: (path: string) => void) => setSheetState({ mode: "create", onCreated }),
-    [],
+    [setSheetState],
   );
   const openRename = useCallback(
     (target: FileTarget) => setSheetState({ mode: "rename", ...target }),
-    [],
+    [setSheetState],
   );
   const openActions = useCallback(
-    (target: {
-      readonly title: string;
-      readonly path: string;
-      readonly objectId: string;
-      readonly guard?: () => boolean;
-      readonly before?: () => Promise<void>;
-      readonly onCancel?: () => void;
-      readonly onRenamed?: (path: string) => void;
-      readonly onDeleted?: () => void;
-    }) => {
+    (
+      target: Omit<FileTarget, "onDone" | "onRestored"> & {
+        readonly title: string;
+        readonly onRenamed?: (path: string) => void;
+        readonly onDeleted?: () => void;
+      },
+    ) => {
       if (deletingRef.current !== null) return;
       void choose({
         title: target.title,
@@ -430,27 +382,33 @@ export function useFileLifecycle(
         ],
       }).then((chosen) => {
         if (chosen === null || target.guard?.()) return;
-        const shared = {
-          path: target.path,
-          objectId: target.objectId,
-          guard: target.guard,
-          before: target.before,
-          onCancel: target.onCancel,
-        };
-        if (chosen === 0) openRename({ ...shared, onDone: target.onRenamed });
-        else if (chosen === 1) confirmDelete({ ...shared, onDone: target.onDeleted });
+        const { title: _, onRenamed, onDeleted, ...shared } = target;
+        if (chosen === 0) openRename({ ...shared, onDone: onRenamed });
+        else if (chosen === 1) confirmDelete({ ...shared, onDone: onDeleted });
       });
     },
     [confirmDelete, openRename],
   );
 
   const sheet = (
-    <FileNameSheet
+    <NameSheet
+      currentRequest={currentRequest}
       open={sheetState !== null}
-      mode={sheetState?.mode ?? "create"}
-      folder={sheetState?.mode === "rename" ? parentFolder(sheetState.path) : ""}
+      title={sheetState?.mode === "rename" ? documentWords.renameTitle : documentWords.newPageTitle}
+      savingLabel={sheetState?.mode === "rename" ? documentWords.saving : documentWords.creating}
+      actionLabel={sheetState?.mode === "rename" ? documentWords.save : documentWords.create}
+      placeholder={documentWords.namePlaceholder}
+      savingNote={documentWords.coldCopyNote}
+      validate={(name) => {
+        const rename = sheetState?.mode === "rename" ? sheetState : null;
+        const result = buildTargetPath(
+          rename ? parentFolder(rename.path) : "",
+          name,
+          rename ? fileExtension(rename.path) : ".md",
+        );
+        return result.ok ? { ok: true, value: result.path } : result;
+      }}
       initialName={sheetState?.mode === "rename" ? editableStem(sheetState.path) : ""}
-      extension={sheetState?.mode === "rename" ? fileExtension(sheetState.path) : ".md"}
       currentPath={sheetState?.mode === "rename" ? sheetState.path : undefined}
       onClose={() => {
         const prev = sheetState;
@@ -484,14 +442,18 @@ interface SheetFrameProps {
   readonly allowDismissWhileSaving?: boolean;
   readonly savingLabel?: string;
   readonly actionLabel?: string;
+  readonly closeDisabled?: boolean;
+  readonly actionDisabled?: boolean;
+  readonly hideCancel?: boolean;
   readonly onClose: () => void;
   readonly onAction?: () => void;
   readonly avoidKeyboard?: boolean;
   readonly children: ReactNode;
 }
 
-const canDismiss = (props: Pick<SheetFrameProps, "saving" | "allowDismissWhileSaving">) =>
-  props.saving !== true || props.allowDismissWhileSaving === true;
+const canDismiss = (
+  props: Pick<SheetFrameProps, "saving" | "allowDismissWhileSaving" | "closeDisabled">,
+) => !props.closeDisabled && (props.saving !== true || props.allowDismissWhileSaving === true);
 
 export function SheetModal(
   props: SheetFrameProps & {
@@ -502,6 +464,7 @@ export function SheetModal(
   },
 ) {
   const theme = useTheme();
+  const askDiscardEdits = useAskDiscardEdits(props.open);
   const close = () => {
     if (!canDismiss(props)) return;
     if (!props.dirty || props.saving) return props.onClose();
@@ -544,17 +507,22 @@ export function SheetFrame(props: SheetFrameProps) {
       ]}
     >
       <View style={[styles.header, { borderColor: theme.line }]}>
-        <SpringPressable
-          onPress={props.onClose}
-          disabled={!dismissible}
-          android_ripple={ripple(theme)}
-          style={({ pressed }) => [styles.btn, styles.side, pressOpacity(pressed)]}
-          accessibilityRole="button"
-        >
-          <Text style={[styles.btnText, { color: !dismissible ? theme.subtle : theme.ink }]}>
-            {props.closeLabel ?? confirmWords.cancel}
-          </Text>
-        </SpringPressable>
+        {props.hideCancel ? (
+          <View style={styles.side} />
+        ) : (
+          <SpringPressable
+            onPress={props.onClose}
+            disabled={!dismissible}
+            accessibilityState={{ disabled: !dismissible }}
+            android_ripple={ripple(theme)}
+            style={({ pressed }) => [styles.btn, styles.side, pressOpacity(pressed)]}
+            accessibilityRole="button"
+          >
+            <Text style={[styles.btnText, { color: !dismissible ? theme.subtle : theme.ink }]}>
+              {props.closeLabel ?? confirmWords.cancel}
+            </Text>
+          </SpringPressable>
+        )}
         <Text style={[styles.title, { color: theme.ink }]} numberOfLines={1}>
           {props.title}
         </Text>
@@ -564,12 +532,20 @@ export function SheetFrame(props: SheetFrameProps) {
           </View>
         ) : props.actionLabel && props.onAction ? (
           <SpringPressable
+            disabled={props.actionDisabled}
+            accessibilityState={{ disabled: props.actionDisabled }}
             onPress={props.onAction}
             android_ripple={ripple(theme)}
             style={({ pressed }) => [styles.btn, styles.side, styles.right, pressOpacity(pressed)]}
             accessibilityRole="button"
           >
-            <Text style={[styles.btnText, styles.strong, { color: theme.ink }]}>
+            <Text
+              style={[
+                styles.btnText,
+                styles.strong,
+                { color: props.actionDisabled ? theme.subtle : theme.ink },
+              ]}
+            >
               {props.actionLabel}
             </Text>
           </SpringPressable>
@@ -588,12 +564,16 @@ export function SheetFrame(props: SheetFrameProps) {
   );
 }
 
-export function FileNameSheet(props: {
+export function NameSheet(props: {
+  readonly currentRequest?: { current: string | null };
   readonly open: boolean;
-  readonly mode: "create" | "rename";
-  readonly folder: string;
+  readonly title: string;
+  readonly savingLabel: string;
+  readonly savingNote?: string;
+  readonly actionLabel: string;
+  readonly placeholder: string;
+  readonly validate: (name: string) => { ok: true; value: string } | { ok: false; error: string };
   readonly initialName: string;
-  readonly extension: ".md" | ".excalidraw";
   readonly currentPath?: string;
   readonly onClose: () => void;
   readonly onSubmit: (
@@ -601,12 +581,25 @@ export function FileNameSheet(props: {
     requestId: string,
   ) => Promise<{ readonly ok: true } | { readonly ok: false; readonly error: string }>;
 }) {
-  const { open, mode, folder, initialName, extension, currentPath, onClose, onSubmit } = props;
+  const {
+    open,
+    title,
+    initialName,
+    currentPath,
+    onClose,
+    onSubmit,
+    savingLabel,
+    savingNote,
+    actionLabel,
+    placeholder,
+    validate,
+  } = props;
   const theme = useTheme();
   const [name, setName] = useState(initialName);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const requestId = useRef<string | null>(null);
+  const ownRequest = useRef<string | null>(null);
+  const requestId = props.currentRequest ?? ownRequest;
   const mounted = useMounted();
   useEffect(() => {
     if (!open) return;
@@ -614,22 +607,23 @@ export function FileNameSheet(props: {
     setSaving(false);
     setError(null);
     requestId.current = null;
-  }, [open, initialName, mode, currentPath]);
+  }, [open, initialName, currentPath, requestId]);
 
   const submit = async () => {
     if (saving) return;
-    const built = buildTargetPath(folder, name, extension);
+    const built = validate(name);
     if (!built.ok) {
       setError(built.error);
       haptics.refused();
       return;
     }
-    if (mode === "rename" && built.path === currentPath) return onClose();
+    if (built.value === currentPath) return onClose();
     requestId.current ??= newFileRequestId();
     setSaving(true);
     setError(null);
-    const answer = await onSubmit(built.path, requestId.current);
-    if (!mounted.current) return;
+    const submitted = requestId.current;
+    const answer = await onSubmit(built.value, submitted);
+    if (!mounted.current || submitted !== requestId.current) return;
     setSaving(false);
     if (answer.ok) requestId.current = null;
     else {
@@ -638,22 +632,23 @@ export function FileNameSheet(props: {
     }
   };
 
-  const title = mode === "create" ? documentWords.newPageTitle : documentWords.renameTitle;
-  const savingLabel = mode === "create" ? documentWords.creating : documentWords.saving;
-
   return (
     <SheetModal
       open={open}
       title={title}
       saving={saving}
       savingLabel={savingLabel}
-      actionLabel={mode === "create" ? documentWords.create : documentWords.save}
+      actionLabel={actionLabel}
       dirty={name !== initialName}
       avoidKeyboard
       onClose={onClose}
       onAction={() => void submit()}
     >
-      <View style={styles.body}>
+      <ScrollView
+        contentContainerStyle={styles.body}
+        keyboardShouldPersistTaps="handled"
+        automaticallyAdjustKeyboardInsets
+      >
         <TextInput
           value={name}
           onChangeText={(next) => {
@@ -661,7 +656,7 @@ export function FileNameSheet(props: {
             setError(null);
             requestId.current = null;
           }}
-          placeholder={documentWords.namePlaceholder}
+          placeholder={placeholder}
           placeholderTextColor={theme.subtle}
           editable={!saving}
           autoFocus
@@ -677,9 +672,9 @@ export function FileNameSheet(props: {
             },
           ]}
         />
-        {saving ? (
+        {saving && savingNote ? (
           <Text style={[styles.note, { color: theme.muted }]}>
-            {savingLabel} {documentWords.coldCopyNote}
+            {savingLabel} {savingNote}
           </Text>
         ) : null}
         {error ? (
@@ -687,7 +682,7 @@ export function FileNameSheet(props: {
             {error}
           </Text>
         ) : null}
-      </View>
+      </ScrollView>
     </SheetModal>
   );
 }
