@@ -1,6 +1,16 @@
 import { WaiterRegistry } from "@dohc/service-http";
 import { observeLogAppends } from "./relayWriteChanges";
 
+export function takeWaitSlot(counts: Map<string, number>, key: string): void {
+  counts.set(key, (counts.get(key) ?? 0) + 1);
+}
+
+export function releaseWaitSlot(counts: Map<string, number>, key: string): void {
+  const count = (counts.get(key) ?? 1) - 1;
+  if (count === 0) counts.delete(key);
+  else counts.set(key, count);
+}
+
 export interface DiscussionActivityWaitOptions {
   holdMs: number;
   signal?: AbortSignal;
