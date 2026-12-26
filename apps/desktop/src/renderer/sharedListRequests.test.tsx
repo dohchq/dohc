@@ -13,7 +13,7 @@ import "./canvas/SharedCanvasList";
 import { SharedWorkspaceView } from "./SharedWorkspaceView";
 
 // A list on a received canvas is read through the owner's server, which gives this person and their
-// agent 30 requests for each list, and one more each 2 s. So the window asks only when it must.
+// agent 60 requests for each list, and two more each second. So the window asks only when it must.
 vi.mock("./Titlebar", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./Titlebar")>()),
   Titlebar: () => <header />,

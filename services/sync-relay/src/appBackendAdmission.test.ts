@@ -64,3 +64,54 @@ it("limits each owner's work by account, and says busy only when the server itse
     expect(refusal("e", "e", action)).toBeUndefined();
   }
 });
+
+it("gives an invited person their own rate on each list, under the limits everyone shares", () => {
+  const owner = { dataset: "a", participant: "owner", owner: "owner" };
+  const visitor = { dataset: "a", participant: "visitor", owner: null };
+  const invited = { dataset: "a", participant: "invited", owner: null, invited: true };
+  type Admit = ReturnType<typeof createAppBackendAdmission>;
+  const admitted = (
+    admit: Admit,
+    scope: Parameters<Admit>[0],
+    nowMs: number,
+    action = "invoke",
+  ) => {
+    for (let count = 0; ; count++) {
+      try {
+        admit(scope, action, nowMs)();
+      } catch {
+        return count;
+      }
+    }
+  };
+  for (const [scope, burst, perSecond] of [
+    [owner, 600, 20],
+    // Someone who owns the workspace keeps the owner's rate, however they reached the list.
+    [{ ...owner, invited: true }, 600, 20],
+    [invited, 60, 2],
+    [visitor, 30, 0.5],
+    [{ ...visitor, link: "link" }, 30, 0.5],
+  ] as const) {
+    const admit = createAppBackendAdmission();
+    expect(admitted(admit, scope, 0), JSON.stringify(scope)).toBe(burst);
+    expect(admitted(admit, scope, 10_000), JSON.stringify(scope)).toBe(perSecond * 10);
+  }
+
+  // Files come out of the same allowance as everything else, and another list has its own.
+  const admit = createAppBackendAdmission();
+  for (let i = 0; i < 20; i++)
+    for (const action of ["invoke", "file", "upload"]) admit(invited, action, 0)();
+  for (const action of ["invoke", "file", "upload"])
+    expect(admitted(admit, invited, 0, action)).toBe(0);
+  expect(admitted(admit, { ...invited, dataset: "b" }, 0)).toBe(60);
+
+  // The list's limit, the server's limit and four at once still hold.
+  const small = { capacity: 5, refillPerSecond: 1 };
+  expect(admitted(createAppBackendAdmission({ dataset: small }), invited, 0)).toBe(5);
+  expect(admitted(createAppBackendAdmission({ global: small }), invited, 0)).toBe(5);
+  const busy = createAppBackendAdmission();
+  const held = Array.from({ length: 4 }, () => busy(invited, "invoke", 0));
+  expect(admitted(busy, invited, 0)).toBe(0);
+  held[0]!();
+  expect(admitted(busy, invited, 0)).toBe(56);
+});

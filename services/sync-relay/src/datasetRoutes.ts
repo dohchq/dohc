@@ -580,6 +580,7 @@ export function createDatasetRoutes(
         dataset: JSON.stringify([route.workspaceId, route.datasetId ?? "catalog"]),
         participant: auth.userId,
         owner: storage.workspaces.isOwnedBy(route.workspaceId, auth.userId) ? auth.userId : null,
+        invited: route.named,
       },
       route.action,
       options.nowMs(),
