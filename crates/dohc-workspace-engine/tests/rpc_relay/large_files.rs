@@ -188,8 +188,8 @@ async fn send_large(home: &Home, relay: &FakeRelay) -> usize {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_large_file_syncs_both_ways_once_the_server_takes_it() {
     let relay = FakeRelay::start(RelayState::default());
-    let mut here = device(&relay).await;
-    let there = device(&relay).await;
+    let mut here = unclaimed_device(&relay).await;
+    let there = unclaimed_device(&relay).await;
     claim(&here).await;
     claim(&there).await;
     track_film(&mut here).await;

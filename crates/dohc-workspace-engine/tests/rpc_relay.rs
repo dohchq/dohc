@@ -253,10 +253,7 @@ fn handle_request(state: &Arc<Mutex<RelayState>>, request: TestRequest) -> TestR
             ..
         } = &mut *state;
         let Some(files) = large_files else {
-            return TestResponse {
-                status: 404,
-                ..TestResponse::json(json!({ "code": "not_found" }))
-            };
+            return TestResponse::json_with_status(404, json!({ "code": "not_found" }));
         };
         let mut file = request.json();
         let parts = file["partSha256s"].as_array().expect("parts");
