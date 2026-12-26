@@ -1,4 +1,4 @@
-import { sha256Hex } from "@dohc/workspace-core/hash";
+import { createHash } from "node:crypto";
 import { existsSync, realpathSync } from "node:fs";
 import { readFile, stat } from "node:fs/promises";
 import { createRequire } from "node:module";
@@ -76,20 +76,22 @@ export interface ClosedAppBuiltins {
   readonly digest: string;
 }
 
+const sha256 = (value: Uint8Array | string) => createHash("sha256").update(value).digest("hex");
+
 function finalizeBuiltins(
   entries: ReadonlyArray<readonly [BuiltinFileName, Uint8Array]>,
 ): ClosedAppBuiltins {
   const files = new Map<BuiltinFileName, BuiltinAsset>();
   for (const [path, raw] of entries) {
     const bytes = Uint8Array.from(raw);
-    files.set(path, { path, bytes, sha256: sha256Hex(bytes) });
+    files.set(path, { path, bytes, sha256: sha256(bytes) });
   }
   for (const name of BUILTIN_FILES) {
     if (!files.has(name)) {
       throw new Error(`Missing built-in app kit file: ${name}`);
     }
   }
-  const digest = sha256Hex(
+  const digest = sha256(
     JSON.stringify([
       "dohc-app-builtins-v2",
       `tailwindcss@${TAILWIND_VERSION}`,
