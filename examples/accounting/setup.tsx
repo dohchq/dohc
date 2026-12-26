@@ -557,10 +557,7 @@ export function Periods() {
                         )}
                       >
                         <span className="b-month-name">
-                          {new Date(`${period.startDate}T00:00:00Z`).toLocaleString(undefined, {
-                            month: "short",
-                            timeZone: "UTC",
-                          })}
+                          {shortMonth(period.id)}
                         </span>
                         <span className="b-month-count b-mono">
                           {period.entries ? period.entries.toLocaleString() : "–"}

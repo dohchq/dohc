@@ -71,8 +71,7 @@
     }
   }
   function each(columns) {
-    return `WITH RECURSIVE i(n) AS (SELECT 0 UNION ALL SELECT n + 1 FROM i WHERE n + 1 < json_array_length(?1))
-      SELECT ${columns.map((_, index) => `json_extract(?1, '$[' || n || '][${index}]')`).join(", ")} FROM i`;
+    return `SELECT ${columns.map((_, index) => `json_extract(value, '$[${index}]')`).join(", ")} FROM json_each(?1)`;
   }
   function byteLength(value) {
     let bytes = 0;
@@ -99,9 +98,7 @@
     }
     if (chunk.length) execute(ctx, sql, [`[${chunk.join(",")}]`]);
   }
-  function jsonList() {
-    return `SELECT json_extract(?1, '$[' || n || ']') FROM (WITH RECURSIVE i(n) AS (SELECT 0 UNION ALL SELECT n + 1 FROM i WHERE n + 1 < json_array_length(?1)) SELECT n FROM i)`;
-  }
+  const JSON_LIST = "SELECT value FROM json_each(?1)";
   function signedBalance(type, debit, credit) {
     return DEBIT_NORMAL.has(type) ? debit - credit : credit - debit;
   }
@@ -236,7 +233,7 @@
     const through = closedThrough(ctx);
     if (!through) return;
     const closed = ctx.db.query(
-      `SELECT posted_on AS day,description FROM bank_imports WHERE posted_on<=?2 AND id IN (${jsonList()}) LIMIT 1`,
+      `SELECT posted_on AS day,description FROM bank_imports WHERE posted_on<=?2 AND id IN (${JSON_LIST}) LIMIT 1`,
       [JSON.stringify(ids), through],
     )[0];
     if (closed)
@@ -511,7 +508,7 @@
     if (reopened.length)
       execute(
         ctx,
-        `UPDATE bank_imports SET status='new',journal_entry_id=NULL,linked=0 WHERE id IN (${jsonList()})`,
+        `UPDATE bank_imports SET status='new',journal_entry_id=NULL,linked=0 WHERE id IN (${JSON_LIST})`,
         [JSON.stringify(reopened)],
       );
     return created;
@@ -1158,7 +1155,7 @@
     const priorCounts = new Map(
       ctx.db
         .query(
-          `SELECT base_hash AS base,count(*) AS n FROM bank_imports WHERE import_id=?2 AND base_hash IN (${jsonList()}) GROUP BY base_hash`,
+          `SELECT base_hash AS base,count(*) AS n FROM bank_imports WHERE import_id=?2 AND base_hash IN (${JSON_LIST}) GROUP BY base_hash`,
           [JSON.stringify([...new Set(parsed.map((row) => row.base))]), input.importId],
         )
         .map((row) => [row.base, row.n]),
@@ -1171,7 +1168,7 @@
     const known = new Set(
       ctx.db
         .query(
-          `SELECT row_hash AS hash FROM bank_imports WHERE status<>'duplicate' AND row_hash IN (${jsonList()})`,
+          `SELECT row_hash AS hash FROM bank_imports WHERE status<>'duplicate' AND row_hash IN (${JSON_LIST})`,
           [JSON.stringify(parsed.map((row) => row.hash))],
         )
         .map((row) => row.hash),
@@ -1181,7 +1178,7 @@
       ctx.db
         .query(
           `SELECT posted_on||' '||amount_cents AS key,count(*) AS n FROM bank_imports
-      WHERE bank_account_id=?2 AND currency=?3 AND import_id<>?4 AND status<>'duplicate' AND posted_on IN (${jsonList()}) GROUP BY key`,
+      WHERE bank_account_id=?2 AND currency=?3 AND import_id<>?4 AND status<>'duplicate' AND posted_on IN (${JSON_LIST}) GROUP BY key`,
           [days, bank.id, rowCurrency, input.importId],
         )
         .map((row) => [row.key, row.n]),
@@ -1189,7 +1186,7 @@
     const held = ctx.db.query(
       `SELECT b.id,b.posted_on AS date,b.posted_on||' '||b.amount_cents AS key,
       EXISTS (SELECT 1 FROM bank_imports o WHERE o.row_hash=b.row_hash AND o.status<>'duplicate') AS exact
-      FROM bank_imports b WHERE b.import_id=?2 AND b.status='duplicate' AND b.posted_on IN (${jsonList()}) ORDER BY b.line_no DESC`,
+      FROM bank_imports b WHERE b.import_id=?2 AND b.status='duplicate' AND b.posted_on IN (${JSON_LIST}) ORDER BY b.line_no DESC`,
       [days, input.importId],
     );
     const exact = new Map(),
@@ -1218,7 +1215,7 @@
       if (ids.length)
         execute(
           ctx,
-          `UPDATE bank_imports SET status=?2,confirmed=0 WHERE status='duplicate' AND id IN (${jsonList()})`,
+          `UPDATE bank_imports SET status=?2,confirmed=0 WHERE status='duplicate' AND id IN (${JSON_LIST})`,
           [JSON.stringify(ids), status],
         );
     }
@@ -1318,7 +1315,7 @@
         ? ctx.db
             .query(
               `SELECT i.id,i.number,i.version,i.due_date AS dueDate,${CLIENT} AS clientName,
-      i.total_cents-i.paid_cents AS balanceCents FROM invoices i JOIN clients c ON c.id=i.client_id WHERE i.id IN (${jsonList()})`,
+      i.total_cents-i.paid_cents AS balanceCents FROM invoices i JOIN clients c ON c.id=i.client_id WHERE i.id IN (${JSON_LIST})`,
               [JSON.stringify(invoiceIds)],
             )
             .map((row) => [row.id, row])
@@ -1335,7 +1332,7 @@
       for (const row of ctx.db.query(
         `SELECT e.id,e.number,e.entry_date AS date,substr(e.memo,1,${PREVIEW}) AS memo,e.source,
         substr((SELECT group_concat(a.name,', ') FROM journal_lines l JOIN accounts a ON a.id=l.account_id WHERE l.entry_id=e.id AND a.is_bank=0),1,${PREVIEW}) AS accounts
-        FROM journal_entries e WHERE e.id IN (${jsonList()})`,
+        FROM journal_entries e WHERE e.id IN (${JSON_LIST})`,
         [JSON.stringify(entryIds.slice(start, start + DETAIL_GROUP))],
       ))
         existing.set(row.id, row);
@@ -1368,12 +1365,10 @@
         confirmed: Boolean(confirmed),
         closed: Boolean(through) && row.date <= through,
         candidates: candidateIds
-          .filter((pick) => existing.has(pick.id))
           .map((pick) => ({ ...existing.get(pick.id), sure: pick.sure })),
-        match: matchInvoiceId && !sure ? invoices.get(matchInvoiceId) || null : null,
+        match: matchInvoiceId && !sure ? invoices.get(matchInvoiceId) : null,
         payables: payableIds
           .map((id) => invoices.get(id))
-          .filter(Boolean)
           .map((item) => ({
             ...item,
             named: row.description.toLowerCase().includes(nameKey(item.clientName)),
@@ -1393,13 +1388,6 @@
       reconciled: reconciled(ctx),
       nextOffset: next,
     };
-  }
-  function bookBalance(ctx, bankAccountId, code, asOf) {
-    return ctx.db.query(
-      `SELECT coalesce(sum(l.debit_cents-l.credit_cents),0) AS n FROM journal_lines l JOIN journal_entries e ON e.id=l.entry_id
-      WHERE l.account_id=? AND e.currency=? AND e.entry_date<=?`,
-      [bankAccountId, code, asOf],
-    )[0].n;
   }
   const UNDECIDED = "(b.status='new' OR (b.status='duplicate' AND b.confirmed=0))";
   const clearedBy = (asOf, first) =>
@@ -1448,12 +1436,6 @@
       firstWaiting,
     };
   }
-  function waitingRows(ctx, bankAccountId, code, asOf) {
-    return ctx.db.query(
-      `SELECT count(*) AS n FROM bank_imports b WHERE b.bank_account_id=? AND b.currency=? AND ${UNDECIDED} AND b.posted_on<=?`,
-      [bankAccountId, code, asOf],
-    )[0].n;
-  }
   function accountCurrencies(ctx, accountId) {
     return ctx.db
       .query(
@@ -1486,7 +1468,10 @@
         : currency(ctx, input.currency);
     if (currencies.length && !currencies.includes(code))
       invalid(ctx, `${bank.name} holds ${currencies.join(", ")}. Reconcile one of those.`);
-    const waiting = waitingRows(ctx, bank.id, code, statementDate);
+    const waiting = ctx.db.query(
+      `SELECT count(*) AS n FROM bank_imports b WHERE b.bank_account_id=? AND b.currency=? AND ${UNDECIDED} AND b.posted_on<=?`,
+      [bank.id, code, statementDate],
+    )[0].n;
     const reviewQueue = waiting
       ? firstQueue(ctx, "b.bank_account_id=? AND b.currency=? AND b.posted_on<=?", [
           bank.id,
@@ -1507,7 +1492,11 @@
       waiting,
       reviewQueue,
       existing,
-      booksCents: bookBalance(ctx, bank.id, code, statementDate),
+      booksCents: ctx.db.query(
+      `SELECT coalesce(sum(l.debit_cents-l.credit_cents),0) AS n FROM journal_lines l JOIN journal_entries e ON e.id=l.entry_id
+      WHERE l.account_id=? AND e.currency=? AND e.entry_date<=?`,
+      [bank.id, code, statementDate],
+    )[0].n,
       ...clearing(ctx, bank.id, code, statementDate),
     };
   }
@@ -1608,7 +1597,7 @@
       ctx.db
         .query(
           `SELECT id,bank_account_id AS bankAccountId,posted_on AS date,description,amount_cents AS amountCents,currency,status
-      FROM bank_imports WHERE id IN (${jsonList()})`,
+      FROM bank_imports WHERE id IN (${JSON_LIST})`,
           [JSON.stringify(ids)],
         )
         .map((row) => [row.id, row]),
@@ -1643,10 +1632,9 @@
           );
         const part = cents(ctx, split.amountCents, `Enter each split of ${label} in whole cents.`);
         allocated += part;
-        const lineMemo = split.memo === undefined ? undefined : split.memo;
         return row.amountCents > 0
-          ? { accountId: account.id, creditCents: part, memo: lineMemo }
-          : { accountId: account.id, debitCents: part, memo: lineMemo };
+          ? { accountId: account.id, creditCents: part, memo: split.memo }
+          : { accountId: account.id, debitCents: part, memo: split.memo };
       });
       if (allocated !== amount)
         ctx.refuse(
@@ -1657,10 +1645,7 @@
         row.amountCents > 0
           ? { accountId: row.bankAccountId, debitCents: amount }
           : { accountId: row.bankAccountId, creditCents: amount };
-      const memo =
-        pick.memo === undefined
-          ? row.description
-          : text(ctx, pick.memo, 500, "Keep memos under 500 characters.");
+      const memo = pick.memo === undefined ? row.description : pick.memo;
       const lines = row.amountCents > 0 ? [bankSide, ...others] : [...others, bankSide];
       return {
         ...normalizeEntry(
@@ -1680,7 +1665,7 @@
       ctx,
       `UPDATE bank_imports SET status='posted',journal_entry_id=(SELECT e.id FROM journal_entries e
       WHERE e.source='bank' AND e.source_id=bank_imports.id AND NOT EXISTS (SELECT 1 FROM journal_entries r WHERE r.reverses_entry_id=e.id))
-      WHERE id IN (${jsonList()})`,
+      WHERE id IN (${JSON_LIST})`,
       [JSON.stringify(ids)],
     );
     const reviewed = picks.map((pick) => ({
@@ -1688,8 +1673,7 @@
       seen: reviewedEntries(ctx, pick.notMatched),
     }));
     const known = ctx.db.query(
-      `${NETS}, p AS (SELECT json_extract(?1,'$['||n||'].id') AS id,json_extract(?1,'$['||n||'].seen') AS seen
-        FROM (WITH RECURSIVE i(n) AS (SELECT 0 UNION ALL SELECT n+1 FROM i WHERE n+1<json_array_length(?1)) SELECT n FROM i))
+      `${NETS}, p AS (SELECT json_extract(value,'$.id') AS id,json_extract(value,'$.seen') AS seen FROM json_each(?1))
       SELECT * FROM (SELECT b.description,(${UNREVIEWED}) AS number FROM p JOIN bank_imports b ON b.id=p.id) WHERE number IS NOT NULL LIMIT 1`,
       [JSON.stringify(reviewed)],
     )[0];
@@ -1713,22 +1697,25 @@
     if (input.ignored === false) rowsOpenCheck(ctx, ids);
     const changed = execute(
       ctx,
-      `UPDATE bank_imports SET status=?2 WHERE status=?3 AND id IN (${jsonList()})`,
+      `UPDATE bank_imports SET status=?2 WHERE status=?3 AND id IN (${JSON_LIST})`,
       [JSON.stringify(ids), to, from],
     ).changes;
     return { changed };
+  }
+  function bankRow(ctx, id, expected) {
+    const row = ctx.db.query("SELECT base_hash AS baseHash,status FROM bank_imports WHERE id=?", [id])[0];
+    if (!row) ctx.refuse("not_found", "That bank row does not exist.");
+    if (row.status !== expected) {
+      const reason = expected === "duplicate" ? "not duplicate" : "so it cannot be matched";
+      ctx.refuse("conflict", "Bank row " + id + " is " + row.status + ", " + reason + ".");
+    }
+    return row;
   }
   function keepDuplicateBankRow(ctx, input) {
     owner(ctx);
     object(ctx, input, "Choose a duplicate bank row.");
     const id = text(ctx, input.id, 200, "Choose a duplicate bank row.");
-    const row = ctx.db.query(
-      "SELECT id,base_hash AS baseHash,status FROM bank_imports WHERE id=?",
-      [id],
-    )[0];
-    if (!row) ctx.refuse("not_found", "That bank row does not exist.");
-    if (row.status !== "duplicate")
-      ctx.refuse("conflict", `Bank row ${id} is ${row.status}, not duplicate.`);
+    const row = bankRow(ctx, id, "duplicate");
     rowsOpenCheck(ctx, [id]);
     const existing = new Set(
       ctx.db
@@ -1756,10 +1743,7 @@
     object(ctx, input, "Choose a duplicate bank row.");
     const id = text(ctx, input.id, 200, "Choose a duplicate bank row.");
     if (typeof input.confirmed !== "boolean") invalid(ctx, "Set confirmed to true or false.");
-    const row = ctx.db.query("SELECT status FROM bank_imports WHERE id=?", [id])[0];
-    if (!row) ctx.refuse("not_found", "That bank row does not exist.");
-    if (row.status !== "duplicate")
-      ctx.refuse("conflict", `Bank row ${id} is ${row.status}, not duplicate.`);
+    bankRow(ctx, id, "duplicate");
     if (!input.confirmed) rowsOpenCheck(ctx, [id]);
     execute(ctx, "UPDATE bank_imports SET confirmed=? WHERE id=? AND status='duplicate'", [
       input.confirmed ? 1 : 0,
@@ -1771,10 +1755,7 @@
     owner(ctx);
     object(ctx, input, "Choose a bank row.");
     const id = text(ctx, input.id, 200, "Choose a bank row.");
-    const row = ctx.db.query("SELECT status FROM bank_imports WHERE id=?", [id])[0];
-    if (!row) ctx.refuse("not_found", "That bank row does not exist.");
-    if (row.status !== "new")
-      ctx.refuse("conflict", `Bank row ${id} is ${row.status}, so it cannot be matched.`);
+    bankRow(ctx, id, "new");
     return {
       days: MATCH_DAYS,
       entries: ctx.db.query(
@@ -1807,10 +1788,7 @@
     object(ctx, input, "Choose a bank row and the entry it matches.");
     const id = text(ctx, input.id, 200, "Choose a bank row.");
     const entryId = text(ctx, input.entryId, 200, "Choose the entry this row matches.");
-    const row = ctx.db.query("SELECT status FROM bank_imports WHERE id=?", [id])[0];
-    if (!row) ctx.refuse("not_found", "That bank row does not exist.");
-    if (row.status !== "new")
-      ctx.refuse("conflict", `Bank row ${id} is ${row.status}, so it cannot be matched.`);
+    bankRow(ctx, id, "new");
     rowsOpenCheck(ctx, [id]);
     const entry = ctx.db.query(
       `${NETS} SELECT e.id,e.number FROM bank_imports b JOIN journal_entries e ON e.id=?1 WHERE b.id=?2
@@ -2428,19 +2406,20 @@
         balanceCents: signedBalance(row.type, row.debitCents, row.creditCents),
       }));
   }
-  function booksInfo(ctx) {
-    const currencies = ctx.db.query(
+  function bookCurrencies(ctx) {
+    return ctx.db.query(
       "SELECT currency,count(*) AS entries,min(entry_date) AS firstDate,max(entry_date) AS lastDate FROM journal_entries GROUP BY currency ORDER BY count(*) DESC, currency",
     );
+  }
+  function booksInfo(ctx) {
+    const currencies = bookCurrencies(ctx);
     const named = business(ctx);
     return {
       name: named ? named.name : null,
       fiscalStartMonth: fiscalStartMonth(ctx),
       currencies,
       accounts: ctx.db.query("SELECT id,name,type FROM accounts ORDER BY id"),
-      periods: ctx.db.query(
-        "SELECT id,start_date AS startDate,end_date AS endDate,status FROM fiscal_periods ORDER BY start_date",
-      ),
+      periods: periods(ctx),
     };
   }
   function trialBalance(ctx, input) {
@@ -2647,7 +2626,7 @@
     return {
       today,
       currency: reportCode,
-      currencies: booksInfo(ctx).currencies.map((row) => row.currency),
+      currencies: bookCurrencies(ctx).map((row) => row.currency),
       accounts,
       cash,
       cashCents: cash.reduce((sum, row) => sum + row.balanceCents, 0),

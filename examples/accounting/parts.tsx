@@ -8,9 +8,7 @@ import {
   useMemo,
   useRef,
   useState,
-  type KeyboardEvent,
   type ReactNode,
-  type Ref,
 } from "react";
 import { mutationKey, useApp } from "dohc/app";
 import { Check, CircleX, Plus, RotateCcw, TriangleAlert } from "dohc/icons";
@@ -79,7 +77,6 @@ export interface Route {
   show?: string;
   entry?: string;
   invoice?: string;
-  q?: string;
 }
 
 interface BooksValue {
@@ -286,7 +283,6 @@ export function Topbar({
 }
 
 export const MOD =
-  typeof navigator !== "undefined" &&
   /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent)
     ? "⌘"
     : "Ctrl";
@@ -333,7 +329,6 @@ export function modalOpen() {
 
 export function useKeys(
   handler: (event: globalThis.KeyboardEvent) => void,
-  active = true,
   capture = false,
 ) {
   const ref = useRef(handler);
@@ -341,7 +336,6 @@ export function useKeys(
     ref.current = handler;
   });
   useEffect(() => {
-    if (!active) return;
     const listener = (event: globalThis.KeyboardEvent) => {
       if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return;
       if (typing(event.target) || modalOpen() || activates(event)) return;
@@ -349,7 +343,7 @@ export function useKeys(
     };
     window.addEventListener("keydown", listener, capture);
     return () => window.removeEventListener("keydown", listener, capture);
-  }, [active, capture]);
+  }, [capture]);
 }
 
 interface PickerProps {
@@ -359,11 +353,7 @@ interface PickerProps {
   label: string;
   placeholder?: string;
   filter?: (account: Account) => boolean;
-  inputRef?: Ref<HTMLInputElement>;
-  onKeyDown?: (event: KeyboardEvent<HTMLInputElement>) => void;
-  autoFocus?: boolean;
-  hint?: string;
-  className?: string;
+  inputRef?: (node: HTMLInputElement | null) => void;
 }
 
 export function AccountPicker({
@@ -374,10 +364,6 @@ export function AccountPicker({
   placeholder = "Account",
   filter,
   inputRef,
-  onKeyDown,
-  autoFocus,
-  hint,
-  className,
 }: PickerProps) {
   const listId = useId();
   const [query, setQuery] = useState<string | null>(null);
@@ -431,12 +417,11 @@ export function AccountPicker({
       }
     : undefined;
   return (
-    <div className={cx("b-picker", className)}>
+    <div className="b-picker">
       <input
         ref={(node) => {
           own.current = node;
-          if (typeof inputRef === "function") inputRef(node);
-          else if (inputRef) (inputRef as { current: HTMLInputElement | null }).current = node;
+          inputRef?.(node);
         }}
         className="b-input"
         role="combobox"
@@ -448,7 +433,6 @@ export function AccountPicker({
           open && options[active] ? `${listId}-${options[active]!.id}` : undefined
         }
         placeholder={placeholder}
-        autoFocus={autoFocus}
         value={query ?? (selected ? `${selected.id} ${selected.name}` : "")}
         onFocus={(event) => event.currentTarget.select()}
         onBlur={() => choose(undefined)}
@@ -477,10 +461,8 @@ export function AccountPicker({
             setOpen(false);
             setQuery(null);
           }
-          onKeyDown?.(event);
         }}
       />
-      {hint && !open ? <span className="b-picker-hint">{hint}</span> : null}
       {open && rect ? (
         <ul id={listId} role="listbox" aria-label={label} className="b-picker-list" style={place}>
           {options.length ? (

@@ -58,14 +58,8 @@ interface InvoicePage {
   offset: number;
   nextOffset: number | null;
 }
-interface Invoice extends InvoiceSummary {
+interface Invoice extends InvoiceSummary, DocumentData {
   clientId: string;
-  clientEmail: string | null;
-  clientAddress: string | null;
-  taxRateBp: number;
-  subtotalCents: number;
-  taxCents: number;
-  notes: string | null;
   journalEntryId: string | null;
   voidEntryId: string | null;
   voidFrom: string;
@@ -73,15 +67,7 @@ interface Invoice extends InvoiceSummary {
   voidNumber: number | null;
   balanceCents: number;
   payments: Payment[];
-  seller: Seller | null;
-  lines: Array<{
-    lineNo: number;
-    description: string;
-    quantityMilli: number;
-    unitPriceCents: number;
-    amountCents: number;
-    revenueAccountId: string;
-  }>;
+  lines: Array<DocumentData["lines"][number] & { revenueAccountId: string }>;
 }
 interface Payment {
   entryId: string;
@@ -151,10 +137,7 @@ export function Invoices() {
   const selected = route.invoice ?? null;
   const counts = list.data?.counts ?? {};
   const [cursorId, setCursorId] = useState<string | null>(selected);
-  const cursor = Math.max(
-    0,
-    rows.findIndex((row) => row.id === (selected ?? cursorId)),
-  );
+  const cursor = rows.findIndex((row) => row.id === (selected ?? cursorId));
   const open = (id: string | null) =>
     go({ view: "invoices", show: filter === "all" ? undefined : filter, invoice: id ?? undefined });
   const move = (step: number) => {
@@ -173,9 +156,9 @@ export function Invoices() {
     } else if (event.key === "k" || event.key === "ArrowUp") {
       event.preventDefault();
       move(-1);
-    } else if ((event.key === "Enter" || event.key === "o") && rows[cursor]) {
+    } else if ((event.key === "Enter" || event.key === "o") && rows[Math.max(0,cursor)]) {
       event.preventDefault();
-      open(rows[cursor]!.id);
+      open(rows[Math.max(0,cursor)]!.id);
     } else if (event.key === "Escape" && selected) {
       event.preventDefault();
       open(null);
@@ -274,7 +257,7 @@ export function Invoices() {
                     key={row.id}
                     aria-selected={row.id === selected}
                     className={cx(
-                      index === cursor && (selected || cursorId) && "is-cursor",
+                      index === cursor && "is-cursor",
                       row.status === "void" && "is-muted",
                     )}
                     onClick={() => (setCursorId(row.id), open(row.id))}
@@ -954,7 +937,9 @@ function InvoiceEditor({
           ? "Choose a client"
           : !/^[A-Z]{3}$/.test(currency)
             ? "Enter a three-letter currency code"
-            : !Number.isFinite(taxRateBp) || taxRateBp < 0 || taxRateBp > 10000
+            : !/^(?:\d+(?:\.\d{0,2})?|\.\d{1,2})?$/.test(taxRate.trim())
+              ? "Enter a tax rate with at most two decimal places"
+              : !Number.isFinite(taxRateBp) || taxRateBp < 0 || taxRateBp > 10000
               ? "Enter a tax rate from 0 to 100"
               : !issueDate || !dueDate
                 ? "Enter the issue and due dates"
@@ -1242,7 +1227,7 @@ function InvoiceEditor({
                   </td>
                   <td>
                     <input
-                      className="b-input b-input-amount b-input-qty"
+                      className="b-input b-input-amount"
                       aria-label={`Quantity on line ${index + 1}`}
                       placeholder="Qty"
                       inputMode="decimal"

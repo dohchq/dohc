@@ -76,7 +76,7 @@ export function mapStatement(
       const hasOut = moneyOut !== null && !isZeroAmount(moneyOut);
       if (hasIn && hasOut) ambiguous = true;
       else
-        value = hasIn ? unsignedAmount(moneyIn!) : hasOut ? `-${unsignedAmount(moneyOut!)}` : null;
+        value = hasIn ? moneyIn : hasOut ? `-${unsignedAmount(moneyOut!)}` : null;
     }
     if (value && isZeroAmount(value)) value = null;
     if (!date) errors.push(`Row ${index + 1} has no date in the chosen format.`);

@@ -247,10 +247,6 @@ export function downloadPrintableHtml(filename: string, title: string, node: HTM
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-function Amount({ cents, currency }: { cents: number; currency: string }) {
-  return <>{money(cents, currency)}</>;
-}
-
 type OpenAccount = ((id: string) => void) | undefined;
 
 function AccountName({
@@ -309,7 +305,7 @@ function StatementSection({
               <AccountName row={row} onAccount={onAccount} />
             </td>
             <td className="b-num">
-              <Amount cents={row.balanceCents} currency={currency} />
+              {money(row.balanceCents, currency)}
             </td>
           </tr>
         ))
@@ -322,7 +318,7 @@ function StatementSection({
       <tr className="b-st-total">
         <td>{totalLabel}</td>
         <td className="b-num">
-          <Amount cents={totalCents} currency={currency} />
+          {money(totalCents, currency)}
         </td>
       </tr>
     </tbody>
@@ -353,14 +349,14 @@ export function TrialBalanceView({
             </td>
             <td className="b-num">
               {row.debitBalanceCents ? (
-                <Amount cents={row.debitBalanceCents} currency={report.currency} />
+                {money(row.debitBalanceCents, report.currency)}
               ) : (
                 ""
               )}
             </td>
             <td className="b-num">
               {row.creditBalanceCents ? (
-                <Amount cents={row.creditBalanceCents} currency={report.currency} />
+                {money(row.creditBalanceCents, report.currency)}
               ) : (
                 ""
               )}
@@ -370,10 +366,10 @@ export function TrialBalanceView({
         <tr className="b-st-grand">
           <td>Total</td>
           <td className="b-num">
-            <Amount cents={report.totalDebitCents} currency={report.currency} />
+            {money(report.totalDebitCents, report.currency)}
           </td>
           <td className="b-num">
-            <Amount cents={report.totalCreditCents} currency={report.currency} />
+            {money(report.totalCreditCents, report.currency)}
           </td>
         </tr>
       </tbody>
@@ -410,7 +406,7 @@ export function IncomeStatementView({
         <tr className="b-st-grand">
           <td>Net income</td>
           <td className="b-num">
-            <Amount cents={report.netIncomeCents} currency={report.currency} />
+            {money(report.netIncomeCents, report.currency)}
           </td>
         </tr>
       </tbody>
@@ -466,10 +462,7 @@ export function BalanceSheetView({
         <tr className="b-st-grand">
           <td>Liabilities and equity</td>
           <td className="b-num">
-            <Amount
-              cents={report.totalLiabilitiesCents + report.totalEquityCents}
-              currency={report.currency}
-            />
+            {money(report.totalLiabilitiesCents + report.totalEquityCents, report.currency)}
           </td>
         </tr>
       </tbody>
@@ -538,7 +531,6 @@ function LedgerView({
           key={`${accountId}:${currency}:${from}:${to}:${index}`}
           pageIndex={index}
           input={{ accountId, currency, from, to, limit: 100, after }}
-          first={index === 0}
           loadAll={loadAll}
           onPageState={onPageState}
           onMore={
@@ -557,7 +549,6 @@ function LedgerView({
 function LedgerPage({
   pageIndex,
   input,
-  first,
   loadAll,
   onPageState,
   onMore,
@@ -571,7 +562,6 @@ function LedgerPage({
     limit: number;
     after: Ledger["nextAfter"];
   };
-  first: boolean;
   loadAll: boolean;
   onPageState: (
     pageIndex: number,
@@ -602,13 +592,13 @@ function LedgerPage({
     );
   return (
     <tbody>
-      {first ? (
+      {pageIndex === 0 ? (
         <tr className="b-st-section">
           <th colSpan={5} scope="row">
             Opening balance
           </th>
           <td className="b-num">
-            <Amount cents={data.openingBalanceCents} currency={data.currency} />
+            {money(data.openingBalanceCents, data.currency)}
           </td>
         </tr>
       ) : null}
@@ -624,13 +614,13 @@ function LedgerPage({
           <td className="b-num">{row.number}</td>
           <td className="b-ledger-memo">{row.lineMemo || row.memo}</td>
           <td className="b-num">
-            {row.debitCents ? <Amount cents={row.debitCents} currency={data.currency} /> : ""}
+            {row.debitCents ? money(row.debitCents, data.currency) : ""}
           </td>
           <td className="b-num">
-            {row.creditCents ? <Amount cents={row.creditCents} currency={data.currency} /> : ""}
+            {row.creditCents ? money(row.creditCents, data.currency) : ""}
           </td>
           <td className="b-num">
-            <Amount cents={row.balanceCents} currency={data.currency} />
+            {money(row.balanceCents, data.currency)}
           </td>
         </tr>
       ))}
@@ -652,7 +642,7 @@ function LedgerPage({
         <tr className="b-st-grand">
           <td colSpan={5}>Closing balance</td>
           <td className="b-num">
-            <Amount cents={data.closingBalanceCents} currency={data.currency} />
+            {money(data.closingBalanceCents, data.currency)}
           </td>
         </tr>
       )}
@@ -694,13 +684,11 @@ export function Tablist<T extends string>({
   items,
   value,
   onChange,
-  className,
 }: {
   label: string;
   items: Array<{ id: T; label: ReactNode; count?: number }>;
   value: T;
   onChange: (value: T) => void;
-  className?: string;
 }) {
   const refs = useRef<Array<HTMLButtonElement | null>>([]);
   const move = (index: number) => {
@@ -726,7 +714,7 @@ export function Tablist<T extends string>({
   return (
     <div
       ref={strip}
-      className={cx("b-seg", more && "has-more", className)}
+      className={cx("b-seg", more && "has-more")}
       role="tablist"
       aria-label={label}
     >
@@ -801,13 +789,9 @@ export function presetRanges(now: string, startMonth: number) {
 }
 
 export function Reports({
-  initial = "trialBalance",
-  initialAccount,
   heading,
   badge,
 }: {
-  initial?: ReportId;
-  initialAccount?: string;
   heading?: ReactNode;
   badge?: ReactNode;
 }) {
@@ -816,12 +800,12 @@ export function Reports({
   const now = today();
   const startMonth = info.data?.fiscalStartMonth ?? 1;
   const presets = presetRanges(now, startMonth);
-  const [tab, setTab] = useState<ReportId>(initial);
+  const [tab, setTab] = useState<ReportId>("trialBalance");
   const [chosenFrom, setFrom] = useState<string | null>(null);
   const from = chosenFrom ?? presets.ytd.from;
   const [to, setTo] = useState(now);
   const [currency, setCurrency] = useState("");
-  const [accountId, setAccountId] = useState(initialAccount ?? "1000");
+  const [accountId, setAccountId] = useState("1000");
   const [returnTo, setReturnTo] = useState<ReportId | null>(null);
   const [readyKey, setReadyKey] = useState<string | null>(null);
   const [wantAll, setWantAll] = useState<string | null>(null);

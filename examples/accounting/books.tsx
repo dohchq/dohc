@@ -108,7 +108,6 @@ function Books() {
       }
     },
     true,
-    true,
   );
   const data = overview.data;
   const value = useMemo(
@@ -276,10 +275,7 @@ function Page({ route }: { route: Route }) {
         <>
           <Topbar title="Reports" />
           <div className="b-page b-page-reports">
-            <Reports
-              initial={route.show === "accountLedger" ? "accountLedger" : undefined}
-              initialAccount={route.account}
-            />
+            <Reports />
           </div>
         </>
       );

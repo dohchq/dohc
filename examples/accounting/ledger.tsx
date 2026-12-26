@@ -47,7 +47,7 @@ import {
 } from "./parts";
 import { centsInput, money, parseAmount } from "./amounts";
 
-interface EntryRow {
+export interface EntryRow {
   id: string;
   number: number;
   date: string;
@@ -116,13 +116,13 @@ interface Entry {
 }
 
 const PAGE = 100;
+const canPreview = (type: string) => type.startsWith("image/") && type !== "image/heic";
 const RECEIPT_TYPES = "application/pdf,image/png,image/jpeg,image/webp,image/gif,image/heic";
 const SOURCE_ICON = {
   bank: Landmark,
   invoice: FileText,
   payment: Banknote,
   reversal: RotateCcw,
-  manual: PenLine,
 } as const;
 const SOURCE_LABEL: Record<string, string> = {
   bank: "Bank",
@@ -161,12 +161,10 @@ export function AccountFilter({
   accounts,
   value,
   onChange,
-  label = "Account",
 }: {
   accounts: Account[];
   value: string;
   onChange: (id: string) => void;
-  label?: string;
 }) {
   const groups = (Object.keys(TYPE_LABEL) as AccountType[]).map(
     (type) => [type, accounts.filter((account) => account.type === type)] as const,
@@ -174,7 +172,7 @@ export function AccountFilter({
   return (
     <select
       className="b-select"
-      aria-label={label}
+      aria-label="Account"
       value={value}
       onChange={(event) => onChange(event.target.value)}
     >
@@ -198,8 +196,8 @@ export function Register() {
   const { accounts, overview, route, go } = useBooksContext();
   const now = overview?.today ?? today();
   const presets = ranges(now, overview?.fiscalStartMonth ?? 1);
-  const [q, setQ] = useState(route.q ?? "");
-  const [search, setSearch] = useState(route.q ?? "");
+  const [q, setQ] = useState("");
+  const [search, setSearch] = useState("");
   const [range, setRange] = useState("all");
   const [page, setPage] = useState(0);
   const [cursor, setCursor] = useState(0);
@@ -550,10 +548,9 @@ export function EntryInspector({
   const lockedThrough = overview?.periods.lockedThrough;
   const firstDate = (date: string) =>
     lockedThrough && date.slice(0, 7) <= lockedThrough ? (overview?.today ?? today()) : date;
-  const panel = useRef<HTMLElement>(null);
   if (error)
     return (
-      <aside className="b-inspector" ref={panel}>
+      <aside className="b-inspector">
         <InspectorHead title="Entry" onClose={onClose} />
         <div className="b-pad">
           <Failure error={error} retry={reload} title="Could not load this entry" />
@@ -573,7 +570,7 @@ export function EntryInspector({
   const credits = data.lines.reduce((sum, line) => sum + line.creditCents, 0);
   const canReverse = !data.reversedByEntryId && !data.reversesEntryId && data.source !== "invoice";
   return (
-    <aside className="b-inspector" aria-label={`Entry ${data.number}`} ref={panel}>
+    <aside className="b-inspector" aria-label={`Entry ${data.number}`}>
       <InspectorHead
         title={`Entry ${data.number}`}
         onClose={onClose}
@@ -861,13 +858,13 @@ function ReceiptView({ entryId, fileId }: { entryId: string; fileId: string }) {
     );
   return (
     <figure className="b-receipt">
-      {receipt.contentType.startsWith("image/") ? (
+      {canPreview(receipt.contentType) ? (
         <img src={url} alt={`Receipt ${receipt.name}`} />
       ) : (
         <div className="b-receipt-file">
           <FileText size={28} aria-hidden />
           <span>{receipt.name}</span>
-          <span className="b-muted">PDF receipt</span>
+          <span className="b-muted">{receipt.contentType === "image/heic" ? "HEIC receipt" : "PDF receipt"}</span>
         </div>
       )}
       <figcaption>
@@ -996,7 +993,7 @@ export function Composer({ onClose }: { onClose: () => void }) {
   const [date, setDate] = useState(overview?.today ?? today());
   const [currency, setCurrency] = useState(overview?.currency ?? "USD");
   const [memo, setMemo] = useState("");
-  const nextKey = useRef(3);
+  const nextKey = useRef(1);
   const blank = (): DraftLine => ({
     key: nextKey.current++,
     accountId: "",
@@ -1004,10 +1001,7 @@ export function Composer({ onClose }: { onClose: () => void }) {
     debit: "",
     credit: "",
   });
-  const [lines, setLines] = useState<DraftLine[]>([
-    { key: 1, accountId: "", memo: "", debit: "", credit: "" },
-    { key: 2, accountId: "", memo: "", debit: "", credit: "" },
-  ]);
+  const [lines, setLines] = useState<DraftLine[]>(() => [blank(), blank()]);
   const [receipt, setReceipt] = useState<File | null>(null);
   const [preview, setPreview] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
@@ -1061,7 +1055,7 @@ export function Composer({ onClose }: { onClose: () => void }) {
               ? `Off by ${money(Math.abs(delta), code)}`
               : null;
   useEffect(() => {
-    if (!receipt || !receipt.type.startsWith("image/")) {
+    if (!receipt || !canPreview(receipt.type)) {
       setPreview(null);
       return;
     }
@@ -1076,25 +1070,10 @@ export function Composer({ onClose }: { onClose: () => void }) {
   });
   const update = (index: number, patch: Partial<DraftLine>) =>
     setLines((list) => list.map((line, at) => (at === index ? { ...line, ...patch } : line)));
-  const balanceLine = (index: number, side: "debit" | "credit") => {
-    const others = parsed.filter((_, at) => at !== index);
-    const otherDebits = others.reduce((sum, line) => sum + (line.debitCents ?? 0), 0);
-    const otherCredits = others.reduce((sum, line) => sum + (line.creditCents ?? 0), 0);
-    const need = side === "debit" ? otherCredits - otherDebits : otherDebits - otherCredits;
-    if (need > 0)
-      update(
-        index,
-        side === "debit"
-          ? { debit: centsInput(need, code), credit: "" }
-          : { credit: centsInput(need, code), debit: "" },
-      );
-    else if (need < 0)
-      update(
-        index,
-        side === "debit"
-          ? { credit: centsInput(-need, code), debit: "" }
-          : { debit: centsInput(-need, code), credit: "" },
-      );
+  const balanceLine = (index: number) => {
+    const line = parsed[index]!;
+    const need = (line.debitCents ?? 0) - (line.creditCents ?? 0) - delta;
+    if (need) update(index, {debit: need > 0 ? centsInput(need, code) : "", credit: need < 0 ? centsInput(-need, code) : ""});
   };
   const autoBalance = () => {
     if (delta === 0) return;
@@ -1106,7 +1085,7 @@ export function Composer({ onClose }: { onClose: () => void }) {
       focusNext.current = `${line.key}:account`;
       return;
     }
-    balanceLine(target, side);
+    balanceLine(target);
     focusNext.current = `${lines[target]!.key}:${side}`;
   };
   const addLine = () => {
@@ -1115,17 +1094,12 @@ export function Composer({ onClose }: { onClose: () => void }) {
     focusNext.current = `${line.key}:account`;
   };
   const amountKeys =
-    (index: number, side: "debit" | "credit") => (event: KeyboardEvent<HTMLInputElement>) => {
+    (index: number) => (event: KeyboardEvent<HTMLInputElement>) => {
+      if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
       if (event.key === "=") {
         event.preventDefault();
-        balanceLine(index, side);
-      } else if (
-        event.key === "Enter" &&
-        !event.ctrlKey &&
-        !event.metaKey &&
-        !event.shiftKey &&
-        !event.altKey
-      ) {
+        balanceLine(index);
+      } else if (event.key === "Enter") {
         event.preventDefault();
         const next = lines[index + 1];
         if (next) fields.current.get(`${next.key}:account`)?.focus();
@@ -1321,7 +1295,6 @@ export function Composer({ onClose }: { onClose: () => void }) {
                       className="b-input"
                       aria-label={`Memo on line ${index + 1}`}
                       placeholder="Line memo"
-                      ref={ref(`${line.key}:memo`)}
                       value={line.memo}
                       maxLength={200}
                       onChange={(event) => update(index, { memo: event.target.value })}
@@ -1345,7 +1318,7 @@ export function Composer({ onClose }: { onClose: () => void }) {
                           credit: event.target.value ? "" : line.credit,
                         })
                       }
-                      onKeyDown={amountKeys(index, "debit")}
+                      onKeyDown={amountKeys(index)}
                     />
                   </td>
                   <td>
@@ -1366,7 +1339,7 @@ export function Composer({ onClose }: { onClose: () => void }) {
                           debit: event.target.value ? "" : line.debit,
                         })
                       }
-                      onKeyDown={amountKeys(index, "credit")}
+                      onKeyDown={amountKeys(index)}
                     />
                   </td>
                   <td>
