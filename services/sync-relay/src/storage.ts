@@ -2571,14 +2571,9 @@ class SqliteSyncRelayStorage implements SyncRelayStorage {
     return logStorage.hasRefusedSettlement(this, input);
   }
 
-  readCurrentFileState(input: {
-    workspaceId: string;
-    versionId: string;
-    selectorPaths: readonly string[];
-    limit: number;
-    /** Lists only files this passes, paging past the rest. */
-    visible?: (path: string, blobSha256: string) => boolean;
-  }): CurrentFileStateSnapshot {
+  readCurrentFileState(
+    input: Parameters<SyncRelayStorage["readCurrentFileState"]>[0],
+  ): CurrentFileStateSnapshot {
     return currentFilesStorage.readCurrentFileState(this, input);
   }
 

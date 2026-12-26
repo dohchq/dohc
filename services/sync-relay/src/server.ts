@@ -1126,7 +1126,6 @@ export function createSyncRelayHandler({
         wakeWaits: chatWakeWaits,
         runs: activeRuns,
         lookupUserDisplayName,
-        refreshMentionAccountNames,
         serverUrl: relayPublicOrigin,
         phoneApps,
         ...(linkKey && shareWebOrigin
@@ -1202,7 +1201,6 @@ export function createSyncRelayHandler({
     nowMs,
     claimPendingShares,
     requireShareAction,
-    shareActionGuard,
     filteredLogPage,
     namedShareBlob,
     discussionActivity,

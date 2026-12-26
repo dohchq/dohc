@@ -32,7 +32,7 @@ const workspaceId = "workspace",
   channelWireId = "wire-team",
   shareId = "share-chat";
 
-async function fixture() {
+async function fixture(ownerName = "owner") {
   const storage = await testStorage();
   storage.workspaces.claim({ workspaceId, ownerUserId: "owner", createdAtMs: 1 });
   storage.appendLogBatch({
@@ -62,7 +62,8 @@ async function fixture() {
   addGrant(storage, grant("read", "reader", "read-only"));
   let clock = 2000;
   const handler = testHandler(storage, {
-    lookupUserDisplayName: (userId) => (userId === "alice" ? "Alice" : userId),
+    lookupUserDisplayName: (userId) =>
+      userId === "owner" ? ownerName : userId === "alice" ? "Alice" : userId,
     lookupVerifiedUserEmail: (userId) => `${userId}@dohc.test`,
     nowMs: () => ++clock,
     namedBrowserSessionLimits: limits,
@@ -150,6 +151,41 @@ afterEach(() => {
 });
 
 describe("named browser chat authorization and replication", () => {
+  it("fits current account names into a full page and continues at the first omitted message", async () => {
+    const name = "界".repeat(40);
+    const f = await fixture(name);
+    seedLog(
+      f.storage,
+      workspaceId,
+      "history",
+      Array.from({ length: 100 }, (_, i) =>
+        chatMessageAppend(`message-${i}`, "thread-team", "x".repeat(1650), {
+          authorUserId: "owner",
+        }),
+      ),
+    );
+    const read = async (url: string) => {
+      const response = await f.call(url);
+      expect(response.status).toBe(200);
+      return (await response.json()) as {
+        messages: { authorDisplayName: string; relaySeq: number }[];
+        olderCursor: number;
+      };
+    };
+    const first = await read(history);
+    expect(first.messages.length).toBeLessThan(100);
+    expect(first.messages[0]!.authorDisplayName).toBe(name);
+    expect(first.olderCursor).toBeGreaterThan(7);
+    const next = await read(`${history}&before=${first.olderCursor}`);
+    expect(next.messages[0]!.relaySeq).toBe(first.olderCursor - 1);
+  });
+
+  it("returns a conflict when a new post reuses a reply id", async () => {
+    const f = await fixture();
+    expect((await f.post({ threadId: "thread-team" })).status).toBe(200);
+    expect((await f.post()).status).toBe(409);
+  });
+
   it("serves a stored message's file links to its recipient as plain words, and to the owner as written", async () => {
     const f = await fixture();
     const body = "Read @[finance/budget.md#Q3] first";

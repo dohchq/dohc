@@ -5,6 +5,7 @@ import type {
   CurrentFileStateRow,
   CurrentFileStateSnapshot,
   SyncRelayLogRow,
+  SyncRelayStorage,
 } from "./types";
 import { LINK_REVISION_SCAN_LIMIT, SHARED_BLOB_CANDIDATE_LIMIT } from "./limits";
 import { rowToLogRow } from "./rows";
@@ -12,7 +13,7 @@ import { outsideCanvasListFoldersSql } from "./canvasListFolders";
 import { classifyEngineFilePath } from "@dohc/security-contract/engine-path-floor";
 import type { StorageContext } from "./context";
 import type { LargeFileChange, LargeFiles } from "./largeFiles";
-import { pathCollisionKey } from "../pathCollisionKey";
+import { pathCollisionKey } from "@dohc/workspace-contracts/path-floor";
 import { parseCollectionRecordIdentity } from "@dohc/workspace-contracts/collection-values";
 
 const RECORD_IDENTITIES_MIGRATION_ID = "current-record-identities-v1";
@@ -224,24 +225,9 @@ export const VERSION_SNAPSHOT_BLOB_INSERT_SQL = `
   ) VALUES (?, ?, ?, ?)
   ON CONFLICT(workspace_id, relay_seq, blob_sha256) DO NOTHING`;
 
-interface CurrentFileStatements {
-  collection: ReturnType<SqliteDb["prepare"]>;
-  records: ReturnType<SqliteDb["prepare"]>;
-  frontmatter: ReturnType<SqliteDb["prepare"]>;
-  recordId: ReturnType<SqliteDb["prepare"]>;
-  removeRecordId: ReturnType<SqliteDb["prepare"]>;
-  get: ReturnType<SqliteDb["prepare"]>;
-  put: ReturnType<SqliteDb["prepare"]>;
-  key: ReturnType<SqliteDb["prepare"]>;
-  remove: ReturnType<SqliteDb["prepare"]>;
-  ofObject: ReturnType<SqliteDb["prepare"]>;
-  isAt: ReturnType<SqliteDb["prepare"]>;
-  begunWith: ReturnType<SqliteDb["prepare"]>;
-  follows: ReturnType<SqliteDb["prepare"]>;
-}
+type CurrentFileStatements = ReturnType<typeof currentFileStatements>;
 
 // A current file and its collision key. Removing the file removes the key.
-// A folder marker in main also moves its folder's rule span.
 function putCurrentFile(
   statements: CurrentFileStatements,
   row: {
@@ -266,7 +252,7 @@ function putCurrentFile(
   const id =
     row.contentKind === "text" &&
     row.path.toLowerCase().endsWith(".md") &&
-    statements.collection.get(row.workspaceId, row.versionId, schemaPath) !== undefined
+    statements.get.get(row.workspaceId, row.versionId, schemaPath) !== undefined
       ? recordIdentity(statements.frontmatter.get(row.workspaceId, row.blobSha256)?.frontmatter)
       : null;
   if (id) statements.recordId.run(row.workspaceId, row.versionId, row.path, id);
@@ -279,7 +265,8 @@ function putCurrentFile(
       row.workspaceId,
       row.versionId,
       folder,
-      `${folder}\uffff`,
+      // "/" sorts immediately before "0", including for names starting with an emoji.
+      `${folder.slice(0, -1)}0`,
       folder,
     )) {
       const path = String(record.path);
@@ -289,25 +276,13 @@ function putCurrentFile(
   }
 }
 
-function removeCurrentFile(
-  statements: CurrentFileStatements,
-  workspaceId: string,
-  versionId: string,
-  path: string,
-): void {
-  statements.remove.run(workspaceId, versionId, path);
-}
-
-export function currentFileStatements(db: SqliteDb): CurrentFileStatements {
+export function currentFileStatements(db: SqliteDb) {
   return {
     records:
       db.prepare(`SELECT f.path, substr(b.content, 1, 65536) AS frontmatter FROM sync_relay_current_files f
       JOIN sync_relay_blobs b ON b.workspace_id=f.workspace_id AND b.sha256=f.blob_sha256
       WHERE f.workspace_id=? AND f.version_id=? AND f.path>=? AND f.path<?
         AND instr(substr(f.path,length(?)+1),'/')=0 AND f.content_kind='text' AND lower(f.path) LIKE '%.md'`),
-    collection: db.prepare(
-      "SELECT 1 FROM sync_relay_current_files WHERE workspace_id = ? AND version_id = ? AND path = ?",
-    ),
     get: db.prepare(
       `SELECT blob_sha256
        FROM sync_relay_current_files
@@ -619,7 +594,7 @@ export function applyCurrentFileOp(
         if (!to || !blobSha256 || !optionalPathAliasMatches(payload.path, to)) return REFUSED;
         if (to !== replaced.path && statements.get.get(workspaceId, versionId, to)) return REFUSED;
       }
-      removeCurrentFile(statements, workspaceId, versionId, replaced.path);
+      statements.remove.run(workspaceId, versionId, replaced.path);
       if (to && blobSha256)
         putCurrentFile(statements, {
           workspaceId,
@@ -643,7 +618,7 @@ export function applyCurrentFileOp(
     }
     const current = statements.get.get(workspaceId, versionId, before.path);
     if (current?.blob_sha256 !== before.blobSha256) return REFUSED;
-    removeCurrentFile(statements, workspaceId, versionId, before.path);
+    statements.remove.run(workspaceId, versionId, before.path);
     return taken({ left: before.path });
   }
 
@@ -654,10 +629,9 @@ export function applyCurrentFileOp(
   if (!optionalPathAliasMatches(payload.path, afterPath)) return REFUSED;
   if (before && before.path !== afterPath && operation !== "rename") return REFUSED;
   let left: string | undefined;
-  if (hasNoBefore) {
+  if (!before) {
     if (statements.get.get(workspaceId, versionId, afterPath) !== undefined) return REFUSED;
   } else {
-    if (!before) return REFUSED;
     const current = statements.get.get(workspaceId, versionId, before.path);
     if (current !== undefined) {
       if (
@@ -678,7 +652,7 @@ export function applyCurrentFileOp(
         return REFUSED;
       }
       if (before.path !== afterPath) {
-        removeCurrentFile(statements, workspaceId, versionId, before.path);
+        statements.remove.run(workspaceId, versionId, before.path);
         left = before.path;
       }
     } else if (statements.get.get(workspaceId, versionId, afterPath) !== undefined) {
@@ -979,14 +953,7 @@ export function rebuildObjectPlaces(db: SqliteDb): void {
 
 export function readCurrentFileState(
   storage: StorageContext,
-  input: {
-    workspaceId: string;
-    versionId: string;
-    selectorPaths: readonly string[];
-    limit: number;
-    /** Lists only files this passes, paging past the rest. */
-    visible?: (path: string, blobSha256: string) => boolean;
-  },
+  input: Parameters<SyncRelayStorage["readCurrentFileState"]>[0],
 ): CurrentFileStateSnapshot {
   if (!Number.isSafeInteger(input.limit) || input.limit <= 0) {
     throw new Error("current file limit must be a positive safe integer");
@@ -1026,7 +993,9 @@ export function readCurrentFileState(
           input.limit + 1,
         );
       for (const row of rows) {
-        if (input.visible && !input.visible(String(row.path), String(row.blob_sha256))) continue;
+        const contentKind = row.content_kind === "binary" ? "binary" : "text";
+        if (input.visible && !input.visible(String(row.path), String(row.blob_sha256), contentKind))
+          continue;
         if (files.length === input.limit) {
           tooMany = true;
           break;
@@ -1034,7 +1003,7 @@ export function readCurrentFileState(
         files.push({
           path: String(row.path),
           blobSha256: String(row.blob_sha256),
-          contentKind: row.content_kind === "binary" ? "binary" : "text",
+          contentKind,
         });
       }
       if (tooMany || !input.visible || rows.length <= input.limit) break;
