@@ -303,12 +303,7 @@ export function AddAgentSheet(props: {
   const started = created.get(destination);
   const startIds = useRef(new Map<string, string>());
   // A Claude Code, Codex, or OpenCode conversation to continue, or null for a new thread.
-  // Kept with its tool, so another tool's choice never carries over.
-  const [pickedThread, setPickedThread] = useState<{
-    tool: RunsWith;
-    thread: T3CodeThreadChoice;
-  } | null>(null);
-  const toolThread = pickedThread?.tool === choice ? pickedThread.thread : null;
+  const [toolThread, setToolThread] = useState<T3CodeThreadChoice | null>(null);
   const [memory] = useState(() => crypto.randomUUID());
   const named = choice === "t3-code" ? thread : isProfileTool(choice) ? toolThread : null;
   const threadName = named?.title.trim().slice(0, MAX_PREFERRED_NAME_LENGTH).trim() ?? "";
@@ -479,7 +474,15 @@ export function AddAgentSheet(props: {
             : undefined,
     },
   ];
-  const group = useRadioGroup({ value: choice, options, onChange: setPicked });
+  const group = useRadioGroup({
+    value: choice,
+    options,
+    onChange: (next) => {
+      // Changing tools resets the pick along with the picker's search.
+      if (choice !== next) setToolThread(null);
+      setPicked(next);
+    },
+  });
 
   const choosePage = (
     <>
@@ -702,10 +705,11 @@ export function AddAgentSheet(props: {
     ) : tool !== null ? (
       <>
         <ToolThreadPicker
+          key={tool}
           workspaceId={props.workspaceId}
           tool={tool}
           picked={toolThread}
-          onPick={(thread) => setPickedThread(thread ? { tool, thread } : null)}
+          onPick={(thread) => setToolThread(thread ?? null)}
           newTitle={name.trim()}
           searchId={THREAD_SEARCH_ID}
         />

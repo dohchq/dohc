@@ -202,7 +202,7 @@ async function addClaude() {
   await userEvent.click(screen.getByTestId("agent-add-confirm"));
 }
 
-it("toggles Commands directly with explicit allowShell: false and defaults new Claude/OpenCode agents to allowShell: true", async () => {
+function detectClaudeAndCodex() {
   bridgeMock.detectAgentTools.mockResolvedValue({
     workingDirectory: "C:\\Work",
     tools: [
@@ -222,6 +222,40 @@ it("toggles Commands directly with explicit allowShell: false and defaults new C
       },
     ],
   });
+}
+
+it("does not submit a hidden conversation when switching tools during setup", async () => {
+  detectClaudeAndCodex();
+  bridgeMock.listAgentToolThreads.mockResolvedValueOnce({
+    threads: [{ id: "t1", title: "Trip", updatedAt: "2026-12-01T12:01:00Z" }],
+    limit: null,
+  });
+  const user = userEvent.setup();
+  renderList();
+  await user.click(screen.getByRole("button", { name: "Add agent" }));
+  const setup = async (tool: string) => {
+    const option = screen.getByTestId("agent-runs-with-" + tool);
+    await within(option).findByText("Ready");
+    await user.click(option);
+    await user.click(screen.getByTestId("agent-add-next"));
+  };
+  await setup("claude");
+  await user.click(await screen.findByTestId("tool-thread"));
+  await user.click(screen.getByTestId("agent-add-back"));
+  await setup("codex");
+  await user.type(screen.getByTestId("tool-thread-search"), "City");
+  await user.click(screen.getByTestId("agent-add-back"));
+  await setup("claude");
+  expect(screen.getByTestId<HTMLInputElement>("tool-thread-search").value).toBe("");
+  expect(screen.getByTestId("tool-thread-new").getAttribute("aria-checked")).toBe("true");
+  await user.click(screen.getByTestId("agent-add-confirm"));
+  expect(bridgeMock.chooseAgentToolThread).toHaveBeenCalledWith(
+    expect.objectContaining({ tool: "claude", threadId: null }),
+  );
+});
+
+it("toggles Commands directly with explicit allowShell: false and defaults new Claude/OpenCode agents to allowShell: true", async () => {
+  detectClaudeAndCodex();
   const ada = testAgent({
     name: "Ada",
     launch: { tool: "claude", executable: "C:\\Tools\\claude.exe" },
