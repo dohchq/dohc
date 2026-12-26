@@ -22,6 +22,7 @@ import {
 import {
   createShareViewLifecycle,
   readSharedViewProjectionDebt,
+  shareViewFilesProjection,
   type ShareViewPullCommitted,
   withShareViewRefreshLifecycleLock,
 } from "./sharedView";
@@ -35,11 +36,7 @@ import {
 import type { ShareViewFilesOwnerCapability } from "./shareViewFilesOwner";
 import type { KeptShareEdit } from "./shareViewKeptEdits";
 import { withStaleSensitiveWorkspaceOperation } from "./workspaceAssets";
-import {
-  SharedFileReadOnlyError,
-  type PullShareViewResult,
-  type ShareViewRefusal,
-} from "@dohc/workspace-contracts/relay";
+import { SharedFileReadOnlyError, type ShareViewRefusal } from "@dohc/workspace-contracts/relay";
 import { createTestScratch } from "./testTemp";
 import type { ImportCopyOutcome } from "./workspaceFiles";
 import type { CaptureVersionedTextStore } from "./workspaceEngineCaptureLiveStore";
@@ -82,11 +79,13 @@ vi.mock("./shareViewFilesOwner", () => {
   };
 });
 
-const testLifecycle = createShareViewLifecycle({} as ShareViewFilesOwnerCapability);
+const testOwner = {} as ShareViewFilesOwnerCapability;
+const testLifecycle = createShareViewLifecycle(testOwner);
+const materializeSharedViewPaths = shareViewFilesProjection(testOwner).materialize;
 const captureStandaloneShareViewDivergence = testLifecycle.captureStandalone;
 const captureStandaloneShareViewRefresh = testLifecycle.captureStandaloneRefresh;
 const reconcileStandaloneShareView = testLifecycle.reconcileStandalone;
-const refreshSharedViewOnceWithPull = testLifecycle.refreshOnce;
+const refreshCapturedShareView = testLifecycle.refreshCaptured;
 
 let failRenameToPathOnce: { path: string; error: Error } | null = null;
 let beforeOpen: ((path: string) => Promise<void>) | null = null;
@@ -194,7 +193,8 @@ async function refreshSharedViewOnce(
   const pull = harness.pullFor(target);
   const store = harness.openStore(target);
   try {
-    return await refreshSharedViewOnceWithPull({
+    return await refreshCapturedShareView({
+      captured: { capturedPaths: 0, repairedPaths: 0, unjournalablePaths: [] },
       rootDir: input.rootDir,
       workspaceId: input.workspaceId,
       relay: harness.relay,
@@ -207,33 +207,6 @@ async function refreshSharedViewOnce(
   } finally {
     await store.close();
   }
-}
-
-async function materializeSharedViewPaths(
-  rootDir: string,
-  workspaceId: string,
-  changedPaths: PullShareViewResult["changedPaths"],
-  store: CaptureVersionedTextStore,
-): Promise<void> {
-  await refreshSharedViewOnceWithPull({
-    rootDir,
-    workspaceId,
-    relay: new FakeShareRelay().connection(),
-    shareId: SHARE_ID,
-    pinnedSelector: { paths: [], versionId: "main", access: "view" },
-    recordRefusals: async () => undefined,
-    store,
-    pull: async () => ({
-      fetched: changedPaths.length,
-      applied: changedPaths.length,
-      skipped: 0,
-      nextCursor: changedPaths.length,
-      refusalCount: 0,
-      refusals: [],
-      changedPaths,
-      commitCursor: async () => undefined,
-    }),
-  });
 }
 
 interface OwnedChangeScope {
@@ -712,7 +685,7 @@ describe("a shared view refresh that stops partway", () => {
       ...preserved
     }: {
       preservedPaths?: readonly string[] | null;
-      pull?: Parameters<typeof refreshSharedViewOnceWithPull>[0]["pull"];
+      pull?: Parameters<typeof refreshCapturedShareView>[0]["pull"];
     } = {}) =>
       withShareViewRefreshLifecycleLock(rootDir, async () => {
         const captured = await captureStandaloneShareViewRefresh({ ...input, ...preserved });

@@ -826,7 +826,6 @@ export function createShareViewFiles(dependencies: ShareViewFilesDependencies): 
       });
     }
     const before = await canonicalSnapshot(store, target.storeWorkspaceId, change);
-    const storeResolver = () => store;
     const fileChanges = createShareViewFileChanges(owner);
     try {
       let value: ShareViewFileChangeValue;
@@ -836,7 +835,7 @@ export function createShareViewFiles(dependencies: ShareViewFilesDependencies): 
             relativePath: change.path,
             text: change.text,
             expectedContentHash: change.expectedContentHash,
-            shareViewStore: storeResolver,
+            store,
             assertAdmitted,
           });
           break;
@@ -844,7 +843,7 @@ export function createShareViewFiles(dependencies: ShareViewFilesDependencies): 
           value = await fileChanges.createFile({
             relativePath: change.path,
             initialText: change.initialText,
-            shareViewStore: storeResolver,
+            store,
             assertAdmitted,
           });
           break;
@@ -852,14 +851,14 @@ export function createShareViewFiles(dependencies: ShareViewFilesDependencies): 
           value = await fileChanges.movePath({
             fromPath: change.fromPath,
             toPath: change.toPath,
-            shareViewStore: storeResolver,
+            store,
             assertAdmitted,
           });
           break;
         case "delete":
           value = await fileChanges.deletePath({
             relativePath: change.path,
-            shareViewStore: storeResolver,
+            store,
             assertAdmitted,
           });
           break;
@@ -868,7 +867,7 @@ export function createShareViewFiles(dependencies: ShareViewFilesDependencies): 
             absolutePaths: change.absolutePaths,
             screenAgainstRoots: change.screenAgainstRoots,
             targetDir: change.targetDir,
-            shareViewStore: storeResolver,
+            store,
             assertAdmitted,
             assertPathAllowed: assertWritable,
           });
@@ -1035,48 +1034,30 @@ export function createShareViewFiles(dependencies: ShareViewFilesDependencies): 
           notAsked = true;
           outcome = localOutcome(localChanges > 0 ? "updated" : "unchanged");
         } else {
-          const pull: Parameters<
-            ReturnType<typeof createShareViewLifecycle>["refreshOnce"]
-          >[0]["pull"] = async (input) =>
-            dependencies.pull(target, relay, {
-              grantedSelector: input.grantedSelector,
-              recordRefusals: input.recordRefusals,
-              recordCollisions: input.recordCollisions,
-              recordChangedPaths: input.recordChangedPaths,
-              shareStands: input.shareStands,
-            });
-          const recordRefusals = async (refusals: ShareViewRefusal[]) =>
-            dependencies.recordRefusals(target, refusals);
-
+          const refresh: Parameters<typeof lifecycle.refreshCaptured>[0] = {
+            rootDir: target.rootPath,
+            workspaceId: target.storeWorkspaceId,
+            relay,
+            shareId: target.shareId,
+            pull: async (input) =>
+              dependencies.pull(target, relay, {
+                grantedSelector: input.grantedSelector,
+                recordRefusals: input.recordRefusals,
+                recordCollisions: input.recordCollisions,
+                recordChangedPaths: input.recordChangedPaths,
+                shareStands: input.shareStands,
+              }),
+            store,
+            pinnedSelector: target.grantedSelector,
+            recordRefusals: async (refusals) => dependencies.recordRefusals(target, refusals),
+            captured: recovered,
+            preservedPaths: target.unsavedPaths,
+            onPullCommitted,
+          };
           outcome =
             target.kind === "standalone"
-              ? await lifecycle.reconcileStandalone({
-                  rootDir: target.rootPath,
-                  workspaceId: target.storeWorkspaceId,
-                  relay,
-                  shareId: target.shareId,
-                  pull,
-                  store,
-                  pinnedSelector: target.grantedSelector,
-                  recordRefusals,
-                  captured: recovered,
-                  preservedPaths: target.unsavedPaths,
-                  onPullCommitted,
-                  onKeptEdits,
-                })
-              : await lifecycle.refreshCaptured({
-                  rootDir: target.rootPath,
-                  workspaceId: target.storeWorkspaceId,
-                  relay,
-                  shareId: target.shareId,
-                  pull,
-                  store,
-                  pinnedSelector: target.grantedSelector,
-                  recordRefusals,
-                  captured: recovered,
-                  preservedPaths: target.unsavedPaths,
-                  onPullCommitted,
-                });
+              ? await lifecycle.reconcileStandalone({ ...refresh, onKeptEdits })
+              : await lifecycle.refreshCaptured(refresh);
         }
       }
       if ("ok" in outcome ? outcome.ok && outcome.status === "ended" : outcome.status === "ended") {

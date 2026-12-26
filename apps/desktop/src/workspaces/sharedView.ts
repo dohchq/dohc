@@ -19,7 +19,7 @@ import { pathCollisionKey } from "@dohc/workspace-contracts/path-floor";
 import { readOwnedFile } from "@dohc/workspace-core/owned-file";
 import { isInside } from "../security/pathContainment";
 import { existingAncestor } from "./workspaceFiles";
-import { absentAsNull, diskSpelling, lookAlikeSpelling } from "./diskSpelling";
+import { absentAsNull, diskSpelling, lookAlikeSpelling, swapAsciiCase } from "./diskSpelling";
 import { assertResolvedWorkspacePath } from "./workspaceRealPath";
 import {
   SharedFileArrivingError,
@@ -240,37 +240,31 @@ function containedTarget(rootDir: string, relativePath: string): string {
 async function healTamperedProjectionPath(
   realRoot: string,
   relativePath: string,
-): Promise<string | null> {
-  if (classifyEngineFilePath(relativePath).kind !== "tracked") return null;
+): Promise<boolean> {
+  if (classifyEngineFilePath(relativePath).kind !== "tracked") return false;
   const containedRoot = resolve(realRoot);
   let current = realRoot;
   const segments = relativePath.split("/");
   for (let index = 0; index < segments.length; index += 1) {
     current = resolve(current, segments[index]!);
-    if (!isInside(containedRoot, current)) return null;
+    if (!isInside(containedRoot, current)) return false;
     const stat = await lstat(current).catch(() => null);
-    if (stat === null) return null;
+    if (stat === null) return false;
     if (stat.isSymbolicLink()) {
       await rm(current, { force: true });
-      return null;
+      return false;
     }
     const isAncestor = index < segments.length - 1;
     if (isAncestor && !stat.isDirectory()) {
-      return relativePath;
+      return true;
     }
   }
-  return null;
+  return false;
 }
 
-// Exported so a caller that must ask "what is at this path?" Before it acts
-// resolves it exactly the way materialization itself will — an ancestor
-// symlink can then never make a guard look at one entry while the write or
-// removal that follows touches another. ShareViewFiles' in-app rename and
-// delete primitives are those callers.
-export async function resolvedShareViewTarget(
-  rootDir: string,
-  relativePath: string,
-): Promise<string> {
+// Resolve rename and delete checks the same way as materialization. An ancestor
+// symlink must not make a check see a different entry from the one acted on.
+async function resolvedShareViewTarget(rootDir: string, relativePath: string): Promise<string> {
   const { resolvedAbsolute } = await assertResolvedWorkspacePath({
     rootPath: rootDir,
     absolutePath: containedTarget(rootDir, relativePath),
@@ -316,9 +310,7 @@ async function reachesOtherSpelling(rootDir: string, path: string): Promise<bool
   if (!/^[\x00-\x7f]*$/u.test(path)) return true;
   const segments = path.split("/");
   for (const [index, segment] of segments.entries()) {
-    const swapped = [...segment]
-      .map((c) => (c === c.toLowerCase() ? c.toUpperCase() : c.toLowerCase()))
-      .join("");
+    const swapped = swapAsciiCase(segment);
     const composed = lookAlikeSpelling(segment);
     for (const spelling of [swapped, composed]) {
       if (spelling === segment) continue;
@@ -655,7 +647,6 @@ const PULL_IN_FLIGHT_FILE = "pull-in-flight.marker";
 const COLLISION_RECORD_FILE = "share-collision-record.json";
 // Far above anything dohc writes: one path for each tracked file.
 const MAX_RECORD_BYTES = 64 * 1024 * 1024;
-const REFRESH_LIFECYCLE_LOCK = "refresh-lifecycle";
 const NOT_UPDATED = "dohc did not update these shared files.";
 
 /**
@@ -684,10 +675,6 @@ function recordPath(rootDir: string, name: string): string {
   return join(rootDir, ".dohc", "local", RECORDS_FOLDER, name);
 }
 
-function shareViewRefreshLifecycleLockKey(rootDir: string): string {
-  return join(rootDir, ".dohc", REFRESH_LIFECYCLE_LOCK);
-}
-
 // The refresh lifecycle lock is always the outermost lock for a view. Per-path
 // locks, the pending-materialization lock, and the collision-record lock nest
 // inside it as independent lock domains. Never acquire this lock while holding
@@ -696,7 +683,7 @@ export function withShareViewRefreshLifecycleLock<T>(
   rootDir: string,
   operation: () => Promise<T>,
 ): Promise<T> {
-  return withExclusiveWorkspaceOperation(shareViewRefreshLifecycleLockKey(rootDir), operation);
+  return withExclusiveWorkspaceOperation(join(rootDir, ".dohc", "refresh-lifecycle"), operation);
 }
 
 async function syncFolder(folder: string): Promise<void> {
@@ -1034,16 +1021,11 @@ async function readPendingFileUnlocked(rootDir: string): Promise<PendingMaterial
     typeof parsed !== "object" ||
     Array.isArray(parsed) ||
     !("counts" in parsed) ||
-    parsed.counts === null ||
-    typeof parsed.counts !== "object" ||
-    Array.isArray(parsed.counts) ||
-    !Object.entries(parsed.counts).every(
-      ([path, count]) =>
-        classifyEngineFilePath(path).kind === "tracked" &&
-        typeof count === "number" &&
-        Number.isInteger(count) &&
-        count > 0,
+    !isRecordOf(
+      parsed.counts,
+      (count): count is number => typeof count === "number" && Number.isInteger(count) && count > 0,
     ) ||
+    !Object.keys(parsed.counts).every((path) => classifyEngineFilePath(path).kind === "tracked") ||
     ("projected" in parsed &&
       !isRecordOf(
         parsed.projected,
@@ -1179,12 +1161,6 @@ export function shareViewFilesProjection(owner: ShareViewFilesOwnerCapability) {
     settlePending: (rootDir: string, paths: readonly string[]) =>
       active({ rootPath: rootDir }, () =>
         clearAllPendingMaterializationPaths(records(rootDir), paths),
-      ),
-    clearPullInFlight: (rootDir: string) =>
-      active({ rootPath: rootDir }, () => clearPullInFlightMarker(records(rootDir))),
-    recordCollisions: (rootDir: string, shareId: string, paths: readonly string[]) =>
-      active({ rootPath: rootDir, shareId }, () =>
-        recordCollisionPaths(records(rootDir), shareId, paths),
       ),
   };
 }
@@ -1598,7 +1574,7 @@ type CaptureVerdict =
       kind: "unchanged";
       action: { kind: "none" };
       resolveCollision: false;
-      reportMissingTracked?: boolean;
+      reportMissingTracked: boolean;
     }
   | {
       kind: "unjournalable";
@@ -1629,15 +1605,11 @@ function diskMatchesSnapshot(disk: DiskTextState, snapshot: CaptureSnapshotIdent
   return typeof snapshot.sha256 === "string" && disk.sha256 === snapshot.sha256;
 }
 
-function unjournalableFromDisk(
-  path: string,
+function diskRefusal(
   disk: DiskTextState & { kind: "untracked-content" | "unreadable" },
-): UnjournalablePath {
-  if (disk.kind === "unreadable") return { path, reason: "unreadable" };
-  return {
-    path,
-    reason: disk.reason === "non-file" ? "non-file-replacement" : disk.reason,
-  };
+): UnjournalablePath["reason"] {
+  if (disk.kind === "unreadable") return "unreadable";
+  return disk.reason === "non-file" ? "non-file-replacement" : disk.reason;
 }
 
 async function keptPath(rootDir: string, path: string, target: string): Promise<UnjournalablePath> {
@@ -1685,6 +1657,34 @@ function isOldCopy(
   );
 }
 
+function captureWrite(
+  content: DiskTextState & { kind: "text" | "binary" },
+  beforeWrite: boolean,
+): CaptureVerdict {
+  return {
+    kind: "captured",
+    action: { kind: "write-store", content, beforeWrite },
+    resolveCollision: false,
+  };
+}
+
+function repairWrite(contentKind: "text" | "binary"): CaptureVerdict {
+  return {
+    kind: "repaired",
+    action: { kind: "materialize-write", contentKind },
+    resolveCollision: false,
+  };
+}
+
+function unchanged(reportMissingTracked = false): CaptureVerdict {
+  return {
+    kind: "unchanged",
+    action: { kind: "none" },
+    resolveCollision: false,
+    reportMissingTracked,
+  };
+}
+
 function classifyCaptureObservation(
   observation: CaptureObservation,
   allowLocalJournaling: boolean,
@@ -1695,12 +1695,7 @@ function classifyCaptureObservation(
         return unjournalableVerdict(observation.path, "unreadable");
       }
       if (observation.current === null) {
-        return {
-          kind: "unchanged",
-          action: { kind: "none" },
-          resolveCollision: false,
-          reportMissingTracked: true,
-        };
+        return unchanged(true);
       }
       const alreadyMatchesGranter = diskMatchesSnapshot(observation.disk, observation.current);
       if (observation.disk.kind !== "absent" && !alreadyMatchesGranter) {
@@ -1731,19 +1726,15 @@ function classifyCaptureObservation(
       };
     case "tracked-pending": {
       if (diskMatchesSnapshot(observation.disk, observation.current)) {
+        if (!observation.pendingRecorded) return unchanged();
         return {
-          kind: observation.pendingRecorded ? "repaired" : "unchanged",
+          kind: "repaired",
           action: { kind: "none" },
           resolveCollision: false,
         };
       }
       if (observation.disk.kind === "untracked-content" || observation.disk.kind === "unreadable") {
-        return {
-          kind: "unjournalable",
-          action: { kind: "none" },
-          resolveCollision: false,
-          path: unjournalableFromDisk(observation.path, observation.disk),
-        };
+        return unjournalableVerdict(observation.path, diskRefusal(observation.disk));
       }
       const { projected } = observation;
       // The owner has written nothing newer than what dohc last put here, so
@@ -1755,14 +1746,7 @@ function classifyCaptureObservation(
         projected.every((hash) => hash === observation.current.sha256);
       const oldCopy = isOldCopy(observation.disk, projected, observation.before);
       if (observation.disk.kind === "absent" || (oldCopy && !ownerUnchanged)) {
-        return {
-          kind: "repaired",
-          action: {
-            kind: "materialize-write",
-            contentKind: observation.current.contentKind,
-          },
-          resolveCollision: false,
-        };
+        return repairWrite(observation.current.contentKind);
       }
       // The owner wrote something newer, and this file is neither that nor the
       // old copy, so both are kept. So is a file dohc knows nothing about.
@@ -1774,23 +1758,8 @@ function classifyCaptureObservation(
         return unjournalableVerdict(observation.path, "local-collision");
       }
       return allowLocalJournaling
-        ? {
-            kind: "captured",
-            action: {
-              kind: "write-store",
-              content: observation.disk,
-              beforeWrite: false,
-            },
-            resolveCollision: false,
-          }
-        : {
-            kind: "repaired",
-            action: {
-              kind: "materialize-write",
-              contentKind: observation.current.contentKind,
-            },
-            resolveCollision: false,
-          };
+        ? captureWrite(observation.disk, false)
+        : repairWrite(observation.current.contentKind);
     }
     case "untracked-pending":
       if (observation.disk.kind === "absent") {
@@ -1808,37 +1777,17 @@ function classifyCaptureObservation(
         };
       }
       if (observation.disk.kind === "untracked-content" || observation.disk.kind === "unreadable") {
-        return {
-          kind: "unjournalable",
-          action: { kind: "none" },
-          resolveCollision: false,
-          path: unjournalableFromDisk(observation.path, observation.disk),
-        };
+        return unjournalableVerdict(observation.path, diskRefusal(observation.disk));
       }
       // Access narrowed over the recipient's edit, so this is the last pass
       // that can save it.
-      if (
-        observation.preserved &&
-        (observation.disk.kind === "text" || observation.disk.kind === "binary")
-      ) {
-        return {
-          kind: "captured",
-          action: { kind: "write-store", content: observation.disk, beforeWrite: false },
-          resolveCollision: false,
-        };
+      if (observation.preserved) {
+        return captureWrite(observation.disk, false);
       }
-      return {
-        kind: "unchanged",
-        action: { kind: "none" },
-        resolveCollision: false,
-      };
+      return unchanged();
     case "tracked-ordinary": {
       if (observation.disk.kind === "raced-present") {
-        return {
-          kind: "unchanged",
-          action: { kind: "none" },
-          resolveCollision: false,
-        };
+        return unchanged();
       }
       if (observation.disk.kind === "absent") {
         return allowLocalJournaling
@@ -1847,56 +1796,20 @@ function classifyCaptureObservation(
               action: { kind: "delete-store" },
               resolveCollision: false,
             }
-          : {
-              kind: "repaired",
-              action: {
-                kind: "materialize-write",
-                contentKind: observation.trackedContentKind,
-              },
-              resolveCollision: false,
-            };
+          : repairWrite(observation.trackedContentKind);
       }
       if (observation.disk.kind === "untracked-content" || observation.disk.kind === "unreadable") {
-        return {
-          kind: "unjournalable",
-          action: { kind: "none" },
-          resolveCollision: false,
-          path: unjournalableFromDisk(observation.path, observation.disk),
-        };
+        return unjournalableVerdict(observation.path, diskRefusal(observation.disk));
       }
       if (observation.current === null) {
-        return {
-          kind: "unchanged",
-          action: { kind: "none" },
-          resolveCollision: false,
-          reportMissingTracked: true,
-        };
+        return unchanged(true);
       }
       if (diskMatchesSnapshot(observation.disk, observation.current)) {
-        return {
-          kind: "unchanged",
-          action: { kind: "none" },
-          resolveCollision: false,
-        };
+        return unchanged();
       }
       return allowLocalJournaling
-        ? {
-            kind: "captured",
-            action: {
-              kind: "write-store",
-              content: observation.disk,
-              beforeWrite: true,
-            },
-            resolveCollision: false,
-          }
-        : {
-            kind: "repaired",
-            action: {
-              kind: "materialize-write",
-              contentKind: observation.current.contentKind,
-            },
-            resolveCollision: false,
-          };
+        ? captureWrite(observation.disk, true)
+        : repairWrite(observation.current.contentKind);
     }
     default:
       return unreachableCaptureState(observation);
@@ -2039,9 +1952,7 @@ async function captureSharedViewLocalDivergence(
         collisionRecordedPaths.has(entry.path)
       )
         continue;
-      const blockedPath = await healTamperedProjectionPath(realRoot, entry.path);
-      if (blockedPath === null) continue;
-      blocked.push(blockedPath);
+      if (await healTamperedProjectionPath(realRoot, entry.path)) blocked.push(entry.path);
     }
     if (blocked.length > 0) {
       await recordCollisionPaths(records, shareId, blocked);
@@ -2234,12 +2145,9 @@ async function captureSharedViewLocalDivergence(
             }
           }
         }
-        const diskMatchesTracked =
-          (disk.kind === "text" || disk.kind === "binary") &&
-          work.tracked !== null &&
-          diskMatchesSnapshot(disk, work.tracked);
         const needsCurrent =
-          (disk.kind === "text" || disk.kind === "binary") && !diskMatchesTracked;
+          (disk.kind === "text" || disk.kind === "binary") &&
+          (work.tracked === null || !diskMatchesSnapshot(disk, work.tracked));
         return {
           row,
           path: work.path,
@@ -2398,20 +2306,16 @@ async function captureSharedViewLocalDivergence(
       return withCaptureMutationLock(rootDir, work.path, workspaceLease, async (resolvedTarget) => {
         const disk = await readDiskContent(resolvedTarget);
         if (disk.kind === "unreadable" || disk.kind === "untracked-content") {
-          return unjournalableVerdict(work.path, unjournalableFromDisk(work.path, disk).reason);
+          return unjournalableVerdict(work.path, diskRefusal(disk));
         }
         if (disk.kind === "absent" && !(await pathConfirmedAbsentOnDisk(resolvedTarget))) {
           return unjournalableVerdict(work.path, "unreadable");
         }
-        if (work.tracked !== null && diskMatchesSnapshot(disk, work.tracked)) {
-          return { kind: "unchanged", action: { kind: "none" }, resolveCollision: false };
-        }
+        if (work.tracked !== null && diskMatchesSnapshot(disk, work.tracked)) return unchanged();
         await applyAction(
           work.path,
           disk.kind === "absent"
-            ? work.tracked
-              ? { kind: "delete-store" }
-              : { kind: "none" }
+            ? { kind: "delete-store" }
             : { kind: "write-store", content: disk, beforeWrite: false },
         );
         return { kind: "captured", action: { kind: "none" }, resolveCollision: false };
@@ -2442,7 +2346,7 @@ async function captureSharedViewLocalDivergence(
             observation,
             journalsAt(work.path) || (work.pending && preserved.has(work.path)),
           );
-          if ("reportMissingTracked" in verdict && verdict.reportMissingTracked) {
+          if (verdict.kind === "unchanged" && verdict.reportMissingTracked) {
             console.error(
               `[desktop] shared view store lost tracked path ${work.path} ` +
                 `in workspace ${workspaceId} version ${main.id}`,
@@ -2624,9 +2528,6 @@ async function refreshSharedViewOnce(
     relay: SyncRelayConnection;
     shareId: string;
     pull: (input: {
-      rootDir: string;
-      workspaceId: string;
-      relay: SyncRelayConnection;
       shareId: string;
       grantedSelector: ShareViewSelector;
       recordRefusals: (refusals: ShareViewRefusal[]) => Promise<void>;
@@ -2644,58 +2545,45 @@ async function refreshSharedViewOnce(
     // re-fetched page repeats refusals the record already holds.
     recordRefusals: (refusals: ShareViewRefusal[]) => Promise<void>;
     onPullCommitted?: (pulled: ShareViewPullCommitted) => void;
-    excludeFromMaterialization?: ReadonlySet<string>;
+    excludeFromMaterialization: ReadonlySet<string>;
     // Excluded paths whose files hold local work capture keeps aside, such as
     // preserved paths and ones it could not capture. Nothing removes or rewrites
     // their files, even to settle another spelling.
-    protectedPaths?: ReadonlySet<string>;
-    unjournalablePaths?: readonly UnjournalablePath[];
-    trackPendingMaterialization?: boolean;
-    preTrackedPaths?: ReadonlySet<string>;
-    // With `trackPendingMaterialization`, the store's hash at each of them.
-    projectedHashes?: ReadonlyMap<string, string | null>;
+    protectedPaths: ReadonlySet<string>;
+    unjournalablePaths: readonly UnjournalablePath[];
+    preTrackedPaths: ReadonlySet<string>;
+    projectedHashes: ReadonlyMap<string, string | null>;
   },
   records: ShareViewRecords,
 ): Promise<RefreshSharedViewOutcome> {
   const grantedSelector = recordedShareSelector(input.pinnedSelector);
   if (grantedSelector === null) throw new SharePinInvalidError(input.shareId);
-  const projectedHashes = input.projectedHashes ?? new Map<string, string | null>();
-  if (input.trackPendingMaterialization) {
-    // A pull that can't say it is in flight doesn't start.
-    await writePullInFlightMarker(records, projectedHashes);
-  }
+  const { projectedHashes, preTrackedPaths } = input;
+  // A pull that can't say it is in flight doesn't start.
+  await writePullInFlightMarker(records, projectedHashes);
   const recordedChangedPaths = new Set<string>();
-  const recordChangedPaths = input.trackPendingMaterialization
-    ? async (paths: readonly string[]) => {
-        const newPaths = [...new Set(paths)].filter((path) => !recordedChangedPaths.has(path));
-        if (newPaths.length === 0) return;
-        await writePendingMaterializationPaths(records, newPaths, projectedHashes);
-        for (const path of newPaths) recordedChangedPaths.add(path);
+  const recordChangedPaths = async (paths: readonly string[]) => {
+    const newPaths = [...new Set(paths)].filter((path) => !recordedChangedPaths.has(path));
+    if (newPaths.length === 0) return;
+    await writePendingMaterializationPaths(records, newPaths, projectedHashes);
+    for (const path of newPaths) recordedChangedPaths.add(path);
+  };
+  const recordCollisions = async (paths: readonly string[]) => {
+    const newlyColliding: string[] = [];
+    for (const path of paths) {
+      if (preTrackedPaths.has(path)) continue;
+      const target = await resolvedShareViewTarget(input.rootDir, path);
+      if ((await inspectIncomingPullPath(target)) === "file") {
+        newlyColliding.push(path);
       }
-    : undefined;
-  const preTrackedPaths = input.preTrackedPaths;
-  const recordCollisions =
-    preTrackedPaths === undefined
-      ? undefined
-      : async (paths: readonly string[]) => {
-          const newlyColliding: string[] = [];
-          for (const path of paths) {
-            if (preTrackedPaths.has(path)) continue;
-            const target = await resolvedShareViewTarget(input.rootDir, path);
-            if ((await inspectIncomingPullPath(target)) === "file") {
-              newlyColliding.push(path);
-            }
-          }
-          if (newlyColliding.length > 0) {
-            await recordCollisionPaths(records, input.shareId, newlyColliding);
-          }
-        };
+    }
+    if (newlyColliding.length > 0) {
+      await recordCollisionPaths(records, input.shareId, newlyColliding);
+    }
+  };
   let pull;
   try {
     pull = await input.pull({
-      rootDir: input.rootDir,
-      workspaceId: input.workspaceId,
-      relay: input.relay,
       shareId: input.shareId,
       grantedSelector,
       recordRefusals: input.recordRefusals,
@@ -2705,20 +2593,18 @@ async function refreshSharedViewOnce(
     });
   } catch (error) {
     if (error instanceof ShareUnavailableError) {
-      if (input.trackPendingMaterialization) {
-        // The share ended either way. A marker dohc could not remove only
-        // makes the next capture check every tracked path.
-        await clearPullInFlightMarker(records).catch((clearError: unknown) => {
-          console.error(
-            `[desktop] share ${input.shareId} ended, and its pull-in-flight marker stays: ${String(clearError)}`,
-          );
-        });
-      }
+      // The share ended either way. A marker dohc could not remove only
+      // makes the next capture check every tracked path.
+      await clearPullInFlightMarker(records).catch((clearError: unknown) => {
+        console.error(
+          `[desktop] share ${input.shareId} ended, and its pull-in-flight marker stays: ${String(clearError)}`,
+        );
+      });
       return {
         status: "ended",
         changedPaths: 0,
         excludedPaths: [],
-        unjournalablePaths: [...(input.unjournalablePaths ?? [])],
+        unjournalablePaths: [...input.unjournalablePaths],
         refusedOps: 0,
         refusedDetail: null,
       };
@@ -2733,7 +2619,7 @@ async function refreshSharedViewOnce(
       status: "unchanged",
       changedPaths: 0,
       excludedPaths: [],
-      unjournalablePaths: [...(input.unjournalablePaths ?? [])],
+      unjournalablePaths: [...input.unjournalablePaths],
       refusedOps: pull.refusalCount,
       refusedDetail: pull.refusals[0]?.detail ?? null,
       reachChanged: pull.reachChanged,
@@ -2743,99 +2629,93 @@ async function refreshSharedViewOnce(
   // The page that says the reach changed reports nothing else, so an earlier
   // try at it may have applied changes no page reported or synced. The store
   // says what changed instead, and each change is recorded as a page's is.
-  if (pull.reachChanged && input.projectedHashes) {
+  if (pull.reachChanged) {
     await input.store.makeWritesDurable();
     const changedPaths = await changedSincePull(
       input.store,
       input.workspaceId,
-      input.projectedHashes,
+      projectedHashes,
       pull.changedPaths,
     );
     pull = { ...pull, changedPaths };
     const paths = changedPaths.map((change) => change.path);
-    await recordChangedPaths?.(paths);
-    await recordCollisions?.(paths);
+    await recordChangedPaths(paths);
+    await recordCollisions(paths);
   }
-  const materializationExclusions = new Set(input.excludeFromMaterialization ?? []);
-  if (recordChangedPaths) {
-    // Non-daemon test adapters and alternate transports may not implement the
-    // page callback yet. Persist anything the completed pull returned before
-    // touching the projection; the daemon path records it earlier, per page.
-    await recordChangedPaths(pull.changedPaths.map((change) => change.path));
-  }
-  const unjournalablePaths = [...(input.unjournalablePaths ?? [])];
-  let collisionRecordedPaths = new Set<string>();
+  const materializationExclusions = new Set(input.excludeFromMaterialization);
+  // Non-daemon test adapters and alternate transports may not implement the
+  // page callback yet. Persist anything the completed pull returned before
+  // touching the projection; the daemon path records it earlier, per page.
+  await recordChangedPaths(pull.changedPaths.map((change) => change.path));
+  const unjournalablePaths = [...input.unjournalablePaths];
+  const collisionRecordedPaths = await readCollisionRecordPaths(records, input.shareId);
   // Spellings this pull holds back for an earlier spelling in it, by path.
   const heldSpellings = new Map<string, string>();
-  if (input.preTrackedPaths !== undefined) {
-    collisionRecordedPaths = await readCollisionRecordPaths(records, input.shareId);
-    const newlyCollidingPaths: string[] = [];
-    // A file in the way is either this machine's or, on a disk that ignores
-    // case, the file of another shared spelling that is not itself held.
-    const preTrackedPaths = input.preTrackedPaths;
-    let spellings: Map<string, string[]> | undefined;
-    const collisionEntry = async (path: string, target: string): Promise<UnjournalablePath> => {
-      spellings ??= spellingGroups(preTrackedPaths);
-      const owner = await spellingSharingFile(
-        input.rootDir,
-        path,
-        target,
-        spellings,
-        (other) => !collisionRecordedPaths.has(other),
-      ).catch(() => null);
-      return owner === null
-        ? keptPath(input.rootDir, path, target)
-        : { path, reason: "spelling-collision", owner };
-    };
-    for (const change of pull.changedPaths) {
-      if (materializationExclusions.has(change.path)) continue;
+  const newlyCollidingPaths: string[] = [];
+  // A file in the way is either this machine's or, on a disk that ignores
+  // case, the file of another shared spelling that is not itself held.
+  let spellings: Map<string, string[]> | undefined;
+  const collisionEntry = async (path: string, target: string): Promise<UnjournalablePath> => {
+    spellings ??= spellingGroups(preTrackedPaths);
+    const owner = await spellingSharingFile(
+      input.rootDir,
+      path,
+      target,
+      spellings,
+      (other) => !collisionRecordedPaths.has(other),
+    ).catch(() => null);
+    return owner === null
+      ? keptPath(input.rootDir, path, target)
+      : { path, reason: "spelling-collision", owner };
+  };
+  for (const change of pull.changedPaths) {
+    if (materializationExclusions.has(change.path)) continue;
 
-      if (collisionRecordedPaths.has(change.path)) {
-        // Already-recorded: keep excluding every later write OR delete for
-        // this path, regardless of whether the store now tracks it. Only
-        // capture's resolution arm clears it.
-        materializationExclusions.add(change.path);
-        unjournalablePaths.push(
-          await resolvedShareViewTarget(input.rootDir, change.path).then(
-            (target) => collisionEntry(change.path, target),
-            () => ({ path: change.path, reason: "local-collision" as const }),
-          ),
-        );
-        continue;
-      }
-
-      if (input.preTrackedPaths.has(change.path)) continue;
-
-      const target = await resolvedShareViewTarget(input.rootDir, change.path);
-      const incoming = await inspectIncomingPullPath(target);
-      if (incoming === "absent") continue;
+    if (collisionRecordedPaths.has(change.path)) {
+      // Already-recorded: keep excluding every later write OR delete for
+      // this path, regardless of whether the store now tracks it. Only
+      // capture's resolution arm clears it.
       materializationExclusions.add(change.path);
-      const entry: UnjournalablePath =
-        incoming === "non-file"
-          ? { path: change.path, reason: "non-file-replacement" }
-          : await collisionEntry(change.path, target);
-      unjournalablePaths.push(entry);
-      if (entry.reason !== "non-file-replacement") newlyCollidingPaths.push(change.path);
+      unjournalablePaths.push(
+        await resolvedShareViewTarget(input.rootDir, change.path).then(
+          (target) => collisionEntry(change.path, target),
+          () => ({ path: change.path, reason: "local-collision" as const }),
+        ),
+      );
+      continue;
     }
-    // Two spellings of one path in this pull, such as `notes.md` and
-    // `Notes.md`, share one file on a disk that ignores case. The first is
-    // written. Each later one is held back, recorded before that write, and
-    // released below if the disk gives it its own file.
-    const firstSpellings = new Map<string, string>();
-    for (const change of pull.changedPaths) {
-      if (change.operation === "delete" || materializationExclusions.has(change.path)) continue;
-      const key = pathCollisionKey(change.path);
-      const first = firstSpellings.get(key) ?? change.path;
-      firstSpellings.set(key, first);
-      if (first === change.path) continue;
-      materializationExclusions.add(change.path);
-      heldSpellings.set(change.path, first);
-      unjournalablePaths.push({ path: change.path, reason: "spelling-collision", owner: first });
-      newlyCollidingPaths.push(change.path);
-    }
-    if (newlyCollidingPaths.length > 0) {
-      await recordCollisionPaths(records, input.shareId, newlyCollidingPaths);
-    }
+
+    if (preTrackedPaths.has(change.path)) continue;
+
+    const target = await resolvedShareViewTarget(input.rootDir, change.path);
+    const incoming = await inspectIncomingPullPath(target);
+    if (incoming === "absent") continue;
+    materializationExclusions.add(change.path);
+    const entry: UnjournalablePath =
+      incoming === "non-file"
+        ? { path: change.path, reason: "non-file-replacement" }
+        : await collisionEntry(change.path, target);
+    unjournalablePaths.push(entry);
+    if (entry.reason !== "non-file-replacement") newlyCollidingPaths.push(change.path);
+  }
+  // Two spellings of one path in this pull, such as `notes.md` and
+  // `Notes.md`, share one file on a disk that ignores case. The first is
+  // written. Each later one is held back, recorded before that write, and
+  // released below if the disk gives it its own file.
+  const firstSpellings = new Map<string, string>();
+  for (const change of pull.changedPaths) {
+    if (change.operation === "delete" || materializationExclusions.has(change.path)) continue;
+    const key = pathCollisionKey(change.path);
+    const first = firstSpellings.get(key) ?? change.path;
+    firstSpellings.set(key, first);
+    if (first === change.path) continue;
+    materializationExclusions.add(change.path);
+    heldSpellings.set(change.path, first);
+    unjournalablePaths.push({ path: change.path, reason: "spelling-collision", owner: first });
+    newlyCollidingPaths.push(change.path);
+  }
+  if (newlyCollidingPaths.length > 0) {
+    await recordCollisionPaths(records, input.shareId, newlyCollidingPaths);
   }
   const excludedPaths = pull.changedPaths
     .filter((change) => materializationExclusions.has(change.path))
@@ -2844,16 +2724,14 @@ async function refreshSharedViewOnce(
     (change) => !materializationExclusions.has(change.path),
   );
   const pendingMaterializationPaths = pathsToMaterialize.map((change) => change.path);
-  if (input.trackPendingMaterialization) {
-    // A collision record is durable debt of its own. Clear duplicate pending
-    // counts only for those paths. Other exclusions, including the one-pass
-    // protection after a damaged collision record is quarantined, must keep
-    // their pending debt until a later capture materializes them.
-    await clearAllPendingMaterializationPaths(
-      records,
-      excludedPaths.filter((path) => collisionRecordedPaths.has(path)),
-    );
-  }
+  // A collision record is durable debt of its own. Clear duplicate pending
+  // counts only for those paths. Other exclusions, including the one-pass
+  // protection after a damaged collision record is quarantined, must keep
+  // their pending debt until a later capture materializes them.
+  await clearAllPendingMaterializationPaths(
+    records,
+    excludedPaths.filter((path) => collisionRecordedPaths.has(path)),
+  );
   const { kept, owners } = await materializeSharedViewPaths(
     input.rootDir,
     input.workspaceId,
@@ -2901,17 +2779,15 @@ async function refreshSharedViewOnce(
     releasedPaths.add(change.path);
     pendingMaterializationPaths.push(change.path);
   }
-  if (input.trackPendingMaterialization) {
-    // The latest canonical value discharges every earlier attempt recorded
-    // for this path. A page retried after failing before cursor commit can
-    // increment its debt more than once, so decrementing once would leave a
-    // clean projection reported as pending. A delete left undone keeps its debt.
-    await clearAllPendingMaterializationPaths(
-      records,
-      pendingMaterializationPaths.filter((path) => !kept.includes(path)),
-    );
-    await clearPullInFlightMarker(records);
-  }
+  // The latest canonical value discharges every earlier attempt recorded
+  // for this path. A page retried after failing before cursor commit can
+  // increment its debt more than once, so decrementing once would leave a
+  // clean projection reported as pending. A delete left undone keeps its debt.
+  await clearAllPendingMaterializationPaths(
+    records,
+    pendingMaterializationPaths.filter((path) => !kept.includes(path)),
+  );
+  await clearPullInFlightMarker(records);
   await pull.commitCursor();
   input.onPullCommitted?.({
     cursor: pull.nextCursor,
@@ -2945,7 +2821,7 @@ type ShareViewRefreshCompositionInput = {
   Parameters<typeof refreshSharedViewOnce>[0],
   | "excludeFromMaterialization"
   | "unjournalablePaths"
-  | "trackPendingMaterialization"
+  | "protectedPaths"
   | "preTrackedPaths"
   | "projectedHashes"
 >;
@@ -2993,7 +2869,6 @@ async function refreshCapturedShareView(
         ...(captured.collisionRecordQuarantined ? preTrackedPaths : []),
       ]),
       unjournalablePaths: captured.unjournalablePaths,
-      trackPendingMaterialization: true,
       preTrackedPaths,
       projectedHashes,
     },
@@ -3099,20 +2974,11 @@ export function createShareViewLifecycle(owner: ShareViewFilesOwnerCapability) {
       active(input, async (records) => {
         try {
           const captured = await captureStandaloneShareViewDivergence(input, records, true);
-          return {
-            ok: true as const,
-            captured: {
-              ...captured,
-              collisionRecordQuarantined: captured.collisionRecordQuarantined ?? false,
-            },
-          };
+          return { ok: true as const, captured };
         } catch (error) {
           return standaloneShareViewFailureOutcome(error, 0);
         }
       }),
-    refreshOnce: (input: Parameters<typeof refreshSharedViewOnce>[0]) => {
-      return active(input, (records) => refreshSharedViewOnce(input, records));
-    },
     refreshCaptured: (input: Parameters<typeof refreshCapturedShareView>[0]) => {
       return active(input, (records) => refreshCapturedShareView(input, records));
     },

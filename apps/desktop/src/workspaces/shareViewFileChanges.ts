@@ -64,8 +64,7 @@ import { diskSpelling } from "./diskSpelling";
 interface ShareViewFileChangeScope {
   workspaceId: string;
   rootPath: string;
-  shareViewStore: () => CaptureVersionedTextStore;
-  assertPathAllowed?: (path: string) => void;
+  store: CaptureVersionedTextStore;
   /** Throws when the change may no longer commit, such as after another account signed in. */
   assertAdmitted: () => void;
   owner: ShareViewFilesOwnerCapability;
@@ -79,52 +78,25 @@ type PublicShareViewFileChangeScope = Omit<
 
 export function createShareViewFileChanges(owner: ShareViewFilesOwnerCapability) {
   const projection = shareViewFilesProjection(owner);
-  const owned = <T extends PublicShareViewFileChangeScope, Result>(
-    input: T,
-    operation: (
-      ownedInput: T &
-        Pick<ShareViewFileChangeScope, "owner" | "projection" | "workspaceId" | "rootPath">,
-    ) => Promise<Result>,
-  ) =>
-    withActiveShareViewFilesOwnerOperation(owner, {}, () => {
-      const resource = assertActiveShareViewFilesOwner(owner);
-      return operation({
-        ...input,
-        workspaceId: resource.storeWorkspaceId,
-        rootPath: resource.rootPath,
-        owner,
-        projection,
+  const owned =
+    <Fields, Result>(operation: (input: ShareViewFileChangeScope & Fields) => Promise<Result>) =>
+    async (input: PublicShareViewFileChangeScope & Fields) =>
+      withActiveShareViewFilesOwnerOperation(owner, {}, () => {
+        const resource = assertActiveShareViewFilesOwner(owner);
+        return operation({
+          ...input,
+          workspaceId: resource.storeWorkspaceId,
+          rootPath: resource.rootPath,
+          owner,
+          projection,
+        });
       });
-    });
   return {
-    writeText: async (
-      input: PublicShareViewFileChangeScope & {
-        relativePath: string;
-        text: string;
-        expectedContentHash: string;
-      },
-    ) => owned(input, applyShareViewTextWrite),
-    createFile: async (
-      input: PublicShareViewFileChangeScope & {
-        relativePath: string;
-        initialText: string;
-      },
-    ) => owned(input, applyShareViewFileCreate),
-    movePath: async (
-      input: PublicShareViewFileChangeScope & {
-        fromPath: string;
-        toPath: string;
-      },
-    ) => owned(input, applyShareViewPathMove),
-    deletePath: async (input: PublicShareViewFileChangeScope & { relativePath: string }) =>
-      owned(input, applyShareViewPathDelete),
-    importFiles: async (
-      input: PublicShareViewFileChangeScope & {
-        absolutePaths: string[];
-        screenAgainstRoots: string[] | null;
-        targetDir: string | undefined;
-      },
-    ) => owned(input, applyShareViewFileImport),
+    writeText: owned(applyShareViewTextWrite),
+    createFile: owned(applyShareViewFileCreate),
+    movePath: owned(applyShareViewPathMove),
+    deletePath: owned(applyShareViewPathDelete),
+    importFiles: owned(applyShareViewFileImport),
   };
 }
 
@@ -169,7 +141,6 @@ async function markPendingWhileAdmitted(
   paths: readonly string[],
 ): Promise<void> {
   input.assertAdmitted();
-  if (paths.length === 0) return;
   await input.projection.markPending(input.rootPath, paths);
   try {
     input.assertAdmitted();
@@ -191,22 +162,15 @@ async function markMutateMaterializeAndClear(
   const { paths, changed } = targets;
   await markPendingWhileAdmitted(input, paths);
   await mutate();
-  if (changed.length > 0) {
-    await input.projection.materialize(input.rootPath, input.workspaceId, changed, store);
-  }
-  if (paths.length > 0) {
-    await input.projection.settlePending(input.rootPath, paths);
-  }
+  await input.projection.materialize(input.rootPath, input.workspaceId, changed, store);
+  await input.projection.settlePending(input.rootPath, paths);
 }
 
 function mutateWithOwner<T>(
-  input: Pick<ShareViewFileChangeScope, "owner" | "rootPath" | "workspaceId">,
+  input: Pick<ShareViewFileChangeScope, "owner">,
   mutation: () => Promise<T>,
 ): Promise<T> {
-  assertActiveShareViewFilesOwner(input.owner, {
-    rootPath: input.rootPath,
-    storeWorkspaceId: input.workspaceId,
-  });
+  assertActiveShareViewFilesOwner(input.owner);
   return mutation();
 }
 
@@ -227,7 +191,7 @@ async function applyShareViewTextWrite(
     "write path",
     input.relativePath,
   );
-  const store = input.shareViewStore();
+  const { store } = input;
   const main = await store.ensureMainVersion({
     workspaceId: input.workspaceId,
   });
@@ -296,7 +260,7 @@ async function applyShareViewFileCreate(
     "file path",
     input.relativePath,
   );
-  const store = input.shareViewStore();
+  const { store } = input;
   const main = await store.ensureMainVersion({
     workspaceId: input.workspaceId,
   });
@@ -371,7 +335,7 @@ async function applyShareViewPathMove(
   if (to === from || to.startsWith(`${from}/`)) {
     throw new Error(`Cannot move a path into itself: ${input.fromPath}`);
   }
-  const store = input.shareViewStore();
+  const { store } = input;
   const main = await store.ensureMainVersion({
     workspaceId: input.workspaceId,
   });
@@ -540,7 +504,7 @@ async function applyShareViewPathDelete(
     "delete path",
     input.relativePath,
   );
-  const store = input.shareViewStore();
+  const { store } = input;
   const main = await store.ensureMainVersion({
     workspaceId: input.workspaceId,
   });
@@ -605,11 +569,12 @@ async function applyShareViewPathDelete(
 async function applyShareViewFileImport(
   input: ShareViewFileChangeScope & {
     absolutePaths: string[];
+    assertPathAllowed(path: string): void;
     screenAgainstRoots: string[] | null;
     targetDir: string | undefined;
   },
 ): Promise<ImportCopyOutcome> {
-  const store = input.shareViewStore();
+  const { store } = input;
   const main = await store.ensureMainVersion({
     workspaceId: input.workspaceId,
   });
@@ -696,7 +661,7 @@ async function applyShareViewFileImport(
     const paths = isFolderSource(source)
       ? source.entries.filter((entry) => !entry.folder).map((entry) => `${name}/${entry.path}`)
       : [name];
-    for (const path of paths) input.assertPathAllowed?.(landedPath(path));
+    for (const path of paths) input.assertPathAllowed(landedPath(path));
   }
 
   const imported: string[] = [];
@@ -705,7 +670,7 @@ async function applyShareViewFileImport(
   const wantedName = new Map(planned.map(({ source, name }) => [source, name]));
   const write = async (name: string, content: OwnableContent) => {
     const path = landedPath(name);
-    input.assertPathAllowed?.(path);
+    input.assertPathAllowed(path);
     await markPendingWhileAdmitted(input, [path]);
     await input.projection.writeStoreContent({
       store,
