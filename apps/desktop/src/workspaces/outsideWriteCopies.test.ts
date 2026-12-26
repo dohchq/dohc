@@ -247,6 +247,83 @@ describe("materialization keeps outside bytes before replacement", () => {
     for (const [, name] of after) expect(await readFile(file(name), "utf8")).toBe("local");
   });
 
+  it.each([true, false])(
+    "keeps the notice at the source if a hard link takes the destination, first move=%s",
+    async (first) => {
+      const { rootPath, copies, workspace, isRecorded } = await setup();
+      const file = (name: string) => join(rootPath, name);
+      await writeFile(file("a.mov"), "local");
+      const incoming = { sha256: hash("other") };
+      if (!first)
+        await copies.beforeWrite(
+          "a.mov",
+          incoming,
+          () => true,
+          isRecorded,
+          async (_, name) => rename(file("a.mov"), file(name)),
+        );
+      const before = await copies.list();
+      const path = first ? "a.mov" : "a (kept copy).mov";
+      let competitor = "";
+      await expect(
+        copies.beforeWrite(
+          path,
+          incoming,
+          () => true,
+          isRecorded,
+          async (_, name) => {
+            competitor = file(name);
+            await link(file(path), competitor);
+            throw new Error("name taken");
+          },
+        ),
+      ).rejects.toThrow("name taken");
+      const reopened = outsideWriteCopies(workspace);
+      expect(await reopened.list()).toEqual(before);
+      await unlink(competitor);
+      expect(await reopened.list()).toEqual(before);
+      if (!first)
+        await expect(
+          reopened.beforeWrite(path, Buffer.from("local"), () => true, isRecorded),
+        ).resolves.toMatchObject({ unchanged: true });
+    },
+  );
+
+  it("keeps a new notice when another interrupted move becomes readable again", async () => {
+    const { rootPath, copies, isRecorded } = await setup();
+    const file = (name: string) => join(rootPath, name);
+    async function arrive(path: string) {
+      await writeFile(file(path), "local");
+      return copies.beforeWrite(
+        path,
+        { sha256: hash("other") },
+        () => true,
+        isRecorded,
+        async (_, name) => {
+          await rename(file(path), file(name));
+          if (path === "first.mov") throw new Error("lost reply");
+        },
+      );
+    }
+    await expect(arrive("first.mov")).rejects.toThrow("lost reply");
+    const actual = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
+    const first = join(await actual.realpath(rootPath), "first (kept copy).mov");
+    let failed = false;
+    vi.mocked(lstat).mockImplementation((async (path: PathLike, options?: StatOptions) => {
+      if (!failed && path === first) {
+        failed = true;
+        throw Object.assign(new Error("busy"), { code: "EACCES" });
+      }
+      return actual.lstat(path, options);
+    }) as typeof lstat);
+    await arrive("second.mov");
+    expect(failed).toBe(true);
+    expect(await copies.list()).toHaveLength(2);
+    await expect(
+      copies.beforeWrite("second (kept copy).mov", Buffer.from("local"), () => true, isRecorded),
+    ).resolves.toMatchObject({ unchanged: true });
+  });
+
   it("recognizes a kept file even when realpath preserves an alternate folder spelling", async () => {
     const { rootPath, copies, isRecorded } = await setup();
     const folder = join(rootPath, "Photos");
@@ -274,6 +351,48 @@ describe("materialization keeps outside bytes before replacement", () => {
         isRecorded,
       ),
     ).resolves.toMatchObject({ unchanged: true });
+  });
+
+  it("retires a notice before recreating its missing folder with different case", async () => {
+    const { rootPath, copies, isRecorded } = await setup();
+    const folder = join(rootPath, "Photos");
+    const film = join(folder, "a.mov");
+    await mkdir(folder);
+    await writeFile(film, "local");
+    await copies.beforeWrite(
+      "Photos/a.mov",
+      { sha256: hash("other") },
+      () => true,
+      isRecorded,
+      async (_, name) => rename(film, join(folder, name)),
+    );
+    await rename(folder, join(rootPath, "saved"));
+    await copies.beforeWrite(
+      "photos/a (kept copy).mov",
+      Buffer.from("other"),
+      () => true,
+      isRecorded,
+    );
+    expect(await readdir(join(rootPath, ".dohc/local/outside-write-copies"))).toEqual([]);
+  });
+
+  it("allows a decomposed folder spelling from realpath only on macOS", async () => {
+    const { rootPath, copies, isRecorded } = await setup();
+    const actual = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
+    const folder = "Café";
+    const onDisk = join(rootPath, folder.normalize("NFD"));
+    await mkdir(onDisk);
+    vi.mocked(realpath).mockImplementation((async (path: PathLike) =>
+      actual.realpath(path === join(rootPath, folder) ? onDisk : path)) as typeof realpath);
+    const place = copies.beforeWrite(
+      "Café/a.mov",
+      { sha256: hash("other") },
+      () => true,
+      isRecorded,
+    );
+    if (process.platform === "darwin")
+      await expect(place).resolves.toMatchObject({ useHead: true });
+    else await expect(place).rejects.toThrow("linked folder");
   });
 
   it("retires a missing notice before reuse with a Unicode-equivalent name", async () => {

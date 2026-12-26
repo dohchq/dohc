@@ -8,6 +8,7 @@ import {
   readdir,
   realpath,
   rename,
+  stat,
   unlink,
   type FileHandle,
 } from "node:fs/promises";
@@ -16,7 +17,7 @@ import { z } from "zod";
 import { pathCollisionKey } from "@dohc/workspace-contracts/path-floor";
 import type { StoredContent } from "@dohc/workspace-engine-client";
 import { atomicWriteFile } from "../atomicReplaceFile";
-import { folderIdentity, identityOf } from "./folderIdentity";
+import { identityOf } from "./folderIdentity";
 import {
   localStateFolder,
   localStateOpened,
@@ -64,6 +65,19 @@ async function readRecord(path: string) {
     return CopyRecord.parse(JSON.parse(text));
   } catch (cause) {
     throw new CopyRecordError(path, cause);
+  }
+}
+
+async function existingRecord(path: string) {
+  try {
+    return await readRecord(path);
+  } catch (error) {
+    if (
+      error instanceof CopyRecordError &&
+      (error.cause as NodeJS.ErrnoException)?.code === "ENOENT"
+    )
+      return null;
+    throw error;
   }
 }
 
@@ -146,18 +160,30 @@ export function outsideWriteCopies(workspace: LocalStateWorkspace) {
     });
     return entry?.isFile() ? entry : null;
   }
+  async function parentIdentity(path: string) {
+    const folder = await stat(dirname(path), { bigint: true }).catch(
+      (error: NodeJS.ErrnoException) => {
+        if (error.code === "ENOENT" || error.code === "ENOTDIR") return null;
+        throw error;
+      },
+    );
+    return folder?.isDirectory() ? identityOf(folder) : null;
+  }
   // Keep an inaccessible receipt and report it when listing. Do not let
   // another directory's failure block this write. Compare the folders on
   // disk too, since realpath can preserve the case supplied by the caller.
   async function relatedPath(copy: string, path: string, target: string) {
+    const sameSpelling = () =>
+      pathCollisionKey(posix.dirname(copy)) === pathCollisionKey(posix.dirname(path));
     try {
       const saved = await checked(copy);
       if (dirname(saved) === dirname(target)) return saved;
-      const folder = await folderIdentity(dirname(saved));
-      if (folder && folder === (await folderIdentity(dirname(target)))) return saved;
+      const folder = await parentIdentity(saved);
+      // Before creating a missing folder, retire stale notices even if
+      // the incoming name uses a different spelling on a folding disk.
+      if (folder === (await parentIdentity(target)) && (folder || sameSpelling())) return saved;
     } catch (error) {
-      if (pathCollisionKey(posix.dirname(copy)) === pathCollisionKey(posix.dirname(path)))
-        throw error;
+      if (sameSpelling()) throw error;
     }
     return undefined;
   }
@@ -202,20 +228,26 @@ export function outsideWriteCopies(workspace: LocalStateWorkspace) {
     } catch (error) {
       return retry(error);
     }
-    if (original(copy)) {
+    if (copy && original(copy)) {
+      // A competing hard link can take the destination before the exclusive
+      // rename. If the source also survived, keep the notice where it was.
+      if (copy.nlink > 1n) {
+        try {
+          const previous = await existingRecord(receipt);
+          if (original(await copyEntry(previous?.copy ?? record.path))) {
+            await unlink(moving);
+            return;
+          }
+        } catch (error) {
+          return retry(error);
+        }
+      }
       await rename(moving, receipt);
       return;
     }
     // A second move can finish and lose its reply, then the person can
     // move that copy away. The old notice must not point to the arrival.
-    const previous = await readRecord(receipt).catch((error: unknown) => {
-      if (
-        error instanceof CopyRecordError &&
-        (error.cause as NodeJS.ErrnoException)?.code === "ENOENT"
-      )
-        return null;
-      throw error;
-    });
+    const previous = await existingRecord(receipt);
     if (previous?.id === record.id) {
       try {
         const prior = await copyEntry(previous.copy);
@@ -288,10 +320,13 @@ export function outsideWriteCopies(workspace: LocalStateWorkspace) {
       if (error.code === "ENOENT") return null;
       throw error;
     });
-    const unlinked =
-      process.platform === "linux"
-        ? relative === path
-        : relative.toLowerCase() === path.toLowerCase();
+    // macOS can return a decomposed spelling for an ordinary directory.
+    // Windows can store those two spellings as distinct directories.
+    const spelling = (name: string) => {
+      if (process.platform === "linux") return name;
+      return (process.platform === "darwin" ? name.normalize("NFC") : name).toLowerCase();
+    };
+    const unlinked = spelling(relative) === spelling(path);
     const plain = unlinked && (entry === null || entry.isFile());
     if (!entry?.isFile() || entry.isSymbolicLink()) return { plain, unlinked, source: null };
     return { plain, unlinked, source: { absolute, entry, sha256: await digest(absolute) } };
@@ -346,8 +381,8 @@ export function outsideWriteCopies(workspace: LocalStateWorkspace) {
   }
   // Someone may have moved a copy away since the last notice poll. Reuse
   // its name only after retiring the old receipt, including a pending move.
-  async function beforeReuse(path: string) {
-    const { rows, errors, deferred } = await records();
+  async function beforeReuse(path: string, snapshot?: Awaited<ReturnType<typeof records>>) {
+    const { rows, errors, deferred } = snapshot ?? (await records());
     if (errors.length) throw errors[0];
     const leaf = (name: string) => pathCollisionKey(posix.basename(name));
     const name = leaf(path);
@@ -389,7 +424,10 @@ export function outsideWriteCopies(workspace: LocalStateWorkspace) {
     moved?: SavedCopy,
   ) {
     const { absolute, entry, sha256 } = source;
-    const { rows: savedRecords, errors } = await records();
+    // Use one snapshot through name selection and publication. Retrying
+    // deferred recovery midway could leave the new notice out of the cache.
+    const snapshot = await records();
+    const { rows: savedRecords, errors } = snapshot;
     if (errors.length) throw errors[0];
     const dir = await directory();
     // Copies of the same bytes can be reused. Moved originals can have
@@ -401,16 +439,7 @@ export function outsideWriteCopies(workspace: LocalStateWorkspace) {
         ? `moved-${id}.json`
         : createHash("sha256").update(path).update(sha256).digest("hex") + ".json");
     const receipt = join(dir, name);
-    const previous = keepOriginal
-      ? null
-      : await readRecord(receipt).catch((error: unknown) => {
-          if (
-            error instanceof CopyRecordError &&
-            (error.cause as NodeJS.ErrnoException)?.code === "ENOENT"
-          )
-            return null;
-          throw error;
-        });
+    const previous = keepOriginal ? null : await existingRecord(receipt);
     if (previous !== null) {
       const record = previous;
       const savedPath = await checked(record.copy);
@@ -493,7 +522,7 @@ export function outsideWriteCopies(workspace: LocalStateWorkspace) {
         throw error;
       });
       if (taken) continue;
-      await beforeReuse(copy);
+      await beforeReuse(copy, snapshot);
       if (keepOriginal) {
         // The engine moves the original itself, so an editor that still has
         // it open keeps writing into the kept copy. Both moves are exclusive.

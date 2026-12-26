@@ -369,6 +369,35 @@ describe("large files", () => {
     },
   );
 
+  it.each(["busy", "unsupported"])(
+    "pushes a change already recorded before the next file fails, server %s",
+    async (response) => {
+      vi.spyOn(console, "error").mockImplementation(() => {});
+      const journal: string[] = [];
+      const published: string[] = [];
+      pushMock.mockImplementation(async () => {
+        const toSend = journal.splice(0);
+        published.push(...toSend);
+        return { ...pushed, pushed: toSend.length, sharingDeclined: [] };
+      });
+      sendLargeFilesMock.mockImplementationOnce(async () => {
+        journal.push("first.mov");
+        if (response === "busy") throw new RelayBusyError();
+        return { accepted: false as const };
+      });
+      const sync = engine({ capture: capture() });
+      await sync.start();
+      expect(published).toEqual(["first.mov"]);
+      expect(sync.snapshot()).toMatchObject({ pendingChangeCount: 0, lastSyncedAtMs: 12345 });
+      const delay = response === "busy" ? 60_000 : 600_000;
+      await vi.advanceTimersByTimeAsync(delay - 1);
+      expect(sendLargeFilesMock).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(sendLargeFilesMock).toHaveBeenCalledTimes(2);
+      await sync.stop();
+    },
+  );
+
   it("resume after an ordinary push during a long download", async () => {
     sendLargeFilesMock.mockResolvedValueOnce({ ...sent, hasMore: true });
     const operations = mockOperations();

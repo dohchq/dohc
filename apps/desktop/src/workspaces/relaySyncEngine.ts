@@ -773,9 +773,10 @@ export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyn
         }, retryMs);
         largeFilesTimer = timer;
       }
-      if (!sent?.accepted) return;
-      largeFilesPending ||= sent.hasMore;
-      if (sent.hasChanges) await push();
+      if (sent?.accepted) largeFilesPending ||= sent.hasMore;
+      // The engine journals each completed file. A later error or refusal
+      // can lose the batch result after earlier files are ready to publish.
+      if (!sent?.accepted || sent.hasChanges) await push();
     };
     let pageWritten = false;
     const stoppedWaiting = new Error("The move stopped waiting while large files arrived.");
