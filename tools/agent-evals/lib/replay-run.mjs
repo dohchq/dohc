@@ -1,6 +1,6 @@
 // Asks Claude Code for the next step of a replay and stops it there, for every replay in a list.
 
-import { execFile, spawn } from "node:child_process";
+import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { appendFile, mkdir, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
@@ -13,7 +13,7 @@ import { sessionsRoot } from "./find.mjs";
 import { gradeStep } from "./mistakes.mjs";
 import { insideFolder, prepareReplay, textEdits } from "./replay.mjs";
 import { brief } from "./run-record.mjs";
-import { sampleEnvironment, stopTree } from "./sample.mjs";
+import { sampleEnvironment, spawnAgent, stopTree } from "./sample.mjs";
 import { shellFolder } from "./shell-folder.mjs";
 
 const run = promisify(execFile);
@@ -121,7 +121,7 @@ export async function runReplay({
     env: environment.env,
     folder: shellFolder(ready.seen),
   };
-  const child = spawn(
+  const child = spawnAgent(
     programs.claude,
     [
       "-p",
@@ -133,7 +133,7 @@ export async function runReplay({
       ...["--permission-mode", "bypassPermissions", "--permission-prompt-tool", "stdio"],
       ...(ready.place.additionalWorkingDirectories ?? []).flatMap((dir) => ["--add-dir", dir]),
     ],
-    { cwd: ready.project, env, stdio: ["pipe", "pipe", "pipe"] },
+    { cwd: ready.project, env },
   );
   if (child.pid) setPriority(child.pid, constants.priority.PRIORITY_BELOW_NORMAL);
   return new Promise((resolve) => {

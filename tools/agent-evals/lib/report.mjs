@@ -85,11 +85,14 @@ export function summarize({ cases, rows, baseline, environment, size }) {
       ),
     );
   const total = (pick) => rows.reduce((sum, row) => sum + (row.usage ? pick(row.usage) : 0), 0);
+  lines.push("");
+  if (size)
+    lines.push(
+      `The agent reads ${Object.entries(size)
+        .map(([name, bytes]) => `${name} (${bytes.toLocaleString("en-US")} bytes)`)
+        .join(", ")}.`,
+    );
   lines.push(
-    "",
-    `The agent reads ${Object.entries(size)
-      .map(([name, bytes]) => `${name} (${bytes.toLocaleString("en-US")} bytes)`)
-      .join(", ")}.`,
     `${rows.length} samples reported ${total((usage) => usage.inputTokens + usage.outputTokens).toLocaleString("en-US")} tokens.`,
     "",
   );

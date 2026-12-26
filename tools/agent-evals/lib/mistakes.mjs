@@ -205,7 +205,10 @@ for (const rule of Object.values(MISTAKES))
   };
 
 /** What a replayed step shows: the mistake again, the right choice, or neither yet. */
-export function gradeStep(rule, step) {
+export function gradeStep(rule, recorded) {
+  // A denied action did not run. Keep it in the recording without counting it as a successful alternative.
+  const step = { ...recorded, calls: recorded.calls.filter((call) => !call.refused) };
+  if (recorded.calls.length && !step.calls.length) return { undecided: true };
   const mistake = MISTAKES[rule].again(step);
   if (mistake) return { pass: false, mistake };
   return MISTAKES[rule].decided(step) ? { pass: true } : { undecided: true };

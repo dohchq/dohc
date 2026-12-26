@@ -145,9 +145,21 @@ export function sampleEnvironment({ home, temp, bin, programs, sampleDir }) {
   };
 }
 
+// Give each Unix agent its own process group. Both runners resolve on close, once inherited pipes close.
+export function spawnAgent(program, args, options) {
+  return spawn(program, args, { ...options, detached: !windows, stdio: ["pipe", "pipe", "pipe"] });
+}
+
 export function stopTree(child) {
+  if (!child.pid) return;
   if (windows) spawn("taskkill", ["/pid", String(child.pid), "/T", "/F"]);
-  else child.kill("SIGKILL");
+  else {
+    try {
+      process.kill(-child.pid, "SIGKILL");
+    } catch (error) {
+      if (error.code !== "ESRCH") throw error;
+    }
+  }
 }
 
 async function prepareSample({
@@ -262,11 +274,10 @@ function converse({ evalCase, environment, sample, programs, route, timeoutMs })
   const record = new Run({ ...sample, evalCase });
   const turns = evalCase.turns ?? [evalCase.prompt];
   return new Promise((resolve) => {
-    const child = spawn(programs.claude, claudeArguments(environment, sampleDir), {
+    const child = spawnAgent(programs.claude, claudeArguments(environment, sampleDir), {
       cwd: project,
       // BASH_ENV runs before each of the agent's commands and takes the model route out of its shell.
       env: { ...env, ...route, BASH_ENV: join(sampleDir, "shell-start.sh") },
-      stdio: ["pipe", "pipe", "pipe"],
     });
     // Samples mostly wait for the model, so they give way to other work on this computer.
     if (child.pid) setPriority(child.pid, constants.priority.PRIORITY_BELOW_NORMAL);

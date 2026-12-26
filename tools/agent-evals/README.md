@@ -47,7 +47,7 @@ A replayed step is a **mistake**, **right**, or **something else first**, such a
 - Choose replays by whether the agent reached the decision, not by whether it got it wrong. Otherwise the second run looks better by chance.
 - A replay is close to the real session, not identical. The model doesn't get back its earlier thinking, and a few of Claude Code's own notices differ.
 
-After changing a rule in [mistakes.mjs](lib/mistakes.mjs), `node run.mjs regrade --out <folder>` applies it to a finished run without asking the model again.
+After changing a rule in [mistakes.mjs](lib/mistakes.mjs), `node run.mjs regrade --out <folder>` refreshes the replay results and summary without asking the model again. Regrade the baseline first and pass its updated `--baseline <results.jsonl>` when you want the comparison. If a hook blocked the only action, the decision stays open. The saved sample retains the attempted command.
 
 ## Add a mistake
 

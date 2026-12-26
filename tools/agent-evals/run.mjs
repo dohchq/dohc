@@ -31,7 +31,7 @@ const USAGE = `Usage:
       [--against <folder>] [--case a,b] [--samples 3] [--concurrency 8] [--baseline <results.jsonl>] [--model <id>]
       Asks for the next step at each of those points again. Nothing the agent asks for runs.
       Give --against the environment you started from, so documents a session had read change too.
-  run.mjs regrade --out <folder>
+  run.mjs regrade --out <folder> [--baseline <results.jsonl>]
       Applies the current rules to replays that already ran, without asking the model again.`;
 
 // Keep samples out of the repository. Use --samples-root if the temp folder inherits instructions.
@@ -325,10 +325,20 @@ async function regrade(options) {
       });
     }
   }
+  if (!rows.length || rows.some((row) => !row.replay))
+    throw new Error("Regrade needs saved replay samples");
+  const cases = [...new Set(rows.map((row) => row.case))].map((id) => ({ id, kind: "bad" }));
+  const summary = summarize({
+    rows,
+    cases,
+    baseline: options.baseline && (await readRows(options.baseline)),
+    environment: { model: rows[0].model, effort: "recorded" },
+  });
   await writeFile(
     join(out, "results.jsonl"),
     rows.map((row) => `${JSON.stringify(row)}\n`).join(""),
   );
+  await writeFile(join(out, "summary.md"), summary);
   for (const id of new Set(rows.map((row) => row.case))) {
     const mine = rows.filter((row) => row.case === id);
     const count = (test) => mine.filter(test).length;

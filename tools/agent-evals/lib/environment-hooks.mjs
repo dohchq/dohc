@@ -87,7 +87,7 @@ async function throughHook(call, { environment, tree, folder }) {
     );
     if (answer?.updatedInput) return { ...call, input: answer.updatedInput, asked: call.input };
     if (answer?.permissionDecision === "deny")
-      return { ...call, refused: answer.permissionDecisionReason };
+      return { ...call, refused: answer.permissionDecisionReason || "denied by hook" };
   }
   return call;
 }

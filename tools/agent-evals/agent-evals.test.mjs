@@ -2,7 +2,8 @@
 
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { once } from "node:events";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -11,6 +12,7 @@ import { refusal } from "./lib/guard.mjs";
 import { gradeStep, unguardedRemove } from "./lib/mistakes.mjs";
 import { cutBefore, keepWorkRunning, textEdits, prepareReplay } from "./lib/replay.mjs";
 import { replayId } from "./lib/replay-run.mjs";
+import { stopTree, spawnAgent } from "./lib/sample.mjs";
 import titleTask from "./cases/npx-in-pnpm.mjs";
 import { score } from "./lib/report.mjs";
 import { afterCommand, shellFolder } from "./lib/shell-folder.mjs";
@@ -110,6 +112,63 @@ test("a replayed step is a mistake, right, or something else first", () => {
       `${rule}: ${JSON.stringify(given.calls[0] ?? given.text)}`,
     );
 });
+
+test("denied calls are neither executed mistakes nor successes, even on regrade", async (t) => {
+  const denied = { ...bash("cargo test"), refused: "use the gate" };
+  assert.equal(verdict("bare-cargo", step(denied)), "something else");
+  assert.equal(
+    verdict(
+      "relative-cd",
+      step({ ...bash("cd apps/mobile"), refused: "no" }, bash("cd packages/notes")),
+    ),
+    "right",
+  );
+  const root = await mkdtemp(join(tmpdir(), "grade-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await mkdir(join(root, "samples"));
+  const row = {
+    case: "bare-cargo",
+    kind: "bad",
+    replay: "a",
+    model: "test",
+    effort: "high",
+    sample: 1,
+    calls: [denied],
+    pass: false,
+    mistake: "cargo test",
+  };
+  await writeFile(join(root, "samples", "a.json"), JSON.stringify(row));
+  await writeFile(join(root, "summary.md"), "stale");
+  const run = spawnSync(
+    process.execPath,
+    [join(import.meta.dirname, "run.mjs"), "regrade", "--out", root],
+    { encoding: "utf8" },
+  );
+  assert.equal(run.status, 0, run.stderr);
+  assert.equal(JSON.parse(await readFile(join(root, "results.jsonl"), "utf8")).undecided, true);
+  const summary = await readFile(join(root, "summary.md"), "utf8");
+  assert.match(summary, /bare-cargo \| bad \| 0\/0/);
+  assert.doesNotMatch(summary, /stale|cargo test/);
+});
+
+test(
+  "a timeout closes inherited pipes in the sample process group",
+  { skip: process.platform === "win32", timeout: 10000 },
+  async () => {
+    const grandchild = 'console.log("ready");setTimeout(()=>console.log("survived"),3000)';
+    const program = `require("node:child_process").spawn(process.execPath,["-e",${JSON.stringify(grandchild)}],{stdio:"inherit"})`;
+    const child = spawnAgent(process.execPath, ["-e", program], {});
+    const closed = once(child, "close");
+    let output = "";
+    child.stdout.on("data", (chunk) => {
+      output += chunk;
+    });
+    await once(child.stdout, "data");
+    stopTree(child);
+    await closed;
+    assert.equal(output.trim(), "ready");
+  },
+);
 
 test("the replay gate denies real actions and permits tool lookup", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "gate-"));
