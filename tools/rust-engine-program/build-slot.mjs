@@ -65,7 +65,7 @@ export function resolveBuildBudget(env = process.env, host = {}) {
   if (!root) return null;
   const slots = 4;
   const cores = host.cores ?? availableParallelism();
-  const floor = Number(env.DOHC_GATE_DISK_FLOOR_GB);
+  const floor = Number(String(env.DOHC_GATE_DISK_FLOOR_GB ?? "").trim() || NaN);
   return {
     root,
     slots,
@@ -390,11 +390,7 @@ export function buildQueueStatus({
   const samples = serviceHistory(root, kind).sort((a, b) => a - b);
   const serviceMs = samples.length ? samples[Math.floor(samples.length / 2)] : null;
   const estimateWait = (position) => {
-    if (
-      serviceMs === null ||
-      position < 1 ||
-      !owners.every((owner) => Number.isFinite(owner.elapsedMs))
-    )
+    if (serviceMs === null || !owners.every((owner) => Number.isFinite(owner.elapsedMs)))
       return null;
     const remaining = owners.map((owner) => Math.max(0, serviceMs - owner.elapsedMs));
     while (remaining.length < slots) remaining.push(0);
@@ -1542,7 +1538,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   let verificationSlots = 1;
   let verificationConfigurationError = null;
   try {
-    verificationSlots = verificationLanes();
+    verificationSlots = values.root ? readVerificationLanes(values.root) : verificationLanes();
   } catch (error) {
     verificationConfigurationError = error.message;
   }

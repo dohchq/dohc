@@ -21,12 +21,20 @@ export function doctor({ ready = false, engine = true, desktop = true, browser =
         {
           encoding: "utf8",
           windowsHide: true,
-          timeout: 10_000,
+          timeout: 60_000,
         },
       ).trim();
       add("PowerShell", Number(version.split(".")[0]) >= 7, version);
-    } catch {
-      add("PowerShell", false, "Install PowerShell 7 and put pwsh.exe on PATH.");
+    } catch (error) {
+      add(
+        "PowerShell",
+        false,
+        error.code === "ETIMEDOUT"
+          ? "The PowerShell version check timed out after 60 seconds."
+          : error.code === "ENOENT"
+            ? "Install PowerShell 7 and put pwsh.exe on PATH."
+            : "Could not run pwsh.exe to check the PowerShell version.",
+      );
     }
   }
   const require = createRequire(join(repoRoot, "apps/desktop/package.json"));
