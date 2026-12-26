@@ -10,6 +10,7 @@ import {
   type WorkspaceMethod,
 } from "../workspace/workspaceWireContract";
 import { VERSIONED_METHOD } from "./versionedWireContract";
+import { CONFLICT_ROW_HARD_CAP_BYTES } from "./engineTextLimits";
 import { VersionedLiveAdapter } from "./versionedLiveAdapter";
 import { VersionedLoopbackEngine } from "../testing/versionedLoopbackEngine";
 
@@ -468,7 +469,7 @@ describe("VersionedLiveAdapter", () => {
     const huge = (id: string): ConflictRecord => ({
       ...conflict,
       id,
-      base: { ...conflictState, snapshot: null },
+      base: { ...conflictState, snapshot: { ...snapshot, text: "茶", byteLength: 3 } },
       incoming: { ...conflictState, snapshot: null },
       current: {
         ...conflictState,
@@ -476,8 +477,8 @@ describe("VersionedLiveAdapter", () => {
           ...snapshot,
           text: null,
           inbandLimitBytes: 128 * 1024,
-          // Each side alone fits the budget; two together cannot.
-          byteLength: 5 * 1024 * 1024,
+          // Two rows would fit only if the inline text counted as one byte.
+          byteLength: CONFLICT_ROW_HARD_CAP_BYTES / 2 - 2,
           blobSha256: bodySha,
         },
       },

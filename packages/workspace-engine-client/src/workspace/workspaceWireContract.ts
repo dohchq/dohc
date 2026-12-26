@@ -16,7 +16,13 @@ import {
   type CollectionQueryResult as CollectionQueryContractResult,
   type CollectionValue,
 } from "@dohc/workspace-contracts/collection";
-import { VersionBlockedSchema, type WriteAuthor } from "../versioned/versionedWireContract";
+import {
+  VersionBlockedSchema,
+  NamedAuthorSchema,
+  LinkAuthorSchema,
+  type AgentAuthor,
+  type WriteAuthor,
+} from "../versioned/versionedWireContract";
 import type { JsonValue } from "../protocol";
 
 export type HeldNoteChangeInput = { path: string } & (
@@ -103,15 +109,7 @@ type WorkspaceJsonObject = {
 export type WorkspaceOpenParams = WorkspaceJsonObject & {
   rootDir: string;
   workspaceId: string;
-  captureAuthor?:
-    | (WorkspaceJsonObject & {
-        kind: "agent";
-        agentId: string;
-        onBehalfOf: string;
-        agentRunId?: string;
-        depth?: number;
-      })
-    | null;
+  captureAuthor?: AgentAuthor | null;
   captureMode?: "none";
   storeMode?: "passive";
   recoverRunningDispatches?: boolean;
@@ -184,31 +182,15 @@ type CollectionListParams = WorkspaceJsonObject & {
   limit?: number;
   cursor?: string;
 };
-export type CollectionListPage = WorkspaceJsonObject & {
-  collections: CollectionListResult["collections"];
-  nextCursor: string | null;
-};
-type CollectionPendingAdoption = WorkspaceJsonObject & {
-  versionId: string;
-  recordId: string;
-  collectionPath: string;
-  filePath: string;
-  objectId: string;
-};
-export type CollectionPendingAdoptionCursor = WorkspaceJsonObject & {
-  filePath: string;
-  recordId: string;
-};
+export type CollectionListPage = typeof CollectionListPageSchema.Type;
+export type CollectionPendingAdoptionCursor = typeof CollectionPendingAdoptionCursorSchema.Type;
 export type CollectionPendingAdoptionsParams = WorkspaceJsonObject & {
   versionId?: string;
   filePath?: string;
   limit?: number;
   cursor?: CollectionPendingAdoptionCursor;
 };
-export type CollectionPendingAdoptionsPage = WorkspaceJsonObject & {
-  adoptions: CollectionPendingAdoption[];
-  nextCursor: CollectionPendingAdoptionCursor | null;
-};
+export type CollectionPendingAdoptionsPage = typeof CollectionPendingAdoptionsPageSchema.Type;
 export type CollectionGetResult = CollectionGetContractResult;
 export type CollectionQueryResult = CollectionQueryContractResult;
 export type CollectionGetRecordResult = CollectionGetRecordContractResult;
@@ -290,16 +272,7 @@ export type AutomationUnsubscribeParams = WorkspaceJsonObject & {
  * once across a handover. `automations.releaseGroups` answers it and
  * `automations.watchGroups` takes it; the relay carries it between them.
  */
-export type AutomationGroupHandover = WorkspaceJsonObject & {
-  floorMs: number;
-  automations: Array<
-    WorkspaceJsonObject & {
-      automationId: string;
-      sinceMs: number;
-      decided: Array<WorkspaceJsonObject & { messageId: string; createdAtMs: number }>;
-    }
-  >;
-};
+export type AutomationGroupHandover = typeof AutomationGroupHandoverSchema.Type;
 
 /** One Collection automation's interest in one Group's messages, optionally only those that start with some text. */
 type AutomationGroupSubscription = WorkspaceJsonObject & {
@@ -490,15 +463,7 @@ export type AutomationRunNowResult =
   WorkspaceMethodResultMap[typeof WORKSPACE_METHOD.automationsRunNow];
 
 type CaptureSetAuthorParams = WorkspaceJsonObject & {
-  author:
-    | (WorkspaceJsonObject & {
-        kind: "agent";
-        agentId: string;
-        onBehalfOf: string;
-        agentRunId?: string;
-        depth?: number;
-      })
-    | null;
+  author: AgentAuthor | null;
 };
 
 export type WorkspaceMethodParamsMap = {
@@ -769,12 +734,7 @@ export function encodeCollectionQueryParams(input: CollectionQueryParams): JsonV
   } as unknown as JsonValue;
 }
 
-export type CollectionBlobResult = WorkspaceJsonObject & {
-  collectionJson: null;
-  blobSha256: string;
-  byteLength: number;
-  inbandLimitBytes: number;
-};
+export type CollectionBlobResult = typeof CollectionBlobResultSchema.Type;
 
 export function collectionResultExpectsBlob(value: JsonValue): boolean {
   return (
@@ -1214,20 +1174,7 @@ const automationClaimFields = {
  * accepted a live-shared record's change from. A link is its grant, never a
  * person's account.
  */
-const SharedChangeAuthorSchema = Schema.Union([
-  mutableStruct({
-    kind: Schema.Literal("named"),
-    userId: Schema.String,
-    grantId: Schema.String,
-    grantGeneration: Schema.Int,
-  }),
-  mutableStruct({
-    kind: Schema.Literal("link"),
-    grantId: Schema.String,
-    grantGeneration: Schema.Int,
-    principalId: Schema.String,
-  }),
-]);
+const SharedChangeAuthorSchema = Schema.Union([NamedAuthorSchema, LinkAuthorSchema]);
 export type SharedChangeAuthor = typeof SharedChangeAuthorSchema.Type;
 
 /**
@@ -1461,12 +1408,7 @@ const WorkspaceResultSchemas = {
     running: Schema.Boolean,
     degraded: Schema.Boolean,
     terminal: Schema.Boolean,
-    phase: Schema.Union([
-      Schema.Literal("starting"),
-      Schema.Literal("importing"),
-      Schema.Literal("ready"),
-      Schema.Literal("degraded"),
-    ]),
+    phase: Schema.Literals(["starting", "importing", "ready", "degraded"]),
     // A write in this workspace found a filesystem with no rename that
     // refuses to replace (FAT, exFAT, some SMB and FUSE mounts). Writes still
     // happen, but a file another program changes at that moment can be lost.
@@ -1754,11 +1696,7 @@ function decodeWorkspaceSchema<S extends Schema.ConstraintDecoder<unknown>>(
 }
 
 export function decodeCollectionBlobResult(value: JsonValue): CollectionBlobResult {
-  return decodeWorkspaceSchema(
-    CollectionBlobResultSchema,
-    value,
-    "blob-backed collection result",
-  ) as CollectionBlobResult;
+  return decodeWorkspaceSchema(CollectionBlobResultSchema, value, "blob-backed collection result");
 }
 
 function decodeCollectionRecordValues(
