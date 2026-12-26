@@ -76,16 +76,17 @@ test("canonical CI verdict requires every mandatory gate step to report PASS", (
 // Read the actual expressions so a removed switch or dependency breaks the test.
 function workflowExpression(
   expression,
-  { github, vars = {}, inputs = {}, needs = {}, cancelled = false },
+  { github, vars = {}, inputs = {}, needs = {}, steps = {}, cancelled = false },
 ) {
   const source = expression
     .replace(/^\$\{\{\s*|\s*\}\}$/g, "")
-    .replace(/needs\.([a-z0-9-]+)\b/g, 'needs["$1"]');
+    .replace(/\b(needs|steps)\.([a-z0-9-]+)\b/g, '$1["$2"]');
   return Function(
     "github",
     "vars",
     "inputs",
     "needs",
+    "steps",
     "fromJSON",
     "format",
     "always",
@@ -96,6 +97,7 @@ function workflowExpression(
     vars,
     inputs,
     needs,
+    steps,
     JSON.parse,
     (template, ...values) => template.replace(/\{(\d+)\}/g, (_, index) => values[index]),
     () => true,
@@ -397,27 +399,70 @@ test("the final CI check rejects failed, cancelled, missing, and unexpectedly sk
   assert.equal(run(missing("js", none), "push").status, 1, "push rejects missing gate selection");
 });
 
-test("one job runs the share page's tests after editing together, even when that suite fails", () => {
+test("one job runs the share page's tests while it waits, and people edit together whether or not they pass", () => {
   const { together } = load(workflow).jobs;
   assert.deepEqual(ciEvidence({ together: true }), [together.name]);
   assert.equal(together.strategy, undefined);
   // The job sets itself up while shared preparation builds, instead of starting after it.
   assert.deepEqual(together.needs, ["changes"]);
-  const at = (match) => together.steps.findIndex(match);
-  const unpack = at((step) => step.id === "unpack-prepared");
-  const editing = at((step) => step.run === "pnpm test:together");
-  const sharing = at((step) =>
-    step.run?.includes("run-playwright.mjs --config playwright.config.ts"),
+  const named = (step) => step.id ?? step.name ?? step.uses.split("@")[0];
+  /** The steps that run when `broken` ones fail, and whether the job passes. */
+  const runJob = (broken = [], { cancelledAfter } = {}) => {
+    const steps = {},
+      ran = [];
+    let failed = false,
+      cancelled = false;
+    for (const step of together.steps) {
+      const condition = String(step.if ?? "true");
+      const chosen =
+        (/\b(?:always|cancelled)\(\)/u.test(condition) || (!failed && !cancelled)) &&
+        workflowExpression(condition, { github: {}, steps, cancelled });
+      const outcome = !chosen ? "skipped" : broken.includes(named(step)) ? "failure" : "success";
+      if (step.id) steps[step.id] = { outcome, outputs: {} };
+      if (chosen) ran.push(named(step));
+      if (outcome === "failure" && !step["continue-on-error"]) failed = true;
+      if (named(step) === cancelledAfter) cancelled = true;
+    }
+    return { ran, passed: !failed && !cancelled };
+  };
+  const sharing = "Open and use share links",
+    editing = "Edit together";
+  const step = (name) => together.steps.find((candidate) => named(candidate) === name);
+  assert.equal(step(sharing).run, "pnpm --filter @dohc/share-web test:e2e");
+  assert.equal(step(editing).run, "pnpm test:together");
+
+  const { ran, passed } = runJob();
+  assert.equal(passed, true);
+  const order = ["install-browser", sharing, "wait-prepared", "unpack-prepared", editing];
+  assert.deepEqual(
+    ran.filter((name) => order.includes(name)),
+    order,
   );
-  assert.ok(unpack >= 0 && unpack < editing && editing < sharing);
-  assert.equal(together.steps[editing].if, undefined);
-  for (const step of [together, ...together.steps.slice(unpack)])
-    assert.equal(step["continue-on-error"], undefined);
-  // Without a status function in its condition, the step would be skipped after a failure.
-  assert.equal(
-    together.steps[sharing].if,
-    "${{ !cancelled() && steps.unpack-prepared.outcome == 'success' }}",
-  );
+  // Either suite fails the job, and neither keeps the other from running.
+  for (const suite of [sharing, editing]) {
+    const run = runJob([suite]);
+    assert.equal(run.passed, false, suite);
+    assert.deepEqual(run.ran, ran, suite);
+  }
+  // The artifact's second download still covers a failed first one, also after a failed suite.
+  for (const broken of [[], [sharing]]) {
+    const again = runJob([...broken, "prepared-download"]);
+    assert.equal(again.passed, broken.length === 0);
+    assert.ok(again.ran.includes("prepared-download-again") && again.ran.includes(editing));
+  }
+  // Nothing starts without what it needs, and the job never passes.
+  for (const broken of [
+    ["Install dependencies"],
+    ["install-browser"],
+    ["wait-prepared"],
+    ["prepared-download", "prepared-download-again"],
+    ["unpack-prepared"],
+  ]) {
+    const run = runJob(broken);
+    assert.equal(run.passed, false, broken.join());
+    assert.ok(!run.ran.includes(editing), broken.join());
+  }
+  assert.ok(!runJob([], { cancelledAfter: sharing }).ran.includes(editing));
 });
 
 test("workflows reject self-hosted runner labels", async () => {
