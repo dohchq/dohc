@@ -970,7 +970,11 @@ function createRegisterView(
     }
   }
   void loadRetained();
-  async function refreshConfirmation(token: string, status: HTMLElement, note: HTMLElement): Promise<void> {
+  async function refreshConfirmation(
+    token: string,
+    status: HTMLElement,
+    note: HTMLElement,
+  ): Promise<void> {
     try {
       const latest = await client.lookupStatus(token);
       status.replaceWith(pill(latest.status));
@@ -983,7 +987,11 @@ function createRegisterView(
   function showConfirmation(result: RegisterResult, replayed: boolean): void {
     const tokenOutput = el("output", { class: "mono token" }, result.statusToken);
     const title = el("h3", { tabindex: "-1" }, "Registration received");
-    const note = el("p", { "aria-live": "polite" }, replayed ? "Checking current status…" : STATUS_NOTE[result.status]);
+    const note = el(
+      "p",
+      { "aria-live": "polite" },
+      replayed ? "Checking current status…" : STATUS_NOTE[result.status],
+    );
     const status = replayed ? el("span", { class: "pill" }, "Checking…") : pill(result.status);
     if (replayed) void refreshConfirmation(result.statusToken, status, note);
     rerender(
@@ -1297,8 +1305,8 @@ function createOrganizerView(client: FundraiserClient): View {
         totalsMessage.replaceChildren();
       } catch (error) {
         totalsMessage.replaceChildren(
-            notice(`Totals did not refresh. ${describe(error, ORGANIZER_MESSAGES)}`, "error"),
-          );
+          notice(`Totals did not refresh. ${describe(error, ORGANIZER_MESSAGES)}`, "error"),
+        );
       }
     }
     renderTotals();
@@ -1397,7 +1405,10 @@ function createOrganizerView(client: FundraiserClient): View {
           notice(
             describe(error, ORGANIZER_MESSAGES),
             "error",
-            button("Try again", { class: "secondary", click: () => void loadList(offset === 0 ? 0 : (nextOffset ?? 0)) }),
+            button("Try again", {
+              class: "secondary",
+              click: () => void loadList(offset === 0 ? 0 : (nextOffset ?? 0)),
+            }),
           ),
         );
         if (offset === 0) {
@@ -1471,14 +1482,14 @@ function createOrganizerView(client: FundraiserClient): View {
     }
     function replaceRow(updated: RegistrationRow): void {
       const keep = filter === "all" || updated.status === filter;
-      if (!rows.some(row => row.id === updated.id)) {
+      if (!rows.some((row) => row.id === updated.id)) {
         // The search may have changed while the registration was open.
         void loadList(0);
         return;
       }
       rows = keep
-        ? rows.map(row => row.id === updated.id ? updated : row)
-        : rows.filter(row => row.id !== updated.id);
+        ? rows.map((row) => (row.id === updated.id ? updated : row))
+        : rows.filter((row) => row.id !== updated.id);
       if (nextOffset !== null) nextOffset = rows.length;
       renderList();
       // Restart a pending read at the new boundary so it cannot undo this change.
@@ -1748,7 +1759,9 @@ function createOrganizerView(client: FundraiserClient): View {
             ALL_METHODS.map((method) => [method, METHOD_LABEL[method]] as const),
             collectedVia,
           );
-          collected.addEventListener("change", () => { collectedVia = collected.value; });
+          collected.addEventListener("change", () => {
+            collectedVia = collected.value;
+          });
           collected.disabled = disabled;
           collected.setAttribute("data-focus-key", "collected");
           return [
@@ -1781,7 +1794,8 @@ function createOrganizerView(client: FundraiserClient): View {
     ): Promise<void> {
       const row = active;
       if (!row || detailBusy) return;
-      const method = status === "verified" && row.status === "pay_at_venue" ? collectedVia : paymentMethod;
+      const method =
+        status === "verified" && row.status === "pay_at_venue" ? collectedVia : paymentMethod;
       pendingChange = {
         key: mutationKey("status"),
         input: {

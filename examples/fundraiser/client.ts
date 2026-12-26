@@ -58,11 +58,15 @@ export function connectBackend(): BackendPort {
   const client = createAppClient();
   return {
     invoke: client.invoke.bind(client),
-    upload: (receipt, key) => client.upload({
-      name: receipt.name,
-      contentType: receipt.contentType,
-      bytes: decodeBase64(receipt.bytesBase64),
-    }, key),
+    upload: (receipt, key) =>
+      client.upload(
+        {
+          name: receipt.name,
+          contentType: receipt.contentType,
+          bytes: decodeBase64(receipt.bytesBase64),
+        },
+        key,
+      ),
     file: (fileId, operation, input) => client.file(fileId, operation, input),
     async attempt(request) {
       const result = await client.attempt("register", request);
@@ -80,7 +84,10 @@ export interface FundraiserClient {
   register(input: RegisterInput, idempotencyKey: string): Promise<InvokeReply<RegisterResult>>;
   lookupStatus(token: string): Promise<StatusResult>;
   listRegistrations(input: ListRegistrationsInput): Promise<RegistrationPage>;
-  setStatus(input: SetStatusInput, idempotencyKey: string): Promise<RegistrationSummary & { paymentMethod?: SetStatusInput["paymentMethod"] }>;
+  setStatus(
+    input: SetStatusInput,
+    idempotencyKey: string,
+  ): Promise<RegistrationSummary & { paymentMethod?: SetStatusInput["paymentMethod"] }>;
   manualEntry(
     input: ManualEntryInput,
     idempotencyKey: string,

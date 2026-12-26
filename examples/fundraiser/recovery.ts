@@ -169,7 +169,11 @@ export function validRegistrationAttemptResult(value: unknown): value is Registr
   )
     return false;
   const { receiptFileId, ...input } = row.input;
-  return typeof receiptFileId === "string" && /^[A-Za-z0-9_-]{16,128}$/.test(receiptFileId) && validRegistrationInput(input);
+  return (
+    typeof receiptFileId === "string" &&
+    /^[A-Za-z0-9_-]{16,128}$/.test(receiptFileId) &&
+    validRegistrationInput(input)
+  );
 }
 
 /** Recovery retains the original principal's request, not permission to impersonate that principal. */

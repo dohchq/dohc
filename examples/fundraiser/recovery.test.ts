@@ -1,6 +1,13 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { createRegistrationAttempt, parseRecovery, recoveryText, readRecoveryFile, restoreRegistrationAttempt, validRegistrationAttemptResult } from "./recovery.ts";
+import {
+  createRegistrationAttempt,
+  parseRecovery,
+  recoveryText,
+  readRecoveryFile,
+  restoreRegistrationAttempt,
+  validRegistrationAttemptResult,
+} from "./recovery.ts";
 
 async function attempt() {
   return createRegistrationAttempt(
