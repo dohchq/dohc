@@ -226,7 +226,7 @@ describe("serializeCollectionSchema", () => {
         },
       ],
     };
-    const parsed = parseCollectionSchema(serializeCollectionSchema(schema));
+    const parsed = parseCollectionSchema(serializeCollectionSchema(structuredClone(schema)));
     expect(parsed.status).toBe("valid");
     expect(parsed.schema).toEqual(schema);
   });

@@ -772,7 +772,6 @@ it("Undo refuses a changed destination revision before any reversal", async () =
   expect(await f.run(automation(find("Target") + set("found")))).toEqual({
     kind: "done",
   });
-  expect(f.rows.get("Target-dataset")!.get("same")!.values.status).toBe("Closed");
   const target = f.targets.get("Target")!;
   if (target.kind !== "dataset") throw new Error("fixture");
   target.approved = { ...target.approved, revision: 2, revisionSha256: "b".repeat(64) };
@@ -785,4 +784,5 @@ it("Undo refuses a changed destination revision before any reversal", async () =
       f.host,
     ),
   ).rejects.toThrow(DATASET_UNDO_RULES_CHANGED);
+  expect(f.rows.get("Target-dataset")!.get("same")!.values.status).toBe("Closed");
 });
