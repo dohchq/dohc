@@ -75,6 +75,11 @@ export async function syncAndClose(handle: SyncHandle): Promise<void> {
   await handle.close();
 }
 
+async function writeAndFlush(handle:SyncHandle & {writeFile(data:string):Promise<void>},data:string):Promise<void>{
+try{await handle.writeFile(data);}catch(error){await handle.close().catch(()=>undefined);throw error;}
+await syncAndClose(handle);
+}
+
 /** Opt-in durable data and, on POSIX, directory replacement. */
 export async function atomicWriteFile(
   destination: string,
@@ -83,16 +88,7 @@ export async function atomicWriteFile(
 ): Promise<void> {
   await atomicReplaceFile(
     destination,
-    async (temporary) => {
-      const handle = await openFile(temporary, "w", 0o600);
-      try {
-        await handle.writeFile(data);
-      } catch (error) {
-        await handle.close().catch(() => undefined);
-        throw error;
-      }
-      await syncAndClose(handle);
-    },
+    async (temporary) =>writeAndFlush(await openFile(temporary,"w",0o600),data),
     { ...dependencies, open: openFile, syncDirectory: true, flush: false },
   );
 }
@@ -249,29 +245,18 @@ export async function atomicCreateFile(
   {
     open: openFile = open,
     link: publish = link,
-    rm: remove = rm,
     allowDirectWrite = false,
     platform = process.platform,
     temporary = `${destination}.tmp-${process.pid}-${randomUUID()}`,
   }: Pick<DurableFileOperations, "open" | "platform"> & {
     link?: (source: string, destination: string) => Promise<void>;
-    rm?: typeof rm;
     allowDirectWrite?: boolean;
     /** A sibling of `destination` that nothing else uses. */
     temporary?: string;
   } = {},
 ): Promise<boolean> {
-  const writeAndFlush = async (handle: SyncHandle & { writeFile(data: string): Promise<void> }) => {
-    try {
-      await handle.writeFile(data);
-    } catch (error) {
-      await handle.close().catch(() => undefined);
-      throw error;
-    }
-    await syncAndClose(handle);
-  };
   try {
-    await writeAndFlush(await openFile(temporary, "wx", mode));
+    await writeAndFlush(await openFile(temporary, "wx", mode),data);
     let created = true;
     try {
       await publish(temporary, destination);
@@ -289,21 +274,21 @@ export async function atomicCreateFile(
         }
         if (handle) {
           try {
-            await writeAndFlush(handle);
+            await writeAndFlush(handle,data);
           } catch (error) {
-            await remove(destination, { force: true }).catch(() => undefined);
+            await rm(destination, { force: true }).catch(() => undefined);
             throw error;
           }
         }
       }
     }
-    await remove(temporary).catch(() => undefined);
+    await rm(temporary).catch(() => undefined);
     if (platform !== "win32") {
       await syncAndClose(await openFile(dirname(destination), "r"));
     }
     return created;
   } catch (error) {
-    await remove(temporary, { force: true }).catch(() => undefined);
+    await rm(temporary, { force: true }).catch(() => undefined);
     throw error;
   }
 }

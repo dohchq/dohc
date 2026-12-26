@@ -3,7 +3,8 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
 import { killChildTreeWin32, resolveSpawnCommand } from "../process/windowsSpawn";
-import { T3CodeError, type T3CodeAccess } from "./t3Code";
+import type {T3CodeAccess} from "../ipc/bridgeContract";
+import { T3CodeError } from "./t3Code";
 
 // T3 Code's own command-line program, which the desktop app writes into its
 // folder. dohc runs it for one thing: to make the sign-in code that approves
@@ -11,7 +12,7 @@ import { T3CodeError, type T3CodeAccess } from "./t3Code";
 // nowhere and kept nowhere by dohc. T3 Code keeps it until it is used.
 
 /** What T3 Code wants a code to carry before it approves a sign-in with each access. */
-export const T3_CODE_ACCESS_SCOPES: Record<T3CodeAccess, readonly string[]> = {
+const T3_CODE_ACCESS_SCOPES: Record<T3CodeAccess, readonly string[]> = {
   "approval-required": ["orchestration:read", "orchestration:operate"],
   "auto-accept-edits": ["orchestration:read", "orchestration:operate"],
   auto: ["orchestration:read", "orchestration:operate"],
@@ -33,30 +34,8 @@ const MAX_OUTPUT_BYTES = 64 * 1024;
 
 const Made = z.object({ credential: z.string().regex(/^[\x21-\x7e]{6,128}$/u) });
 
-/** Runs a program and gives what it printed. It never logs what it reads. */
-export type T3CodeCliRunner = (
-  command: string,
-  args: string[],
-  signal: AbortSignal,
-  env: NodeJS.ProcessEnv,
-) => Promise<{ exitCode: number | null; stdout: string }>;
-
-/** Where T3 Code's desktop app writes its program, in T3 Code's own folder. */
-export function t3CodeCliPath(home: string, platform: NodeJS.Platform = process.platform): string {
-  return join(home, "bin", platform === "win32" ? "t3.cmd" : "t3");
-}
-
-/**
- * Runs a program file and reads what it prints. dohc ends the program when
- * it takes longer than `runMs`, prints too much, or the person cancels, and
- * then reads nothing it printed. A program that does not end when asked is
- * ended outright `graceMs` later, so dohc never waits on it past that.
- */
-export function t3CodeCliRunner(
-  limits: { runMs: number; graceMs: number } = { runMs: RUN_TIMEOUT_MS, graceMs: END_GRACE_MS },
-): T3CodeCliRunner {
-  return (command, args, signal, env) =>
-    new Promise((resolve, reject) => {
+function run(command:string,args:string[],signal:AbortSignal,env:NodeJS.ProcessEnv):Promise<{exitCode:number|null;stdout:string}>{
+return new Promise((resolve,reject)=>{
       if (signal.aborted) {
         reject(signal.reason as Error);
         return;
@@ -99,9 +78,9 @@ export function t3CodeCliRunner(
           signalGroup("SIGKILL");
           // What the program started may still hold this open.
           child.stdout.destroy();
-        }, limits.graceMs);
+        }, END_GRACE_MS);
       };
-      const timer = setTimeout(end, limits.runMs);
+      const timer = setTimeout(end, RUN_TIMEOUT_MS);
       signal.addEventListener("abort", end, { once: true });
       child.stdout.setEncoding("utf8").on("data", (chunk: string) => {
         if (ended) return;
@@ -132,33 +111,27 @@ const UNAVAILABLE = "dohc could not make its own sign-in code in T3 Code.";
 export function createT3CodeCodeMaker(options: {
   /** T3 Code's own folder, `.t3` in the person's home. */
   home: string;
-  platform?: NodeJS.Platform;
-  exists?: (path: string) => boolean;
-  run?: T3CodeCliRunner;
 }): {
   /** Whether T3 Code's program is where its desktop app writes it. */
   available(): boolean;
   make(access: T3CodeAccess, signal: AbortSignal): Promise<string>;
 } {
-  const program = t3CodeCliPath(options.home, options.platform);
-  const exists = options.exists ?? existsSync;
-  const run = options.run ?? t3CodeCliRunner();
+  const program=join(options.home,"bin",process.platform==="win32"?"t3.cmd":"t3");
   return {
-    available: () => exists(program),
+    available: () => existsSync(program),
     async make(access, signal) {
-      if (!exists(program)) throw new T3CodeError("cannot-allow-here", UNAVAILABLE);
+      if (!existsSync(program)) throw new T3CodeError("cannot-allow-here", UNAVAILABLE);
       const args = ["auth", "pairing", "create"];
       for (const scope of T3_CODE_ACCESS_SCOPES[access]) args.push("--scope", scope);
       args.push("--ttl", CODE_LIFE, "--label", "dohc", "--json");
-      let ran: Awaited<ReturnType<T3CodeCliRunner>>;
+      let ran: Awaited<ReturnType<typeof run>>;
       try {
         // The program takes its folder from the environment when one is named there.
         // dohc names the folder whose server it signs in to, so the code is made for that server.
         ran = await run(program, args, signal, { ...process.env, T3CODE_HOME: options.home });
-      } catch (error) {
+      } catch {
         if (signal.aborted) throw signal.reason as Error;
         // A path this computer's shell cannot carry safely, or a program that would not start.
-        void error;
         throw new T3CodeError("cannot-allow-here", UNAVAILABLE);
       }
       if (ran.exitCode !== 0) throw new T3CodeError("cannot-allow-here", UNAVAILABLE);

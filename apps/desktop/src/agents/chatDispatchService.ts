@@ -78,7 +78,6 @@ import { CODEX_COPIES } from "./codexRunConfig";
 import type { RunCopies, RunCopiesOptions } from "../workspaces/privateCopies";
 import { handleForName } from "@dohc/workspace-contracts/chat-mentions";
 
-type RunOutcome = AgentRunOutcome;
 
 const RUNNER_START_FAILURE = "runner failed to start";
 const UNVERIFIED_WAKE = "cannot-verify-automation-wake";
@@ -90,7 +89,7 @@ const ROOM_SHARED = "room-shared";
 // only once the run's reply is known, so it stays "exited" here.
 function savedRunOutcome(
   run: AgentRunRecord,
-): Exclude<RunOutcome, "finished" | "no-reply"> | "exited" {
+): Exclude<AgentRunOutcome, "finished" | "no-reply"> | "exited" {
   switch (run.failureReason) {
     case undefined:
       return run.exitCode === 0 ? "exited" : "failed";
@@ -112,19 +111,17 @@ const NOTICE_AGENT_NAME_MAX_CHARS = 32;
 
 // The ways a run can end without the agent's reply. The conversation, the
 // toast and Notices all say "Nova didn't reply" and why.
-type FailedOutcome = Extract<
-  RunOutcome,
-  "failed" | "no-reply" | "timed-out" | "not-started" | "restarted" | "quit"
->;
-const FAILED_OUTCOMES: ReadonlySet<RunOutcome> = new Set<FailedOutcome>([
+const failedOutcomes = [
   "failed",
   "no-reply",
   "timed-out",
   "not-started",
   "restarted",
   "quit",
-]);
-const isFailedOutcome = (outcome: RunOutcome): outcome is FailedOutcome =>
+] as const satisfies readonly AgentRunOutcome[];
+type FailedOutcome=typeof failedOutcomes[number];
+const FAILED_OUTCOMES:ReadonlySet<AgentRunOutcome>=new Set(failedOutcomes);
+const isFailedOutcome = (outcome: AgentRunOutcome): outcome is FailedOutcome =>
   FAILED_OUTCOMES.has(outcome);
 
 // A reply already posted must not be posted again. Quit and restart keep
@@ -142,7 +139,7 @@ export function noticeAgentName(agentName: string | undefined): string {
 // What a run that ended with its reply, or with no failure of its own, says.
 // An agent no longer in Settings is "your agent".
 function endedRunTitle(
-  outcome: Exclude<RunOutcome, FailedOutcome>,
+  outcome: Exclude<AgentRunOutcome, FailedOutcome>,
   agentName: string | undefined,
 ): string {
   const agent = agentName === undefined ? undefined : noticeAgentName(agentName);
@@ -187,9 +184,8 @@ export function replyExcerpt(markdown: string): string {
     .replace(/(`+)([^\n]*?)\1|\*\*|__|~~|`/gu, (_, ticks?: string, code?: string) =>
       ticks ? (code ?? "") : "",
     )
-    .replace(/[\s\u0000-\u001f\u007f]+/gu, " ")
-    .trim();
-  return cutText(text, REPLY_EXCERPT_MAX_CHARS);
+;
+  return cutText(oneLine(text), REPLY_EXCERPT_MAX_CHARS);
 }
 
 // Why a run didn't reply, as one sentence: the notice's body and the second
@@ -223,10 +219,7 @@ function runFailureReason(
     case "quit":
       return "dohc quit during its run.";
     case "not-started": {
-      const detail = (run.failureReason ?? "")
-        .slice(`${RUNNER_START_FAILURE}: `.length)
-        .replace(/[\s\u0000-\u001f\u007f]+/gu, " ")
-        .trim();
+      const detail=oneLine((run.failureReason??"").slice(`${RUNNER_START_FAILURE}: `.length));
       const lead = "It could not start: ";
       if (!detail) return "It could not start.";
       return lead + cutText(detail, NOTICE_BODY_MAX_CHARS - lead.length);
@@ -323,9 +316,6 @@ interface ChatDispatchServiceOptions extends ChatRunnerProcessOptions {
   ): Promise<string | undefined>;
   queueSync(workspace: ChatDispatchWorkspace): void | boolean | Promise<void | boolean>;
   prepareRunWorkspace?(workspace: ChatDispatchWorkspace): Promise<void | (() => Promise<void>)>;
-  // The thread names the chat target, so a shared-channel push can cover the
-  // channel this message landed in instead of waiting for the sync rotation.
-  onMessagePosted(workspace: ChatDispatchWorkspace, threadId: string): void;
   onRunUpdated?(workspace: ChatDispatchWorkspace): void;
   // How a run ended, once that is known. It can come again for the same run.
   onRunEnded?(
@@ -380,7 +370,6 @@ interface ChatDispatchServiceOptions extends ChatRunnerProcessOptions {
     threadId?: string,
   ): ChatDispatchRecovery[] | Promise<ChatDispatchRecovery[]>;
   nowMs?: () => number;
-  createId?: () => string;
   onError?: (error: unknown) => void;
   // Tells this computer's person how each run ended. A run's notice is owed
   // from before its end is saved until the notice is posted.
@@ -592,7 +581,6 @@ export function createChatDispatchService(options: ChatDispatchServiceOptions) {
   const nowMs = options.nowMs ?? (() => Date.now());
   // The chat of each run that exited cleanly here, until its end is judged.
   const cleanExits = new Map<string, string>();
-  const createId = options.createId ?? randomUUID;
   const { spawnConfiguredRunner, terminateWithEscalation, terminateForAppQuit, endProcessGroup } =
     createChatRunnerProcess(options, reportError);
   const liveRuns = new Map<string, LiveRun>();
@@ -1107,7 +1095,7 @@ export function createChatDispatchService(options: ChatDispatchServiceOptions) {
       if (run?.workspaceId === workspaceId) {
         if (run.endedAtMs === undefined) return;
         const saved = savedRunOutcome(run);
-        let outcome: RunOutcome;
+        let outcome: AgentRunOutcome;
         let reply: string | undefined;
         // A run can also post elsewhere, as on a file. Only a message in the
         // thread it was asked in says it replied there.
@@ -1169,7 +1157,7 @@ export function createChatDispatchService(options: ChatDispatchServiceOptions) {
   async function noticeRun(
     workspace: ChatDispatchWorkspace,
     run: AgentRunRecord,
-    outcome: RunOutcome,
+    outcome: AgentRunOutcome,
     reply: string | undefined,
     repliedHere: boolean,
   ): Promise<void> {
@@ -1342,7 +1330,7 @@ export function createChatDispatchService(options: ChatDispatchServiceOptions) {
       const { thread, channel } = await options
         .chatStoreFor(workspace)
         .getThread({ workspaceId: workspace.workspaceId, threadId });
-      const title = thread.lane === "posts" ? thread.title.replace(/\s+/gu, " ").trim() : "";
+      const title = thread.lane === "posts" ? oneLine(thread.title) : "";
       if (title) return { title };
       return channel?.kind === "channel" ? await groupPlace(workspace, channel) : null;
     } catch (error) {
@@ -1380,7 +1368,7 @@ export function createChatDispatchService(options: ChatDispatchServiceOptions) {
         (await options.readDispatchAgents()).find(({ id }) => id === agentId)?.name;
       const place =
         !channel || thread.lane !== "chat"
-          ? `"${clip(thread.title.replace(/\s+/gu, " ").trim() || threadId)}"`
+          ? `"${clip(oneLine(thread.title) || threadId)}"`
           : channel.kind === "agent"
             ? `"${clip((await agentName(channel.agentId)) ?? channel.name)}"`
             : placeWords(await groupPlace(workspace, channel), NOTICE_NAME_MAX_CHARS);
@@ -1459,8 +1447,9 @@ export function createChatDispatchService(options: ChatDispatchServiceOptions) {
     workspace: ChatDispatchWorkspace,
     claim: AgentDispatchClaim,
     agent: AgentWithLaunch | undefined,
-    releaseWorkspace: (() => Promise<void>) | null,
+    prepared?: (() => Promise<void>) | null,
   ): Promise<void> {
+    let releaseWorkspace=prepared??null;
     const dispatch = options.dispatchStoreFor(workspace);
     const logPath = actualLogPath(claim.run.runId, claim.run.logPath);
     runReservations.add(workspace.workspaceId);
@@ -1470,6 +1459,8 @@ export function createChatDispatchService(options: ChatDispatchServiceOptions) {
     const skipWake =
       claim.chainDepth > 0 && !claim.run.triggerMessageId.startsWith(OWNER_WAKE_PREFIX);
     try {
+      // A recovered claim already exists. Preparation failures must settle it too.
+      if(prepared===undefined) releaseWorkspace=(await options.prepareRunWorkspace?.(workspace))??null;
       if (skipWake) throw new Error(SKIPPED_AGENT_WAKE.body);
       // A claim from before a lost response can name an agent turned off since.
       if (!agent) throw new Error("this agent is off or no longer set up");
@@ -1877,19 +1868,7 @@ export function createChatDispatchService(options: ChatDispatchServiceOptions) {
         throw error;
       }
       if (uncertainClaim) {
-        let releaseWorkspace: (() => Promise<void>) | null;
-        try {
-          releaseWorkspace = (await options.prepareRunWorkspace?.(workspace)) ?? null;
-        } catch (error) {
-          runReservations.delete(workspace.workspaceId);
-          throw error;
-        }
-        await startClaim(
-          workspace,
-          uncertainClaim,
-          runnable.get(uncertainClaim.run.agentId),
-          releaseWorkspace,
-        );
+        await startClaim(workspace,uncertainClaim,runnable.get(uncertainClaim.run.agentId));
         return;
       }
       runReservations.delete(workspace.workspaceId);
@@ -2000,8 +1979,8 @@ export function createChatDispatchService(options: ChatDispatchServiceOptions) {
     }
   }
 
-  async function startupSweep(workspace: ChatDispatchWorkspace): Promise<boolean> {
-    if (sweptWorkspaces.has(workspace.workspaceId)) return true;
+  async function startupSweep(workspace: ChatDispatchWorkspace): Promise<void> {
+    if (sweptWorkspaces.has(workspace.workspaceId)) return;
     const dispatch = options.dispatchStoreFor(workspace);
     const open = await dispatch.openRuns(workspace.workspaceId);
     for (const claim of open) {
@@ -2046,7 +2025,6 @@ export function createChatDispatchService(options: ChatDispatchServiceOptions) {
       }
     }
     sweptWorkspaces.add(workspace.workspaceId);
-    return true;
   }
 
   async function recoverNoReplyChecks(workspace: ChatDispatchWorkspace): Promise<void> {
@@ -2082,7 +2060,7 @@ export function createChatDispatchService(options: ChatDispatchServiceOptions) {
     }
     await recoverNoReplyChecks(workspace);
     await recoverRunNotices(workspace);
-    if (!(await startupSweep(workspace))) return;
+    await startupSweep(workspace);
     await ensureAgentChats(workspace);
     await drain(workspace);
   }
@@ -2514,6 +2492,9 @@ export function createChatDispatchService(options: ChatDispatchServiceOptions) {
       return { ok: false, busy: true, detail: "An agent is already active in this workspace." };
     }
     selfTestReservations.add(workspaceId);
+    const releaseReservation=()=>{
+      if(selfTestReservations.delete(workspaceId)&&!stopped) void scanWorkspace(workspaceId).catch(reportError);
+    };
     let reservationHeldByProcess = false;
     let releaseWorkspace: (() => Promise<void>) | null = null;
     try {
@@ -2540,7 +2521,7 @@ export function createChatDispatchService(options: ChatDispatchServiceOptions) {
         };
       }
 
-      const testId = createId();
+      const testId = randomUUID();
       const runId = `run_self_test_${testId}`;
       const threadId = `self_test_${testId}`;
       const marker = `${SELF_TEST_MARKER_PREFIX}${runId}`;
@@ -2622,10 +2603,6 @@ export function createChatDispatchService(options: ChatDispatchServiceOptions) {
             } catch (error) {
               reportError(error);
             }
-            const releaseReservation = () => {
-              if (!selfTestReservations.delete(workspaceId)) return;
-              if (!stopped) void scanWorkspace(workspaceId).catch(reportError);
-            };
             if (!test.child.hasExited()) {
               reservationHeldByProcess = true;
               test.killEscalation = terminateWithEscalation(test.child, test.killEscalation);
@@ -2708,7 +2685,7 @@ export function createChatDispatchService(options: ChatDispatchServiceOptions) {
         };
       }
     } finally {
-      if (!reservationHeldByProcess) selfTestReservations.delete(workspaceId);
+      if (!reservationHeldByProcess) releaseReservation();
       await releaseWorkspaceLease(releaseWorkspace);
     }
   }

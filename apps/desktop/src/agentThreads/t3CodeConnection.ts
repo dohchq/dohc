@@ -1,3 +1,4 @@
+import type {AgentThreadQuestionBox,AgentThreadAnswers,T3CodeAccess} from "../ipc/bridgeContract";
 import type { AgentThreadTool } from "./forwarding";
 import {
   T3CodeError,
@@ -18,14 +19,9 @@ import {
   signInToT3Code,
   startT3CodeThread,
   t3CodeThreadLink,
-  type T3CodeAnswers,
-  type T3CodeAccess,
-  type T3CodeProject,
-  type T3CodeProvider,
-  type T3CodeQuestionBox,
+  type T3CodeAnswered,
   type T3CodeRun,
   type T3CodeSession,
-  type T3CodeThread,
   type T3CodeThreadState,
 } from "./t3Code";
 import { T3CodeSignInNotKept, type T3CodeSignInStore } from "./t3CodeSignInStore";
@@ -65,13 +61,9 @@ export interface T3CodeConnection extends AgentThreadTool {
     signal?: AbortSignal;
     access?: T3CodeAccess | null;
   }): Promise<void>;
-  projects(): Promise<T3CodeProject[]>;
-  models(): Promise<T3CodeProvider[]>;
-  threads(input: {
-    projectId: string;
-    titleContains?: string;
-    cursor?: number;
-  }): Promise<{ threads: T3CodeThread[]; nextCursor: number | null }>;
+  projects(): ReturnType<typeof listT3CodeProjects>;
+  models():ReturnType<typeof listT3CodeModels>;
+  threads(input:Parameters<typeof listT3CodeThreads>[1]):ReturnType<typeof listT3CodeThreads>;
   conversation(threadId: string, signal?: AbortSignal): ReturnType<typeof canvasConversation>;
   children(
     projectId: string,
@@ -88,13 +80,13 @@ export interface T3CodeConnection extends AgentThreadTool {
   /** Where one run of a thread stands, asked by its id. */
   run(threadId: string, runId: string, signal?: AbortSignal): Promise<T3CodeRun["state"]>;
   /** The question box that waits on the person in a thread. */
-  question(threadId: string, requestId: string): Promise<T3CodeQuestionBox>;
+  question(threadId: string, requestId: string): Promise<AgentThreadQuestionBox>;
   /** Answers it. The first answer wins, here or in T3 Code. */
   answer(
     threadId: string,
     requestId: string,
-    answers: T3CodeAnswers,
-  ): Promise<"answered" | "already-answered" | "closed">;
+    answers: AgentThreadAnswers,
+  ): Promise<T3CodeAnswered>;
   /** The link that opens a thread in T3 Code's own window. It needs no sign-in. */
   threadLink(threadId: string): Promise<string>;
   /**
@@ -139,6 +131,7 @@ export function createT3CodeConnection(dependencies: {
     );
   };
 
+  // Serialize saves and clears so an earlier save cannot bring back a forgotten sign-in.
   const change = <T>(work: () => Promise<T>): Promise<T> => {
     changes += 1;
     drop();
@@ -151,7 +144,7 @@ export function createT3CodeConnection(dependencies: {
     await changing;
     const signIn = await store.load();
     if (signIn === null) throw new T3CodeError("not-allowed", "dohc is not allowed in T3 Code.");
-    const { origin } = await address();
+    const origin=await address();
     return openT3CodeSession({ origin, signIn, fetch: dependencies.fetch });
   };
 
@@ -198,7 +191,7 @@ export function createT3CodeConnection(dependencies: {
           "cannot-allow-here",
           "dohc could not make its own sign-in code in T3 Code.",
         );
-      const { origin } = await address();
+      const origin=await address();
       const signIn = await signInToT3Code({
         origin,
         open: input.open,
@@ -240,7 +233,7 @@ export function createT3CodeConnection(dependencies: {
     answer: (threadId, requestId, answers) =>
       use((session) => answerT3CodeQuestion(session, { threadId, requestId, answers })),
     threadLink: async (threadId) =>
-      t3CodeThreadLink({ origin: (await address()).origin, threadId, fetch: dependencies.fetch }),
+      t3CodeThreadLink({ origin: await address(), threadId, fetch: dependencies.fetch }),
     forget: () => change(() => store.clear()),
   };
 }

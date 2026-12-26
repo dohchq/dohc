@@ -1,3 +1,4 @@
+import {setTimeout as delay} from "node:timers/promises";
 import {
   CHAT_RUNNER_INSTALL_ID_MAX_CHARS,
   isChatWakeLine,
@@ -36,22 +37,12 @@ export const CHAT_WAKE_BACKOFF_MAX_MS = 5 * 60_000;
 
 /** 1 s, doubling after each failure in a row, up to 5 minutes. */
 export function chatWakeBackoffMs(failures: number): number {
-  const doublings = Math.min(Math.max(0, failures - 1), 20);
-  return Math.min(BACKOFF_FIRST_MS * 2 ** doublings, CHAT_WAKE_BACKOFF_MAX_MS);
+  return Math.min(BACKOFF_FIRST_MS * 2 ** (failures - 1), CHAT_WAKE_BACKOFF_MAX_MS);
 }
 
 /** Resolves after `ms`, or as soon as `signal` aborts. */
 export function sleepUnlessAborted(ms: number, signal: AbortSignal): Promise<void> {
-  return new Promise((resolve) => {
-    if (signal.aborted) return resolve();
-    const done = () => {
-      clearTimeout(timer);
-      signal.removeEventListener("abort", done);
-      resolve();
-    };
-    const timer = setTimeout(done, ms);
-    signal.addEventListener("abort", done, { once: true });
-  });
+  return delay(ms,undefined,{signal}).catch(error=>{if(!signal.aborted)throw error;});
 }
 
 /** One credential snapshot, as main reads it. */
@@ -152,28 +143,20 @@ export function createChatWakeLifetime(deps: ChatWakeLifetimeDeps): ChatWakeLife
     if (row) row.wakes.add(wake);
     else rows.set(key, { workspaceId, problem, wakes: new Set([wake]) });
   }
-  // Taking a row back never fails the read or step that ended it.
-  function takeBack(row: { workspaceId: string | null; problem: ChatWakeProblem }): void {
-    try {
-      deps.clear(row.workspaceId, row.problem);
-    } catch (error) {
-      deps.log(error);
-    }
-  }
   // A wake moved on: its rows of these problems go once they stand for no other wake.
   function moved(wake: string, problems: readonly ChatWakeProblem[]): void {
     for (const [key, row] of rows) {
       if (!problems.includes(row.problem) || !row.wakes.delete(wake) || row.wakes.size > 0)
         continue;
       rows.delete(key);
-      takeBack(row);
+      deps.clear(row.workspaceId,row.problem);
     }
   }
   function clearRows(problems?: readonly ChatWakeProblem[]): void {
     for (const [key, row] of rows) {
       if (problems && !problems.includes(row.problem)) continue;
       rows.delete(key);
-      takeBack(row);
+      deps.clear(row.workspaceId,row.problem);
     }
   }
 

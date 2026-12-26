@@ -24,12 +24,12 @@ const KEPT_SCAN_PAGE = 500;
 
 type RunnerThreadStore = Pick<
   LinkedChatStore,
-  "getThread" | "listMessagesPage" | "listThreadDecisions"
+  "listMessagesPage" | "listThreadDecisions"
 >;
 
 interface RunnerThreadContextInput {
   store: RunnerThreadStore;
-  source?: Awaited<ReturnType<RunnerThreadStore["getThread"]>>;
+  source: Awaited<ReturnType<LinkedChatStore["getThread"]>>;
   dispatchStore: AwaitableAgentDispatchStore;
   workspaceId: WorkspaceId;
   threadId: ChatThreadId;
@@ -80,7 +80,7 @@ function messageForMarkdown(
 export async function buildRunnerThreadContext(input: RunnerThreadContextInput): Promise<string> {
   const { workspaceId, threadId } = input;
   const { thread, channel, messageCount } =
-    input.source ?? (await input.store.getThread({ workspaceId, threadId }));
+    input.source;
   // The engine cuts a page at a byte budget, so long messages take more than one.
   const read = async (
     after: number | null,
@@ -105,6 +105,16 @@ export async function buildRunnerThreadContext(input: RunnerThreadContextInput):
   const readable = input.keep
     ? await read(null, Number.POSITIVE_INFINITY, input.keep, KEPT_SCAN_PAGE)
     : null;
+  const readableIds = readable && new Set(readable.map((message) => message.id));
+  // Treat replies to omitted messages as top-level messages, both for branching and for display.
+  if(readable && readableIds) {
+    for(const [index,message] of readable.entries()) {
+      if(message.parentMessageId && !readableIds.has(message.parentMessageId)){
+        const {parentMessageId: _parent,...visible}=message;
+        readable[index]=visible;
+      }
+    }
+  }
   const total = readable?.length ?? messageCount;
   const [newestMessages, decisions, dispatch] = await Promise.all([
     readable
@@ -118,7 +128,6 @@ export async function buildRunnerThreadContext(input: RunnerThreadContextInput):
     input.store.listThreadDecisions(workspaceId, threadId),
     readThreadDispatchState(input.dispatchStore, workspaceId, threadId),
   ]);
-  const readableIds = readable && new Set(readable.map((message) => message.id));
   const openDecisionCount = decisions.filter(
     (decision) => decision.state === "open" && (readableIds?.has(decision.messageId) ?? true),
   ).length;

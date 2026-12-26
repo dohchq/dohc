@@ -112,7 +112,6 @@ export interface ChatWakeConsumerDeps {
   sleep(ms: number, signal: AbortSignal): Promise<void>;
   backoffMs(failures: number): number;
   nowMs(): number;
-  holdMs?: number;
   onError(error: unknown): void;
   onStuck(intent: ChatWakeIntent, reason: ChatWakeStuck): void;
 }
@@ -182,7 +181,6 @@ const sameWake = (intent: ChatWakeIntent, wake: ChatWakeView) =>
 
 export function createChatWakeConsumer(deps: ChatWakeConsumerDeps): ChatWakeConsumer {
   const { account } = deps;
-  const holdMs = deps.holdMs ?? CHAT_WAKE_WAIT_MAX_MS;
   const abort = new AbortController();
   let stopped = false;
   const live = () => !stopped && deps.isCurrent();
@@ -502,13 +500,13 @@ export function createChatWakeConsumer(deps: ChatWakeConsumerDeps): ChatWakeCons
       try {
         const startedAtMs = deps.nowMs();
         const page = await deps.client.waitWakes(
-          { installId: account.installId, since, holdMs },
+          { installId: account.installId, since, holdMs:CHAT_WAKE_WAIT_MAX_MS },
           abort.signal,
         );
         if (
           page.wakes.length === 0 &&
           page.cursor === since &&
-          deps.nowMs() - startedAtMs < holdMs / 2
+          deps.nowMs() - startedAtMs < CHAT_WAKE_WAIT_MAX_MS / 2
         ) {
           throw new Error("The server answered a wake read early without a change.");
         }

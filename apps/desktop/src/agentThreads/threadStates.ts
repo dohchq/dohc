@@ -1,3 +1,4 @@
+import type {AgentThreadLine} from "../ipc/bridgeContract";
 import type { LinkedChatStore } from "@dohc/workspace-contracts/engine";
 import { MAX_FORWARD_ROWS, type ForwardLedger, type ForwardRow } from "./forwardLedger";
 import { forwardIdOf } from "./forwarding";
@@ -16,54 +17,9 @@ import type { T3CodeConnection } from "./t3CodeConnection";
 // the ledger, checks that again before it changes anything, so work that
 // began for a row which was since replaced or forgotten changes nothing.
 
-export type AgentThreadLineState =
-  /** The tool took the message, and other work is ahead of it. */
-  | "in-line"
-  | "working"
-  /** Something waits on the person in the tool: the thread's own question, an approval, or another request. */
-  | "waiting-in-tool"
-  /** The work ended, dohc reminded the thread once, and it posted nothing. */
-  | "silent";
-
-export interface AgentThreadLine {
-  agentId: string;
-  /** The chat thread the forwarded message is in. */
-  chatThreadId: string;
-  state: AgentThreadLineState;
-  /** When this state began. */
-  sinceMs: number;
-  /** When the message went to the thread, so a chat can tell its newest line. */
-  forwardedAtMs: number;
-  /**
-   * The tool's id for the question the thread waits on, when what it waits on
-   * is a question. The question itself is never kept here.
-   */
-  questionId: string | null;
-  /**
-   * The thread waits on its person. True for a message whose own work waits,
-   * and for one in line while anything in the thread does.
-   */
-  threadWaiting: boolean;
-  /** Present while dohc's status reads of the tool keep failing: when one last answered. */
-  uncheckedSinceMs?: number;
-}
-
 export interface ThreadStatesDependencies {
   ledger: ForwardLedger;
-  tool: {
-    thread(threadId: string, signal: AbortSignal): Promise<T3CodeThreadState>;
-    /** One page of the threads at work, with whether each waits on the person. */
-    activity: T3CodeConnection["activity"];
-    /** Where one run stands, asked by its id. The tool lists only a thread's newest runs. */
-    run(threadId: string, runId: string, signal: AbortSignal): Promise<T3CodeRun["state"]>;
-    forward(input: {
-      threadId: string;
-      message: string;
-      how: "line" | "steer";
-      forwardId: string;
-      stillGoes?(): boolean;
-    }): Promise<{ runId: string | null } | "held" | void>;
-  };
+  tool: Pick<T3CodeConnection,"thread"|"activity"|"run"|"forward">;
   chats: Pick<LinkedChatStore, "listMessagesPage">;
   /**
    * The reminder for a row, or null when its agent no longer serves the
@@ -77,10 +33,6 @@ export interface ThreadStatesDependencies {
   onChange(workspaceId: string): void;
   onError?(error: unknown): void;
   nowMs?: () => number;
-  /** How long between two looks at the tool while a message is in line or in work. */
-  pollMs?: number;
-  /** How many rows are kept. The ledger keeps as many. */
-  maxRows?: number;
 }
 
 const POLL_MS = 4_000;
@@ -120,8 +72,6 @@ type Answer<T> = { value: T; atMs: number };
 export function createThreadStates(dependencies: ThreadStatesDependencies) {
   const { ledger, chats } = dependencies;
   const nowMs = dependencies.nowMs ?? Date.now;
-  const pollMs = dependencies.pollMs ?? POLL_MS;
-  const maxRows = dependencies.maxRows ?? MAX_FORWARD_ROWS;
   // The rows in the order they last changed, oldest first.
   const rows = new Map<string, ForwardRow>();
   const lines = new Map<string, AgentThreadLine>();
@@ -162,7 +112,7 @@ export function createThreadStates(dependencies: ThreadStatesDependencies) {
   // forwarded before the saved rows were read is taken in after them, so it
   // meets the row it may already have.
   let writes: Promise<void> = ledger.list().then((saved) => {
-    for (const row of saved.slice(-maxRows)) rows.set(keyOf(row), row);
+    for (const row of saved.slice(-MAX_FORWARD_ROWS)) rows.set(keyOf(row), row);
     ready = true;
   }, failed);
   const loaded = writes;
@@ -274,7 +224,7 @@ export function createThreadStates(dependencies: ThreadStatesDependencies) {
   /** Sets the row's line. A state that goes on keeps the time it began. */
   function show(
     row: ForwardRow,
-    state: AgentThreadLineState,
+    state: AgentThreadLine["state"],
     sentAtMs: number,
     toolMs: number,
     waiting: { on: boolean; questionId: string | null } = { on: false, questionId: null },
@@ -397,9 +347,7 @@ export function createThreadStates(dependencies: ThreadStatesDependencies) {
         });
     }
     // What the thread waits on, for a message whose work waits or is in line behind work that does.
-    const waiting = thread.waitingOnPerson
-      ? { on: true, questionId: thread.questionId }
-      : { on: false, questionId: null };
+    const waiting={on:thread.waitingOnPerson,questionId};
     // A question can outlive the work that asked it. dohc stops asking about a
     // silent row, so the row isn't one while something may wait there.
     const quiet = (sentAtMs: number, toolMs: number) => {
@@ -535,13 +483,7 @@ export function createThreadStates(dependencies: ThreadStatesDependencies) {
       )
         changed.add(first.workspaceId);
     }
-    for (const workspaceId of changed) {
-      try {
-        dependencies.onChange(workspaceId);
-      } catch (error) {
-        failed(error);
-      }
-    }
+    for(const workspaceId of changed)changedNow(workspaceId);
     return anyFailed;
   }
 
@@ -572,7 +514,7 @@ export function createThreadStates(dependencies: ThreadStatesDependencies) {
           wantsPoll = true;
           void run();
         },
-        anyFailed ? POLL_MS_AFTER_FAILURE : pollMs,
+        anyFailed ? POLL_MS_AFTER_FAILURE : POLL_MS,
       );
       timer.unref?.();
     })();
@@ -617,7 +559,7 @@ export function createThreadStates(dependencies: ThreadStatesDependencies) {
         // More rows than the ledger keeps: the oldest give way.
         const changed = new Set([row.workspaceId]);
         for (const oldest of rows.values()) {
-          if (rows.size <= maxRows) break;
+          if (rows.size <= MAX_FORWARD_ROWS) break;
           if (drop(oldest)) changed.add(oldest.workspaceId);
         }
         for (const workspaceId of changed) changedNow(workspaceId);

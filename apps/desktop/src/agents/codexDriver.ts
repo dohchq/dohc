@@ -31,7 +31,7 @@ const CODEX_SCANNED = 400;
 // and no double quote, which a cmd.exe command line cannot carry. Its
 // multi-line form can hold an apostrophe, as in C:\Users\O'Brien.
 function tomlString(value: string): string {
-  if (/\p{Cc}|'''/u.test(value)) return JSON.stringify(value);
+  if (/\p{Cc}|'''/u.test(value)) return JSON.stringify(value).replace(/\u007f/gu,"\\u007f");
   return value.includes("'") ? `'''${value}'''` : `'${value}'`;
 }
 

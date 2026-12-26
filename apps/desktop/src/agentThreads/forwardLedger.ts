@@ -1,7 +1,5 @@
-import { mkdir, readFile } from "node:fs/promises";
-import { dirname } from "node:path";
+import {rowFile} from "../rowFile";
 import { z } from "zod";
-import { atomicWriteFile, type DurableFileOperations } from "../atomicReplaceFile";
 
 // The forwarded messages an agent has not answered yet, saved in the
 // desktop's state folder, so the line in chat and the one reminder survive a
@@ -53,8 +51,6 @@ export interface ForwardLedger {
   remove(
     row: Pick<ForwardRow, "workspaceId" | "agentId" | "chatThreadId" | "messageId">,
   ): Promise<void>;
-  /** Removes every row of a workspace, or of one agent in every workspace. */
-  removeWhere(match: (row: ForwardRow) => boolean): Promise<void>;
 }
 
 const sameSlot = (
@@ -69,36 +65,9 @@ export const MAX_FORWARD_ROWS = 2_000;
 /** Every read, change, and write runs after the one before it settles. */
 export function createForwardLedger(
   file: string,
-  operations?: DurableFileOperations,
 ): ForwardLedger {
-  let queue: Promise<unknown> = Promise.resolve();
-  const serial = <T>(work: () => Promise<T>): Promise<T> => {
-    const result = queue.then(work);
-    queue = result.catch(() => undefined);
-    return result;
-  };
-  const read = async (): Promise<ForwardRow[]> => {
-    let text: string;
-    try {
-      text = await readFile(file, "utf8");
-    } catch (error) {
-      if (error instanceof Error && "code" in error && error.code === "ENOENT") return [];
-      throw new ForwardLedgerUnreadableError(error);
-    }
-    let value: unknown;
-    try {
-      value = JSON.parse(text);
-    } catch {
-      throw new ForwardLedgerUnreadableError();
-    }
-    const rows = z.array(ForwardRow).safeParse(value);
-    if (!rows.success) throw new ForwardLedgerUnreadableError();
-    return rows.data;
-  };
-  const write = async (rows: ForwardRow[]) => {
-    await mkdir(dirname(file), { recursive: true });
-    await atomicWriteFile(file, JSON.stringify(rows.slice(-MAX_FORWARD_ROWS)) + "\n", operations);
-  };
+  const {serial,read,write:save}=rowFile(file,z.array(ForwardRow),ForwardLedgerUnreadableError);
+  const write=(rows:ForwardRow[])=>save(rows.slice(-MAX_FORWARD_ROWS));
   return {
     list: () => serial(read),
     put: (row) =>
@@ -112,12 +81,6 @@ export function createForwardLedger(
         const kept = rows.filter(
           (other) => !(sameSlot(other, row) && other.messageId === row.messageId),
         );
-        if (kept.length !== rows.length) await write(kept);
-      }),
-    removeWhere: (match) =>
-      serial(async () => {
-        const rows = await read();
-        const kept = rows.filter((row) => !match(row));
         if (kept.length !== rows.length) await write(kept);
       }),
   };

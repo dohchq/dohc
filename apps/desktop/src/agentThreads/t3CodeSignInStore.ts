@@ -3,7 +3,8 @@ import { join } from "node:path";
 import { z } from "zod";
 import { atomicReplaceFile } from "../atomicReplaceFile";
 import type { TokenCipher } from "../workspaces/cloudCredentialStore";
-import { T3_CODE_ACCESS, type T3CodeSignIn } from "./t3Code";
+import type { T3CodeSignIn } from "./t3Code";
+import {T3CodeAccess} from "../ipc/bridgeContract";
 
 // dohc's sign-in to T3 Code on this computer. It can drive every thread the
 // person has there, so it is kept only encrypted with the system's credential
@@ -23,7 +24,7 @@ const Kept = z
     expiresAtMs: z.number(),
     token: z.string().min(1),
     // What the person allowed in dohc, or null when they chose on T3 Code's page.
-    access: z.enum(T3_CODE_ACCESS).nullable(),
+    access: T3CodeAccess.nullable(),
   })
   .strict();
 // What a request header can carry. A decryption that went wrong fails this.
@@ -54,14 +55,6 @@ export function createT3CodeSignInStore(options: {
   const file = join(options.dir, FILE_NAME);
   const nowMs = options.nowMs ?? Date.now;
   const canKeep = () => options.cipher?.isAvailable() === true;
-  // Each save and clear finishes before the next starts, so a save still
-  // writing cannot bring back a sign-in a later clear dropped.
-  let last: Promise<unknown> = Promise.resolve();
-  const inOrder = <T>(change: () => Promise<T>): Promise<T> => {
-    const done = last.then(change, change);
-    last = done.catch(() => undefined);
-    return done;
-  };
   return {
     canKeep,
     async load() {
@@ -77,8 +70,7 @@ export function createT3CodeSignInStore(options: {
         return null;
       }
     },
-    save: (signIn) =>
-      inOrder(async () => {
+    async save(signIn) {
         if (!canKeep()) throw new T3CodeSignInNotKept();
         const kept: z.infer<typeof Kept> = {
           version: 2,
@@ -91,12 +83,11 @@ export function createT3CodeSignInStore(options: {
         await atomicReplaceFile(file, (tmp) =>
           writeFile(tmp, `${JSON.stringify(kept, null, 2)}\n`, { mode: 0o600 }),
         );
-      }),
-    clear: () =>
-      inOrder(async () => {
+      },
+    async clear(){
         await unlink(file).catch((error: NodeJS.ErrnoException) => {
           if (error.code !== "ENOENT") throw error;
         });
-      }),
+      },
   };
 }

@@ -96,9 +96,6 @@ function setup(
     remove: async (row) => {
       saved = saved.filter((other) => other.messageId !== row.messageId);
     },
-    removeWhere: async (match) => {
-      saved = saved.filter((row) => !match(row));
-    },
   };
   const lineChanges: string[] = [];
   const forward = vi.fn(async (input: Sent): Promise<{ runId: string | null } | "held" | void> => {

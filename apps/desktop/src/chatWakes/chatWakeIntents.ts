@@ -1,8 +1,7 @@
-import { mkdir, readFile } from "node:fs/promises";
-import { dirname } from "node:path";
+import {rowFile} from "../rowFile";
 import { CHAT_WAKE_ID, ChatWakeCandidate } from "@dohc/workspace-contracts/chat-wakes";
 import { z } from "zod";
-import { atomicWriteFile, type DurableFileOperations } from "../atomicReplaceFile";
+import type { DurableFileOperations } from "../atomicReplaceFile";
 
 // What this computer owes for each chat wake it decided to claim, saved in
 // the desktop's state folder before each step with an effect outside it. It
@@ -30,12 +29,10 @@ const ChatWakeIntent = z.strictObject({
 });
 export type ChatWakeIntent = z.infer<typeof ChatWakeIntent>;
 
-const ChatWakeIntentFile = z.array(ChatWakeIntent);
-
 /** The saved wakes could not be read. The file stays as it is until a person or a fixed build reads it. */
 export class ChatWakeIntentsUnreadableError extends Error {
-  constructor() {
-    super("dohc could not read the chat wakes it saved on this computer.");
+  constructor(cause?:unknown) {
+    super("dohc could not read the chat wakes it saved on this computer.",{cause});
     this.name = "ChatWakeIntentsUnreadableError";
   }
 }
@@ -60,34 +57,7 @@ export function createChatWakeIntents(
   file: string,
   operations?: DurableFileOperations,
 ): ChatWakeIntents {
-  let queue: Promise<unknown> = Promise.resolve();
-  const serial = <T>(work: () => Promise<T>): Promise<T> => {
-    const result = queue.then(work);
-    queue = result.catch(() => undefined);
-    return result;
-  };
-  const read = async (): Promise<ChatWakeIntent[]> => {
-    let text: string;
-    try {
-      text = await readFile(file, "utf8");
-    } catch (error) {
-      if (error instanceof Error && "code" in error && error.code === "ENOENT") return [];
-      throw error;
-    }
-    let value: unknown;
-    try {
-      value = JSON.parse(text);
-    } catch {
-      throw new ChatWakeIntentsUnreadableError();
-    }
-    const rows = ChatWakeIntentFile.safeParse(value);
-    if (!rows.success) throw new ChatWakeIntentsUnreadableError();
-    return rows.data;
-  };
-  const write = async (rows: ChatWakeIntent[]) => {
-    await mkdir(dirname(file), { recursive: true });
-    await atomicWriteFile(file, JSON.stringify(rows) + "\n", operations);
-  };
+  const {serial,read,write}=rowFile(file,z.array(ChatWakeIntent),ChatWakeIntentsUnreadableError,operations);
   return {
     list: () => serial(read),
     save: (intent) =>

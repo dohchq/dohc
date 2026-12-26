@@ -1,6 +1,5 @@
-import { realpath as realpathCallback } from "node:fs";
-import { open } from "node:fs/promises";
-import { promisify } from "node:util";
+import {open, realpath} from "node:fs/promises";
+import {cutText} from "@dohc/workspace-contracts/names";
 import { homedir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 
@@ -37,13 +36,11 @@ export const folded = (path: string) => {
   return process.platform === "win32" ? plain.toLowerCase() : plain;
 };
 
-const realpathNative = promisify(realpathCallback.native);
-
 // A folder as typed, and as the file system names it, which on macOS can
 // differ in case from what was typed.
 export async function folderForms(path: string): Promise<Set<string>> {
   const forms = new Set([folded(path)]);
-  await realpathNative(path).then(
+  await realpath(path).then(
     (real) => forms.add(folded(real)),
     () => undefined,
   );
@@ -57,7 +54,7 @@ export async function inFolder(forms: Set<string>, path: string): Promise<boolea
 
 export const oneLine = (text: string) => {
   const line = text.replace(/\s+/gu, " ").trim();
-  return line.length > MAX_TITLE ? `${line.slice(0, MAX_TITLE - 1)}…` : line;
+  return cutText(line,MAX_TITLE);
 };
 
 // Whether a list keeps a thread: one not in `held`, with a title that has the search's words.
