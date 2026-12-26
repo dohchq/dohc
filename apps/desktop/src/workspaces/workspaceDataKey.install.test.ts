@@ -7,7 +7,6 @@ import { createTestScratch } from "./testTemp";
 const drive = vi.hoisted(() => ({
   link: null as null | {
     code: string;
-    errno: number;
     before?: (source: string, destination: string) => Promise<void>;
   },
   events: [] as string[],
@@ -21,7 +20,6 @@ vi.mock("node:fs/promises", async (importOriginal) => {
       await drive.link.before?.(source, destination);
       throw Object.assign(new Error("link failed"), {
         code: drive.link.code,
-        errno: drive.link.errno,
         syscall: "link",
       });
     },
@@ -70,7 +68,7 @@ async function onPlatform<T>(platform: NodeJS.Platform, run: () => Promise<T>): 
 
 it("refuses key installation on Windows when hard links are unsupported", async () => {
   const { root, path } = await keyFolder();
-  drive.link = { code: "ENOTSUP", errno: -4049 };
+  drive.link = { code: "ENOTSUP" };
   const installed = onPlatform("win32", () => installWorkspaceDataKey(root, Buffer.alloc(32, 7)));
   await expect(installed).rejects.toMatchObject({
     name: "SecretFileStoreError",
@@ -83,7 +81,7 @@ it("refuses key installation on Windows when hard links are unsupported", async 
 describe.runIf(process.platform !== "win32")("on a drive without hard links", () => {
   it("publishes and flushes the key readable only by its owner", async () => {
     const { root, path } = await keyFolder();
-    drive.link = { code: "ENOTSUP", errno: -4049 };
+    drive.link = { code: "ENOTSUP" };
     await installWorkspaceDataKey(root, Buffer.alloc(32, 7));
     expect(drive.events.slice(-2)).toEqual(["flush secret.key", "flush engine"]);
     expect(await readFile(path, "utf8")).toBe(keyFile(7));
@@ -95,7 +93,6 @@ describe.runIf(process.platform !== "win32")("on a drive without hard links", ()
     const { root, path } = await keyFolder();
     drive.link = {
       code: "ENOTSUP",
-      errno: -4049,
       before: (_, destination) => writeFile(destination, keyFile(9)),
     };
     await expect(installWorkspaceDataKey(root, Buffer.alloc(32, 7))).rejects.toMatchObject({
@@ -109,7 +106,7 @@ describe.runIf(process.platform !== "win32")("on a drive without hard links", ()
 
   it("refuses a drive that lets other users read the key", async () => {
     const { root, path } = await keyFolder();
-    drive.link = { code: "ENOTSUP", errno: -4049, before: (source) => chmod(source, 0o644) };
+    drive.link = { code: "ENOTSUP", before: (source) => chmod(source, 0o644) };
     await expect(installWorkspaceDataKey(root, Buffer.alloc(32, 7))).rejects.toMatchObject({
       code: "key-install-unsupported",
       message: unsupportedWords,
