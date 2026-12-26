@@ -14,6 +14,7 @@ import { existsSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, w
 import { dirname, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
+import { decodeUpdate } from "yjs";
 
 const dbPath = process.argv[2];
 if (!dbPath) {
@@ -61,6 +62,8 @@ try {
   function readBlob(sha) {
     const row = blob.get(sha);
     if (!row) throw new Error(`missing blob ${sha}`);
+    // SQLite integrity checks do not validate the Yjs payload.
+    decodeUpdate(row.bytes);
     return row.bytes;
   }
 
