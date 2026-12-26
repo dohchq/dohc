@@ -1,6 +1,62 @@
 use super::*;
 
 #[test]
+fn held_text_clears_suppression_but_held_binary_preserves_it() {
+    let scratch = ScratchDir::new().expect("scratch");
+    let supervisor = WorkspaceSupervisor::new();
+    let (_, sink) = sink_for(&scratch, &supervisor);
+    for (kind, keep) in [(IngestKind::Text, false), (IngestKind::Binary, true)] {
+        let path = "note.md";
+        sink.self_writes.record(WORKSPACE_ID, path, "pending");
+        let held = RuntimeError::CaptureFileHeld {
+            path: path.to_owned(),
+        };
+        assert_eq!(
+            sink.ingest_error(path, 3, "new".to_owned(), kind, held),
+            Ok(IngestOutcome::Held {
+                size: 3,
+                sha256: "new".to_owned()
+            })
+        );
+        assert_eq!(
+            sink.self_writes.consume(WORKSPACE_ID, path, "pending"),
+            keep
+        );
+    }
+}
+
+#[test]
+fn only_outside_writes_keep_their_author_while_a_session_is_live() {
+    let scratch = ScratchDir::new().expect("scratch");
+    let supervisor = WorkspaceSupervisor::new();
+    let (_, mut sink) = sink_for(&scratch, &supervisor);
+    for (reason, size, expected) in [
+        (CAPTURE_NEW_FILE_LIVE, 0, IngestOutcome::Deferred),
+        (CAPTURE_NEW_FILE_LIVE, 1, IngestOutcome::WriteDeferred),
+        (
+            CAPTURE_WRITE_WAITS_FOR_SESSION,
+            0,
+            IngestOutcome::WriteDeferred,
+        ),
+        (CAPTURE_WAITS_FOR_PULL, 1, IngestOutcome::Deferred),
+    ] {
+        let path = "note.md";
+        sink.author_json = Some("original".to_owned());
+        let error = RuntimeError::Sync(RetryableState { reason });
+        let outcome = sink.ingest_error(path, size, "seen".to_owned(), IngestKind::Text, error);
+        let deferred = expected == IngestOutcome::WriteDeferred;
+        assert_eq!(outcome, Ok(expected));
+        sink.author_json = None;
+        assert_eq!(
+            sink.author_for_write(path, "seen").as_deref(),
+            deferred.then_some("original")
+        );
+        assert_eq!(sink.author_for_write(path, "other"), None);
+        assert_eq!(sink.take_deferred_writes().contains_key(path), deferred);
+    }
+}
+
+#[test]
 fn text_ingest_rereads_updates_and_dedupes_equal_content() {
     let scratch = ScratchDir::new().expect("scratch");
     let supervisor = WorkspaceSupervisor::new();
@@ -193,7 +249,7 @@ fn dohcs_own_bytes_are_a_change_once_capture_recorded_others() {
             let text = String::from_utf8(seen.to_vec()).expect("text");
             let provenance = sink.provenance.for_path("note.md");
             let provenance = provenance.for_ingest(IngestReason::Changed);
-            sink.ingest_text("note.md", text, &hex_sha256(seen), true, provenance)
+            sink.ingest_text("note.md", text, hex_sha256(seen), true, provenance)
                 .expect("late commit");
         } else {
             write_file(scratch.path(), "note.md", seen);

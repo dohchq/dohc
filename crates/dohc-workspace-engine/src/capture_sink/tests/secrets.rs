@@ -88,8 +88,7 @@ fn secret_key_is_not_minted_in_a_replacement_root_after_plaintext_read() {
         .expect("read original plaintext");
     std::fs::rename(&root, &moved_root).expect("move original capture root");
     std::fs::create_dir(&root).expect("recreate capture root");
-    let result =
-        sink.ingest_secret_content(".env", true, false, content, CaptureProvenance::default());
+    let result = sink.ingest_secret_content(".env", true, content, CaptureProvenance::default());
     let replacement_key_exists = root.join(".dohc/engine/secret.key").exists();
 
     std::fs::remove_dir_all(&root).expect("remove replacement capture root");
@@ -115,14 +114,7 @@ fn missing_key_over_existing_secret_state_fails_closed_instead_of_reminting() {
 
     std::fs::remove_file(scratch.path().join(".dohc/engine/secret.key")).expect("lose key");
 
-    let actor = supervisor.open(&db, 1).expect("reopen actor").actor;
-    let mut fresh = StoreCaptureSink::new(bound_sink_params(
-        actor,
-        WORKSPACE_ID,
-        VERSION_ID,
-        scratch.path(),
-        30,
-    ));
+    let (_, mut fresh) = sink_at(&scratch, &supervisor, 30);
     write_file(scratch.path(), ".env", b"TOKEN=changed");
     let err = ingest(&mut fresh, ".env").expect_err("must not mint over live secret state");
     assert_eq!(err.reason, "workspace secret key unavailable");
