@@ -1,3 +1,4 @@
+import { isRecord } from "@dohc/workspace-core/records";
 import { createHash } from "node:crypto";
 import { lstat, mkdir, realpath, rm } from "node:fs/promises";
 import { join, resolve } from "node:path";
@@ -7,8 +8,7 @@ import {
   validateUserWritePath,
 } from "@dohc/workspace-core";
 import { isInside } from "../security/pathContainment";
-// The path floor is a cross-process security contract.
-// contract with a Rust twin, not engine state.
+// The cross-process path rules have a Rust counterpart.
 import { classifyEngineFilePath } from "@dohc/security-contract/engine-path-floor";
 import { SHARED_WITH_ME_FOLDER } from "./createWorkspaceFolder";
 import type { ShareViewSelector } from "./shareViewInfo";
@@ -45,13 +45,11 @@ const INVALID_SHARE_MOUNT_DETAILS =
 const UNOWNED_SHARE_PROJECTION_PATH =
   "dohc cannot use this path because no share owns it. Add the share again, or move the file or folder outside shared-with-me/.";
 
-// A mount label must be exactly one safe path segment. The registry file is
-// data, not a write path into the tree — labels are re-validated on every
-// use so an edited registry cannot smuggle traversal into materialization.
 function validShareMountId(shareId: unknown): shareId is string {
   return typeof shareId === "string" && shareId.length > 0 && shareId.length <= SHARE_ID_MAX;
 }
 
+// Recheck the registry label on each use. It must be one safe path segment.
 export function validMountLabel(label: unknown): label is string {
   if (typeof label !== "string") return false;
   if (label.length === 0 || label.length > MOUNT_LABEL_MAX) return false;
@@ -104,9 +102,7 @@ export function mountRootFor(hostRoot: string, label: string): string {
 }
 
 function mountField(mount: unknown, field: "shareId" | "label"): unknown {
-  return typeof mount === "object" && mount !== null && !Array.isArray(mount)
-    ? (mount as Record<string, unknown>)[field]
-    : undefined;
+  return isRecord(mount) ? mount[field] : undefined;
 }
 
 function storedMountLabel(mount: unknown): string | null {
@@ -245,12 +241,10 @@ export function classifyResolvedShareProjectionPath<Mount>(
     throw new Error(INVALID_SHARE_MOUNT_DETAILS);
   }
   const mount = matches[0]!;
-  const prefix = `${SHARED_WITH_ME_FOLDER}/${mount.label}`;
-  const comparedPrefix = mountLabelKey(prefix);
   return {
     kind: "mount",
     mount,
-    path: comparedPath === comparedPrefix ? "" : normalizedPath.split("/").slice(2).join("/"),
+    path: normalizedPath.split("/").slice(2).join("/"),
   };
 }
 
@@ -375,16 +369,11 @@ export async function overlayCanonicalShareMountFiles<
     return !folder.replaceAll("\\", "/").includes("/");
   });
   for (const mount of input.mounts) {
-    const label = storedMountLabel(mount);
-    if (label === null) {
-      input.onFailure?.(mount, new Error(INVALID_SHARE_MOUNT_DETAILS));
-      continue;
-    }
     if (!usableShareMountRecord(input.mounts, mount)) {
       input.onFailure?.(mount, new Error(INVALID_SHARE_MOUNT_DETAILS));
       continue;
     }
-    const prefix = `${SHARED_WITH_ME_FOLDER}/${label}`;
+    const prefix = `${SHARED_WITH_ME_FOLDER}/${mount.label}`;
     folders.push(prefix);
 
     let canonical: Awaited<ReturnType<typeof input.listCanonical>>;

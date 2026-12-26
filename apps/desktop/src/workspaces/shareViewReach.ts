@@ -27,8 +27,6 @@ import { recordedShareSelector } from "./shareViewRecords";
  * refused-write path.
  */
 export interface ShareViewLevels {
-  /** The pinned grant's level. For a joined workspace this is the member level. */
-  readonly member: ShareAccess | null;
   /**
    * Whether some Group takes the member's posts: the level a Group the reach
    * doesn't name takes, or any listed Group's, is Comment or Edit.
@@ -45,7 +43,6 @@ export interface ShareViewLevels {
 }
 
 const NO_LEVELS: ShareViewLevels = {
-  member: null,
   postsInSomeGroup: false,
   highest: null,
   at: () => null,
@@ -158,14 +155,13 @@ export function grantLevels(
       : undefined;
   // A stored reach that can't be read gives no level, rather than the
   // member level it may have narrowed.
-  if (reach === null) return { ...NO_LEVELS, member };
+  if (reach === null) return NO_LEVELS;
   if (reach === undefined) {
     // An included list's records take the share's level, its definition View,
     // and everything else in its folder none.
     const lists = selector.collectionFolders ?? [];
     const beside = (path: string) => lists.some((folder) => path.startsWith(`${folder}/`));
     return {
-      member,
       postsInSomeGroup: takesPosts(selector.access),
       highest: member,
       at: (path) =>
@@ -175,7 +171,6 @@ export function grantLevels(
     };
   }
   return {
-    member,
     // Group posts go through chat, not the file lane, so they keep their level.
     postsInSomeGroup:
       takesPosts(reach.groupDefault) || reach.groups.some((group) => takesPosts(group.level)),

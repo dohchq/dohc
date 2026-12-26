@@ -120,70 +120,75 @@ const NO_COMMENTS = {
 };
 
 describe("CanvasFileModal", () => {
-  it("reports partial creation failures to onFailure and resumes with the same recordId on retry", async () => {
-    const createCollectionRecord = vi
-      .fn()
-      .mockResolvedValueOnce({
-        kind: "partial",
-        created: ["tasks/Untitled.md"],
-        missing: ["index"],
-        retry: { mode: "resume", recordId: "rec_partial_7" },
-      })
-      .mockResolvedValueOnce({
-        path: "tasks/Untitled.md",
-        recordId: "rec_partial_7",
-        delivery: "local",
+  it.each([undefined, "Untitled 2"])(
+    "reports partial creation failures to onFailure and resumes with the same recordId on retry (retry name %s)",
+    async (retryName) => {
+      const name = retryName ?? "Untitled";
+      const createCollectionRecord = vi
+        .fn()
+        .mockResolvedValueOnce({
+          kind: "partial",
+          created: [`tasks/${name}.md`],
+          retryName,
+          missing: ["index"],
+          retry: { mode: "resume", recordId: "rec_partial_7" },
+        })
+        .mockResolvedValueOnce({
+          path: `tasks/${name}.md`,
+          recordId: "rec_partial_7",
+          delivery: "local",
+        });
+      vi.stubGlobal("dohcDesktop", { ...NO_COMMENTS, platform: "win32", createCollectionRecord });
+      const report = vi.fn();
+      render(
+        <CanvasFileModal
+          workspaceId="ws-col-partial"
+          path="tasks/collection.yaml"
+          files={[]}
+          revision={0}
+          versionEpoch={0}
+          mountContentEpoch={0}
+          report={report}
+          notice={vi.fn()}
+          onOpenPath={vi.fn()}
+          onClose={vi.fn()}
+        />,
+        { wrapper: session("ws-col-partial") },
+      );
+      await screen.findByTestId("mock-collection-page");
+
+      let capturedRetry: (() => void) | null = null;
+      const onFailure = vi.fn(
+        (failure: { partial?: boolean; recordId?: string; retry: (() => void) | null }) => {
+          capturedRetry = failure.retry;
+          return true;
+        },
+      );
+      const created = vi.fn();
+      await act(async () => {
+        await mocks.onNewRecord?.("tasks", created, { open: false, onFailure });
       });
-    vi.stubGlobal("dohcDesktop", { ...NO_COMMENTS, platform: "win32", createCollectionRecord });
-    const report = vi.fn();
-    render(
-      <CanvasFileModal
-        workspaceId="ws-col-partial"
-        path="tasks/collection.yaml"
-        files={[]}
-        revision={0}
-        versionEpoch={0}
-        mountContentEpoch={0}
-        report={report}
-        notice={vi.fn()}
-        onOpenPath={vi.fn()}
-        onClose={vi.fn()}
-      />,
-      { wrapper: session("ws-col-partial") },
-    );
-    await screen.findByTestId("mock-collection-page");
 
-    let capturedRetry: (() => void) | null = null;
-    const onFailure = vi.fn(
-      (failure: { partial?: boolean; recordId?: string; retry: (() => void) | null }) => {
-        capturedRetry = failure.retry;
-        return true;
-      },
-    );
-    const created = vi.fn();
-    await act(async () => {
-      await mocks.onNewRecord?.("tasks", created, { open: false, onFailure });
-    });
+      expect(onFailure).toHaveBeenCalledWith(
+        expect.objectContaining({ partial: true, retry: expect.any(Function) }),
+      );
+      expect(capturedRetry).not.toBeNull();
+      expect(report).not.toHaveBeenCalled();
 
-    expect(onFailure).toHaveBeenCalledWith(
-      expect.objectContaining({ partial: true, retry: expect.any(Function) }),
-    );
-    expect(capturedRetry).not.toBeNull();
-    expect(report).not.toHaveBeenCalled();
-
-    await act(async () => {
-      capturedRetry?.();
-    });
-    await waitFor(() =>
-      expect(createCollectionRecord).toHaveBeenLastCalledWith({
-        workspaceId: "ws-col-partial",
-        collectionPath: "tasks",
-        name: "Untitled",
-        recordId: "rec_partial_7",
-      }),
-    );
-    expect(created).toHaveBeenCalledWith(expect.objectContaining({ recordId: "rec_partial_7" }));
-  });
+      await act(async () => {
+        capturedRetry?.();
+      });
+      await waitFor(() =>
+        expect(createCollectionRecord).toHaveBeenLastCalledWith({
+          workspaceId: "ws-col-partial",
+          collectionPath: "tasks",
+          name,
+          recordId: "rec_partial_7",
+        }),
+      );
+      expect(created).toHaveBeenCalledWith(expect.objectContaining({ recordId: "rec_partial_7" }));
+    },
+  );
 
   it("opens mounted share Collections read-only with Open to edit banner", async () => {
     vi.stubGlobal("dohcDesktop", { ...NO_COMMENTS, platform: "win32" });

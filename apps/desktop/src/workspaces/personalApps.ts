@@ -195,18 +195,11 @@ const joinedWorkspace = (shareView: unknown) =>
   recordedShareSelector((shareView as { grantedSelector?: unknown } | null)?.grantedSelector)
     ?.wholeWorkspace === true;
 
-/**
- * The level that caps what a Personal app does with a Collection's records: in a joined workspace,
- * the member's level on its folder; in a share, the grant's one level, which every list it
- * includes takes.
- */
-function personalAppAccess(shareView: unknown, datasetPath: string | undefined) {
+// A named share has one level for every included list. Membership copies remain read-only.
+function personalAppAccess(shareView: unknown) {
   const scope = shareViewWriteScopeOf(shareView, null);
   if (scope === null || !personalAppsAllowed(shareView)) return null;
-  if (!scope.membership) return shareViewWriteLevel(scope, "somewhere");
-  if (datasetPath === undefined) return null;
-  const folder = datasetPath.slice(0, Math.max(0, datasetPath.lastIndexOf("/")));
-  return shareViewWriteLevel(scope, { folder });
+  return shareViewWriteLevel(scope, "somewhere");
 }
 
 /** Reads one of an app's files again from inside that app's own folder, as the bytes its preparation read. */
@@ -284,16 +277,8 @@ export async function readCollectionRules(
   };
 }
 
-/**
- * Whether a Personal app may change a Collection's records. A member's level is on its folder, so
- * only a joined workspace looks up the Collection's path.
- */
-export async function personalAppEdits(
-  shareView: unknown,
-  datasetPath: () => Promise<string | undefined>,
-) {
-  const membership = shareViewWriteScopeOf(shareView, null)?.membership === true;
-  return personalAppAccess(shareView, membership ? await datasetPath() : undefined) === "edit";
+export function personalAppEdits(shareView: unknown) {
+  return personalAppAccess(shareView) === "edit";
 }
 
 /** What a Personal app may do with a Collection: what it declares, within what the member's own grant shows them. */
@@ -301,8 +286,7 @@ export function memberDatasetCapability(
   reference: AppDatasetReference,
   datasetId: string,
   description: DatasetDescription,
-  // Whether the app may change records, or what to do so it can.
-  edits: boolean | string,
+  edits: boolean,
   alias?: string,
 ): AppDatasetCapability {
   if (description.datasetId !== datasetId)
@@ -331,11 +315,9 @@ export function memberDatasetCapability(
     );
     if (!found || found.access === "owner" || found.access === "webhook")
       throw new Error(`${key} is not an action you can use in ${description.name}.`);
-    if (!found.readOnly && edits !== true)
+    if (!found.readOnly && !edits)
       throw new Error(
-        typeof edits === "string"
-          ? `${key} changes records. ${edits}`
-          : `${key} changes records, and you can only view ${description.name}. Remove it from app.publish.json.`,
+        `${key} changes records, and you can only view ${description.name}. Remove it from app.publish.json.`,
       );
     const { operationId, name, access, readOnly } = found;
     return { operationId, name, access, readOnly };
@@ -403,7 +385,7 @@ export function createPersonalApps(options: {
   databasePath: string;
   lifetime: AbortSignal;
   data(signal: AbortSignal): Promise<MemberData>;
-  edits(datasetId: string, signal?: AbortSignal): Promise<boolean>;
+  edits(): boolean;
   /** An approval changed, so what the window shows of these apps may be out of date. */
   onChanged?(): void;
 }) {
@@ -466,7 +448,7 @@ export function createPersonalApps(options: {
         const member = await data(signal);
         if (
           (action === "upload" || (action === "invoke" && !operation!.readOnly)) &&
-          !(await options.edits(capability.datasetId, signal))
+          !options.edits()
         )
           throw new Error(
             `You can only view ${capability.name} now, so this app cannot change it.`,
@@ -630,17 +612,13 @@ export function createPersonalAppPublication<
     datasetId: string,
     signal: AbortSignal,
   ) => {
-    const access = personalAppAccess(workspace.shareView, reference.datasetPath);
+    const access = personalAppAccess(workspace.shareView);
     const description = await (await deps.data(workspace, signal)).describe(datasetId);
     return {
       datasetPath: reference.datasetPath,
       description,
       access,
-      // A member's level is on a Collection's folder, which only its path names.
-      edits:
-        reference.datasetPath === undefined && joinedWorkspace(workspace.shareView)
-          ? `Name ${description.name} by its dataset.json path in app.publish.json to change records.`
-          : access === "edit",
+      edits: access === "edit",
     };
   };
   const appSource = (workspace: Workspace, adapter: VersionedLiveAdapter) =>

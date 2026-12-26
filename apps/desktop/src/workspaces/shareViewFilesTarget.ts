@@ -1,3 +1,4 @@
+import { isRecord } from "@dohc/workspace-core/records";
 import type { ShareMountRecord } from "./registryStore";
 import { ShareUnconfirmedChangesSchema } from "../ipc/bridgeContract";
 import {
@@ -40,12 +41,6 @@ export function shareMountRegistryIsPresent(
   return workspace.shareMounts !== undefined;
 }
 
-function record(value: unknown): Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : {};
-}
-
 export function resolveRegisteredShareViewFilesTarget(
   workspace: ShareViewFilesWorkspaceRecord | null | undefined,
   target: ShareViewFilesTarget,
@@ -53,7 +48,7 @@ export function resolveRegisteredShareViewFilesTarget(
   if (!workspace || workspace.workspaceId !== target.workspaceId) return null;
   if (target.kind === "standalone") {
     if (!shareViewIsPresent(workspace.shareView)) return null;
-    const shareView = record(workspace.shareView);
+    const shareView = isRecord(workspace.shareView) ? workspace.shareView : {};
     return {
       kind: "standalone",
       workspaceId: workspace.workspaceId,

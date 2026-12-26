@@ -110,8 +110,6 @@ export function offerCanvas(shareView: unknown): string {
     isRecord(shareView) && personalAppsAllowed(shareView)
       ? recordedShareSelector(shareView.grantedSelector)
       : null;
-  if (selector?.wholeWorkspace === true)
-    throw new Error("You joined this workspace, so share the app with its members instead.");
   const [canvas, ...others] = selector?.paths.filter(isCanvasFolder) ?? [];
   if (canvas === undefined || others.length)
     throw new Error("You can offer an app only to a canvas its owner shares with you by name.");
