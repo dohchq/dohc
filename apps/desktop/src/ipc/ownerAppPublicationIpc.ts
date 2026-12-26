@@ -107,19 +107,16 @@ type DeployReview = {
   digest: string;
   /** The live version when reviewed, or null for a first publication. */
   current: string | null;
-  /** The source revision the review was built from; a changed source refuses before createLink. */
-  sourceRevision?: string;
-  /** Preview-only for a first publication: no link exists yet, so confirmation creates it after rechecking. */
-  firstPublish?: true;
   operationId?: string;
   linkReads?: LinkReads;
   verification?: Extract<OwnerAppPublicationResult, { kind: "deployed" }>["verification"];
 };
-const pick = (link: { shareId: string; grantId: string | null }) => {
-  if (link.grantId === null)
-    throw new Error("This app link is unavailable. Choose an active link.");
-  return { shareId: link.shareId, grantId: link.grantId };
-};
+class InvalidLinkReads extends Error {}
+
+function relayStatus(error: unknown) {
+  return error instanceof Error && "status" in error && typeof error.status === "number"
+    ? error.status : undefined;
+}
 const changesOf = ({ unchanged: _unchanged, ...changes }: ReturnType<typeof diffAppCapabilities>) =>
   changes;
 
@@ -205,16 +202,11 @@ export function createOwnerAppPublicationHandler<
     operation: Operation,
   ): Promise<OwnerAppPublicationResult>;
   /** Reads a Collection's approved rules from whoever answers for it, in place of the server alone. */
-  resolveDatasetRevision?(
-    workspace: Workspace,
-    binding: AppDatasetRevisionLookup,
-    signal: AbortSignal,
-  ): Promise<DatasetRevision>;
   resolveDatasetArtifacts?(
     workspace: Workspace,
     binding: AppDatasetRevisionLookup,
     signal: AbortSignal,
-  ): Promise<{ revision: DatasetRevision; schemaSql: string }>;
+  ): Promise<{ revision: DatasetRevision; schemaSql?: string }>;
   waits?: Pick<SharedAppWaits, "mark" | "ask" | "settle">;
   /** Which lists changed rules without giving the app more reach, as `checkKeptRules` answers. */
   keptRules?(
@@ -239,13 +231,8 @@ export function createOwnerAppPublicationHandler<
       clear(): void;
       access: "view" | "comment" | "edit" | null;
       reactivation?: { publicationId: string; authorityRevision: number };
-      /**
-       * Set on a reviewReactivation entry whose bundle was never scanned for likely secrets on this
-       * computer. A rollback that would reactivate it therefore requires the owner's review.
-       */
-      likelySecretsUnknown?: true;
       /** The live version this one replaces, so another device's or agent's update is never silently replaced. */
-      expectedCurrentPublicationId: string | null | undefined;
+      expectedCurrentPublicationId: string | null;
       /**
        * The live version an agent's approval replaces: the relay refuses atomically if Collection
        * access that version had ends during approve.
@@ -256,7 +243,7 @@ export function createOwnerAppPublicationHandler<
     }
   >();
   type PendingEntry = typeof pending extends Map<string, infer Entry> ? Entry : never;
-  const preparing = new Map<string, symbol>();
+  const preparing = new Set<string>();
   const MAX_PENDING_PER_CALLER = 2;
   const pruneCallerPending = (
     callerKey: string,
@@ -440,23 +427,10 @@ export function createOwnerAppPublicationHandler<
               operation.signal,
             );
           }
-          if (dependencies.resolveDatasetRevision) {
-            return {
-              revision: await dependencies.resolveDatasetRevision(
-                operation.workspace,
-                binding,
-                operation.signal,
-              ),
-            };
-          }
           return await resolveRemoteDatasetArtifacts(remoteData, binding);
         });
-      const resolveDatasetRevision = (binding: AppDatasetRevisionLookup) =>
-        session.run(() =>
-          dependencies.resolveDatasetRevision
-            ? dependencies.resolveDatasetRevision(operation.workspace, binding, operation.signal)
-            : resolveRemoteDatasetRevision(remoteData, binding),
-        );
+      const resolveDatasetRevision = async (binding: AppDatasetRevisionLookup) =>
+        (await resolveDatasetArtifacts(binding)).revision;
       /** The candidate approve publishes: each Collection checked against its approved rules, with the link reads chosen. */
       const resolveApproval = async (
         source: AppPublicationCandidate,
@@ -488,9 +462,18 @@ export function createOwnerAppPublicationHandler<
           if (reads.length) dataset.linkReads = reads;
           const revision = await resolveRemoteDatasetRevision(remoteData, dataset);
           const { operations: _operations, name: _name, ...binding } = dataset;
-          candidate.capabilities[candidate.capabilities.indexOf(dataset)] = reads.length
-            ? resolveAppDatasetCapability(binding, revision)
-            : verifyAppDatasetCapability(dataset, revision);
+          const index = candidate.capabilities.indexOf(dataset);
+          if (!reads.length) {
+            candidate.capabilities[index] = verifyAppDatasetCapability(dataset, revision);
+            continue;
+          }
+          try {
+            candidate.capabilities[index] = resolveAppDatasetCapability(binding, revision);
+          } catch (cause) {
+            // Only local validation can invalidate reads inherited from a previous schema.
+            if (!(cause instanceof Error)) throw cause;
+            throw new InvalidLinkReads(cause.message, { cause });
+          }
         }
         return candidate;
       };
@@ -522,10 +505,8 @@ export function createOwnerAppPublicationHandler<
         selection: PrepareRequest,
         generation: number | undefined,
         candidate: unknown,
-        expectedCurrentPublicationId: string | null | undefined,
+        expectedCurrentPublicationId: string | null,
       ) => {
-        const cas =
-          expectedCurrentPublicationId === undefined ? {} : { expectedCurrentPublicationId };
         if (selection.canvas)
           return {
             audience: "canvas",
@@ -534,7 +515,7 @@ export function createOwnerAppPublicationHandler<
             expectedGrantGeneration: selection.canvas.generation,
             reference: selection.canvas.reference,
             candidate,
-            ...cas,
+            expectedCurrentPublicationId,
             agent,
           };
         return {
@@ -552,7 +533,7 @@ export function createOwnerAppPublicationHandler<
                 expectedGrantGeneration: generation,
               }),
           candidate,
-          ...cas,
+          expectedCurrentPublicationId,
           agent,
         };
       };
@@ -699,7 +680,7 @@ export function createOwnerAppPublicationHandler<
             }
           | "unlinked"
           | "canvas",
-        expectedCurrentPublicationId?: string | null,
+        expectedCurrentPublicationId: string | null,
       ) => {
         session.assertCurrent();
         operation.signal.throwIfAborted();
@@ -782,7 +763,6 @@ export function createOwnerAppPublicationHandler<
           expectedCurrentPublicationId,
           // reviewReactivation produces an entry without source access, so secret state is unknown
           // on this computer. A rollback confirmation flow routes through owner review for safety.
-          ...(reactivation ? { likelySecretsUnknown: true as const } : {}),
         });
         operation.signal.addEventListener("abort", clear, { once: true });
         if (audience === "canvas")
@@ -809,7 +789,7 @@ export function createOwnerAppPublicationHandler<
           likelySecrets: prepared.likelySecrets,
           capabilities,
           ...(candidate.external ? { external: candidate.external } : {}),
-          ...(candidate.signIn && audience !== "unlinked" ? { signIn: true } : {}),
+          ...(candidate.signIn ? { signIn: true } : {}),
           externalNetwork: true,
           ...(audience === "unlinked"
             ? {}
@@ -921,12 +901,7 @@ export function createOwnerAppPublicationHandler<
               { signal: operation.signal },
             )
             .catch((error: unknown) => {
-              if (
-                input.canvasGrantId &&
-                error instanceof Error &&
-                "status" in error &&
-                error.status === 400
-              )
+              if (input.canvasGrantId && relayStatus(error) === 400)
                 throw new Error("Update the sharing server to include canvas apps.");
               throw error;
             }),
@@ -1081,7 +1056,6 @@ export function createOwnerAppPublicationHandler<
             for (const row of page.publications)
               if (
                 !row.manifestUnavailable &&
-                row.audience === "link" &&
                 row.appRoot === appRoot &&
                 !row.movedToRoot &&
                 (input.grantId === undefined ||
@@ -1120,7 +1094,6 @@ export function createOwnerAppPublicationHandler<
             // First publish: verify the source still matches the reviewed candidate BEFORE createLink,
             // so a source edit or dataset revision change between review and confirmation never
             // leaves an orphaned link.
-            if (review.sourceRevision) {
               const recheck = await reviewUnlinked();
               const recheckEntry =
                 recheck.kind === "prepared" ? pending.get(recheck.approvalId) : null;
@@ -1129,7 +1102,6 @@ export function createOwnerAppPublicationHandler<
                 entry.clear();
                 throw new Error("The app changed since its review. Deploy again.");
               }
-            }
             // The owner confirmed the first publication, so its link is made now, once per operationId.
             entry.clear();
             const link = await sub({
@@ -1139,7 +1111,7 @@ export function createOwnerAppPublicationHandler<
             });
             if (link.kind !== "linkCreated" && link.kind !== "urlUnavailable")
               throw new Error("Invalid app link.");
-            const linked = await sub({ action: "prepare", appRoot, ...pick(link) });
+            const linked = await sub({ action: "prepare", appRoot, shareId: link.shareId, grantId: link.grantId });
             if (linked.kind !== "prepared") throw new Error("Invalid app preparation.");
             if (linked.candidateDigest !== digest) {
               pending.get(linked.approvalId)?.clear();
@@ -1238,7 +1210,7 @@ export function createOwnerAppPublicationHandler<
         let reviewed: OwnerAppPublicationResult;
         if (input.action === "deploy")
           reviewed = link
-            ? await sub({ action: "prepare", appRoot, ...pick(link) })
+            ? await sub({ action: "prepare", appRoot, ...link })
             : await reviewUnlinked();
         else {
           // The newest version this link replaced, skipping operator takedowns and stale-generation
@@ -1267,12 +1239,8 @@ export function createOwnerAppPublicationHandler<
           // Outside services with a workspace secret need the owner's window, whichever lane calls.
           const refused = appGrantRefusal("share", entry.prepared.candidate, false);
           if (refused) throw grantRefusal(refused, entry.prepared.candidate);
-          // A first publication has no live link yet, so the workspace-audience preparation's
-          // expectedCurrentPublicationId tracks a workspace publication and never a link's current.
-          if (firstPublishPreview) entry.expectedCurrentPublicationId = null;
           if (
             input.action === "deploy" &&
-            !firstPublishPreview &&
             entry.expectedCurrentPublicationId !== (current?.publicationId ?? null)
           )
             throw new Error(conflict);
@@ -1329,10 +1297,6 @@ export function createOwnerAppPublicationHandler<
           // A dataset schema migration between live and candidate can invalidate inherited reads
           // whose fields no longer exist. Drop them so diffAppCapabilities surfaces
           // deployReview(capabilitiesChanged) instead of resolveApproval throwing.
-          const inheritingOnly =
-            input.action === "deploy" &&
-            input.linkReads === undefined &&
-            (inheritedLinkReads?.length ?? 0) > 0;
           let next;
           try {
             next = await resolveApproval(
@@ -1341,7 +1305,7 @@ export function createOwnerAppPublicationHandler<
               entry.reactivation !== undefined,
             );
           } catch (error) {
-            if (!inheritingOnly) throw error;
+            if (!inheritedLinkReads?.length || !(error instanceof InvalidLinkReads)) throw error;
             reads = undefined;
             next = await resolveApproval(
               entry.prepared.candidate,
@@ -1361,7 +1325,7 @@ export function createOwnerAppPublicationHandler<
           const reason = !current
             ? "firstPublish"
             : entry.prepared.likelySecrets.length ||
-                (input.action === "rollback" && entry.likelySecretsUnknown)
+                (input.action === "rollback" && entry.reactivation !== undefined)
               ? "likelySecrets"
               : !changes!.unchanged
                 ? "capabilitiesChanged"
@@ -1378,7 +1342,7 @@ export function createOwnerAppPublicationHandler<
                 JSON.stringify([
                   action,
                   input.action === "deploy" ? input.operationId : null,
-                  link && pick(link),
+                  link,
                   current?.publicationId ?? null,
                   entry.candidateDigest,
                   next,
@@ -1388,9 +1352,6 @@ export function createOwnerAppPublicationHandler<
             ...(input.action === "deploy" ? { operationId: input.operationId } : {}),
             ...(reads ? { linkReads: reads } : {}),
             ...(verification ? { verification } : {}),
-            ...(firstPublishPreview
-              ? { firstPublish: true, sourceRevision: entry.prepared.candidate.sourceRevision }
-              : {}),
           };
           if (
             !reason &&
@@ -1421,10 +1382,7 @@ export function createOwnerAppPublicationHandler<
             capabilities: reviewedCapabilities,
             ...facts
           } = reviewed;
-          // The review discloses every permission confirming would grant: the resolved linkReads are
-          // projected onto reviewedCapabilities so operation.display and selectable operation.fields
-          // from remember() stay intact, and signIn is projected on a first-publish review whose
-          // eventual audience is a link (not the workspace-shaped preparation this preview used).
+          // Include resolved reads alongside the prepared operation labels and selectable fields.
           const nextLinkReadsByDatasetId = new Map<string, LinkReads>();
           for (const cap of next.capabilities)
             if (cap.kind === "dataset" && cap.linkReads?.length)
@@ -1434,8 +1392,6 @@ export function createOwnerAppPublicationHandler<
             const linkReads = nextLinkReadsByDatasetId.get(cap.datasetId);
             return linkReads ? { ...cap, linkReads } : cap;
           });
-          const previewSignIn =
-            firstPublishPreview && entry.prepared.candidate.signIn ? { signIn: true as const } : {};
           return OwnerAppPublicationResult.parse({
             kind: "deployReview",
             reason,
@@ -1444,7 +1400,6 @@ export function createOwnerAppPublicationHandler<
             review: {
               ...facts,
               capabilities: resolvedCapabilities,
-              ...previewSignIn,
               ...(link ? { audience } : {}),
             },
             ...(changes && !changes.unchanged ? { changes: changesOf(changes) } : {}),
@@ -1507,7 +1462,7 @@ export function createOwnerAppPublicationHandler<
           const shared: { live: LinkVersion | null; ended: boolean } = entry.input.canvas
             ? { live: null, ended: false }
             : await linkVersions(entry.input);
-          const expected = entry.expectedCurrentPublicationId ?? null;
+          const expected = entry.expectedCurrentPublicationId;
           if (!entry.input.canvas && (shared.live?.publicationId ?? null) !== expected)
             throw new Error("Someone shared another version of this app first. Prepare it again.");
           const live = expected && (await publishedCandidate(expected));
@@ -1640,9 +1595,7 @@ export function createOwnerAppPublicationHandler<
                   ...(inherited && candidate.external
                     ? { movedFromPublicationId: inherited.publicationId }
                     : {}),
-                  ...(entry.expectedCurrentPublicationId !== undefined
-                    ? { expectedCurrentPublicationId: entry.expectedCurrentPublicationId }
-                    : {}),
+                  expectedCurrentPublicationId: entry.expectedCurrentPublicationId,
                   ...(entry.requireActiveBindingsFrom
                     ? { requireActiveBindingsFrom: entry.requireActiveBindingsFrom }
                     : {}),
@@ -1747,8 +1700,7 @@ export function createOwnerAppPublicationHandler<
             if (
               entry.input.canvas &&
               error instanceof Error &&
-              "status" in error &&
-              (error.status === 404 || (error.status === 409 && error.message === "conflict"))
+              (relayStatus(error) === 404 || (relayStatus(error) === 409 && error.message === "conflict"))
             )
               throw new Error(
                 "Check that the app has synced and this person still has access to the canvas and the app’s lists. Then review the app again.",
@@ -1798,13 +1750,7 @@ export function createOwnerAppPublicationHandler<
         throw new Error(
           "Too many apps await publication. Cancel another preparation and try again.",
         );
-      const preparation = Symbol("app preparation");
-      preparing.set(callerKey, preparation);
-      const assertPreparing = () => {
-        session.assertCurrent();
-        if (preparing.get(callerKey) !== preparation)
-          throw new Error("A newer app preparation replaced this one.");
-      };
+      preparing.add(callerKey);
       try {
         if (room && input.canvas) throw new Error("Only the owner can include a canvas app.");
         const grant =
@@ -1819,7 +1765,7 @@ export function createOwnerAppPublicationHandler<
             prepareOwnerAppPublication(input, grant, {
               adapter,
               signal: operation.signal,
-              assertCurrent: assertPreparing,
+              assertCurrent: () => session.assertCurrent(),
               onSelected(paths, kind) {
                 // A linked list's descriptor is watched for changes but isn't bundled with the app.
                 if (kind === "descriptor") return;
@@ -1837,7 +1783,7 @@ export function createOwnerAppPublicationHandler<
         if (!prepared)
           throw new Error("dohc could not capture this app. Restart dohc and try again.");
         const { candidate } = prepared;
-        assertPreparing();
+        session.assertCurrent();
         if (input.canvas) {
           if (prepared.likelySecrets.length)
             throw new Error("Remove possible secrets from the app before including it.");
@@ -1858,7 +1804,7 @@ export function createOwnerAppPublicationHandler<
         const expected = input.canvas
           ? input.canvas.expectedCurrentPublicationId
           : await liveVersion(input);
-        assertPreparing();
+        session.assertCurrent();
         const publishEnvelopeBytes = Buffer.byteLength(
           JSON.stringify(publishBody(input, prepared.generation, candidate, expected)),
           "utf8",
@@ -1889,7 +1835,7 @@ export function createOwnerAppPublicationHandler<
           expected,
         );
       } finally {
-        if (preparing.get(callerKey) === preparation) preparing.delete(callerKey);
+        preparing.delete(callerKey);
       }
     };
     return dependencies.withWorkspaceOperation(caller, request.workspaceId, async (operation) => {
@@ -1991,7 +1937,7 @@ export function createOwnerAppPublicationHandler<
         } while (cursor);
         return rows
           .filter((row) => !row.manifestUnavailable)
-          .filter((row) => row.linkCurrent && row.audience === "link");
+          .filter((row) => row.linkCurrent);
       };
       const currentLinks = await links();
       if (!currentLinks.length) return;
@@ -2033,7 +1979,7 @@ export function createOwnerAppPublicationHandler<
           });
         } catch (error) {
           if (
-            !(error instanceof Error && "status" in error && error.status === 409) ||
+            relayStatus(error) !== 409 ||
             !(await links()).some(
               (row) => row.shareId === shareId && JSON.stringify(row.selector) === expected,
             )
@@ -2176,13 +2122,12 @@ export function createOwnerAppPublicationHandler<
 
 function transientFailure(error: unknown): boolean {
   if (!(error instanceof Error)) return false;
+  const status = relayStatus(error);
   if (
     error instanceof TypeError ||
     error instanceof RelaySessionError ||
     ["AbortError", "TimeoutError"].includes(error.name) ||
-    ("status" in error &&
-      typeof error.status === "number" &&
-      (error.status === 401 || error.status === 429 || error.status >= 500))
+    status === 401 || status === 429 || (status !== undefined && status >= 500)
   )
     return true;
   return transientFailure(error.cause);

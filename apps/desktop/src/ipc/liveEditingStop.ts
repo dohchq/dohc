@@ -124,7 +124,7 @@ function knownSessionHost(value: unknown, path?: unknown): value is string {
 }
 
 export function liveStopHostCopy(code: HostStopCode, sessionHost: unknown, path?: unknown): string {
-  return `${liveStopMessage({ code, ...(typeof path === "string" ? { path } : {}) })}${knownSessionHost(sessionHost, path) ? `\nServer: ${sessionHost}` : ""}`;
+  return `${liveStopMessage({ code, ...(typeof path === "string" ? { path } : {}) })}${knownSessionHost(sessionHost, path) ? ` Server: ${sessionHost}` : ""}`;
 }
 
 const LIVE_STOP_WAITING_ERROR = "LiveStopWaitingError";
@@ -143,15 +143,17 @@ export function isLiveStopWaiting(error: unknown): boolean {
   );
 }
 
-// Electron preserves Error.toString(), so keep the code and metadata in its name.
-export function liveStopError(refusal: LiveStopRefusal): Error {
-  const error = new Error(
-    refusal.code === "edits-pending"
+// Only main needs the structured refusal. Electron sends the message to the window.
+class LiveStopError extends Error {
+  constructor(readonly refusal: LiveStopRefusal) {
+    super(refusal.code === "edits-pending"
       ? liveStopMessage(refusal)
-      : liveStopHostCopy(refusal.code, refusal.sessionHost, refusal.path),
-  );
-  error.name = `LiveStopRefusal [${encodeURIComponent(JSON.stringify(refusal))}]`;
-  return error;
+      : liveStopHostCopy(refusal.code, refusal.sessionHost, refusal.path));
+  }
+}
+
+export function liveStopError(refusal: LiveStopRefusal): Error {
+  return new LiveStopError(refusal);
 }
 
 function stopRefusal(data: unknown): LiveStopRefusal | null {
@@ -182,16 +184,7 @@ export function liveStopRelayError(data: unknown): Error | null {
 }
 
 export function readLiveStopRefusal(error: unknown): LiveStopRefusal | null {
-  if (!(error instanceof Error)) return null;
-  const wire = /LiveStopRefusal \[([^\]]+)\]/.exec(`${error.name}: ${error.message}`);
-  if (wire) {
-    try {
-      return stopRefusal(JSON.parse(decodeURIComponent(wire[1]!)));
-    } catch {
-      return null;
-    }
-  }
-  return null;
+  return error instanceof LiveStopError ? error.refusal : null;
 }
 
 export const SAFE_REFUSAL_MESSAGES = new Set([

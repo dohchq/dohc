@@ -10,6 +10,7 @@ import { describeDatasetRevision } from "@dohc/security-contract/dataset-artifac
 import { generateDatasetOperations } from "@dohc/security-contract/dataset-operations";
 import { sourceCaptureAdapter } from "../testing/sourceCaptureAdapter";
 import { waitingApps } from "../testing/waitingApps";
+import * as remoteDataset from "../workspaces/remoteDataset";
 import { generateDatasetSchema } from "../workspaces/datasetGenerator";
 import { APP_PUBLICATION_LIMITS } from "../workspaces/ownerAppPublication";
 import { keptRule, type KeptRules } from "../workspaces/appApproval";
@@ -1036,6 +1037,22 @@ describe("dataset linkReads, schema migrations, and binding authority", () => {
       nameFieldId: id(7),
     };
   }
+
+  it("does not discard inherited reads when the server cannot check the rules", async () => {
+    const h = harness();
+    const ds = setupDatasetApp(h);
+    await h.share([{ operationId: ds.listId, fieldIds: [ds.idFieldId, ds.titleFieldId] }]);
+    h.edit("document.body.textContent='v2';");
+    const mutations = h.server.mutations();
+    const lookup = vi.spyOn(remoteDataset, "resolveRemoteDatasetRevision")
+      .mockRejectedValueOnce(new Error("Server temporarily unavailable"));
+    try {
+      await expect(h.deploy()).rejects.toThrow("Server temporarily unavailable");
+      expect(h.server.mutations()).toEqual(mutations);
+    } finally {
+      lookup.mockRestore();
+    }
+  });
 
   it("keeps the link reads a person chose across updates, and drops stale ones on schema migration", async () => {
     const h = harness();

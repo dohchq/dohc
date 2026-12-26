@@ -1,3 +1,4 @@
+import { setTimeout as delay } from "node:timers/promises";
 import { engineStoreRefusalRecovery } from "./bridgeConstants";
 import { randomUUID } from "node:crypto";
 import { normalizeRootPath } from "@dohc/workspace-core";
@@ -89,19 +90,12 @@ const MOVING_LOG_PAUSE_MS = 4_000;
 const noRoomToWait = (error: unknown) =>
   error instanceof Error && "status" in error && error.status === 429;
 
-const pause = (ms: number, signal: AbortSignal) =>
-  new Promise<void>((resolve, reject) => {
-    signal.throwIfAborted();
-    const stop = () => {
-      clearTimeout(timer);
-      reject(signal.reason);
-    };
-    const timer = setTimeout(() => {
-      signal.removeEventListener("abort", stop);
-      resolve();
-    }, ms);
-    signal.addEventListener("abort", stop, { once: true });
-  });
+const DAMAGED_PIN = "This shared view's record is damaged, so it can't refresh safely. Remove it, then open the share code again.";
+
+function unchangedPull(): RefreshSharedViewResult {
+  return { ok: true, status: "unchanged", probed: true, changedPaths: 0, excludedPaths: [],
+    unjournalablePaths: [], refusedOps: 0, refusedDetail: null };
+}
 
 const ENDED_BEFORE_OPENING =
   "This share ended before it could be opened. Ask the owner to share again.";
@@ -266,9 +260,6 @@ export function registerSharedViewsIpcHandlers<
     record(null, null);
     return result;
   }
-  // Give a received share the sync identity used by its Edit proposal lane.
-  // Run at open and on refresh so an older received share gains the identity
-  // before it submits document changes.
   const SHARE_INFO_READ_TIMEOUT_MS = 15_000;
   const accessStatements = new Map<string, number>();
   const accessStatementsFor = (workspaceId: string) => accessStatements.get(workspaceId) ?? 0;
@@ -411,7 +402,7 @@ export function registerSharedViewsIpcHandlers<
     const view = requireWorkspace(workspaceId).shareView;
     if (!view || view.ended || recordedShareSelector(view.grantedSelector)?.wholeWorkspace !== true)
       return "current";
-    const listed = await dependencies.fetchShareViewReach({ relay, shareId: view.shareId });
+    const listed = await dependencies.fetchShareViewReach({ relay, shareId: view.shareId, signal: AbortSignal.timeout(SHARE_INFO_READ_TIMEOUT_MS) });
     assertCurrent();
     // A view with no readable reach takes the listed one: it has no
     // visibility of its own to compare.
@@ -587,13 +578,10 @@ export function registerSharedViewsIpcHandlers<
     let reach: ListedReach | null = null;
     try {
       // Later presses wait for this open, so its lookup can't wait forever.
-      info = await fetchShareViewInfo({
-        relay,
-        shareId,
-        signal: AbortSignal.timeout(SHARE_INFO_READ_TIMEOUT_MS),
-      });
+      const signal = AbortSignal.timeout(SHARE_INFO_READ_TIMEOUT_MS);
+      info = await fetchShareViewInfo({ relay, shareId, signal });
       if (info.selector?.wholeWorkspace === true) {
-        reach = await dependencies.fetchShareViewReach({ relay, shareId });
+        reach = await dependencies.fetchShareViewReach({ relay, shareId, signal });
       }
     } catch (error) {
       if (error instanceof ShareUnavailableError) {
@@ -993,16 +981,7 @@ export function registerSharedViewsIpcHandlers<
         view &&
         (!shareViewIdentityIsIntact(view) || !recordedShareSelector(view.grantedSelector))
       ) {
-        return {
-          ok: true,
-          status: "unchanged",
-          probed: true,
-          changedPaths: 0,
-          excludedPaths: [],
-          unjournalablePaths: [],
-          refusedOps: 0,
-          refusedDetail: null,
-        };
+        return unchangedPull();
       }
       const share = cached ?? view;
       const credentials = currentCredentials();
@@ -1023,16 +1002,7 @@ export function registerSharedViewsIpcHandlers<
       const readsGrant = grantUnread.has(input.workspaceId);
       if (cached && cached.nextCursor === undefined && !readsGrant) {
         if (pressBurst) syncSharedViewNotices(session!, retirement!, credentialGeneration, cached);
-        return {
-          ok: true,
-          status: "unchanged",
-          probed: true,
-          changedPaths: 0,
-          excludedPaths: [],
-          unjournalablePaths: [],
-          refusedOps: 0,
-          refusedDetail: null,
-        };
+        return unchangedPull();
       }
       if (cached?.nextCursor !== undefined && !readsGrant) {
         const scoped = credentialScopedOperation({
@@ -1082,7 +1052,7 @@ export function registerSharedViewsIpcHandlers<
           const waitPast = async (share: typeof files, reached: (since: number) => void) => {
             let { since } = share;
             for (let pauseMs = 0; ; pauseMs = Math.min(MOVING_LOG_PAUSE_MS, pauseMs * 2 || 500)) {
-              if (pauseMs) await pause(pauseMs, end);
+              if (pauseMs) await delay(pauseMs, undefined, { signal: end }).catch((error) => { throw end.aborted ? end.reason : error; });
               let full = false;
               const hold = Math.max(1, deadlineMs - Date.now());
               const probe = await readLog({ ...share, since }, hold).catch((error: unknown) => {
@@ -1181,16 +1151,9 @@ export function registerSharedViewsIpcHandlers<
             if (pressBurst)
               syncSharedViewNotices(session!, retirement!, credentialGeneration, cached);
             return {
-              ok: true,
-              status: "unchanged",
-              probed: true,
+              ...unchangedPull(),
               ...heldResult,
               ...(probe.levelChanged && !signedInElse ? { levelChanged: true } : {}),
-              changedPaths: 0,
-              excludedPaths: [],
-              unjournalablePaths: [],
-              refusedOps: 0,
-              refusedDetail: null,
             };
           }
           probeLevelChanged = probe.levelChanged === true;
@@ -1275,9 +1238,7 @@ export function registerSharedViewsIpcHandlers<
               throw new Error("This workspace is not a shared view.");
             }
             if (!shareView) {
-              throw new Error(
-                "This shared view's record is damaged, so it can't refresh safely. Remove it, then open the share code again.",
-              );
+              throw new Error(DAMAGED_PIN);
             }
             return { ...current, shareView };
           };
@@ -1584,10 +1545,7 @@ export function registerSharedViewsIpcHandlers<
             // for one would let it restate a wider scope. Say so instead of
             // reporting "refreshed, nothing new" forever.
             if (error instanceof SharePinInvalidError) {
-              throw new Error(
-                "This shared view's record is damaged, so it can't refresh safely. " +
-                  "Remove it, then open the share code again.",
-              );
+              throw new Error(DAMAGED_PIN);
             }
             throw error;
           }
@@ -1616,7 +1574,7 @@ export function registerSharedViewsIpcHandlers<
             workspace.shareView.relayUrl
           ) {
             const markedPin = recordedShareSelector(marked?.grantedSelector);
-            const markedLevel = sharePinLevel(markedPin);
+            const markedLevel = markedPin ? { level: markedPin.access } : {};
             const cacheLevel =
               statedLevel !== undefined &&
               markedLevel.level !== undefined &&
@@ -1939,7 +1897,6 @@ export function registerSharedViewsIpcHandlers<
                 currentPin.wholeWorkspace === true && statedAccess !== currentPin.access;
               // Another window moved the level after this one read it.
               if (moves && !listed) return { status: "unverified" };
-              // A membership's level is the owner's member level, so it also rises.
               // Edit waits until the copy's identity is recorded, as a refresh does.
               if (moves && shareAccessRank(statedAccess) > shareAccessRank(currentPin.access)) {
                 // Under a new visibility the gate keeps the old levels until the
@@ -2034,7 +1991,7 @@ export function registerSharedViewsIpcHandlers<
               ) {
                 delete pulling.pendingLevel;
                 if (!statesMore.relayStatesMore)
-                  Object.assign(pulling, sharePinLevel(committedPin));
+                  pulling.level = committedPin.access;
               }
               return committedPin.wholeWorkspace === true
                 ? {
@@ -2079,16 +2036,16 @@ export function registerSharedViewsIpcHandlers<
         } catch (error) {
           console.error("[desktop] joined copy rebuild status:", error);
         }
-        if (requireWorkspace(workspaceId).shareView?.rebuild) startRebuild(workspaceId);
+        try {
+          if (requireWorkspace(workspaceId).shareView?.rebuild) startRebuild(workspaceId);
+        } catch (error) {
+          console.error("[desktop] joined copy rebuild start:", error);
+        }
       }
     },
   };
 }
 
-function sharePinLevel(selector: unknown): { level?: ShareViewSelector["access"] } {
-  const pin = recordedShareSelector(selector);
-  return pin ? { level: pin.access } : {};
-}
 
 // The engine closed a membership's copy for a rebuild.
 class AccessUpdatingError extends Error {}
