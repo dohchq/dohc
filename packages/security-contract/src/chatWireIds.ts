@@ -23,7 +23,6 @@ export function agentIdForChannelWireId(wireId: string): string | null {
 /**
  * Whether a channel is a Group: an ordinary channel, never General, a direct
  * message, or an agent chat. `kind` is the channel's kind in the owner's log.
- * The relay's workspace reach and the automation reach check both ask this.
  */
 export function isWorkspaceGroup(
   wireId: string | null,
