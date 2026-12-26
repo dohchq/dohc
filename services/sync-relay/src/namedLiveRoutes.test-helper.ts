@@ -43,13 +43,10 @@ import {
   scope,
 } from "./liveTickets.test-helper.js";
 import type { LiveObjectBinding } from "@dohc/live-session-contract/live-object-binding";
-import type { LiveNoteStanding, SessionHostBlock } from "./linkRefusal";
 
 import { decodeLiveFrame } from "@dohc/live-session-contract/live-frame";
 import { request as httpRequest } from "node:http";
 import { createLiveMembershipRegistry, type LiveMembershipPolicy } from "./liveMembership";
-// The production resolver over the owner's own phone sign-in, which a test may end sooner.
-export const phoneState = { expiresAt: 8e12 };
 const ownerPhone = createPhoneCapableAccountSessionResolver({
   api: {
     getSession: async () => ({
@@ -57,7 +54,7 @@ const ownerPhone = createPhoneCapableAccountSessionResolver({
       session: {
         id: "phone-session",
         userId: "owner-1",
-        expiresAt: phoneState.expiresAt,
+        expiresAt: 8e12,
         clientKind: "phone",
       },
     }),
@@ -135,9 +132,7 @@ export const limits: NamedLiveRouteLimits = {
 };
 export const cleanups: (() => Promise<void>)[] = [];
 
-const defaultScope = scope,
-  defaultBinding = binding,
-  defaultFrames = frames,
+const defaultFrames = frames,
   defaultBounds = bounds;
 export async function fixture(
   routeLimits = limits,
@@ -150,11 +145,7 @@ export async function fixture(
   owner = false,
   desktop = false,
   admission?: ReturnType<typeof createLiveConnectionAdmission>,
-  person = 0,
-  document = 0,
   production = false,
-  workspaceId = defaultScope.workspaceId,
-  shareId = defaultScope.shareId,
   population?: { people: number; documents: number },
   rooms?: LiveRooms,
   desktopSessions = false,
@@ -162,32 +153,8 @@ export async function fixture(
   const liveProfile = selfHostLiveProfile();
   const frames = production ? liveProfile.frames : defaultFrames,
     bounds = production ? liveProfile.namedLive.host : defaultBounds;
-  const scope = {
-    ...defaultScope,
-    workspaceId,
-    shareId,
-    userId: person ? "reader-" + person : defaultScope.userId,
-    grantId:
-      link && shareId !== defaultScope.shareId
-        ? shareId + "-link"
-        : !link && person
-          ? "edit-" + person
-          : defaultScope.grantId,
-  };
-  const binding = {
-    ...defaultBinding,
-    workspaceId,
-    objectId: document ? "object-" + document : defaultBinding.objectId,
-  };
   const state = await ticketFixture(
     population ? { liveTickets: { ...liveProfile.namedLive.tickets, now: () => 1000 } } : undefined,
-    {
-      userId: scope.userId,
-      grantId: scope.grantId,
-      objectId: binding.objectId,
-      workspaceId,
-      shareId,
-    },
     population,
   );
   const routeKind = desktop ? "desktop" : link ? "link" : "named";
@@ -196,7 +163,7 @@ export async function fixture(
     state.storage.readLiveAuthority.bind(state.storage),
   );
   const bearer = Buffer.alloc(32, 1).toString("base64url"),
-    profile = Buffer.alloc(32, person || 2).toString("base64url");
+    profile = Buffer.alloc(32, 2).toString("base64url");
   const currentScope = link
     ? {
         kind: "link" as const,
@@ -217,23 +184,18 @@ export async function fixture(
     state.raw.exec(
       "UPDATE sync_relay_share_grants SET principal_kind='link', principal_user_id=NULL",
     );
-    for (let person = 1; person <= (population?.people ?? 1); person++) {
-      expect(
-        state.storage.mintLinkSession({
-          session: {
-            sessionId: population ? "link-session-" + person : "link-session",
-            capabilityHash: hashLinkBearer(
-              population ? Buffer.alloc(32, person).toString("base64url") : bearer,
-              key,
-            ),
-            grantId: scope.grantId,
-            generation: 4,
-            mintedAtMs: 999,
-            expiresAtMs: 61_000,
-          },
-        }),
-      ).toBe(true);
-    }
+    expect(
+      state.storage.mintLinkSession({
+        session: {
+          sessionId: "link-session",
+          capabilityHash: hashLinkBearer(bearer, key),
+          grantId: scope.grantId,
+          generation: 4,
+          mintedAtMs: 999,
+          expiresAtMs: 61_000,
+        },
+      }),
+    ).toBe(true);
   }
   const changes = createNamedFrameChanges(population ? liveProfile.namedLive.maxListeners : 16),
     invalidated = new AbortController();
@@ -263,14 +225,6 @@ export async function fixture(
     population && current
       ? { ...native, binding: { ...current, selectorPaths: [current.currentPath] } }
       : native,
-  );
-  const sessionHostBlocked = vi.fn(
-    (_document: { workspaceId: string; objectId: string }): SessionHostBlock | undefined =>
-      undefined,
-  );
-  const liveNote = vi.fn(
-    (_document: { workspaceId: string; objectId: string }): LiveNoteStanding | undefined =>
-      undefined,
   );
   const actor = vi.fn(async (request: Request, workspaceId: string) => {
     if (owner || desktop) {
@@ -367,7 +321,6 @@ export async function fixture(
         hosts: new Set([relayHost]),
         tickets,
         changes,
-        blocked: sessionHostBlocked,
         limits: {
           maxSessions: 32,
           retentionMs: 60000,
@@ -439,8 +392,6 @@ export async function fixture(
         tickets,
         captureNative,
         admission,
-        sessionHostBlocked,
-        liveNote,
       });
   const http = serveFetchHandler({
     handler: (request) =>
@@ -475,14 +426,12 @@ export async function fixture(
     body: unknown,
     cookie = defaultCookie,
     extra: Record<string, string> = {},
-    signal?: AbortSignal,
   ) {
     return new Promise<Response>((resolve, reject) => {
       const request = httpRequest(
         `http://127.0.0.1:${port}${path}`,
         {
           method: "POST",
-          signal,
           headers: {
             host: relayHost,
             "content-type": "application/json",
@@ -519,8 +468,7 @@ export async function fixture(
     ? await post("/sync/live/desktop-open", { shareId: scope.shareId, path: binding.currentPath })
     : population || link || owner
       ? Response.json({
-          discriminator:
-            production && document ? "abcdefghijk" + document.toString(36) : "abcdefghijkl",
+          discriminator: "abcdefghijkl",
         })
       : await post("/sync/live/named-sessions", { grantId: scope.grantId });
   expect(bootstrap.status).toBe(200);
@@ -578,12 +526,10 @@ export async function fixture(
     token: string,
     cookie = defaultCookie,
     extra: Record<string, string> = {},
-    ownerQuery = "",
     session = discriminator,
-    autoPong = true,
   ) {
     const target = owner
-      ? `/sync/workspaces/${binding.workspaceId}/live/owner?objectId=${binding.objectId}&lineageClaimId=${binding.lineageClaimId}${ownerQuery}`
+      ? `/sync/workspaces/${binding.workspaceId}/live/owner?objectId=${binding.objectId}&lineageClaimId=${binding.lineageClaimId}`
       : `/sync/live/${routeKind}?session=${session}`;
     const ws = new WebSocket(
       `ws://127.0.0.1:${port}${target}`,
@@ -604,7 +550,6 @@ export async function fixture(
                   ...extra,
                 },
         perMessageDeflate: false,
-        autoPong,
       },
     );
     sockets.push(ws);
@@ -661,36 +606,20 @@ export async function fixture(
     return { ws, status, received, until, closed };
   }
   async function peer(person: number, document: number) {
-    const grantId = link ? scope.grantId : "edit-" + person,
-      cookie = "account=reader-" + person;
-    const profile = Buffer.alloc(32, person).toString("base64url"),
-      bearer = Buffer.alloc(32, person).toString("base64url");
-    const headers: Record<string, string> = link
-      ? { authorization: `LinkCapability ${bearer}`, "x-dohc-link-profile-secret": profile }
-      : {};
-    const bootstrap = link
-      ? Response.json({ discriminator })
-      : await post("/sync/live/named-sessions", { grantId }, cookie);
+    const grantId = "edit-" + person;
+    const cookie = "account=reader-" + person;
+    const bootstrap = await post("/sync/live/named-sessions", { grantId }, cookie);
     expect(bootstrap.status).toBe(200);
     const session = ((await bootstrap.json()) as { discriminator: string }).discriminator;
     return {
       async mint() {
-        if (!link)
-          expect(
-            await application.resolveNamedBrowserSession(
-              new Request("https://relay.example.test", { headers: { cookie } }),
-              session,
-            ),
-          ).toEqual({ ...scope, grantId, userId: "reader-" + person });
-        const context =
-          currentScope.kind === "link"
-            ? {
-                ...currentScope,
-                sessionId: "link-session-" + person,
-                capabilityHash: hashLinkBearer(bearer, key),
-                profileTokenHash: hashLinkProfileSecret(profile, key),
-              }
-            : { ...scope, grantId, userId: "reader-" + person };
+        const context = { ...scope, grantId, userId: "reader-" + person };
+        expect(
+          await application.resolveNamedBrowserSession(
+            new Request("https://relay.example.test", { headers: { cookie } }),
+            session,
+          ),
+        ).toEqual(context);
         expect(
           state.storage.resolveLiveObjectHostBinding(context, "object-" + document),
         ).toMatchObject({
@@ -706,12 +635,11 @@ export async function fixture(
           `/sync/live/${routeKind}-tickets`,
           { discriminator: session, objectId: "object-" + document },
           cookie,
-          headers,
         );
         expect(response.status).toBe(200);
         return (await response.json()) as { token: string };
       },
-      connect: (token: string) => connect(token, cookie, headers, "", session),
+      connect: (token: string) => connect(token, cookie, {}, session),
     };
   }
   const useCredentials = (headers = holderHeaders) => {
@@ -729,7 +657,6 @@ export async function fixture(
     currentScope,
     bearer,
     profile,
-    memberships,
     tickets,
     captureNative,
     native,
@@ -739,12 +666,7 @@ export async function fixture(
     accountSession,
     sessionRows,
     readSessions,
-    port,
-    application,
     routes,
-    desktopAdmission,
-    sessionHostBlocked,
-    liveNote,
     useCredentials,
   };
 }
@@ -753,7 +675,6 @@ export async function openProductionSync(
   f: Awaited<ReturnType<typeof fixture>>,
   socket: ReturnType<Awaited<ReturnType<typeof fixture>>["connect"]>,
   credit = true,
-  receivePolicy = f.frames.receive,
 ) {
   await vi.waitFor(
     () => {
@@ -764,7 +685,7 @@ export async function openProductionSync(
   );
   const send = (frame: LiveFrame) =>
     socket.ws.send(encodeLiveFrame(frame, f.frames.receive.maxFrameBytes));
-  send({ kind: "hello", receivePolicy });
+  send({ kind: "hello", receivePolicy: f.frames.receive });
   if (credit)
     send({
       kind: "credit",
