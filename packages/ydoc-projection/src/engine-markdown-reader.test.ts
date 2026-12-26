@@ -312,7 +312,7 @@ it.each([new RangeError("Maximum call stack size exceeded")])(
   },
 );
 
-it.each(forgedSources.slice(0, 5))(
+it.each(forgedSources)(
   "requires the actual snapshot for the #2116 vector: %s",
   (source) => {
     const doc = formatOneNote(source);
