@@ -18,7 +18,6 @@ import {
   fieldDraftError,
   FieldDraftRow,
   FIELD_TYPE_LABELS,
-  FIELD_TYPES_WITH_BUTTON,
   inputClass,
   NO_OPTIONS_PROBLEM,
   parseOptionsText,
@@ -89,12 +88,8 @@ export function FieldsDialog(props: {
 
   const fieldNames = props.schema.fields.map((field) => field.name);
 
-  function beginEdit(name: string) {
-    const field = props.schema.fields.find((entry) => entry.name === name);
-    if (!field || (field.type !== "select" && field.type !== "multi-select")) {
-      return;
-    }
-    setEditing(name);
+  function beginEdit(field: {name:string; options: readonly string[]}) {
+    setEditing(field.name);
     setEditOptions(field.options.join(", "));
     setEditColors({});
     setError(null);
@@ -217,7 +212,7 @@ export function FieldsDialog(props: {
                   <SecondaryButton
                     aria-label={`Edit field ${field.name}`}
                     disabled={pending}
-                    onClick={() => beginEdit(field.name)}
+                    onClick={() => beginEdit(field)}
                   >
                     Edit
                   </SecondaryButton>
@@ -232,7 +227,6 @@ export function FieldsDialog(props: {
             draft={draft}
             disabled={pending}
             relationTargets={props.relationTargets}
-            types={FIELD_TYPES_WITH_BUTTON}
             autoFocus={props.addType !== undefined}
             onChange={setDraft}
           />

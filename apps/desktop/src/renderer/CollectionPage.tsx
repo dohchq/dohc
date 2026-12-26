@@ -2033,7 +2033,6 @@ export function CollectionPage({
       views={frameViews}
       activeQuery={activeQuery}
       search={{
-        label: "Search records",
         hint: "Search names and text, link and option fields. Capitalization does not matter.",
         value: search,
         onChange: (text) => setSearch(clampDocumentSearch(text)),
