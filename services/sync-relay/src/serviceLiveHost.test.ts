@@ -1232,15 +1232,23 @@ async function emptyServiceHost(options: Parameters<typeof completedServiceOwner
 }
 const stay = { departing: [] };
 
-it("arms the idle timer when a restarted host regains a departing note", async () => {
+it("arms a missing idle deadline on return and preserves it on the next return", async () => {
+  let now = 100;
   const schedule = vi.fn((_atMs: number, _fire: () => void) => () => {});
-  const o = await emptyServiceHost({ idleClock: { nowMs: () => 100, schedule } });
+  const o = await emptyServiceHost({ idleClock: { nowMs: () => now, schedule } });
   const workspaces = [o.workspace];
-  await o.host.update({ workspaces, documents: [], departing: [o.sibling] });
+  // Queue both membership changes before a pass can finish the departure.
+  const returnBeforeDeparture = () =>
+    Promise.all([
+      o.host.update({ workspaces, documents: [], departing: [o.sibling] }),
+      o.host.update({ workspaces, documents: [o.sibling], ...stay }),
+    ]);
+  await returnBeforeDeparture();
   expect(o.host.retains(o.sibling)).toBe(true);
-  expect(schedule).not.toHaveBeenCalled();
-  await o.host.update({ workspaces, documents: [o.sibling], ...stay });
-  expect(schedule).toHaveBeenCalledWith(600_100, expect.any(Function));
+  expect(schedule).toHaveBeenCalledExactlyOnceWith(600_100, expect.any(Function));
+  now = 200;
+  await returnBeforeDeparture();
+  expect(schedule).toHaveBeenLastCalledWith(600_100, expect.any(Function));
 });
 
 // An empty host with the document shared with Edit, enrolled and ready.
@@ -1981,6 +1989,7 @@ it("keeps the owner queue revision stable during native reads and acknowledgemen
   if (!(driver instanceof ServiceActivationDriver)) throw new Error("Missing activation driver.");
   const { changes } = driver.options;
   await refusedNative(o).grant();
+  await o.nextPass();
   const revision = changes?.();
   expect(revision).toBeDefined();
   await o.host.drain(o.document);
