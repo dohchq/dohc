@@ -65,8 +65,9 @@ const FLUSH_SETTLE_POLL_MS = 20;
 
 /** Capture was still working when its settle budget ran out. */
 export class EngineCaptureNotSettledError extends Error {
-  constructor(workspaceId: string) {
-    super(`Engine capture for ${workspaceId} did not settle.`);
+  /** `subject` is the workspace, or the item in it that was asked for. */
+  constructor(subject: string) {
+    super(`Engine capture for ${subject} did not settle.`);
     this.name = "EngineCaptureNotSettledError";
   }
 }
@@ -1074,13 +1075,20 @@ export function createCaptureLiveStores(
           metadata: adapterMetadata(metadata),
         });
       });
+      // The engine refuses to read a long text back while it records a new home.
+      const body = withheldBodies();
+      body.offer(input.text);
       return {
         materialized: raw.materialized,
         deduped: raw.deduped,
         materializeOutcome: raw.materializeOutcome,
         object: raw.object,
         snapshot: snapshotFromWire(raw.snapshot, input.metadata),
-        moment: momentFromWire(input.workspaceId, await hydratedMoment(raw.moment), input.metadata),
+        moment: momentFromWire(
+          input.workspaceId,
+          await hydratedMoment(raw.moment, body),
+          input.metadata,
+        ),
       };
     },
 

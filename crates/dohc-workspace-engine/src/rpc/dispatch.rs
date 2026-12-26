@@ -49,7 +49,6 @@ fn method_requires_initial_capture_ready(method: &str) -> bool {
                 | "files.materializeHeads"
                 | "files.large"
                 | "files.trackLarge"
-                | "workReferences.make"
                 | "workReferences.resolve"
                 | "documents.heldChange"
                 | "capture.reconcile"
@@ -1590,7 +1589,9 @@ impl EngineService {
     /// explicit `Degraded`; recovery may continue from there, like any later
     /// watcher pass. The classifier is centralized so an early handle cannot
     /// leak an unreported import prefix through one handler while another stays
-    /// fenced.
+    /// fenced. `workReferences.make` applies this fence itself: it answers for
+    /// one file or app on main named by its path, from that file's own record,
+    /// and refuses every other target.
     fn require_initial_capture_ready(
         &self,
         handle: Option<&WorkspaceHandle>,
@@ -1602,12 +1603,7 @@ impl EngineService {
         let Some(handle) = handle else {
             return Ok(());
         };
-        let open = self.open(Some(handle))?;
-        let phase = lock(&open.capture)
-            .as_ref()
-            .map(|driver| driver.status_snapshot().phase)
-            .unwrap_or(capture_driver::CapturePhase::Ready);
-        if !initial_capture_phase_requires_fence(phase) {
+        if !self.open(Some(handle))?.initial_capture_is_running() {
             return Ok(());
         }
         Err(initial_capture_updating())
@@ -1799,8 +1795,14 @@ mod tests {
     }
 
     #[test]
-    fn only_version_bootstrap_and_version_metadata_bypass_the_initial_capture_fence() {
-        for method in ["versions.ensureMain", "versions.active", "versions.list"] {
+    fn only_version_metadata_and_a_reference_to_one_file_bypass_the_initial_capture_fence() {
+        for method in [
+            "versions.ensureMain",
+            "versions.active",
+            "versions.list",
+            // Fences every target but one file named by its path.
+            "workReferences.make",
+        ] {
             assert!(!method_requires_initial_capture_ready(method), "{method}");
         }
         for method in [
@@ -1808,7 +1810,6 @@ mod tests {
             "links.in",
             "links.resolve",
             "files.resolve",
-            "workReferences.make",
             "workReferences.resolve",
             "ydoc.ownerStop.request",
             "ydoc.ownerStop.requestRetired",

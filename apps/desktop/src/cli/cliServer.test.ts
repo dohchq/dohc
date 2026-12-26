@@ -45,7 +45,7 @@ import {
   type CliVerb,
 } from "@dohc/cli/protocol";
 import type { LinkedChatStore } from "@dohc/workspace-contracts/engine";
-import { CHATS_METHOD, type Request } from "@dohc/workspace-engine-client";
+import { CHATS_METHOD, DaemonRefusalError, type Request } from "@dohc/workspace-engine-client";
 import { ChatsLoopbackEngine } from "@dohc/workspace-engine-client/testing";
 import { EngineWorkspaceSessions } from "@dohc/workspace-engine-client/daemon";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -3466,7 +3466,17 @@ describe("CLI socket server", () => {
   it("links a Group, thread, message, and path through the CLI and MCP, and refuses a read-only workspace", async () => {
     const made: unknown[] = [];
     context.makeWorkReference = async (target) => {
-      if (target.kind === "documentCollection") throw new Error("not a Collection");
+      if (target.kind === "documentCollection")
+        throw ["Reading.collection", "clip.mp4"].includes(target.path)
+          ? new DaemonRefusalError(
+              {
+                code: "OVERLOADED",
+                message: "Workspace is still updating. Try again.",
+                retry: "afterBackoff",
+              },
+              null,
+            )
+          : new Error("not a Collection");
       const path =
         (target.kind === "file" || target.kind === "app") && "path" in target
           ? target.path
@@ -3475,7 +3485,15 @@ describe("CLI socket server", () => {
         throw new Error("work-target-not-found");
       if (
         target.kind === "file" &&
-        ["missing.md", "film.mp4", "Workouts", "Workout log", "Two"].includes(path!)
+        [
+          "missing.md",
+          "film.mp4",
+          "clip.mp4",
+          "Workouts",
+          "Workout log",
+          "Two",
+          "Reading.collection",
+        ].includes(path!)
       )
         throw new Error("work-target-not-found");
       if (path === "stopped.md") throw new Error("The workspace engine is not running.");
@@ -3538,12 +3556,19 @@ describe("CLI socket server", () => {
     await expect(link({ kind: "path", path: "missing.md" })).rejects.toThrow(
       "dohc could not find missing.md",
     );
-    await writeFile(join(workspaceRoot, "film.mp4"), Buffer.alloc(11 * 1024 * 1024));
-    await expect(link({ kind: "path", path: "film.mp4" })).rejects.toThrow(
-      "film.mp4 is over 10 MB. Ask a person to add it to a canvas in dohc, then link it.",
-    );
+    // Waiting for the first recording doesn't help a file this large.
+    for (const path of ["film.mp4", "clip.mp4"]) {
+      await writeFile(join(workspaceRoot, path), Buffer.alloc(11 * 1024 * 1024));
+      await expect(link({ kind: "path", path })).rejects.toThrow(
+        `${path} is over 10 MB. Ask a person to add it to a canvas in dohc, then link it.`,
+      );
+    }
     await expect(link({ kind: "path", path: "stopped.md" })).rejects.toThrow(
       "The workspace engine is not running.",
+    );
+    // A new home's Collections wait for its first recording, so nothing calls this one missing.
+    await expect(link({ kind: "path", path: "Reading.collection" })).rejects.toThrow(
+      "Workspace is still updating. Try again.",
     );
     await expect(link({ kind: "path", path: "../outside.md" })).rejects.toThrow(
       "path rejected (traversal)",

@@ -81,6 +81,8 @@ const HOME: WorkspaceSummary = {
   mode: "local-first",
   sync: "on",
 };
+// Only a home that doesn't sync offers Open for an app nobody has allowed yet.
+const LOCAL: WorkspaceSummary = { ...HOME, sync: undefined };
 
 beforeEach(() => vi.useFakeTimers({ shouldAdvanceTime: true }));
 afterEach(() => {
@@ -97,7 +99,12 @@ const reference = "a".repeat(43);
 const setAside = () => renderHook(() => useAllOrphanedDrafts()).result.current;
 
 /** A home of three canvases behind main's real activity path: callbacks, listing cache, batching and payload. */
-async function openHome(cards: Card[] = [], firstLookupError?: Error, versionName?: string) {
+async function openHome(
+  cards: Card[] = [],
+  firstLookupError?: Error,
+  versionName?: string,
+  workspace = HOME,
+) {
   const layouts = ["Fair", "Shop", "Notes"].map((title, index) => ({
     ...newCanvas(title),
     roomId: `room-${index}`,
@@ -118,13 +125,23 @@ async function openHome(cards: Card[] = [], firstLookupError?: Error, versionNam
     { id: "main", name: "Main", kind: "main", createdAtMs: 1 },
     { id: "v1", name: versionName ?? "Draft", kind: "named", createdAtMs: 1 },
   ];
-  const open = { version: versionName ? "v1" : "main", lookups: true, home: true, places: true };
+  const open = {
+    version: versionName ? "v1" : "main",
+    lookups: true,
+    recorded: true,
+    home: true,
+    places: true,
+  };
   const appOpens: string[] = [];
   const writes: { relativePath: string; text: string; expectedVersionId?: string }[] = [];
   let round: ((message: VersionRoundMessage) => void) | undefined;
   const held: {
     lookup?: Promise<void>;
     place?: Promise<void>;
+    // What the next item placed is given.
+    reference?: string;
+    // Refused with its batch once more, as recording ends between two batches.
+    late?: string | undefined;
     activeRun?: boolean;
     lastRun?: object;
     // By Room, what an agent's own thread does with a message forwarded from it.
@@ -192,6 +209,10 @@ async function openHome(cards: Card[] = [], firstLookupError?: Error, versionNam
       if (firstLookupError && known.size === 0) throw firstLookupError;
       await held.lookup;
       if (!open.lookups) throw new Error("The workspace engine is not running.");
+      const late = held.late !== undefined && references.includes(held.late);
+      if (late && open.recorded) held.late = undefined;
+      if (!open.recorded || late)
+        throw new Error("DaemonRefusalError [OVERLOADED]: Workspace is still updating. Try again.");
       if (references.length === 1 && failing.has(references[0]!)) throw new Error("restarting");
       return {
         links: references.map((reference) => {
@@ -230,6 +251,12 @@ async function openHome(cards: Card[] = [], firstLookupError?: Error, versionNam
           authority: { kind: "workspace" },
           sourceFiles: ["garden/index.html"],
         },
+        {
+          root: "budget",
+          title: "Budget",
+          authority: { kind: "workspace" },
+          sourceFiles: ["budget/index.html"],
+        },
       ],
     }),
     createWorkspaceFile: async (file: { relativePath: string; initialText: string }) => {
@@ -238,10 +265,11 @@ async function openHome(cards: Card[] = [], firstLookupError?: Error, versionNam
       return { path: file.relativePath };
     },
     makeWorkReference: async ({ target }: { target: { kind: string; path: string } }) => {
+      const made = held.reference ?? reference;
       await held.place;
       if (!open.places) throw new Error("Workspace is still updating. Try again.");
-      (target.kind === "file" ? known : apps).set(reference, target.path);
-      return reference;
+      (target.kind === "file" ? known : apps).set(made, target.path);
+      return made;
     },
     appView: async (input: { action: string; viewId: string; versionId: string }) => {
       if (input.action === "open") appOpens.push(input.versionId);
@@ -346,11 +374,11 @@ async function openHome(cards: Card[] = [], firstLookupError?: Error, versionNam
     <PendingSendsProvider workspaceId={HOME.workspaceId}>
       <ReactionStoreProvider workspaceId={HOME.workspaceId}>
         <CanvasShell
-          workspace={HOME}
-          workspaces={[HOME]}
+          workspace={workspace}
+          workspaces={[workspace]}
           settings={null}
           accountDeletion={{ attach: () => () => undefined, reviewing: () => false } as never}
-          refreshWorkspaceRegistry={async () => [HOME]}
+          refreshWorkspaceRegistry={async () => [workspace]}
           {...(activation ? { activation } : {})}
         />
       </ReactionStoreProvider>
@@ -1047,6 +1075,9 @@ async function refusedNote(versionName?: string) {
   };
 }
 
+const cardsOf = ({ folders, texts }: Awaited<ReturnType<typeof openHome>>) =>
+  JSON.parse(texts.get(`${folders[2]}/canvas.dohc.json`)!).cards as Card[];
+
 const page = (text: string) => ({
   editor: {
     getMarkdown: () => text,
@@ -1149,4 +1180,181 @@ it("sets aside a refused note's words, and lets go of typing, when the version c
   await home.restart();
   expect(aside()[1]).toEqual([expect.stringMatching(/\/Untitled 2\.md$/), "Eggs", "main"]);
   expect(typing()).toBe(false);
+});
+
+it.each([
+  ["and its words when the person waited", false],
+  ["without taking someone back who moved on", true],
+])("says a slow note is on its way, then places it %s", async (_, movesOn) => {
+  const home = await openHome();
+  const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+  let ready!: () => void;
+  home.held.place = new Promise((resolve) => (ready = resolve));
+  const { editor } = (opened.page = page(""));
+  await user.click(screen.getByRole("button", { name: "Note" }));
+  await user.keyboard("Milk");
+  expect(screen.queryByText(/^Adding /)).toBeNull();
+  // Typing ends on its own before the note opens.
+  await home.settle();
+  await home.settle();
+  await screen.findByText("Adding Untitled.md to Notes…");
+  expect(setAside().map(({ draft }) => draft.text)).toEqual(["Milk"]);
+  if (movesOn) fireEvent.pointerDown(document.querySelector(".cv-stage")!);
+  expect(cardsOf(home)).toEqual([]);
+  ready();
+  await home.settle();
+  expect(cardsOf(home)).toMatchObject([{ reference }]);
+  expect(screen.queryByText(/^Adding /)).toBeNull();
+  expect(editor.insertTypedText.mock.calls).toEqual(movesOn ? [] : [["Milk", 4, "end"]]);
+  expect(setAside()).toHaveLength(movesOn ? 1 : 0);
+});
+
+it("stops saying a slow item is on its way when the canvases are read again first", async () => {
+  const home = await openHome();
+  let ready!: () => void;
+  home.held.place = new Promise((resolve) => (ready = resolve));
+  fireEvent.click(screen.getByRole("button", { name: "Note" }));
+  await home.settle();
+  await screen.findByText("Adding Untitled.md to Notes…");
+  await home.changeVersion("v1");
+  ready();
+  await home.settle();
+  expect(cardsOf(home)).toEqual([]);
+  expect(screen.queryByText(/^Adding /)).toBeNull();
+});
+
+it("keeps both of two slow notes when the later one is ready first", async () => {
+  const home = await openHome();
+  const ready: (() => void)[] = [];
+  const made = [reference, "b".repeat(43)];
+  for (const next of made) {
+    home.held.reference = next;
+    home.held.place = new Promise((resolve) => ready.push(resolve));
+    fireEvent.click(screen.getByRole("button", { name: "Note" }));
+    await home.settle();
+  }
+  expect(cardsOf(home)).toEqual([]);
+  ready[1]!();
+  await home.settle();
+  expect(cardsOf(home)).toMatchObject([{ reference: made[1] }]);
+  ready[0]!();
+  await home.settle();
+  expect(cardsOf(home)).toMatchObject([{ reference: made[1] }, { reference: made[0] }]);
+});
+
+it("says an app placed while a new home is recorded is opening, then shows it by itself", async () => {
+  const home = await openHome([], undefined, "Cheaper trip");
+  home.open.recorded = false;
+  fireEvent.click(screen.getByRole("button", { name: "Add" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Add Garden, app, garden" }));
+  await home.settle();
+  expect(cardsOf(home)).toMatchObject([{ reference }]);
+  expect(screen.queryByText(/^Couldn’t refresh the widgets/)).toBeNull();
+  expect(screen.queryByText("Unavailable")).toBeNull();
+  expect(screen.getAllByText("Opening…").length).toBeGreaterThan(0);
+  // The end of the recording reaches the window as activity without paths.
+  home.open.recorded = true;
+  await home.after(() => home.notifyRenderer());
+  expect(screen.queryByText("Opening…")).toBeNull();
+  expect(screen.queryByText("Unavailable")).toBeNull();
+});
+
+it.each([
+  ["", 0],
+  [", though the first lookup to answer leaves it out", 64],
+])(
+  "opens an app opened while a new home is recorded once it can be looked up%s",
+  async (_, before) => {
+    const others = Array.from({ length: before }, (_, index) => ({
+      id: `00000000-0000-4000-8000-${String(index).padStart(12, "0")}`,
+      reference: String(index).padStart(43, "0"),
+      z: index,
+      bounds: { x: index * 500, y: 0, width: 400, height: 300 },
+    }));
+    const home = await openHome(others, undefined, undefined, LOCAL);
+    if (before) home.held.late = reference;
+    // Nobody has allowed this app, and it asks for nothing.
+    const access = vi.fn(async ({ action, opening }: { action: string; opening?: unknown }) =>
+      action === "checkLocal"
+        ? { kind: "localChecked", ended: [] }
+        : action === "approve"
+          ? { kind: "published", local: true }
+          : typeof opening === "object"
+            ? { kind: "prepared", local: true, approvalId: "asked" }
+            : { kind: "openingAccess", capabilities: [], candidateDigest: "source" },
+    );
+    Object.assign(window.dohcDesktop!, { publishOwnerApp: access });
+    const started = () =>
+      access.mock.calls
+        .filter(([{ action, opening }]) => action === "approve" || typeof opening === "object")
+        .map(([input]) => input);
+    home.open.recorded = false;
+    fireEvent.click(screen.getByRole("button", { name: "Add" }));
+    fireEvent.click(await screen.findByRole("button", { name: /^Open Garden, app/ }));
+    await home.settle();
+    expect(cardsOf(home).at(-1)).toMatchObject({ reference });
+    expect(started()).toEqual([]);
+    home.open.recorded = true;
+    await home.after(() => home.notifyRenderer());
+    expect(home.held.late).toBeUndefined();
+    // The canvas asks once more by itself.
+    await home.settle();
+    expect(started()).toMatchObject([
+      { appRoot: "garden", opening: { direct: "source" } },
+      { action: "approve", approvalId: "asked" },
+    ]);
+  },
+);
+
+it.each(["opens another app", "goes to another canvas"])(
+  "still places an app opened from the Library when the person %s first",
+  async (then) => {
+    const home = await openHome([], undefined, undefined, LOCAL);
+    const ready: (() => void)[] = [];
+    const press = async (name: RegExp, made: string) => {
+      home.held.reference = made;
+      home.held.place = new Promise((resolve) => ready.push(resolve));
+      fireEvent.click(screen.getByRole("button", { name: "Add" }));
+      fireEvent.click(await screen.findByRole("button", { name }));
+      await home.settle();
+    };
+    await press(/^Open Garden, app/, reference);
+    const other = "b".repeat(43);
+    if (then === "opens another app") await press(/^Open Budget, app/, other);
+    else {
+      fireEvent.click(
+        [...document.querySelectorAll<HTMLElement>("[data-cv-tab]")].find(
+          (tab) => tab.textContent !== "Notes",
+        )!,
+      );
+      await home.settle();
+    }
+    // The later one is ready first.
+    for (const place of ready.reverse()) {
+      place();
+      await home.settle();
+    }
+    const placed = cardsOf(home);
+    expect(placed.map((card) => card.reference)).toEqual(
+      then === "opens another app" ? [other, reference] : [reference],
+    );
+    const active = [...document.querySelectorAll<HTMLElement>("[data-cv-active]")];
+    expect(active.map((card) => card.dataset.cvId)).toEqual(
+      then === "opens another app" ? [placed[0]!.id] : [],
+    );
+  },
+);
+
+it("puts an app on the canvas once however often it is asked for while it waits", async () => {
+  const home = await openHome([], undefined, "Cheaper trip");
+  let ready!: () => void;
+  home.held.place = new Promise((resolve) => (ready = resolve));
+  for (let press = 0; press < 3; press += 1) {
+    fireEvent.click(screen.getByRole("button", { name: "Add" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Add Garden, app, garden" }));
+    await home.settle();
+  }
+  ready();
+  await home.settle();
+  expect(cardsOf(home)).toMatchObject([{ reference }]);
 });

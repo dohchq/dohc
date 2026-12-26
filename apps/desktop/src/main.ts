@@ -1024,6 +1024,8 @@ import {
 import {
   type AttachedEngineWorkspace,
   type EngineWorkspace,
+  type EngineWorkspaceRunOptions,
+  type EngineWorkspaceSessions,
 } from "@dohc/workspace-engine-client/daemon";
 import {
   createDesktopLinkedChatStore,
@@ -4841,12 +4843,30 @@ function agentDispatchStoreHandleFor(workspace: {
 // unavailable), so callers can answer with an empty result — collections.list
 // says "no collections" — while surfaces that must not guess raise a visible
 // error.
+// With `untilRecorded`, work the engine refuses because a new home's files are
+// still being recorded waits for them, until that signal ends.
 async function withEngineAdapter<T>(
   workspace: EngineWorkspace,
   work: (adapter: VersionedLiveAdapter, assertCurrent?: () => void) => Promise<T>,
+  untilRecorded?: AbortSignal,
 ): Promise<T | null> {
   const sessions = desktopEngine.sessions;
   if (!sessions) return null;
+  if (untilRecorded)
+    return await sessions.withRetryBudget(
+      120_000,
+      () => runEngineAdapter(sessions, workspace, work, { retryInitialCapture: true }),
+      untilRecorded,
+    );
+  return await runEngineAdapter(sessions, workspace, work);
+}
+
+async function runEngineAdapter<T>(
+  sessions: EngineWorkspaceSessions,
+  workspace: EngineWorkspace,
+  work: (adapter: VersionedLiveAdapter, assertCurrent?: () => void) => Promise<T>,
+  options?: EngineWorkspaceRunOptions,
+): Promise<T> {
   const read = async (engineWorkspace: EngineWorkspace) =>
     await sessions.run(
       engineWorkspace,
@@ -4857,6 +4877,7 @@ async function withEngineAdapter<T>(
           }),
           () => sessions.assertCurrentBinding(engineWorkspace, binding),
         ),
+      options,
     );
   const registered = findWorkspace(workspace.workspaceId);
   if (!registered) return await read(workspace);
@@ -11835,10 +11856,11 @@ function registerIpcHandlers(): AgentDoors {
   const captureNow = (workspace: RegistryEntry) =>
     withEngineAdapter(workspace, async (adapter) => {
       await adapter.reconcileCapture();
-      await adapter.flushCapture();
+      return await adapter.flushCapture();
     });
   const largeFiles = createLargeFiles<RegistryEntry, WebContents>({
-    read: (workspace) => withEngineAdapter(workspace, (adapter) => adapter.largeFiles()),
+    read: (workspace, signal) =>
+      withEngineAdapter(workspace, (adapter) => adapter.largeFiles(), signal),
     track: (workspace, input, signal) =>
       withEngineAdapter(workspace, async (adapter) => {
         signal?.throwIfAborted();
@@ -14743,7 +14765,7 @@ function registerIpcHandlers(): AgentDoors {
     goToWorkspaceWindow: (_input, { event }) => oldWindows.goTo(event.sender),
   });
 
-  const indexingImports = new Map<string, Promise<unknown>>();
+  const indexingImports = new Map<string, ReturnType<typeof captureNow>>();
   registerOperations(operationBoundary, workLinkOperations, {
     makeMessageLink: async ({ workspaceId, messageId }, { operation }) => {
       const entry = findWorkspace(workspaceId);
@@ -14775,11 +14797,15 @@ function registerIpcHandlers(): AgentDoors {
     makeWorkReference: async ({ workspaceId, target }, { event, operation }) => {
       if (shareViewIsPresent(operation.workspace.shareView))
         throw new Error("Make links in the owning workspace.");
+      // Leaving the workspace in this window stops it, even while another window keeps it open.
+      const signal = AbortSignal.any([operation.signal, operation.session.signal]);
       const make = () =>
         makeFolderReference(target, {
           make: async (input) => {
-            const result = await withEngineAdapter(operation.workspace, (adapter) =>
-              adapter.makeWorkReference({ workspaceId, target: input, signal: operation.signal }),
+            const result = await withEngineAdapter(
+              operation.workspace,
+              (adapter) => adapter.makeWorkReference({ workspaceId, target: input, signal }),
+              signal,
             );
             if (!result) throw new Error("The workspace engine is not running.");
             return result.reference;
@@ -14796,8 +14822,6 @@ function registerIpcHandlers(): AgentDoors {
       // No scan takes in a file too large to sync, so placing it does.
       if (target.kind === "file") {
         const { path } = target;
-        // Leaving the workspace in this window stops it, even while another window keeps it open.
-        const signal = AbortSignal.any([operation.signal, operation.session.signal]);
         const bytes = await noteFileBytes(operation.workspace.rootPath, path);
         if (bytes !== null)
           await largeFiles.keep(operation.workspace, { path, bytes }, event.sender, signal);
@@ -14813,8 +14837,9 @@ function registerIpcHandlers(): AgentDoors {
           );
           indexingImports.set(workspace.rootPath, indexing);
         }
-        await indexing;
-        operation.signal.throwIfAborted();
+        const captured = await indexing;
+        signal.throwIfAborted();
+        return captured;
       });
       if (!made) throw new Error("This item could not be found. Reopen it and try again.");
       return made.reference;

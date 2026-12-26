@@ -228,3 +228,22 @@ pub async fn wait_for_undo_placement(
     .await
     .expect("Undo placement must finish")
 }
+
+/// Make `link` a link to the folder `target`: a junction on Windows, which
+/// needs no elevation.
+pub fn link_folder(link: &Path, target: &Path) {
+    #[cfg(windows)]
+    {
+        let status = std::process::Command::new("cmd")
+            .arg("/C")
+            .arg("mklink")
+            .arg("/J")
+            .arg(link)
+            .arg(target)
+            .status()
+            .expect("spawn mklink /J");
+        assert!(status.success(), "junction");
+    }
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(target, link).expect("symlink");
+}

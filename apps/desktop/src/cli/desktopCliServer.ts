@@ -426,6 +426,7 @@ interface DesktopCliServerDependencies<State> {
   withEngineAdapter<Result>(
     workspace: EngineWorkspace,
     work: (adapter: VersionedLiveAdapter) => Promise<Result>,
+    untilRecorded?: AbortSignal,
   ): Promise<Result | null>;
   collectionsWaitingIfOpen?(workspace: RegistryEntry): Promise<boolean | null>;
   liveDocuments: LiveDocumentSessions;
@@ -920,12 +921,18 @@ export function createDesktopCliServer<State>(dependencies: DesktopCliServerDepe
           return links[0];
         }),
       makeWorkReference: async (target) => {
-        const made = await withEngineAdapter(workspace, (adapter) =>
-          adapter.makeWorkReference({
-            workspaceId: workspace.workspaceId,
-            target,
-            signal: publicationAttachment,
-          }),
+        const made = await withEngineAdapter(
+          workspace,
+          (adapter) =>
+            adapter.makeWorkReference({
+              workspaceId: workspace.workspaceId,
+              target,
+              signal: publicationAttachment,
+            }),
+          // A new home records a named file next. The CLI waits 30 s for an answer.
+          target.kind === "file"
+            ? AbortSignal.any([publicationAttachment, AbortSignal.timeout(20_000)])
+            : undefined,
         );
         if (made === null) throw new Error("The workspace engine is not running.");
         return made.reference;

@@ -196,6 +196,7 @@ import {
   type RetainedCopiesDeleteResult,
   type RetainedCopiesListResult,
   VersionFilesError,
+  isWorkspaceUpdatingRefusal,
 } from "@dohc/workspace-engine-client";
 import type { AwaitableAgentDispatchStore } from "../agents/awaitableAgentDispatchStore";
 import type { ChatDispatchService, QuietRunRefusal } from "../agents/chatDispatchService";
@@ -2397,10 +2398,12 @@ async function makeLink(
     case "path": {
       const explicit = target.recordId !== undefined || target.tableId !== undefined;
       if (!explicit) {
+        let updating: unknown;
         try {
           return await made("collection", { kind: "documentCollection", path: target.path });
-        } catch {
+        } catch (error) {
           // A path can also name an ordinary file or a folder.
+          if (isWorkspaceUpdatingRefusal(error)) updating = error;
         }
         const file = await missingAsNull(() => made("file", { kind: "file", path: target.path }));
         if (file) return file;
@@ -2413,6 +2416,8 @@ async function makeLink(
           throw new CliCommandError(
             `${target.path} is over 10 MB. Ask a person to add it to a canvas in dohc, then link it.`,
           );
+        // It can still turn out to be a Collection.
+        if (updating) throw updating;
       }
       const folder = await makeFolderReference(target, {
         make,

@@ -79,7 +79,12 @@ import { z } from "zod";
 import { canvasNumberKey } from "../../shortcuts/canvasNumberKey";
 import { bridge } from "../bridge";
 import { activityAffectsFiles } from "../../ipc/bridgeConstants";
-import { isUnanswered, isWorkFileRefused, readError } from "../../ipc/errorWords";
+import {
+  isUnanswered,
+  isWorkFileRefused,
+  isWorkspaceUpdatingError,
+  readError,
+} from "../../ipc/errorWords";
 import { createActivityCoalescer } from "../workspaceActivityCoalescer";
 import { deferCalendarDate } from "../collections/calendarDateChoice";
 import { useFieldRemovalBlocker } from "../fieldRemoval";
@@ -326,6 +331,8 @@ function starterLayout(records: CanvasRecord[], source?: Layout): Layout {
   return { ...newCanvas(title), autoTitle: "available" };
 }
 const LIMIT = "A canvas browser keeps http and https addresses up to 2048 characters.";
+// Longer than a placement takes once dohc has read the file.
+const SLOW_PLACE_MS = 1_500;
 function Panel({
   busy,
   title,
@@ -1394,7 +1401,9 @@ function Desk({
       return resolveCardsReporting(workspaceId, references, sources.current);
     },
   });
-  const opening = useSourcesOpening(lookupKey, lookup);
+  // While a new home's files are recorded, no source can be looked up. The end asks again.
+  const recording = isWorkspaceUpdatingError(lookup.error);
+  const opening = useSourcesOpening(lookupKey, lookup) || recording;
   const resolved = lookup.value?.sources;
   useLayoutEffect(() => {
     // Keep mounted guests across transient lookup failures. A successful
@@ -1444,7 +1453,7 @@ function Desk({
         ? { kind: "room" }
         : (resolved ?? sources.current).get(card.reference);
   useEffect(() => {
-    if (lookup.error)
+    if (lookup.error && !recording)
       report(
         "Couldn’t refresh the widgets. Try again to check their sources.",
         lookup.error,
@@ -1472,7 +1481,9 @@ function Desk({
     for (const key of launches.current.keys()) if (!browsers.has(key)) launches.current.delete(key);
     setRunning((before) => {
       const keep = before.filter((v) =>
-        v.kind === "browser" ? browsers.has(v.key) : apps.some((a) => a.key === v.key),
+        v.kind === "browser"
+          ? browsers.has(v.key)
+          : apps.some((a) => a.key === v.key) || (opening && v.key === openingApp?.key),
       );
       // Keep running apps in recency order (LRU first, active canvas last) without evicting on switch.
       const background = keep.filter((v) => v.canvas !== id);
@@ -1513,10 +1524,11 @@ function Desk({
       (c) => appKey(current.layout.id, c.id) === openingApp.key,
     );
     const source = card && sourceFor(card);
+    // A widget placed while a new home is recorded opens once it can be looked up.
+    const waits = card && !source && opening;
     if (
       !canAskFor(current) ||
-      source?.kind !== "app" ||
-      source.path !== openingApp.root ||
+      !(waits || (source?.kind === "app" && source.path === openingApp.root)) ||
       !running.some((v) => v.key === openingApp.key) ||
       (expanded && expanded !== card?.id)
     ) {
@@ -2420,6 +2432,15 @@ function Desk({
         return url ? [{ ...source, url }] : [];
       });
       const { center, size } = viewOf(canvas);
+      // A new home records its files first, which can hold an item back.
+      const waiting = "canvas-adding:" + crypto.randomUUID();
+      let slow = false;
+      const timer = setTimeout(() => {
+        if (!live.current || !pending.length) return;
+        slow = true;
+        const what = pending.length === 1 ? sourceName(pending[0]!) : pending.length + " items";
+        notice(`Adding ${what} to ${layout.title}…`, undefined, { identity: waiting });
+      }, SLOW_PLACE_MS);
       const threads = await threadsToClear(canvas);
       const items: { source: Source; reference: string }[] = [];
       for (let i = 0; i < pending.length; i += 16) {
@@ -2431,7 +2452,7 @@ function Desk({
             return reference;
           }),
         );
-        if (!live.current || (visit !== undefined && visit !== openRequest.current)) return;
+        if (!live.current) break;
         for (const [j, result] of results.entries()) {
           const source = batch[j]!;
           const identity = addNoticeIdentity(canvas, source);
@@ -2462,13 +2483,21 @@ function Desk({
           items.push({ source, reference: result.value });
         }
       }
+      clearTimeout(timer);
+      clearReport(waiting);
+      if (!live.current) return;
       const pages: View[] = [];
       let appCard: string | undefined;
       let alreadyPlaced = false;
+      // What took this long doesn't take someone from what they do now.
+      const inFront =
+        intent !== "background" &&
+        (visit === undefined || visit === openRequest.current) &&
+        !(slow && departures.current !== departuresBefore);
       const { changed: placedAll } = change(canvas, (now) => {
         const match = intent === "reference" ? intent : "view";
         // A single new card gets its own free space below. Don't shrink it to fit a stack.
-        const single = selected.current === canvas && intent !== "background" && items.length === 1;
+        const single = selected.current === canvas && inFront && items.length === 1;
         const placed = placeCards(
           now,
           items,
@@ -2486,7 +2515,7 @@ function Desk({
           }
         }
         const focus = placed.focus;
-        if (focus && selected.current === canvas && intent !== "background") {
+        if (focus && selected.current === canvas && inFront) {
           // A newer note took over, and its editor takes focus.
           if (!hold?.replaced) setActive(focus.id);
           const left = !hold && departures.current !== departuresBefore;

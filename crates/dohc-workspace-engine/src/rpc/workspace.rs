@@ -147,6 +147,13 @@ impl OpenWorkspace {
         self.handle_kind.owns_binding() && self.mode == WorkspaceOpenMode::Full
     }
 
+    /// The first import still runs, so the store holds only part of the files.
+    pub(super) fn initial_capture_is_running(&self) -> bool {
+        lock(&self.capture).as_ref().is_some_and(|driver| {
+            super::dispatch::initial_capture_phase_requires_fence(driver.status_snapshot().phase)
+        })
+    }
+
     fn read_only_attach(&self, owner: WorkspaceHandle) -> Self {
         Self {
             root: self.root.clone(),

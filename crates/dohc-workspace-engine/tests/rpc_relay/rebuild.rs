@@ -760,25 +760,6 @@ async fn edited_copy(workspace_id: &str) -> ClosedCopy {
     .await
 }
 
-/// Make `link` a link to the folder `target`: a junction on Windows, which
-/// needs no elevation.
-fn link_folder(link: &std::path::Path, target: &std::path::Path) {
-    #[cfg(windows)]
-    {
-        let status = std::process::Command::new("cmd")
-            .arg("/C")
-            .arg("mklink")
-            .arg("/J")
-            .arg(link)
-            .arg(target)
-            .status()
-            .expect("spawn mklink /J");
-        assert!(status.success(), "junction");
-    }
-    #[cfg(unix)]
-    std::os::unix::fs::symlink(target, link).expect("symlink");
-}
-
 fn remove_link(link: &std::path::Path) {
     #[cfg(windows)]
     std::fs::remove_dir(link).expect("remove junction");

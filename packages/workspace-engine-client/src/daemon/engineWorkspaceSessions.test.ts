@@ -236,6 +236,38 @@ describe("EngineWorkspaceSessions", () => {
     }
   });
 
+  it.each(["the caller stops", "the workspace closes", "the app quits"])(
+    "ends a wait for initial capture when %s",
+    async (end) => {
+      const workspace = await tempWorkspace();
+      const client = new MockClient("initial-capture");
+      const sessions = new EngineWorkspaceSessions({ currentClient: () => client });
+      const caller = new AbortController();
+      const refusal = daemonRefusal(
+        "OVERLOADED",
+        "Workspace is still updating. Try again.",
+        "afterBackoff",
+      );
+      const operation = vi.fn(async () => {
+        throw refusal;
+      });
+      const run = sessions.withRetryBudget(
+        120_000,
+        () => sessions.run(workspace, operation, { retryInitialCapture: true }),
+        caller.signal,
+      );
+      const ended = expect(run).rejects.toBe(refusal);
+      await vi.waitFor(() => expect(client.eventSubscriberCount).toBe(1));
+      if (end === "the caller stops") caller.abort();
+      else if (end === "the app quits") sessions.beginShutdown();
+      else await sessions.closeWorkspace(workspace.workspaceId);
+      await ended;
+      expect(operation).toHaveBeenCalledOnce();
+      expect(client.eventSubscriberCount).toBe(0);
+      await sessions.closeAll();
+    },
+  );
+
   it("keeps a committed scene read-only while asset materialization is pending", () => {
     const refusal = daemonRefusal(
       "OVERLOADED",

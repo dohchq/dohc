@@ -18,8 +18,9 @@ function setup(answer = true) {
       state.paths.push(input.path);
     },
   );
-  const large = createLargeFiles({ read: async () => state, track, ask });
-  return { ask, track, large };
+  const read = vi.fn(async (_home: typeof home, _signal?: AbortSignal) => state);
+  const large = createLargeFiles({ read, track, ask });
+  return { ask, read, track, large };
 }
 
 it("asks once for the files of one drop, and not again for placing them", async () => {
@@ -41,6 +42,25 @@ it("changes nothing when the person says no", async () => {
   await expect(large.keep(home, film, "window")).rejects.toThrow(
     "film.mp4 is over 10 MB and was not added.",
   );
+  expect(track).not.toHaveBeenCalled();
+});
+
+it("waits for a first recording only to place a file, and not once the person leaves", async () => {
+  const { ask, read, track, large } = setup();
+  await large.allow(home, "window");
+  expect(read).toHaveBeenLastCalledWith(home, undefined);
+  ask.mockClear();
+  const leaving = new AbortController();
+  read.mockImplementationOnce(
+    (_home, signal) =>
+      new Promise((_resolve, reject) =>
+        signal?.addEventListener("abort", () => reject(signal.reason)),
+      ),
+  );
+  const kept = large.keep(home, film, "window", leaving.signal);
+  leaving.abort(new Error("left"));
+  await expect(kept).rejects.toThrow("left");
+  expect(ask).not.toHaveBeenCalled();
   expect(track).not.toHaveBeenCalled();
 });
 
