@@ -58,7 +58,8 @@ pub const CONFLICT_ROW_CONSTRAINT: &str = "CONFLICT_METADATA_BUDGET_BYTES";
 /// `MAX_PAYLOAD_JSON_BYTES` (256 KiB) before any apply runs, so the replicated
 /// route cannot reach this bound. One shared gate keeps that a fact about the
 /// code, not a coincidence between two independent limits.
-pub const CONFLICT_METADATA_BUDGET_BYTES: usize = (8 * 1024 * 1024) - (64 * 1024) - (64 * 1024);
+pub const CONFLICT_METADATA_BUDGET_BYTES: usize =
+    (8 * 1024 * 1024) - (64 * 1024) - CONFLICT_ROW_STRUCTURAL_HEADROOM_BYTES;
 
 /// The scaffolding allowance inside the derivation above: what a fully
 /// withheld row spends on JSON keys, punctuation and numbers.
@@ -742,15 +743,8 @@ impl VersionedTextStore<'_> {
                 reason: "conflict status is invalid",
             });
         }
-        self.store.read_with(|conn| {
-            list_conflicts(
-                conn,
-                workspace_id,
-                status,
-                after_conflict_id,
-                Some(TEXT_CONFLICT_QUERY_LIMIT),
-            )
-        })
+        self.store
+            .read_with(|conn| list_conflicts(conn, workspace_id, status, after_conflict_id))
     }
 
     /// Resolve a conflict exactly as it was asked. See
@@ -1841,15 +1835,11 @@ struct SideBindings<'a> {
 
 fn side_bindings(side: &ConflictFileState) -> SideBindings<'_> {
     SideBindings {
-        exists: i64::from(side.snapshot.is_some() || side.binary_sha256.is_some()),
+        exists: i64::from(side.is_present()),
         path: &side.path,
         // Object id + latest moment carry head identity for both kinds: text
         // takes them from its snapshot, binary from its head-identity fields.
-        object_id: side
-            .snapshot
-            .as_ref()
-            .map(|snapshot| snapshot.object_id.as_str())
-            .or(side.binary_object_id.as_deref()),
+        object_id: side_object_id(side),
         content_kind: side.content_kind.as_str(),
         blob_sha256: side
             .snapshot
@@ -1880,7 +1870,6 @@ fn list_conflicts(
     workspace_id: &str,
     status: Option<&str>,
     after_conflict_id: Option<&str>,
-    limit: Option<i64>,
 ) -> Result<Vec<TextConflict>, DomainError> {
     let snapshot = text::ReadSnapshot::new(conn).map_err(DomainError::sql_corrupt)?;
 
@@ -1916,11 +1905,11 @@ fn list_conflicts(
             " AND (c.created_at_ms, c.conflict_id) > (?{created_parameter}, ?{id_parameter})"
         ));
     }
-    sql.push_str(" ORDER BY c.created_at_ms, c.conflict_id");
-    if let Some(limit) = limit {
-        values.push(rusqlite::types::Value::Integer(limit));
-        sql.push_str(&format!(" LIMIT ?{}", values.len()));
-    }
+    values.push(rusqlite::types::Value::Integer(TEXT_CONFLICT_QUERY_LIMIT));
+    sql.push_str(&format!(
+        " ORDER BY c.created_at_ms, c.conflict_id LIMIT ?{}",
+        values.len()
+    ));
     let mut stmt = conn.prepare(&sql).map_err(DomainError::sql_corrupt)?;
     let mut out = Vec::new();
     let rows = stmt
@@ -2010,8 +1999,8 @@ fn map_conflict_row(
             path: row.get("path").map_err(DomainError::sql_corrupt)?,
             target_version_id: target_version_id.clone(),
             source_version_id: source_version_id.clone(),
-            created_at_ms: row_ms(row, "created_at_ms")?,
-            updated_at_ms: row_ms(row, "updated_at_ms")?,
+            created_at_ms: row.get("created_at_ms").map_err(DomainError::sql_corrupt)?,
+            updated_at_ms: row.get("updated_at_ms").map_err(DomainError::sql_corrupt)?,
             status: ConflictStatus::parse(
                 &row.get::<_, String>("status")
                     .map_err(DomainError::sql_corrupt)?,
@@ -2102,7 +2091,9 @@ fn map_side(
                 blob_sha256: text_blob_sha256.ok_or(DomainError::StateCorrupt {
                     reason: "text conflict side is missing its blob reference",
                 })?,
-                updated_at_ms: row_ms(row, column("updated_at_ms").as_str())?,
+                updated_at_ms: row
+                    .get(column("updated_at_ms").as_str())
+                    .map_err(DomainError::sql_corrupt)?,
                 latest_moment_id: row
                     .get(column("latest_moment_id").as_str())
                     .map_err(DomainError::sql_corrupt)?,
@@ -2183,10 +2174,6 @@ pub fn hydrate_binary_conflict_blob(
     bytes: &[u8],
 ) -> Result<String, DomainError> {
     put_binary_blob_verified(conn, claimed_sha256, bytes).map_err(DomainError::from)
-}
-
-fn row_ms(row: &rusqlite::Row<'_>, column: &str) -> Result<i64, DomainError> {
-    row.get::<_, i64>(column).map_err(DomainError::sql_corrupt)
 }
 
 /// The disk preimage a resolution overwrites: whichever content address the
