@@ -765,8 +765,8 @@ export function CollectionTable(props: {
       }
     }
   }
-  function rejected(rules: Described, reason: "rules" | "history") {
-    publish({ rejected: rules, reason });
+  function rejected(rules: Described, reason: "rules" | "history", source?: AbortController) {
+    publish({ rejected: rules, reason }, source);
     if (
       usable.current?.rules === rules ||
       (usable.current &&
@@ -777,10 +777,22 @@ export function CollectionTable(props: {
     }
   }
 
-  function noRead(rules: Described, tableId: string, source: AbortController) {
-    publish({ rejected: rules, reason: "rules", unreadableTable: tableId }, source);
-    invalidate("rules");
-    setState("no-read");
+  // Even a crossed answer can revoke a sibling's actions for the same stamp.
+  // Only the caller knows whether the answer can still update its own view.
+  function observeRecords(
+    page: Record<string, unknown>,
+    rules: Described,
+    tableId: string,
+    source: AbortController,
+  ) {
+    if (page.reason === "no-read") {
+      publish({ rejected: rules, reason: "rules", unreadableTable: tableId }, source);
+      return "no-read";
+    }
+    if (page.status === "ready" && page.history !== rules.history) {
+      rejected(rules, "history", source);
+      return "history";
+    }
   }
 
   /** A quiet read leaves compatible controls alone. Only a complete coherent page grants new ones. */
@@ -896,19 +908,13 @@ export function CollectionTable(props: {
         page = await records({});
       }
       if (!pending() || !page) return null;
-      if (page.reason === "no-read") {
-        noRead(rules, picked.tableId, controller);
-        return null;
-      }
+      const refusal = observeRecords(page, rules, picked.tableId, controller);
       if (crossed()) return interrupted();
-      if (page.status === "ready" && page.history !== rules.history) {
-        rejected(rules, "history");
-        throw Error("Unavailable");
-      }
+      if (refusal === "history") throw Error("Unavailable");
       setUnfiltered(!queried && Object.keys(query).length > 0);
       setDescribed(rules);
       setTableId(picked.tableId);
-      if (page.status !== "ready") {
+      if (refusal === "no-read" || page.status !== "ready") {
         invalidate("rules");
         setState("no-read");
         return null;
@@ -1021,12 +1027,18 @@ export function CollectionTable(props: {
     refocus.current = null;
   }, [editing, snapshot, saved]);
 
-  const inline = (change: ListChange) =>
-    change.kind === "create" ||
-    (!!context &&
-      canEdit(context.rules, change.request) &&
-      ((change.request === editing?.from?.request && editing.copy === undefined) ||
-        rows?.some((row) => row.id === change.request.recordId)));
+  const editingCell = (rowId: string, fieldId: string) =>
+    editing?.rowId === rowId &&
+    editing.fieldId === fieldId &&
+    editing.copy === undefined &&
+    current(editing.context);
+  const inline = (change: ListChange) => {
+    if (change.kind === "create") return true;
+    const { request } = change;
+    if (!context || !canEdit(context.rules, request)) return false;
+    if (editingCell(request.recordId, request.fieldId)) return request === editing?.from?.request;
+    return rows?.some((row) => row.id === request.recordId);
+  };
   const here = changes.filter(inline);
   const token = useRef({}),
     shownIds = onScreen && state === "ready" ? here.map((change) => change.id) : [];
@@ -1191,7 +1203,10 @@ export function CollectionTable(props: {
         workspaceId: target.workspaceId,
         list: collection.name,
         field: field.name,
-        text: shown(value, field, files, relations),
+        text:
+          field.type === "relation" || field.type === "attachment"
+            ? copyText(edit)
+            : shown(value, field, files, relations),
         drafts: edit.draft,
         request: editRequest(edit, field, value),
       },
@@ -1345,6 +1360,8 @@ export function CollectionTable(props: {
       const restored = rules.history !== edit.context.rules.history;
       if (restored) {
         invalidate("history", true);
+        // A superseded Undo has no draft to recover. Finish refreshing the table.
+        if (!openEdit.current) return void load(undefined, tableId);
         setState("loading");
       }
       const page = await call(
@@ -1359,14 +1376,18 @@ export function CollectionTable(props: {
         props.onRefused,
       );
       if (!pending()) return;
-      if (page.reason === "no-read") return noRead(rules, tableId, controller);
+      const refusal = observeRecords(page, rules, tableId, controller);
       if (crossed()) throw Error("Unavailable");
-      if (page.status !== "ready") throw Error("Unavailable");
-      if (page.history !== rules.history) {
-        rejected(rules, "history");
+      if (refusal === "no-read") {
+        invalidate("rules");
+        setState("no-read");
+        return;
+      }
+      if (refusal === "history") {
         setState("failed");
         return;
       }
+      if (page.status !== "ready") throw Error("Unavailable");
       const active = restored
         ? await load(undefined, tableId, true, false, controller)
         : edit.context;
@@ -2040,6 +2061,7 @@ export function CollectionTable(props: {
           ? {
               ...current,
               draft,
+              undo: false,
               draftText: shown(draft, field, latestFiles.current, latestRelations.current),
               notice: undefined,
             }
@@ -2383,10 +2405,7 @@ export function CollectionTable(props: {
                       };
                       return (
                         <td key={field.fieldId}>
-                          {editing?.rowId === row.id &&
-                          editing.fieldId === field.fieldId &&
-                          editing.copy === undefined &&
-                          current(editing.context) ? (
+                          {editing && editingCell(row.id, field.fieldId) ? (
                             editor(field, row, editing)
                           ) : !hidden &&
                             change?.kind === "edit" &&
