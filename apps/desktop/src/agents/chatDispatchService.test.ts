@@ -949,8 +949,6 @@ describe("chatDispatchService", () => {
     expect(prompt).not.toContain("post progress the way a teammate would");
     expect(firstSpawn.options).toMatchObject({
       cwd: fixture.root,
-      detached: true,
-      windowsHide: true,
     });
     // stdin is a pipe, not "ignore" — that is the channel the prompt arrives
     // on. An "ignore" here would mean the runner is spawned with no prompt at

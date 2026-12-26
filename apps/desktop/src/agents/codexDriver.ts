@@ -149,7 +149,6 @@ export const codexDriver: AgentToolDriver = {
         files,
         behindCmd,
         readOnly,
-        replyOnly: readOnly,
         room: run.room === true,
         copies: run.copies,
         profile: readOnly ? undefined : codexProfileName(run.profile.arguments ?? []),

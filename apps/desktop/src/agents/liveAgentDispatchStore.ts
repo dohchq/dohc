@@ -1,15 +1,7 @@
 import { randomUUID } from "node:crypto";
-import {
-  CHATS_METHOD,
-  ChatsLiveAdapter,
-  type ChatDispatch,
-  type ChatDispatchClaim,
-  type ChatRecoveriesPage,
-  type ChatRunMessagesPage,
-} from "@dohc/workspace-engine-client";
+import { CHATS_METHOD, ChatsLiveAdapter } from "@dohc/workspace-engine-client";
 import type {
   AgentDispatchClaim,
-  AgentDispatchRecord,
   AgentRunRecord,
   ThreadDispatchPauseState,
 } from "@dohc/workspace-contracts/engine";
@@ -37,14 +29,25 @@ export interface LiveAgentDispatchStoreHandle {
   close(): Promise<void>;
 }
 
-export const TERMINAL_DISPATCH_DEADLINE_MS = AGENT_DISPATCH_RPC_DEADLINE_MS;
-
-function toAgentDispatchRecords(records: ChatDispatch[]): AgentDispatchRecord[] {
-  return records;
+const deadline = { deadlineMs: AGENT_DISPATCH_RPC_DEADLINE_MS };
+async function* pages<Page extends { nextCursor?: string | null }>(
+  read: (input: { pageLimit: number; cursor?: string }) => Promise<Page>,
+) {
+  let cursor: string | undefined;
+  do {
+    const page = await read({ pageLimit: 500, ...(cursor !== undefined ? { cursor } : {}) });
+    yield page;
+    cursor = page.nextCursor ?? undefined;
+  } while (cursor !== undefined);
 }
 
-function toAgentDispatchClaims(claims: ChatDispatchClaim[]): AgentDispatchClaim[] {
-  return claims;
+async function collect<Page, Row>(
+  source: AsyncIterable<Page>,
+  rows: (page: Page) => Row[],
+): Promise<Row[]> {
+  const all: Row[] = [];
+  for await (const page of source) all.push(...rows(page));
+  return all;
 }
 
 export function createLiveAgentDispatchStore(
@@ -58,7 +61,7 @@ export function createLiveAgentDispatchStore(
   const createRunId = options.createRunId ?? (() => `run_${randomUUID()}`);
   const runWithAuthority =
     options.runWithAuthority ?? (async <Result>(work: () => Promise<Result>) => await work());
-  const unresolvedClaimRunIds = new Map<string, string>();
+  let unresolvedRunId: string | undefined;
   const assertWorkspaceId = (workspaceId: string): void => {
     if (workspaceId !== workspace.workspaceId) {
       throw new Error(`Workspace ${workspaceId} does not match this dispatch store.`);
@@ -94,16 +97,26 @@ export function createLiveAgentDispatchStore(
         ),
     );
 
+  function requestFor<T>(
+    workspaceId: string,
+    operation: (adapter: ChatsLiveAdapter) => Promise<T>,
+  ) {
+    assertWorkspaceId(workspaceId);
+    return invoke(operation, { retryTransportErrors: true });
+  }
+
+  const pendingPages = (adapter: ChatsLiveAdapter) =>
+    pages((input) => adapter.request(CHATS_METHOD.dispatchListPending, input, deadline));
+
   const claimPending = async (
     workspaceId: string,
     claimOptions: Parameters<AwaitableAgentDispatchStore["claimNextPending"]>[1],
     unresolvedOnly = false,
   ): Promise<AgentDispatchClaim | null> => {
     assertWorkspaceId(workspaceId);
-    const unresolvedRunId = unresolvedClaimRunIds.get(workspaceId);
     if (unresolvedOnly && !unresolvedRunId) return null;
     const runId = unresolvedRunId ?? createRunId();
-    unresolvedClaimRunIds.set(workspaceId, runId);
+    unresolvedRunId = runId;
     const claim = await invoke(
       async (adapter) =>
         await adapter.request(
@@ -117,12 +130,12 @@ export function createLiveAgentDispatchStore(
                 }
               : {}),
           },
-          { deadlineMs: AGENT_DISPATCH_RPC_DEADLINE_MS },
+          deadline,
         ),
       { runId, retryTransportErrors: true },
     );
-    if (unresolvedClaimRunIds.get(workspaceId) === runId) {
-      unresolvedClaimRunIds.delete(workspaceId);
+    if (unresolvedRunId === runId) {
+      unresolvedRunId = undefined;
     }
     return claim as AgentDispatchClaim | null;
   };
@@ -134,45 +147,34 @@ export function createLiveAgentDispatchStore(
       await claimPending(workspaceId, claimOptions),
     resolveUncertainClaim: async (workspaceId, claimOptions) =>
       await claimPending(workspaceId, claimOptions, true),
-    failPendingForThread: async (input) => {
-      assertWorkspaceId(input.workspaceId);
-      return await invoke(
-        async (adapter) =>
-          await adapter.request(
-            CHATS_METHOD.dispatchFailPendingForThread,
-            {
-              threadId: input.threadId,
-              agentId: input.agentId,
-              reason: input.reason,
-            },
-            { deadlineMs: AGENT_DISPATCH_RPC_DEADLINE_MS },
-          ),
-        { retryTransportErrors: true },
-      );
-    },
-    coverDeliveredRequests: async (input) => {
-      assertWorkspaceId(input.workspaceId);
-      return await invoke(
-        async (adapter) =>
-          await adapter.request(
-            CHATS_METHOD.dispatchCoverDelivered,
-            { runId: input.runId, messageIds: input.messageIds },
-            { deadlineMs: AGENT_DISPATCH_RPC_DEADLINE_MS },
-          ),
-        { retryTransportErrors: true },
-      );
-    },
+    failPendingForThread: async (input) =>
+      await requestFor(input.workspaceId, (adapter) =>
+        adapter.request(
+          CHATS_METHOD.dispatchFailPendingForThread,
+          {
+            threadId: input.threadId,
+            agentId: input.agentId,
+            reason: input.reason,
+          },
+          deadline,
+        ),
+      ),
+    coverDeliveredRequests: async (input) =>
+      await requestFor(input.workspaceId, (adapter) =>
+        adapter.request(
+          CHATS_METHOD.dispatchCoverDelivered,
+          { runId: input.runId, messageIds: input.messageIds },
+          deadline,
+        ),
+      ),
     completeRun: async (input) =>
       await invoke(
         async (adapter) => {
-          const requestOptions = {
-            deadlineMs: TERMINAL_DISPATCH_DEADLINE_MS,
-          };
-          await adapter.request(CHATS_METHOD.dispatchComplete, input, requestOptions);
+          await adapter.request(CHATS_METHOD.dispatchComplete, input, deadline);
           const completed = await adapter.request(
             CHATS_METHOD.dispatchGetRunRecord,
             { runId: input.runId },
-            requestOptions,
+            deadline,
           );
           if (!completed) {
             throw new Error(
@@ -186,14 +188,11 @@ export function createLiveAgentDispatchStore(
     failRun: async (input) =>
       await invoke(
         async (adapter) => {
-          const requestOptions = {
-            deadlineMs: TERMINAL_DISPATCH_DEADLINE_MS,
-          };
-          await adapter.request(CHATS_METHOD.dispatchFail, input, requestOptions);
+          await adapter.request(CHATS_METHOD.dispatchFail, input, deadline);
           const failed = await adapter.request(
             CHATS_METHOD.dispatchGetRunRecord,
             { runId: input.runId },
-            requestOptions,
+            deadline,
           );
           if (!failed) {
             throw new Error("The daemon acknowledged failure but did not return the run record.");
@@ -202,77 +201,33 @@ export function createLiveAgentDispatchStore(
         },
         { retryTransportErrors: true },
       ),
-    listPending: async (workspaceId) => {
-      assertWorkspaceId(workspaceId);
-      return toAgentDispatchRecords(
-        await invoke(
-          async (adapter) => {
-            const records: ChatDispatch[] = [];
-            let cursor: string | undefined;
-            do {
-              const page = await adapter.request(
-                CHATS_METHOD.dispatchListPending,
-                {
-                  pageLimit: 500,
-                  ...(cursor !== undefined ? { cursor } : {}),
-                },
-                { deadlineMs: AGENT_DISPATCH_RPC_DEADLINE_MS },
-              );
-              records.push(...page.dispatches);
-              cursor = page.nextCursor ?? undefined;
-            } while (cursor !== undefined);
-            return records;
-          },
-          { retryTransportErrors: true },
+    listPending: async (workspaceId) =>
+      requestFor(workspaceId, (adapter) =>
+        collect(pendingPages(adapter), (page) => page.dispatches),
+      ),
+    openRuns: async (workspaceId) =>
+      requestFor(workspaceId, (adapter) =>
+        collect(
+          pages((input) => adapter.request(CHATS_METHOD.dispatchOpenRuns, input, deadline)),
+          (page) => page.claims,
         ),
-      );
-    },
-    openRuns: async (workspaceId) => {
-      assertWorkspaceId(workspaceId);
-      return toAgentDispatchClaims(
-        await invoke(
-          async (adapter) => {
-            const claims: ChatDispatchClaim[] = [];
-            let cursor: string | undefined;
-            do {
-              const page = await adapter.request(
-                CHATS_METHOD.dispatchOpenRuns,
-                {
-                  pageLimit: 500,
-                  ...(cursor !== undefined ? { cursor } : {}),
-                },
-                { deadlineMs: AGENT_DISPATCH_RPC_DEADLINE_MS },
-              );
-              claims.push(...page.claims);
-              cursor = page.nextCursor ?? undefined;
-            } while (cursor !== undefined);
-            return claims;
-          },
-          { retryTransportErrors: true },
-        ),
-      );
-    },
-    markFailureHandled: async (runId, requestOptions?: AgentDispatchRequestOptions) =>
+      ),
+    markFailureHandled: async (runId) =>
       (await invoke(
-        async (adapter) =>
-          await adapter.request(CHATS_METHOD.dispatchMarkFailureHandled, { runId }, requestOptions),
-        { retryTransportErrors: requestOptions?.retryTransportErrors },
-      )) as AgentRunRecord,
-    recentDispatchCount: async (input) => {
-      assertWorkspaceId(input.workspaceId);
-      return await invoke(
-        async (adapter) =>
-          await adapter.request(
-            CHATS_METHOD.dispatchRecentCount,
-            {
-              threadId: input.threadId,
-              sinceMs: input.sinceMs,
-            },
-            { deadlineMs: AGENT_DISPATCH_RPC_DEADLINE_MS },
-          ),
+        (adapter) => adapter.request(CHATS_METHOD.dispatchMarkFailureHandled, { runId }, deadline),
         { retryTransportErrors: true },
-      );
-    },
+      )) as AgentRunRecord,
+    recentDispatchCount: async (input) =>
+      await requestFor(input.workspaceId, (adapter) =>
+        adapter.request(
+          CHATS_METHOD.dispatchRecentCount,
+          {
+            threadId: input.threadId,
+            sinceMs: input.sinceMs,
+          },
+          deadline,
+        ),
+      ),
     recordRunMessage: async (input, requestOptions?: AgentDispatchRequestOptions) =>
       await invoke(
         async (adapter) =>
@@ -286,32 +241,15 @@ export function createLiveAgentDispatchStore(
           ),
         { retryTransportErrors: requestOptions?.retryTransportErrors },
       ),
-    listRunMessages: async (workspaceId, runId, requestOptions?: AgentDispatchRequestOptions) => {
-      if (workspaceId !== workspace.workspaceId) {
-        throw new Error(`Workspace ${workspaceId} does not match this dispatch store.`);
-      }
-      return await invoke(
-        async (adapter) => {
-          const messageIds: string[] = [];
-          let cursor: string | undefined;
-          do {
-            const page: ChatRunMessagesPage = await adapter.request(
-              CHATS_METHOD.dispatchListRunMessages,
-              {
-                runId,
-                pageLimit: 500,
-                ...(cursor !== undefined ? { cursor } : {}),
-              },
-              requestOptions,
-            );
-            messageIds.push(...page.messageIds);
-            cursor = page.nextCursor ?? undefined;
-          } while (cursor !== undefined);
-          return messageIds;
-        },
-        { retryTransportErrors: requestOptions?.retryTransportErrors },
-      );
-    },
+    listRunMessages: async (workspaceId, runId) =>
+      requestFor(workspaceId, (adapter) =>
+        collect(
+          pages((input) =>
+            adapter.request(CHATS_METHOD.dispatchListRunMessages, { runId, ...input }, deadline),
+          ),
+          (page) => page.messageIds,
+        ),
+      ),
     runIdForMessage: async (workspaceId, messageId) =>
       await invoke(async (adapter) => await adapter.runIdForMessage(workspaceId, messageId)),
     runRecordsForThread: async (workspaceId, threadId, options) =>
@@ -328,46 +266,26 @@ export function createLiveAgentDispatchStore(
           await adapter.request(CHATS_METHOD.dispatchGetRunRecord, { runId }, requestOptions),
         { retryTransportErrors: requestOptions?.retryTransportErrors },
       )) as AgentRunRecord | null,
-    setThreadDispatchPaused: async (input) => {
-      assertWorkspaceId(input.workspaceId);
-      return (await invoke(
-        async (adapter) =>
-          await adapter.request(
-            CHATS_METHOD.dispatchSetThreadPaused,
-            {
-              threadId: input.threadId,
-              paused: input.paused,
-              ...(input.reason !== undefined ? { reason: input.reason } : {}),
-            },
-            { deadlineMs: AGENT_DISPATCH_RPC_DEADLINE_MS },
-          ),
-        { retryTransportErrors: true },
-      )) as ThreadDispatchPauseState;
-    },
-    threadDispatchPaused: async (workspaceId, threadId) => {
-      assertWorkspaceId(workspaceId);
-      return await invoke(
-        async (adapter) =>
-          await adapter.request(
-            CHATS_METHOD.dispatchIsThreadPaused,
-            { threadId },
-            { deadlineMs: AGENT_DISPATCH_RPC_DEADLINE_MS },
-          ),
-        { retryTransportErrors: true },
-      );
-    },
-    getThreadDispatchPauseState: async (workspaceId, threadId) => {
-      assertWorkspaceId(workspaceId);
-      return (await invoke(
-        async (adapter) =>
-          await adapter.request(
-            CHATS_METHOD.dispatchGetThreadPauseState,
-            { threadId },
-            { deadlineMs: AGENT_DISPATCH_RPC_DEADLINE_MS },
-          ),
-        { retryTransportErrors: true },
-      )) as ThreadDispatchPauseState | null;
-    },
+    setThreadDispatchPaused: async (input) =>
+      (await requestFor(input.workspaceId, (adapter) =>
+        adapter.request(
+          CHATS_METHOD.dispatchSetThreadPaused,
+          {
+            threadId: input.threadId,
+            paused: input.paused,
+            ...(input.reason !== undefined ? { reason: input.reason } : {}),
+          },
+          deadline,
+        ),
+      )) as ThreadDispatchPauseState,
+    threadDispatchPaused: async (workspaceId, threadId) =>
+      await requestFor(workspaceId, (adapter) =>
+        adapter.request(CHATS_METHOD.dispatchIsThreadPaused, { threadId }, deadline),
+      ),
+    getThreadDispatchPauseState: async (workspaceId, threadId) =>
+      (await requestFor(workspaceId, (adapter) =>
+        adapter.request(CHATS_METHOD.dispatchGetThreadPauseState, { threadId }, deadline),
+      )) as ThreadDispatchPauseState | null,
   };
 
   return {
@@ -382,22 +300,13 @@ export function createLiveAgentDispatchStore(
               triggerMessageId: input.triggerMessageId,
               runId: input.runId,
             },
-            { deadlineMs: AGENT_DISPATCH_RPC_DEADLINE_MS },
+            deadline,
           );
           if (requeued) return true;
           // After a lost response the original request may still be stopped.
           // Confirm the request that actually had an attempt left.
           const pendingId = input.retryCoveredMessageId ?? input.triggerMessageId;
-          let cursor: string | undefined;
-          do {
-            const page = await adapter.request(
-              CHATS_METHOD.dispatchListPending,
-              {
-                pageLimit: 500,
-                ...(cursor !== undefined ? { cursor } : {}),
-              },
-              { deadlineMs: AGENT_DISPATCH_RPC_DEADLINE_MS },
-            );
+          for await (const page of pendingPages(adapter)) {
             if (
               page.dispatches.some(
                 (candidate) =>
@@ -408,37 +317,25 @@ export function createLiveAgentDispatchStore(
             ) {
               return true;
             }
-            cursor = page.nextCursor ?? undefined;
-          } while (cursor !== undefined);
+          }
           return false;
         },
         { retryTransportErrors: true },
       );
     },
-    listFailedRunRecoveries: async (workspaceId, threadId) => {
-      assertWorkspaceId(workspaceId);
-      return await invoke(
-        async (adapter) => {
-          const recoveries: ChatDispatchRecovery[] = [];
-          let cursor: string | undefined;
-          do {
-            const page: ChatRecoveriesPage = await adapter.request(
+    listFailedRunRecoveries: async (workspaceId, threadId) =>
+      requestFor(workspaceId, (adapter) =>
+        collect(
+          pages((input) =>
+            adapter.request(
               CHATS_METHOD.dispatchListFailedRunRecoveries,
-              {
-                ...(threadId !== undefined ? { threadId } : {}),
-                pageLimit: 500,
-                ...(cursor !== undefined ? { cursor } : {}),
-              },
-              { deadlineMs: AGENT_DISPATCH_RPC_DEADLINE_MS },
-            );
-            recoveries.push(...page.recoveries);
-            cursor = page.nextCursor ?? undefined;
-          } while (cursor !== undefined);
-          return recoveries;
-        },
-        { retryTransportErrors: true },
-      );
-    },
+              { ...(threadId !== undefined ? { threadId } : {}), ...input },
+              deadline,
+            ),
+          ),
+          (page) => page.recoveries,
+        ),
+      ),
     close: async () => await sessions.closeWorkspace(workspace),
   };
 }

@@ -27,31 +27,22 @@ import { PINNED_NODE } from "../../scripts/pinned-node.mjs";
 // so the launcher's rename comes last.
 const DURABLE_RENAME = { syncDirectory: true };
 
-async function publishAtomically(
-  sourcePath: string,
-  targetPath: string,
-  mode?: number,
-): Promise<void> {
+async function publishAtomically(sourcePath: string, targetPath: string): Promise<void> {
   await atomicReplaceFile(
     targetPath,
     async (tempPath) => {
       await copyFile(sourcePath, tempPath);
-      if (mode !== undefined) await chmod(tempPath, mode);
     },
     DURABLE_RENAME,
   );
 }
 
-async function publishContentAtomically(
-  content: string,
-  targetPath: string,
-  mode?: number,
-): Promise<void> {
+async function publishContentAtomically(content: string, targetPath: string): Promise<void> {
   await atomicReplaceFile(
     targetPath,
     async (tempPath) => {
       await writeFile(tempPath, content);
-      if (mode !== undefined) await chmod(tempPath, mode);
+      await chmod(tempPath, 0o755);
     },
     DURABLE_RENAME,
   );
@@ -177,7 +168,7 @@ export async function syncLinuxStableCliBin(input: {
   }
   // Every caller resolves the fixed launcher name. Publishing it last is the
   // one atomic swap that adopts the files this generation just published.
-  await publishContentAtomically(launcher, join(input.targetDir, "dohc-mcp"), 0o755);
+  await publishContentAtomically(launcher, join(input.targetDir, "dohc-mcp"));
 }
 
 // Atomic publication keeps each real path complete. The launcher's content

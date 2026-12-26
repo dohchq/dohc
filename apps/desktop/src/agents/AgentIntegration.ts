@@ -62,18 +62,10 @@ export interface AgentIntegrationOptions {
   localPersonId(): string;
   // This installation's stable id. It names the file that holds its runs.
   installId(): string;
-  // This process's id. Omitted ⇒ a new randomUUID per integration, which main
-  // creates once per process.
-  incarnation?: string;
   now?: () => number;
-  // Injectable id seam (oracle/tests) for the AgentRunRecord id. Omitted ⇒ a
-  // real randomUUID, identical to today's behavior.
   createId?: () => string;
   // Fired after a known run's terminal status is durably recorded, or when a
   // run ends and its history is damaged.
-  // endAgentRun is the single funnel every terminal path goes through
-  // (a Settings stop, the endAgentRun IPC),
-  // so run-completion consumers (the post-run dispatch scan) hook here.
   onRunEnded?: (input: {
     attachmentId: symbol;
     workspaceId: string;
@@ -199,7 +191,7 @@ async function writeRuns(
 export function createAgentIntegration(options: AgentIntegrationOptions) {
   const now = options.now ?? (() => Date.now());
   const createId = options.createId ?? (() => randomUUID());
-  const incarnation = options.incarnation ?? randomUUID();
+  const incarnation = randomUUID();
   const ownRuns = (root: string) => readRuns(root, options.installId());
   const saveOwnRuns = (root: string, runs: AgentRunRecord[]) =>
     writeRuns(root, options.installId(), runs);
