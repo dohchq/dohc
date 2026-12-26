@@ -117,7 +117,6 @@ export function automationPressRelay(relay: SyncRelayConnection) {
           {
             403: () => new Error(SHARED_BUTTON_DENIED),
             404: () => new Error(SHARED_BUTTON_DENIED),
-            409: () => new AutomationRunWait(SHARED_BUTTON_UNCHECKED, "roster"),
           },
         );
         const parsed = authoritySchema.safeParse(answer.authority);

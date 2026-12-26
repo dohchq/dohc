@@ -1,3 +1,4 @@
+import { PRESS_WAITING } from "@dohc/automation-executor/press-waiting";
 import { WorkRecordId, WorkReference } from "@dohc/workspace-contracts/links";
 import { MAX_FILE_TOKENS, WRITE_ASSET_MAX_BYTES } from "./bridgeConstants";
 import { RESTORE_FENCED_RECOVERY_LIMIT } from "../workspaces/ownerLiveRecoveryLimits";
@@ -7234,8 +7235,14 @@ export type PressAutomationButtonResult =
   | { busy: true; reason: string };
 
 /** Main to the pressing window: the engine settled the press's run. */
+export const AutomationRunSettledEvent = z.object({
+workspaceId:z.string(), claimId:z.string(), outcome:z.enum(["done","skipped","failed","ended"]), error:z.string().nullable(),
+});
 export type AutomationRunSettledEvent = PressSettled & { workspaceId: string };
 /** Main to the pressing window: the run waits, and why. */
+export const AutomationRunWaitingEvent = z.object({
+workspaceId:z.string(), claimId:z.string(), reason:z.enum(Object.keys(PRESS_WAITING) as (keyof typeof PRESS_WAITING)[]),
+});
 export type AutomationRunWaitingEvent = {
   workspaceId: string;
   claimId: string;

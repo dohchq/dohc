@@ -413,11 +413,9 @@ export function createNoticeStore(deps: {
     refusalCoordinates: RefusalCoordinate[],
   ): Promise<void>;
   nowMs?: () => number;
-  outboxPostLimit?: number;
   fileOperations?: DurableFileOperations;
 }): NoticeStore {
   const nowMs = deps.nowMs ?? Date.now;
-  const outboxPostLimit = deps.outboxPostLimit ?? NOTICE_LIST_ROW_LIMIT;
   let localFile: LocalFile | null = null;
   const accountFiles = new Map<string, AccountFile>();
 
@@ -614,6 +612,16 @@ export function createNoticeStore(deps: {
     });
   }
 
+  function keepPostLocally(local:LocalFile, post:AccountFile["posts"][number], mark:OutboxMark|undefined) {
+const {request,workspaceId,createdAtMs}=post;
+if(post.withdrawn) return;
+const {noticeId,kind,title,body,target}=request;
+addLocal(local,{noticeId,kind,workspaceId,title,body,target},createdAtMs);
+const row=local.rows.find(candidate=>candidate.noticeId===noticeId);
+if(row && mark?.mark==="read")row.readAtMs??=mark.atMs;
+if(row && mark?.mark==="dismissed")row.dismissedAtMs??=mark.atMs;
+}
+
   // The server has no notice list. Waiting notices move to this computer's
   // list, and one local notice says why, once per account.
   async function noteRoutesMissing(session: NoticeSession): Promise<void> {
@@ -623,24 +631,9 @@ export function createNoticeStore(deps: {
       const local = await loadLocal();
       if (!session.isCurrent()) throw new SessionChanged();
       if (file.routesMissing && file.posts.length === 0 && file.marks.length === 0) return false;
-      for (const { request, workspaceId, createdAtMs } of file.posts) {
-        addLocal(
-          local,
-          {
-            noticeId: request.noticeId,
-            kind: request.kind,
-            workspaceId,
-            title: request.title,
-            body: request.body,
-            target: request.target,
-          },
-          createdAtMs,
-        );
-      }
-      file.posts = [];
-      file.marks = [];
+      const marks=new Map(file.marks.map(mark=>[mark.noticeId,mark]));
+      for(const post of file.posts) keepPostLocally(local,post,marks.get(post.request.noticeId));
       if (!file.routesMissing) {
-        file.routesMissing = true;
         addLocal(
           local,
           {
@@ -655,7 +648,7 @@ export function createNoticeStore(deps: {
         );
       }
       await saveLocal(local);
-      await saveAccount(account, file);
+      await saveAccount(account, {...file,posts:[],marks:[],routesMissing:true});
       return true;
     });
     if (changed) deps.onChanged();
@@ -725,22 +718,7 @@ export function createNoticeStore(deps: {
         // settled: kept here, its Run now would skip the relay's check.
         if (outcome === "refused" && post.request.kind !== "schedule-skipped") {
           const local = await loadLocal();
-          const { request } = post;
-          addLocal(
-            local,
-            {
-              noticeId,
-              kind: request.kind,
-              workspaceId: post.workspaceId,
-              title: request.title,
-              body: request.body,
-              target: request.target,
-            },
-            post.createdAtMs,
-          );
-          const row = local.rows.find((candidate) => candidate.noticeId === noticeId);
-          if (row && mark?.mark === "read") row.readAtMs ??= mark.atMs;
-          if (row && mark?.mark === "dismissed") row.dismissedAtMs ??= mark.atMs;
+          keepPostLocally(local,post,mark);
           await saveLocal(local);
         }
         await saveAccount(account, file);
@@ -1247,8 +1225,8 @@ export function createNoticeStore(deps: {
     const unsent = file.posts.filter(
       (post) => !post.sent && post.request.kind !== "schedule-skipped",
     );
-    if (unsent.length < outboxPostLimit) return;
-    const dropped = new Set(unsent.slice(0, unsent.length - outboxPostLimit + 1));
+    if (unsent.length < NOTICE_LIST_ROW_LIMIT) return;
+    const dropped = new Set(unsent.slice(0, unsent.length - NOTICE_LIST_ROW_LIMIT + 1));
     const droppedIds = new Set([...dropped].map((post) => post.request.noticeId));
     file.posts = file.posts.filter((post) => !dropped.has(post));
     file.marks = file.marks.filter((waiting) => !droppedIds.has(waiting.noticeId));
@@ -1395,7 +1373,8 @@ export function createNoticeStore(deps: {
       );
       let localChanged = false;
       if (localRefs.size > 0) {
-        const file = await loadLocal();
+        const prior = await loadLocal();
+        const file = {...prior, rows: prior.rows.map(row=>localRefs.has(row.noticeId)?{...row}:row)};
         // Once refusal work stops, a batch with a refusal dismissal fails before it changes any row.
         if (
           refusalsStopped &&
@@ -1780,12 +1759,13 @@ function retained<
   const live = rows.filter(isLive);
   if (live.length === rows.length && rows.length <= limit) return rows;
   if (live.length <= limit) return live;
+  const unread = (row:Row) => row.readAtMs === null && row.dismissedAtMs === null;
   const removed = new Set(
     live
       .filter((row) => !parked(row))
       .sort(
         (left, right) =>
-          Number(left.readAtMs === null) - Number(right.readAtMs === null) ||
+          Number(unread(left)) - Number(unread(right)) ||
           left.createdAtMs - right.createdAtMs,
       )
       .slice(0, live.length - limit),

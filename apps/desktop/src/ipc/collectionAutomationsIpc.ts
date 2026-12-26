@@ -114,7 +114,7 @@ export function registerCollectionAutomationsIpc<
   /** Who can edit the workspace, listed again for a share's automation check. */
   rosterForShare(workspaceId: string): Promise<ReachRoster>;
   /** Active incoming webhooks that creating this share would automatically pause. */
-  incomingWebhookShareStops?(
+  incomingWebhookShareStops(
     workspaceId: string,
     paths: readonly string[],
     options: { pushed: true; collections?: readonly string[] },
@@ -523,14 +523,12 @@ export function registerCollectionAutomationsIpc<
                 ),
               )
             : Promise.resolve([]),
-          dependencies.incomingWebhookShareStops
-            ? dependencies
+          dependencies
                 .incomingWebhookShareStops(input.workspaceId, input.paths, {
                   pushed: true,
                   ...(input.collections ? { collections: input.collections } : {}),
                 })
-                .catch(unlessOffline([]))
-            : Promise.resolve([]),
+                .catch(unlessOffline([])),
         ]);
         return {
           stops: stops === "unknown" ? [] : stops,
@@ -637,8 +635,6 @@ export function registerCollectionAutomationsIpc<
         if (dependencies.sharedViewOf(input.workspaceId)) return { status: "unavailable" };
         const relativePath = `${input.collectionPath}/${AUTOMATIONS_FILE_NAME}`;
         const current = await dependencies.readText(operation.workspace.rootPath, relativePath);
-        if ((current?.contentHash ?? null) !== input.expectedContentHash)
-          return { status: "conflict" };
         const written = await serializeAutomationSave({
           current,
           expectedContentHash: input.expectedContentHash,

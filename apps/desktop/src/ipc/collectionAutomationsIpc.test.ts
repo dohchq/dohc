@@ -211,7 +211,7 @@ function fixture(
     pushRecorded,
     rosterForShare: async () =>
       options.roster ?? { kind: "owner", ownerUserId: "u-owner", grants: [] },
-    ...(options.webhookStops ? { incomingWebhookShareStops: options.webhookStops } : {}),
+    incomingWebhookShareStops: options.webhookStops ?? (async () => []),
   });
   const write = (payload: Record<string, unknown>) =>
     handlers.get(CHANNELS.writeCollectionAutomations)!(

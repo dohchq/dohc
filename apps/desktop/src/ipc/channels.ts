@@ -183,8 +183,6 @@ export const ENGINE_YDOC_SESSION_ID_MAX_CHARS = 64;
 export const ENGINE_YDOC_UPDATE_MAX_BYTES = 20 * 1024 * 1024;
 
 // The editor's save indicator, pushed from main on every real settle outcome.
-// It replaced a renderer-side timer that flipped to "saved" on a timeout no
-// matter what the engine did — a doc could read "Saved" over a zero-byte file.
 // "read-only" is a separate refusal from "error": the workspace became a
 // read-only shared view, so this edit and every edit after it is discarded.
 // Advice that suits a transient failure ("try another edit") is futile there,

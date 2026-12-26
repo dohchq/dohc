@@ -178,7 +178,6 @@ async function computer(
   signedIn: NoticeAccount | null,
   options: {
     directory?: string;
-    outboxPostLimit?: number;
     installId?: string;
     onPersonalAgentsRevision?: Parameters<typeof createNoticeStore>[0]["onPersonalAgentsRevision"];
     refusalNotices?: Parameters<typeof createNoticeStore>[0]["refusalNotices"];
@@ -222,7 +221,6 @@ async function computer(
     refusalNotices: options.refusalNotices,
     dismissRefusal: options.dismissRefusal,
     fileOperations: options.fileOperations,
-    ...(options.outboxPostLimit === undefined ? {} : { outboxPostLimit: options.outboxPostLimit }),
   });
   return state;
 }
@@ -498,7 +496,20 @@ it("says a received canvas's comment was not sent once the share went to View", 
   expect(byId.get("withheld")!.detail).not.toContain("Object:");
 });
 
-it("rejects a refusal dismissal without shown coordinates", async () => {
+it("keeps pending reads and withdrawals when an older server requires local Notices", async () => {
+const server=await relay();server.online=false;
+const c=await computer(account(server,"owner"));
+await c.store.postNotice(notice({noticeId:"taken-back"}));await c.store.sync();
+await c.store.withdraw("taken-back");
+await c.store.postNotice(notice({noticeId:"read"}));
+await c.store.mark([{store:"account",noticeId:"read"}],"read",c.signedIn!.key);
+await c.store.sync();server.outdated=true;server.online=true;await c.store.sync();
+const reopened=await computer(c.signedIn,{directory:c.directory});
+const rows=(await reopened.store.list()).notices.filter(row=>row.kind==="agent-run");
+expect(rows).toMatchObject([{store:"local",noticeId:"read",readAtMs:clock}]);
+});
+
+it("rejects a refusal dismissal without shown coordinates without hiding earlier rows", async () => {
   const dismissRefusal = vi.fn(async () => {});
   const first = await computer(null, {
     dismissRefusal,
@@ -518,12 +529,13 @@ it("rejects a refusal dismissal without shown coordinates", async () => {
       },
     ],
   });
-  const [shown] = (await first.store.list()).notices;
+  await first.store.postNotice(notice());
+  const rows = (await first.store.list()).notices;
   await expect(
-    first.store.mark([{ ...shown!, refusalCoordinates: [] }], "dismissed", null),
+    first.store.mark(rows.map(row=>({...row,refusalCoordinates:[]})), "dismissed", null),
   ).rejects.toThrow("dohc could not dismiss this Notice. Try again.");
   expect(dismissRefusal).not.toHaveBeenCalled();
-  expect((await first.store.list()).notices).toHaveLength(1);
+  expect((await first.store.list()).notices).toEqual(rows);
 });
 
 describe("automation notices reach the people involved", () => {

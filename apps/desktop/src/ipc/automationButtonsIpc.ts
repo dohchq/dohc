@@ -50,16 +50,6 @@ import type { RemoteDatasetData } from "../workspaces/remoteDataset";
 // automation it runs; a window only shows the answer. A press acts for the
 // person main is signed in as, never for a person a window names.
 
-/** A changed sign-in invalidates answers and makes open shared tables ask again. */
-export function refreshSharedButtonInspections(
-  clear: () => void,
-  sharedWorkspaceIds: readonly string[],
-  notify: (workspaceId: string) => void,
-): void {
-  clear();
-  for (const workspaceId of sharedWorkspaceIds) notify(workspaceId);
-}
-
 interface PressWindow {
   isDestroyed(): boolean;
   send(channel: string, payload: unknown): void;
@@ -121,9 +111,6 @@ export function createPressWindows<Sender extends PressWindow>(
     forget(workspaceId: string): void {
       for (const [key, entry] of watching)
         if (entry.workspaceId === workspaceId) watching.delete(key);
-    },
-    size(): number {
-      return watching.size;
     },
   };
 }
@@ -446,7 +433,7 @@ export function registerAutomationButtonsIpc<
     operation: Operation,
     collectionPath: string,
     describe: (datasetId: string) => Promise<DatasetDescription>,
-    check = false,
+    mode: "now" | "fresh" | "cached",
   ): Promise<CollectionAutomationButton[]> {
     let fields: string[];
     try {
@@ -458,6 +445,7 @@ export function registerAutomationButtonsIpc<
         `${collectionPath}/collection.yaml`,
       );
       if (schema === null) throw error;
+      if (mode === "now") throw new Error(`dohc is still indexing ${collectionPath}. Try again in a moment.`);
       return [];
     }
     if (fields.length === 0) return [];
@@ -472,7 +460,7 @@ export function registerAutomationButtonsIpc<
       operation,
       collectionPath,
       fields,
-      check ? "fresh" : "cached",
+      mode,
     );
     return fields.map((field, index) => ({ field, state: buttons[index]!.state }));
   }
@@ -541,7 +529,7 @@ export function registerAutomationButtonsIpc<
             operation,
             input.collectionPath,
             (id) => dependencies.describeDataset(event.sender, input.workspaceId, id),
-            input.check === true,
+            input.check ? "fresh" : "cached",
           ),
       );
       return { buttons: buttons.map((button) => ({ ...button, table: null })) };
@@ -692,6 +680,10 @@ export function registerAutomationButtonsIpc<
   ): Promise<NamedPressResult> {
     assertCollectionPath(input.collectionPath);
     const { workspaceId, collectionPath, field, recordId } = input;
+    function remainingConfirmations(state: AutomationButtonState | undefined) {
+      if (state === undefined || state.kind !== "ready") throw new Error(state?.reason ?? `${field} did not start.`);
+      return (state.irreversible ?? []).filter(action => !input.confirm.includes(action.name));
+    }
     const datasetId = await caller.withOperation((operation) =>
       shareViewIsPresent(operation.workspace.shareView)
         ? Promise.resolve(null)
@@ -703,11 +695,7 @@ export function registerAutomationButtonsIpc<
       const unconfirmed = await caller.withOperation(async (operation) => {
         if (shareViewIsPresent(operation.workspace.shareView)) {
           inspected = (await sharedButtons(operation, collectionPath, [field]))[0]!;
-          const { state } = inspected;
-          if (state.kind !== "ready") throw new Error(state.reason);
-          return (state.irreversible ?? []).filter(
-            (action) => !input.confirm.includes(action.name),
-          );
+          return remainingConfirmations(inspected.state);
         }
         if (
           await operation.state.collectionAutomations.documentPressed({
@@ -722,11 +710,7 @@ export function registerAutomationButtonsIpc<
           [field],
           caller.describeDataset,
         );
-        if (button === undefined) throw new Error(`${field} did not start.`);
-        if (button.state.kind !== "ready") throw new Error(button.state.reason);
-        return (button.state.irreversible ?? []).filter(
-          (action) => !input.confirm.includes(action.name),
-        );
+        return remainingConfirmations(button?.state);
       });
       if (unconfirmed.length > 0) return { confirm: unconfirmed };
       return (
@@ -758,11 +742,7 @@ export function registerAutomationButtonsIpc<
           id === datasetId ? Promise.resolve(description) : caller.describeDataset(id),
         ),
       );
-      if (state === undefined || state.kind !== "ready")
-        throw new Error(state?.reason ?? `${field} did not start.`);
-      const unconfirmed = (state.irreversible ?? []).filter(
-        (action) => !input.confirm.includes(action.name),
-      );
+      const unconfirmed = remainingConfirmations(state);
       return unconfirmed.length > 0 ? { confirm: unconfirmed } : null;
     };
     const send = async () =>
@@ -820,14 +800,7 @@ export function registerAutomationButtonsIpc<
       const datasetId = shareViewIsPresent(operation.workspace.shareView)
         ? null
         : await operation.state.collectionAutomations.datasetIn(input.collectionPath);
-      if (datasetId === null) {
-        const fields = await dependencies.buttonFields(operation, input.collectionPath);
-        const access = documentButtonAccess(operation.workspace.shareView, input.collectionPath);
-        if (access !== "relayed")
-          return documentButtons(operation, input.collectionPath, caller.describeDataset);
-        const buttons = await sharedButtons(operation, input.collectionPath, fields);
-        return fields.map((field, index) => ({ field, state: buttons[index]!.state }));
-      }
+      if (datasetId === null) return documentButtons(operation, input.collectionPath, caller.describeDataset,"now");
       const description = await caller.describeDataset(datasetId);
       const buttons = describedButtons(description).filter(
         (button) => input.table === undefined || button.table === input.table,

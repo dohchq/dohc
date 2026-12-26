@@ -68,7 +68,7 @@ function harness() {
   const currentUpdateState = vi.fn(() => controller?.publicState() ?? fallback);
   const readController = vi.fn(() => controller);
   const approve = vi.spyOn(quitGuard, "approve");
-  const revoke = vi.spyOn(quitGuard, "revoke");
+  const hold = vi.spyOn(quitGuard, "hold");
   const installUpdate = createUpdateInstall<typeof participant>({
     currentUpdateState,
     exitRounds,
@@ -177,7 +177,7 @@ function harness() {
     readController,
     quitGuard,
     approve,
-    revoke,
+    hold,
     exitRounds,
     answer,
     requests,
@@ -228,7 +228,7 @@ describe("registered updater IPC", () => {
       state: { status: "ready" },
     });
     expect(h.approve).toHaveBeenCalledOnce();
-    expect(h.revoke).toHaveBeenCalledOnce();
+    expect(h.hold).toHaveBeenCalledOnce();
     expect(updater.quitAndInstall).not.toHaveBeenCalled();
     expect(h.canQuit()).toBe(false);
     expect(h.closings.map((message) => message.kind)).toEqual(["proceed", "cancelled"]);

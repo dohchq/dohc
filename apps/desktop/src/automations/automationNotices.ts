@@ -1,11 +1,5 @@
 import { reportAutomationFailure } from "@dohc/automation-executor/automation-failure-reporting";
 import type { SwitchedOffBy } from "@dohc/automation-executor/automation-history";
-export {
-  whoChangedLast,
-  whoSwitchedOff,
-  type AutomationsFileHistory,
-  type SwitchedOffBy,
-} from "@dohc/automation-executor/automation-history";
 import { createHash } from "node:crypto";
 import {
   NOTICE_TITLE_MAX_CHARS,

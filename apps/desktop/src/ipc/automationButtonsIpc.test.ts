@@ -5,12 +5,11 @@ import type { CollectionAutomations } from "@dohc/automation-executor/collection
 import type { RelayButtonInspection, RelayButtonTarget } from "@dohc/workspace-contracts/relay";
 import {
   createPressWindows,
-  refreshSharedButtonInspections,
   registerAutomationButtonsIpc,
   type NamedPress,
   type PressCaller,
 } from "./automationButtonsIpc";
-import { windowEvents } from "./bridgeContract";
+import { AutomationRunWaitingEvent, windowEvents } from "./bridgeContract";
 import { CHANNELS } from "./channels";
 import { createRemoteDatasetData } from "../workspaces/remoteDataset";
 
@@ -376,18 +375,14 @@ function fixture(
     otherAccount = other;
     presses.clearInspections();
   };
-  const credentialsChanged = (next: string | null) => {
-    account = next;
-    refreshSharedButtonInspections(presses.clearInspections, [WORKSPACE_ID], (workspaceId) =>
-      window.send(windowEvents.collectionAutomationsChanged.channel, { workspaceId }),
-    );
-  };
+
   return {
     call,
     press,
     callDataset,
     pressDataset,
     named,
+    inspect: () => presses.inspectNamed({collectionPath:"Invoices"}, {by:{kind:"human"},withOperation: async work=>work(operation()),describeDataset: id=>describeDataset(window,WORKSPACE_ID,id),watch:()=>{}}),
     waits,
     executor,
     buttonFields,
@@ -400,7 +395,7 @@ function fixture(
     invoice,
     changeAccount,
     signInElsewhere,
-    credentialsChanged,
+
     serverRelay,
   };
 }
@@ -433,6 +428,13 @@ const editShare = (paths: string[], access = "edit") => ({
 });
 
 describe("dataset operations from shared document buttons", () => {
+  it("distinguishes a Collection still being indexed from one without buttons", async () => {
+const f=fixture({fields:[]});
+f.buttonFields.mockRejectedValueOnce(new Error("collection-not-found"));
+await expect(f.inspect()).rejects.toThrow("still indexing");
+await expect(f.inspect()).resolves.toEqual([]);
+expect(f.buttonFields).toHaveBeenCalledTimes(2);
+});
   it("isolates answers by account", async () => {
     const inspect = vi.fn(
       async (targets: readonly RelayButtonTarget[]): Promise<RelayButtonInspection[]> =>
@@ -483,13 +485,14 @@ describe("pressing a button", () => {
       expect.any(Function),
       expect.any(Function),
     );
-    f.pressWindows.waiting(WORKSPACE_ID, { claimId: "atc_press", reason: "roster" });
+    f.pressWindows.waiting(WORKSPACE_ID, { claimId: "atc_press", reason: "session" });
     f.pressWindows.settled(WORKSPACE_ID, { claimId: "atc_press", outcome: "done", error: null });
     f.pressWindows.settled(WORKSPACE_ID, { claimId: "atc_press", outcome: "done", error: null });
+    expect(AutomationRunWaitingEvent.parse(f.window.sent[0]!.payload)).toMatchObject({reason:"session"});
     expect(f.window.sent).toEqual([
       {
         channel: CHANNELS.automationRunWaiting,
-        payload: { workspaceId: WORKSPACE_ID, claimId: "atc_press", reason: "roster" },
+        payload: { workspaceId: WORKSPACE_ID, claimId: "atc_press", reason: "session" },
       },
       {
         channel: CHANNELS.automationRunSettled,

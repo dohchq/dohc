@@ -17,7 +17,7 @@ export function createUpdateInstall<Participant = unknown>(dependencies: {
   currentUpdateState(): UpdateStateEvent;
   readonly autoUpdateController: Pick<AutoUpdateController, "installUpdate"> | null;
   exitRounds: Pick<ReturnType<typeof createExitRounds<Participant>>, "begin" | "retract">;
-  quitGuard: Pick<ReturnType<typeof createQuitGuard>, "approve" | "revoke">;
+  quitGuard: Pick<ReturnType<typeof createQuitGuard>, "approve" | "hold">;
 }): () => Promise<UpdateActionResult> {
   const { currentUpdateState, exitRounds, quitGuard } = dependencies;
   // One install at a time. A second request while the round is open joins
@@ -61,12 +61,12 @@ export function createUpdateInstall<Participant = unknown>(dependencies: {
       try {
         result = UpdateActionResult.parse(await controller.installUpdate());
       } catch (error) {
-        quitGuard.revoke();
+        quitGuard.hold();
         exitRounds.retract(round.roundId);
         throw error;
       }
       if (!result.accepted) {
-        quitGuard.revoke();
+        quitGuard.hold();
         exitRounds.retract(round.roundId);
       }
       return result;

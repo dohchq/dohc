@@ -166,7 +166,6 @@ import {
 } from "./workspaces/collectionMove";
 import {
   createPressWindows,
-  refreshSharedButtonInspections,
   registerAutomationButtonsIpc,
 } from "./ipc/automationButtonsIpc";
 import { RECORD_ID_FRONTMATTER_KEY } from "@dohc/workspace-contracts/collection";
@@ -729,6 +728,7 @@ import {
   type Computer,
 } from "./workspaces/syncHistory";
 import {
+  type ActivityUse,
   closeActivity,
   holdBackground,
   leaveForeground,
@@ -750,9 +750,8 @@ import {
   sendFailureNotices,
   switchedOffNotice,
   switcherNameFor,
-  whoChangedLast,
-  whoSwitchedOff,
 } from "./automations/automationNotices";
+import {whoChangedLast,whoSwitchedOff} from "@dohc/automation-executor/automation-history";
 import { automationFailedNoticeId } from "@dohc/automation-executor/automation-failed-notice";
 import { createAutomationFormulaEvaluator } from "@dohc/automation-executor/automation-evaluator-host";
 import { createAutomationRunStore } from "@dohc/automation-executor/automation-run-store";
@@ -767,7 +766,6 @@ import {
   createAutomationWakeConsumer,
   createAutomationWakeIntents,
 } from "./automations/automationWakeIntents";
-import { currentChatWakeAgent } from "./chatWakes/chatWakeAgent";
 import { createAgentRunReports } from "./chatWakes/agentRunReports";
 import { createChatWakeClient } from "./chatWakes/chatWakeClient";
 import {
@@ -860,6 +858,7 @@ import { createThreadWaits } from "./agentThreads/threadWaits";
 import { createAgentThreads, forwardProblemWords } from "./agentThreads/agentThreads";
 import { cliForThread } from "./agentThreads/forwardedText";
 import { createForwardLedger } from "./agentThreads/forwardLedger";
+import {isRecord as isRecordValue} from "@dohc/workspace-core/records";
 import { readT3CodeAddress, T3CodeError } from "./agentThreads/t3Code";
 import { createAgentThreadChanges } from "./agentThreads/threadChanges";
 import { createT3CodeCodeMaker } from "./agentThreads/t3CodeCli";
@@ -1203,10 +1202,6 @@ const windowEmit = windowEventEmitter(windowEvents, {
   workspaceIdOf: (contents) => rendererWorkspaceSessions.current(contents)?.workspaceId,
 });
 
-// Each window reports it to Notices, with Try again to read the file again.
-function usageRecordStopped(): void {
-  windowEmit.usageRecordStopped();
-}
 function recordDesktopUsageSuccess(invocation: {
   capabilityId: string;
   door: "renderer" | "automation";
@@ -1219,9 +1214,7 @@ function recordDesktopUsageSuccess(invocation: {
   });
   if (invocation.door === "renderer") telemetry.markActive();
 }
-const rendererUsage = createRendererUsage<IpcMainInvokeEvent>((invocation) =>
-  recordDesktopUsageSuccess(invocation),
-);
+const rendererUsage = createRendererUsage<IpcMainInvokeEvent>(recordDesktopUsageSuccess);
 
 const crashFacts = () => ({
   atMs: Date.now(),
@@ -1411,13 +1404,7 @@ function requireWorkspace(workspaceId: string) {
   return workspace;
 }
 
-// Read-only shared views: a shared view is a read-only local workspace.
-// `sharedViewOf` is the one authoritative predicate; every mutation surface
-// (file writes, agent runs, and the MCP config)
-// routes through it so a shared view can never be changed, only read. The
-// renderer also hides its edit affordances; this main-process layer is the
-// enforcement that cannot be skipped. Every caller that asks only "is this a
-// share view?" reads the object's presence, never its level.
+// Share presence and permission level are separate. Each write checks its own scope.
 function sharedViewOf(workspaceId: string): ReturnType<typeof shareViewWriteScopeOf> {
   const entry = findWorkspace(workspaceId);
   return entry ? shareViewWriteScopeOf(entry.shareView, cachedCredentials) : null;
@@ -1462,14 +1449,6 @@ function resourcesBasePath(): string {
   return app.isPackaged ? process.resourcesPath : join(desktopPackageRootInDev(), "resources");
 }
 
-// Automation runs finished, an Undo put records back, a claim failed, or a
-// retry queued one: poke the windows on that workspace to read its run
-// history and dataset records again. A poke, not the record, so nothing here can go stale or leak across
-// workspaces.
-function notifyAutomationRunsChanged(workspaceId: string): void {
-  windowEmit.automationRunsChanged({ workspaceId });
-}
-
 // The windows that pressed a Button field hear how its run went, while they
 // still show the workspace they pressed in.
 const pressWindows = createPressWindows<WebContents>(
@@ -1489,12 +1468,6 @@ async function pressingPerson(): Promise<string> {
 async function localPersonOwns(workspaceId: string): Promise<boolean> {
   await warmCredentialCache();
   return localPersonOwnsWorkspace(findWorkspace(workspaceId), cachedCredentials);
-}
-
-// A Collection automation step started or stopped waiting for a current
-// editor: the windows on that workspace re-list the hold notices.
-function notifyAutomationHoldsChanged(workspaceId: string): void {
-  windowEmit.automationHoldsChanged({ workspaceId });
 }
 
 // The automations main read from a workspace changed, or a shared view's host
@@ -1627,13 +1600,6 @@ function cloudLogin(): CloudLogin {
   return cachedCloudLogin;
 }
 
-// Live file-watch → history pipeline. Pushes a renderer notification whenever
-// a settled batch is recorded so the file tree, timeline, and sync status
-// refresh without polling. A scoped push reaches only windows whose active
-// workspace matches, so a window on
-// workspace B never refetches its world for workspace A's activity. Only a
-// genuinely cross-workspace event (logout, registry change, daemon
-// relaunch) broadcasts scope-free.
 const workspaceFilesWorker = createWorkspaceFilesWorker();
 const workspaceFileListings = new WorkspaceFileListingCache();
 
@@ -1647,7 +1613,7 @@ function canUseCachedFileListing(workspaceId: string, attachmentId: symbol): boo
         entry.fileObservationFailure === null &&
         entry.handle.isHealthy?.() === true
       );
-    }) ?? false
+    })
   );
 }
 
@@ -1864,35 +1830,18 @@ let ownerDeliveryCredentialLifetime = new AbortController();
 // Agents opening refresh it.
 const personalAgentRoster = createPersonalAgentRoster({
   session: async () => {
-    await warmCredentialCache();
-    const { credentials, generation } = credentialSessionCache.snapshot();
-    if (!credentials?.relayUrl) return null;
+    const session = await relayAccountSession();
+    if (!session) return null;
+    const { credentials, generation, relay, unauthorized } = session;
     return {
       key: chatShareSessionKey(credentials)!,
-      // Server discovery accepts a server only when its relay and share-web share one origin.
-      origin: new URL(credentials.relayUrl).origin,
-      relay: {
-        baseUrl: credentials.relayUrl,
-        token: credentials.token,
-        fetch: relayFetchWithTimeout(RELAY_FETCH_TIMEOUT_MS),
-      },
+      origin: new URL(relay.baseUrl).origin,
+      relay, unauthorized,
       isCurrent: () => credentialSessionCache.snapshot().generation === generation,
-      unauthorized: async () => {
-        await handleRelayUnauthorized({
-          requestCredentials: credentials,
-          currentCredentials: cachedCredentials,
-          clearCachedCredentials: endSessionForServer,
-          ...cloudSessionChange(),
-          invalidatePersistedSessionIf: invalidateSessionAndDirectCache,
-        });
-      },
     };
   },
   onChanged: (personalAgents) => windowEmit.personalAgents(personalAgents),
 });
-// This computer's share of the account's chat wakes: messages from your
-// phone that name an agent this computer runs. One reader per credential
-// snapshot, from startup until quit, open window or not.
 // Wake rows in each workspace's Notices. The file's row reaches every synced
 // workspace of this account, read from the registry without opening any.
 const chatWakeNotices = createChatWakeNotices({
@@ -1917,10 +1866,7 @@ const chatRunners = createChatRunnerRoster({
     return isChatWakeLine(label, CHAT_RUNNER_COMPUTER_LABEL_MAX_CHARS) ? label : "This computer";
   },
   sleep: sleepUnlessAborted,
-  refreshSleep: sleepUnlessAborted,
-  nowMs: () => Date.now(),
   backoffMs: chatWakeBackoffMs,
-  timeout: (ms) => AbortSignal.timeout(ms),
   refused: (workspaceId, refusal) => chatWakeNotices.refused(workspaceId, refusal),
   accepted: (workspaceId) => chatWakeNotices.accepted(workspaceId),
   ledgerUnreadable: () => chatWakeNotices.ledgerUnreadable(),
@@ -1934,6 +1880,7 @@ const agentRunReports = createAgentRunReports({
   client: (wakeSession) => createChatWakeClient({ relay: wakeSession.relay }),
   log: (error) => console.error("[desktop] agent run report:", error),
 });
+// One reader per credential snapshot, with or without an open window.
 const chatWakes = createChatWakeLifetime({
   intents: createChatWakeIntents(chatWakeIntentsFile()),
   roster: chatRunners,
@@ -2124,7 +2071,7 @@ function agentThreads(): ReturnType<typeof createAgentThreads> {
     },
     ledger: createForwardLedger(join(stateDir(), "agent-thread-forwards.json")),
     roomHome,
-    relistRoom,
+    relistRoom:(workspaceId)=>roomRosters.relistRoom(workspaceId),
     waitRoom: (workspaceId) => roomRosters.waitRoom(workspaceId),
     onLines: (workspaceId) => {
       windowEmit.agentThreadLines(agentThreadLinesOf(workspaceId));
@@ -2190,13 +2137,7 @@ function chatWakeSession(
     relay: { baseUrl: credentials.relayUrl, token: credentials.token },
     isCurrent: () => credentialSessionCache.snapshot().generation === generation,
     unauthorized: () => {
-      void handleRelayUnauthorized({
-        requestCredentials: credentials,
-        currentCredentials: cachedCredentials,
-        clearCachedCredentials: endSessionForServer,
-        ...cloudSessionChange(),
-        invalidatePersistedSessionIf: invalidateSessionAndDirectCache,
-      }).catch((error: unknown) => console.error("[desktop] chat wake sign-in:", error));
+      void relayShareUnauthorized(credentials).catch((error: unknown) => console.error("[desktop] chat wake sign-in:", error));
     },
   };
 }
@@ -2220,11 +2161,9 @@ const credentialSessionCache = new CredentialSessionCache<CloudSessionCredential
     receivedShareCredentialsChanged?.(cachedCredentials, settled);
     if (buttonAccountChanged) {
       personalAgentRoster.accountChanged();
-      refreshSharedButtonInspections(
-        () => clearButtonInspections?.(),
-        activity.listOpenWorkspaceIds().filter((workspaceId) => sharedViewOf(workspaceId) !== null),
-        notifyCollectionAutomationsChanged,
-      );
+      clearButtonInspections?.();
+      for (const workspaceId of activity.listOpenWorkspaceIds())
+        if (sharedViewOf(workspaceId) !== null) notifyCollectionAutomationsChanged(workspaceId);
     }
     if (settled) localAuthorship.credentialsSettled(snapshot.credentials?.userId ?? null);
     void ownerDatasetCopies
@@ -2326,19 +2265,11 @@ let cachedNoticeStore: NoticeStore | null = null;
 // reach read the same credentials, and the session stops being current as
 // soon as the credentials change.
 async function noticeSession(): Promise<NoticeSession | null> {
-  await warmCredentialCache();
-  const { credentials, generation } = credentialSessionCache.snapshot();
-  if (!credentials?.relayUrl) return null;
+  const session = await relayAccountSession();
+  if (!session) return null;
+  const { credentials, generation, relay } = session;
   return {
-    account: {
-      key: chatShareSessionKey(credentials)!,
-      userId: credentials.userId,
-      relay: {
-        baseUrl: credentials.relayUrl,
-        token: credentials.token,
-        fetch: relayFetchWithTimeout(RELAY_FETCH_TIMEOUT_MS),
-      },
-    },
+    account: { key: chatShareSessionKey(credentials)!, userId: credentials.userId, relay },
     isCurrent: () => credentialSessionCache.snapshot().generation === generation,
     // An owned workspace is named; a share view is reached through its share.
     reachFor: (workspaceId) => {
@@ -2517,15 +2448,6 @@ const relayShareJsonTransport = createRelayShareJson({
   sessionEnded: () => sessionEndedByServer,
   unauthorized: relayShareUnauthorized,
 });
-function relayShareResponseWithCredentials(
-  credentials: CloudSessionCredentials,
-  path: string,
-  init: RequestInit,
-  classifyNamedOffline = false,
-): Promise<Response> {
-  return relayShareResponses.response(credentials, path, init, classifyNamedOffline);
-}
-
 async function relayShareJsonWithCredentials<T>(
   credentials: CloudSessionCredentials,
   path: string,
@@ -2692,16 +2614,14 @@ async function reconcileReceivedShares(
 
 // Account-wide observations belong to stateDir and never authorize workspace operations.
 const receivedShareStore = createReceivedShareStore(join(stateDir(), "received-shares"));
+function receivedShareScope(credentials: CloudSessionCredentials | null) {
+  return credentials?.relayUrl
+    ? { userId: credentials.userId, relayUrl: credentials.relayUrl, generation: credentialCacheGeneration }
+    : null;
+}
 const receivedShareAcquisition = createReceivedShareAcquisition({
   store: receivedShareStore,
-  scope: () =>
-    cachedCredentials?.relayUrl
-      ? {
-          userId: cachedCredentials.userId,
-          relayUrl: cachedCredentials.relayUrl,
-          generation: credentialCacheGeneration,
-        }
-      : null,
+  scope: () => receivedShareScope(cachedCredentials),
   list: async (scope) => {
     const credentials = cachedCredentials;
     if (!credentials || scope.generation !== credentialCacheGeneration)
@@ -2719,28 +2639,17 @@ const receivedShareAcquisition = createReceivedShareAcquisition({
 });
 
 receivedShareCredentialsChanged = (current, settled) => {
-  const scope = (credentials: CloudSessionCredentials | null) =>
-    credentials?.relayUrl
-      ? {
-          userId: credentials.userId,
-          relayUrl: credentials.relayUrl,
-          generation: credentialCacheGeneration,
-        }
-      : null;
-  receivedShareAcquisition.credentialsChanged(scope(current), settled);
+  receivedShareAcquisition.credentialsChanged(receivedShareScope(current), settled);
 };
 
 // The account file remains while another registered workspace can use it.
 function removeWorkspace(workspaceId: string): void {
   removeRegisteredWorkspace(workspaceId);
+  typingRecoveryFailures.delete(workspaceId);
   if (listWorkspaces().length !== 0) return;
   receivedShareAcquisition.retire();
-  if (cachedCredentials?.relayUrl)
-    receivedShareStore.remove({
-      userId: cachedCredentials.userId,
-      relayUrl: cachedCredentials.relayUrl,
-      generation: credentialCacheGeneration,
-    });
+  const scope = receivedShareScope(cachedCredentials);
+  if (scope) receivedShareStore.remove(scope);
 }
 
 // Existing received-copy recovery uses a live listing, without refreshing the Access store.
@@ -2788,8 +2697,6 @@ function rosterContext(workspaceId: string): unknown {
 }
 
 const roomRosters = roomWiring(() => shareRosters, signalChatWrite);
-// Each open workspace's copy of the grants its owner gave, for the automation
-// reach check.
 const sharedAppWaits = createSharedAppWaits({
   store: noticeStore,
   shares: (workspaceId) => shareRosters.observation(workspaceId).listing,
@@ -2826,7 +2733,7 @@ const shareRosters = createShareRosters({
       };
     }
     return listRosterGrants(workspace.workspaceId, async (path) =>
-      rosterResponse(await relayShareResponseWithCredentials(credentials, path, { method: "GET" })),
+      rosterResponse(await relayShareResponses.response(credentials, path, { method: "GET" })),
     );
   },
   localUserId: async () => {
@@ -2916,12 +2823,11 @@ function historyLabelsFor(sender: WebContents): ReturnType<typeof createHistoryL
     lookupAccounts: async (workspaceId, ids) => {
       const workspace = findWorkspace(workspaceId);
       if (!workspace?.remote || workspace.shareView) return null;
-      await warmCredentialCache();
       const { credentials } = await remoteForWorkspace(workspace);
       return lookupHistoryAccounts(
         workspaceId,
         async (path) => {
-          const response = await relayShareResponseWithCredentials(credentials, path, {
+          const response = await relayShareResponses.response(credentials, path, {
             method: "GET",
           });
           return { status: response.status, body: await response.json().catch(() => undefined) };
@@ -3059,21 +2965,7 @@ function automationAuthor(
   return collectionAutomationAuthor(collectionAutomationsOf(workspaceId), automationId);
 }
 
-// Shared channels: one best-effort refresh pass over every shared
-// channel this workspace has joined — push the member's local channel ops,
-// pull everyone else's. Never throws (transient failures log and retry on
-// the next pass); a revoked share is marked ended in the registry so it
-// stops syncing while the local copy stays readable. Runs from the Chats
-// IPC surface (fresh on open, prompt push after a send) and from the
-// workspace's relay sync engine cadence.
-//
-// Concurrency: those triggers can fire together for
-// the same workspace, and overlapping passes would race the per-share
-// cursor/peer state in engine.db — so passes are serialized per workspace
-// (queued, never dropped). Every relay request inside a pass is also bounded
-// by a timeout so a hung relay can't block the awaited listChatChannels path.
-
-interface DesktopWorkspaceAuthorityState extends DesktopChatBookmarkProjectionState {
+interface DesktopWorkspaceAuthorityState extends DesktopChatBookmarkProjectionState, ActivityUse {
   activity: WorkspaceActivityState;
   collectionAutomations: CollectionAutomations;
   /** This attachment's local dataset host, opened on first use and closed after the executor at disposal. */
@@ -3092,11 +2984,7 @@ interface DesktopWorkspaceAuthorityState extends DesktopChatBookmarkProjectionSt
   agentDispatchStoreHandle: LiveAgentDispatchStoreHandle | null;
   dispatchAgentRunId: string | null;
   dispatchSync: Promise<boolean> | null;
-  retainedActivity: boolean;
-  // Background work (a dispatch run, a schedule run) using the activity now.
-  backgroundHolds: number;
   activityOpening: Promise<SyncStatusResult> | null;
-  activityClosing: Promise<void> | null;
   activityBootstrap: {
     entry: object;
     capture: object | null;
@@ -3715,9 +3603,6 @@ const {
 // The copyable MCP launch config for a workspace. The user's AI tool spawns the
 // dohc MCP stdio server with these args; --workspace scopes every tool to this
 // root (path containment), --home points it at the desktop registry/state dir.
-// The command comes from resolveDohcMcpCommand: a packaged install's own
-// shipped cli-bin launcher by absolute path, the workspace bin `dohc-mcp` in
-// dev, with DOHC_MCP_COMMAND as the explicit override.
 // The MCP profile a workspace hands out: `null` for a workspace this
 // machine owns, and the share's level for a share view.
 //
@@ -3730,10 +3615,6 @@ const {
 function mcpShareAccessOf(shareView: unknown): ShareAccess | null {
   const scope = shareViewWriteScopeOf(shareView, cachedCredentials);
   return scope === null ? null : (scope.access ?? "view");
-}
-
-function isRecordValue(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 const MCP_LAUNCHER_UNAVAILABLE_MESSAGE =
@@ -3786,23 +3667,6 @@ function testSyncTimingOverrides(): {
     ...(Number.isFinite(debounce) && debounce > 0 ? { debounceMs: debounce } : {}),
     ...(Number.isFinite(backoff) && backoff > 0 ? { initialBackoffMs: backoff } : {}),
   };
-}
-
-// Test-only network-share seam: every workspace reads as on a network
-// share, so its notice can be seen on any computer.
-function testNetworkShare(): boolean {
-  return (
-    process.env.DOHC_DESKTOP_TEST === "1" &&
-    !app.isPackaged &&
-    process.env.DOHC_TEST_NETWORK_SHARE === "1"
-  );
-}
-
-function testCloudSyncFolder(): { service: string | null } | null {
-  if (process.env.DOHC_DESKTOP_TEST !== "1" || app.isPackaged) return null;
-  const raw = process.env.DOHC_TEST_CLOUD_SYNC_FOLDER?.trim();
-  if (!raw) return null;
-  return { service: raw === "1" ? null : raw };
 }
 
 const cloudSyncConfirmations = createCloudSyncConfirmationTracker({
@@ -4141,9 +4005,6 @@ const typingQuitRecovery = createTypingQuitRecovery({
     return answer.response === 0;
   },
 });
-function beforeQuitWithTypingRecovery(event: { preventDefault(): void }): void {
-  typingQuitRecovery.beforeQuit(event);
-}
 
 const typingRecoveryFailures = new Map<string, Map<string, TypingRecoveryFailure>>();
 const importedTypingCheckpoints = new Map<
@@ -4269,10 +4130,9 @@ const workspaceActivity = createWorkspaceActivity(notifyRenderer, {
     if (waiting === null) throw new Error("The workspace engine is not running.");
     return waiting;
   },
-  onNetworkShare: (rootPath) =>
-    testNetworkShare() ? Promise.resolve(true) : onNetworkShare(rootPath),
+  onNetworkShare,
   cloudSyncFolder: async (rootPath) => {
-    const match = testCloudSyncFolder() ?? (await detectCloudSyncFolder(rootPath));
+    const match = await detectCloudSyncFolder(rootPath);
     if (!match) return null;
     const acknowledged = await cloudSyncConfirmations.isConfirmed(rootPath);
     return acknowledged
@@ -4604,10 +4464,6 @@ const activity = {
     withWorkspaceActivityState(workspaceId, (lease) =>
       workspaceActivity.catchUpCloudSync(lease.state.activity, signal),
     ),
-  setAgentRun: (workspaceId: string, run: ActiveAgentRun | null) =>
-    workspaceAuthorities.withAuthority(workspaceId, (lease) =>
-      workspaceActivity.setAgentRun(canonicalWorkspaceFor(lease), lease.state.activity, run),
-    ),
   claimAgentRun: (
     workspaceId: string,
     run: ActiveAgentRun,
@@ -4636,7 +4492,7 @@ const activity = {
       workspaceActivity.agentRunSlot(lease.state.activity),
     ),
   roomHome: (workspaceId: string) => roomHome(workspaceId),
-  relistRoom,
+  relistRoom:(workspaceId)=>roomRosters.relistRoom(workspaceId),
   waitRoom: (workspaceId: string) => roomRosters.waitRoom(workspaceId),
   // A reaction made here before the home synced carries this computer's id, not a user's.
   ownRoomMessage: (workspaceId: string) => {
@@ -4768,21 +4624,9 @@ function linkedChatStoreFor(
     }
     const existing = lease.state.linkedChatStore;
     if (existing) return existing;
-    if (!desktopEngine.sessions) {
-      throw new Error("Rust engine workspace sessions are unavailable.");
-    }
-    const current = findWorkspace(lease.binding.workspaceId);
-    if (!current) {
-      throw new Error("This workspace is not open. Open it again.");
-    }
-    const binding = lease.binding;
-    const engineWorkspace = receivedShareEngine.workspaceForRegistered({
-      ...current,
-      rootPath: binding.canonicalRootPath,
-      attachmentId: binding.attachmentId,
-    });
-    const store = createDesktopLinkedChatStore(engineWorkspace, {
-      sessions: desktopEngine.sessions,
+    const binding=lease.binding;
+    const store = createDesktopLinkedChatStore(engineWorkspaceForAuthority(lease), {
+      sessions: requireEngineSessions(),
       runWithAuthority: (work) => workspaceAuthorities.withBinding(binding, () => work()),
       // Only the owner's own synced workspace reads by account. A received
       // share or a local-only workspace keeps its local counts.
@@ -5069,8 +4913,12 @@ function syncDispatchWorkspaces(): ChatDispatchWorkspace[] {
         workspace.remote !== undefined &&
         workspaceRemoteMatchesCredentials(workspace.remote, credentials),
     )
-    .map((workspace) => workspaceForDispatch(workspace.workspaceId))
-    .filter((workspace): workspace is ChatDispatchWorkspace => workspace !== null);
+    .flatMap(({workspaceId})=>{
+      try {return workspaceForDispatch(workspaceId) ?? [];} catch(error){
+        console.warn("[desktop] skipping unavailable workspace during agent dispatch",workspaceId,error);
+        return [];
+      }
+    });
 }
 
 // The workspace a chat wake names, held open for background work: this
@@ -5125,7 +4973,7 @@ async function openChatWakeWorkspace(
     message: (_threadId, messageId) => findChatMessage(store(), workspaceId, messageId),
     threadVisibility: (threadId) => chatWakeThreadVisibilityIn(workspace, threadId),
     decisions: (threadId) => store().listThreadDecisions(workspaceId, threadId),
-    agent: (agentId) => chatWakeAgent(workspace, agentId),
+    agent:chatWakeAgent,
     recordTrigger: (trigger) => chatDispatchService.recordTrigger(workspace, trigger),
     dispatch: () => {
       void chatDispatchService
@@ -5171,20 +5019,12 @@ async function chatWakeThreadVisibilityIn(
 
 // The candidate's agent as settings have it now. Dispatch admits it while
 // replies aren't paused here.
-function chatWakeAgent(
-  _workspace: AttachedEngineWorkspace,
-  agentId: string,
-): Promise<ChatWakeAgent | null> {
-  return currentChatWakeAgent({
-    agentId,
-    agents: async () => listAgents((await readCachedUserSettingsFile(stateDir())).settings),
-    repliesPaused: () => chatDispatchService.isPaused(),
-  });
+async function chatWakeAgent(agentId:string):Promise<ChatWakeAgent|null>{
+ const agents=listAgents((await readCachedUserSettingsFile(stateDir())).settings);
+const agent=agents.find(each=>each.id===agentId);
+return agent?{name:agent.name,enabled:agent.enabled,launch:agent.launch!==undefined,admitted:!chatDispatchService.isPaused()}:null;
 }
 
-// Tray-only scans use a scoped capture instead of retaining a file watcher.
-// Actual runs acquire activity temporarily so their writes are captured and
-// attributed. Normal renderer/CLI opens retain activity for the app session.
 function canonicalWorkspaceFor(
   lease: DesktopWorkspaceAuthorityLease,
 ): RegistryEntry & { attachmentId: symbol } {
@@ -5573,9 +5413,6 @@ async function toolThreadAgent(agentId: string, rootPath: string) {
   return { profile, memoryId: agentMemoryId(agent.memory, profile, rootPath) };
 }
 
-function relistRoom(workspaceId: string): void {
-  roomRosters.relistRoom(workspaceId);
-}
 
 function roomSharingChanged(workspaceId: string): void {
   void chatDispatchService.stopSharedRoomRun(workspaceId).catch((error) => {
@@ -5655,19 +5492,6 @@ const chatDispatchService = createChatDispatchService({
       throw new Error(captureRefusal("Chats"));
     }
     return release;
-  },
-  onMessagePosted: (workspace, threadId) => {
-    withWorkspaceAttachment(workspace, () => {
-      notifyStatusChanged(workspace);
-      queueChatBookmarkProjection(workspace.workspaceId);
-      activity.queueCloudSync(workspace.workspaceId);
-      void withWorkspaceAttachmentAsync(workspace, () =>
-        syncSharedChannelsForChatTarget(workspace.workspaceId, { threadId }),
-      ).catch(logUnlessClosedCopy("[desktop] shared channel sync:"));
-      void chatDispatchService
-        .scanWorkspace(workspace.workspaceId, workspace.attachmentId)
-        .catch(logUnlessClosedCopy("[desktop] chat dispatch scan:"));
-    });
   },
   // The tray and every window show the pause, wherever it changed.
   onPausedChanged: (paused) => {
@@ -5958,14 +5782,15 @@ async function createShareViewRecord(
         const generation = credentialCacheGeneration;
         try {
           const relay = { baseUrl: credentials.relayUrl, token: credentials.token };
-          const info = await fetchShareViewInfo({ relay, shareId: resolved.shareId! });
+          const signal=AbortSignal.timeout(RELAY_FETCH_TIMEOUT_MS);
+          const info = await fetchShareViewInfo({ relay, shareId: resolved.shareId!,signal });
           operation.assertCurrent();
           if (generation !== credentialCacheGeneration)
             throw new Error("The shared file session changed.");
           if (!info.selector) throw new Error("This Collection does not have Edit access.");
           if (info.selector.wholeWorkspace !== true) return { selector: info.selector };
           // The stored reach can predate the grant: the relay's reach now decides.
-          const reach = await fetchShareViewReach({ relay, shareId: resolved.shareId! });
+          const reach = await fetchShareViewReach({ relay, shareId: resolved.shareId!,signal });
           operation.assertCurrent();
           if (generation !== credentialCacheGeneration)
             throw new Error("The shared file session changed.");
@@ -5989,9 +5814,7 @@ async function createShareViewRecord(
             workspaceId: resolved.storeWorkspaceId,
             rootPath: resolved.rootPath,
             shareMount: true,
-            ...(resolved.kind === "standalone"
-              ? { attachmentId: operation.workspace.attachmentId }
-              : {}),
+            attachmentId: operation.workspace.attachmentId,
           },
           async (binding) => {
             const selector = recordedShareSelector(resolved.grantedSelector);
@@ -6195,14 +6018,15 @@ async function wakeAutomationAgent(
   await withWorkspaceAttachmentAsync(workspace, async (lease) => {
     signal.throwIfAborted();
     const place = { workspaceId, store: linkedChatStoreFor(lease) };
-    const local = {
-      writer: { via: "automation" as const, ...message.automation, local: true as const },
+    const local = (wake: AutomationChatMessage) => ({
+      writer: { via: "automation" as const, ...wake.automation, local: true as const },
       signal,
-      body: message.body,
-      messageId: message.messageId,
-      idempotencyKey: message.effectId,
+      body: wake.body,
+      threadId: wake.threadId,
+      messageId: wake.messageId,
+      idempotencyKey: wake.effectId,
       resolveAttachments: async () => [],
-    };
+    });
     await wakeAgent(
       {
         posted: async (messageId) => {
@@ -6238,13 +6062,12 @@ async function wakeAutomationAgent(
           (await place.store.findThreadChannelId({ workspaceId, threadId })) !== null,
         start: ({ channelId, message: wake, ownThread }) =>
           chatWrites.startThread(place, {
-            ...local,
+            ...local(wake),
             channelId,
-            threadId: wake.threadId,
             ownThread,
           }),
         send: ({ message: wake }) =>
-          chatWrites.sendMessage(place, { ...local, threadId: wake.threadId }),
+          chatWrites.sendMessage(place, local(wake)),
         recordTrigger: (trigger) => {
           signal.throwIfAborted();
           return chatDispatchService.recordTrigger(workspace, trigger);
@@ -6290,10 +6113,7 @@ const automationWakeConsumer = createAutomationWakeConsumer({
     await desktopEngine.startup;
     const release = await acquireDispatchRunActivity(workspace);
     try {
-      const automations = withWorkspaceAttachment(
-        workspace,
-        (held) => held.state.collectionAutomations,
-      );
+      const automations = collectionAutomationsOf(workspace.workspaceId);
       if (!automations) throw new Error("dohc could not read this workspace's automations.");
       if (!activity.engineCaptureFor(workspace.workspaceId))
         throw new Error("dohc could not open this workspace's automations.");
@@ -6329,10 +6149,7 @@ const automationWakeConsumer = createAutomationWakeConsumer({
       ) {
         throw new Error("The wake's account or workspace changed.");
       }
-      const automations = withWorkspaceAttachment(
-        workspace,
-        (held) => held.state.collectionAutomations,
-      );
+      const automations = collectionAutomationsOf(workspace.workspaceId);
       if (!automations) throw new Error("dohc could not read this workspace's automations.");
       if (!activity.engineCaptureFor(workspace.workspaceId))
         throw new Error("dohc could not open this workspace's automations.");
@@ -6375,10 +6192,7 @@ async function runSchedulesInBackground(workspaceId: string): Promise<void> {
   await desktopEngine.startup;
   const release = await acquireDispatchRunActivity(registered);
   try {
-    const automations = withWorkspaceAttachment(
-      registered,
-      (held) => held.state.collectionAutomations,
-    );
+    const automations = collectionAutomationsOf(registered.workspaceId);
     if (automations && activity.engineCaptureFor(workspaceId)) {
       automationHosts.open(workspaceId);
       await automations.open();
@@ -6435,10 +6249,7 @@ async function continueRunNow(intent: RunNowIntent): Promise<string | null> {
   await desktopEngine.startup;
   const release = await acquireDispatchRunActivity(workspace);
   try {
-    const automations = withWorkspaceAttachment(
-      workspace,
-      (held) => held.state.collectionAutomations,
-    );
+    const automations = collectionAutomationsOf(workspace.workspaceId);
     if (!automations || !activity.engineCaptureFor(workspace.workspaceId)) {
       return "dohc could not open this workspace to run the automation.";
     }
@@ -6490,10 +6301,7 @@ async function retryAutomationFromNotice(
     return { status: "refused", reason: "This workspace is not on this computer anymore." };
   await desktopEngine.startup;
   const release = await acquireDispatchRunActivity(workspace);
-  const automations = withWorkspaceAttachment(
-    workspace,
-    (held) => held.state.collectionAutomations,
-  );
+  const automations = collectionAutomationsOf(workspace.workspaceId);
   let result: CollectionAutomationRetry | null = null;
   try {
     if (!automations)
@@ -6620,9 +6428,6 @@ async function releaseIdleWorkspaces(): Promise<void> {
 
 const AUTOMATION_HOST_REQUEST_TIMEOUT_MS = 15_000;
 
-function announceScheduleHost(workspaceId: string): void {
-  windowEmit.scheduleHostChanged(workspaceId);
-}
 
 // Which of the owner's computers runs each open synced workspace's
 // schedules, as the relay records it.
@@ -6641,7 +6446,7 @@ const automationHosts = createAutomationHosts({
       return null;
     }
     if (!credentials.relayUrl) return null;
-    const response = await relayShareResponseWithCredentials(
+    const response = await relayShareResponses.response(
       credentials,
       `/sync/${encodeURIComponent(workspaceId)}/automation-host/${request.action}`,
       {
@@ -6658,7 +6463,7 @@ const automationHosts = createAutomationHosts({
   stored: (workspaceId) => findWorkspace(workspaceId)?.automationHost,
   store: (workspaceId, host) => {
     setWorkspaceAutomationHost(workspaceId, host);
-    announceScheduleHost(workspaceId);
+    windowEmit.scheduleHostChanged(workspaceId);
   },
   startedHere: (workspaceId, startAfterMs, floorMs) =>
     automationScheduler.startedHere(workspaceId, startAfterMs, floorMs),
@@ -6672,14 +6477,13 @@ const automationHosts = createAutomationHosts({
   // and carries what it decided so the next host claims each one once.
   finishHere: async (workspaceId, stillHandingOver) => {
     const automations = collectionAutomationsOf(workspaceId);
-    const released = automations
-      ? await automations.releaseGroupSubscriptions(stillHandingOver)
-      : null;
+    if (!automations) return null;
+    const released = await automations.releaseGroupSubscriptions(stillHandingOver);
     if (released === null) return null;
     const throughMs = await automationScheduler.finishHere(workspaceId);
     if (throughMs === null) return null;
     // Carried so a step stopped here stays stopped on the next host.
-    const reach = automations ? await automations.reachHandover() : null;
+    const reach = await automations.reachHandover();
     return {
       throughMs,
       groups: released.handover,
@@ -6723,7 +6527,7 @@ const serverRuns = createServerRuns(async (workspaceId, request) => {
     request.method === "GET" && request.query
       ? `?${new URLSearchParams(request.query).toString()}`
       : "";
-  const response = await relayShareResponseWithCredentials(
+  const response = await relayShareResponses.response(
     credentials,
     `/sync/${encodeURIComponent(workspaceId)}/automation-server/${request.action}${query}`,
     request.method === "GET"
@@ -6810,7 +6614,7 @@ async function copyLocalWorkspaceSecretsToServer(
     normalizeServerUrl,
     store: localWorkspaceSecrets(),
     requestRelay: (path, init) =>
-      relayShareResponseWithCredentials(credentials, path, {
+      relayShareResponses.response(credentials, path, {
         ...init,
         signal: AbortSignal.timeout(AUTOMATION_HOST_REQUEST_TIMEOUT_MS),
       }),
@@ -6878,7 +6682,7 @@ async function readWorkspaceSecrets(
   }
   const basePath = `/sync/${encodeURIComponent(workspaceId)}/secrets`;
   const requestRelay = async (path: string, init: RequestInit) => {
-    const response = await relayShareResponseWithCredentials(credentials, path, {
+    const response = await relayShareResponses.response(credentials, path, {
       ...init,
       signal: AbortSignal.timeout(AUTOMATION_HOST_REQUEST_TIMEOUT_MS),
     });
@@ -6949,11 +6753,7 @@ async function readWorkspaceSecrets(
       throw new Error("Your account changed while dohc updated workspace secrets.");
     }
     if (answer.status !== 200) {
-      const errorText =
-        answer.body && typeof (answer.body as { error?: unknown }).error === "string"
-          ? (answer.body as { error: string }).error
-          : "dohc could not update this workspace's secrets.";
-      throw new Error(errorText);
+      throw new Error(relayErrorMessage(answer.body, "dohc could not update this workspace's secrets."));
     }
     return parseRelaySecretsResponse(answer.body);
   }
@@ -7048,145 +6848,68 @@ async function readIncomingWebhooksState(workspaceId: string) {
   );
 }
 
-async function createIncomingWebhookState(
+async function writeIncomingWebhook(
   workspaceId: string,
-  input: IncomingWebhookCreateInput,
-): Promise<IncomingWebhookCreatedResult> {
+  change: { action: "create"; input: IncomingWebhookCreateInput }
+    | { action: "update"; input: IncomingWebhookUpdateInput }
+    | { action: "rotate" | "delete"; webhookId: string },
+) {
   const connection = await resolveIncomingWebhooksRelay(workspaceId, true);
-  if (connection.kind !== "connected") {
+  if (connection.kind !== "connected")
     throw new Error("Incoming webhooks are unavailable for this workspace.");
-  }
-  const { credentials, credentialGeneration } = connection;
-  const response = await relayShareResponseWithCredentials(
+  const { credentials, credentialGeneration, serverOrigin } = connection;
+  const { action } = change;
+  const webhookId = action === "create" ? undefined : action === "update" ? change.input.webhookId : change.webhookId;
+  const suffix = webhookId === undefined ? "" : "/" + encodeURIComponent(webhookId) + (action === "rotate" ? "/rotate" : "");
+  const response = await relayShareResponses.response(
     credentials,
-    `/sync/${encodeURIComponent(workspaceId)}/webhooks`,
+    "/sync/" + encodeURIComponent(workspaceId) + "/webhooks" + suffix,
     {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify(input),
+      method: action === "delete" ? "DELETE" : action === "update" ? "PATCH" : "POST",
+      ...("input" in change ? {
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(action === "update" ? { ...change.input, webhookId: undefined } : change.input),
+      } : {}),
       signal: AbortSignal.timeout(AUTOMATION_HOST_REQUEST_TIMEOUT_MS),
     },
   );
   const body: unknown = await response.json().catch(() => undefined);
   relayShareResponses.throwIfEnded(response);
-  if (credentialCacheGeneration !== credentialGeneration) {
-    throw new Error("Your account changed while dohc created an incoming webhook.");
-  }
-  if (response.status !== 201) {
-    throw new Error(relayErrorMessage(body, "dohc could not create this incoming webhook."));
-  }
-  if (!body || typeof body !== "object") {
-    throw new Error("dohc could not read the new incoming webhook.");
-  }
-  const raw = body as Record<string, unknown>;
-  return IncomingWebhookCreatedResult.parse({
-    webhook: raw.webhook,
-    token: raw.token,
-    endpointUrl: raw.endpointUrl,
-    webhooks: raw.webhooks,
-    limit: raw.limit,
-  });
+  if (credentialCacheGeneration !== credentialGeneration)
+    throw new Error("Your account changed while dohc " + action + "d " + (action === "create" ? "an" : "this") + " incoming webhook.");
+  if (response.status === 404 && (action === "update" || action === "rotate"))
+    throw new Error(missingWebhookMessage(webhookId!));
+  if (response.status !== (action === "create" ? 201 : 200))
+    throw new Error(relayErrorMessage(body, "dohc could not " + action + " this incoming webhook."));
+  return { body, serverOrigin };
 }
 
-async function updateIncomingWebhookState(
-  workspaceId: string,
-  input: IncomingWebhookUpdateInput,
-): Promise<IncomingWebhooksState> {
-  const connection = await resolveIncomingWebhooksRelay(workspaceId, true);
-  if (connection.kind !== "connected") {
-    throw new Error("Incoming webhooks are unavailable for this workspace.");
-  }
-  const { credentials, credentialGeneration, serverOrigin } = connection;
-  const response = await relayShareResponseWithCredentials(
-    credentials,
-    `/sync/${encodeURIComponent(workspaceId)}/webhooks/${encodeURIComponent(input.webhookId)}`,
-    {
-      method: "PATCH",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ ...input, webhookId: undefined }),
-      signal: AbortSignal.timeout(AUTOMATION_HOST_REQUEST_TIMEOUT_MS),
-    },
-  );
-  const body: unknown = await response.json().catch(() => undefined);
-  relayShareResponses.throwIfEnded(response);
-  if (credentialCacheGeneration !== credentialGeneration) {
-    throw new Error("Your account changed while dohc updated this incoming webhook.");
-  }
-  if (response.status === 404) throw new Error(missingWebhookMessage(input.webhookId));
-  if (response.status !== 200) {
-    throw new Error(relayErrorMessage(body, "dohc could not update this incoming webhook."));
-  }
+function createdWebhook(body: unknown, state: "new" | "rotated"): IncomingWebhookCreatedResult {
+  if (!body || typeof body !== "object")
+    throw new Error("dohc could not read the " + state + " incoming webhook.");
+  const { webhook, token, endpointUrl, webhooks, limit } = body as Record<string, unknown>;
+  return IncomingWebhookCreatedResult.parse({ webhook, token, endpointUrl, webhooks, limit });
+}
+
+async function createIncomingWebhookState(workspaceId: string, input: IncomingWebhookCreateInput) {
+  return createdWebhook((await writeIncomingWebhook(workspaceId, { action: "create", input })).body, "new");
+}
+
+async function updateIncomingWebhookState(workspaceId: string, input: IncomingWebhookUpdateInput) {
+  const { body, serverOrigin } = await writeIncomingWebhook(workspaceId, { action: "update", input });
   return parseIncomingWebhooksList(body, serverOrigin);
 }
 
-async function rotateIncomingWebhookState(
-  workspaceId: string,
-  webhookId: string,
-): Promise<IncomingWebhookCreatedResult> {
-  const connection = await resolveIncomingWebhooksRelay(workspaceId, true);
-  if (connection.kind !== "connected") {
-    throw new Error("Incoming webhooks are unavailable for this workspace.");
-  }
-  const { credentials, credentialGeneration } = connection;
-  const response = await relayShareResponseWithCredentials(
-    credentials,
-    `/sync/${encodeURIComponent(workspaceId)}/webhooks/${encodeURIComponent(webhookId)}/rotate`,
-    {
-      method: "POST",
-      signal: AbortSignal.timeout(AUTOMATION_HOST_REQUEST_TIMEOUT_MS),
-    },
-  );
-  const body: unknown = await response.json().catch(() => undefined);
-  relayShareResponses.throwIfEnded(response);
-  if (credentialCacheGeneration !== credentialGeneration) {
-    throw new Error("Your account changed while dohc rotated this incoming webhook.");
-  }
-  if (response.status === 404) throw new Error(missingWebhookMessage(webhookId));
-  if (response.status !== 200) {
-    throw new Error(relayErrorMessage(body, "dohc could not rotate this incoming webhook."));
-  }
-  if (!body || typeof body !== "object") {
-    throw new Error("dohc could not read the rotated incoming webhook.");
-  }
-  const raw = body as Record<string, unknown>;
-  return IncomingWebhookCreatedResult.parse({
-    webhook: raw.webhook,
-    token: raw.token,
-    endpointUrl: raw.endpointUrl,
-    webhooks: raw.webhooks,
-    limit: raw.limit,
-  });
+async function rotateIncomingWebhookState(workspaceId: string, webhookId: string) {
+  return createdWebhook((await writeIncomingWebhook(workspaceId, { action: "rotate", webhookId })).body, "rotated");
 }
 
 function missingWebhookMessage(webhookId: string): string {
-  return `No incoming webhook ${webhookId} in this workspace.`;
+  return "No incoming webhook " + webhookId + " in this workspace.";
 }
 
-async function deleteIncomingWebhookState(
-  workspaceId: string,
-  webhookId: string,
-): Promise<{ state: IncomingWebhooksState; deleted: boolean }> {
-  const connection = await resolveIncomingWebhooksRelay(workspaceId, true);
-  if (connection.kind !== "connected") {
-    throw new Error("Incoming webhooks are unavailable for this workspace.");
-  }
-  const { credentials, credentialGeneration, serverOrigin } = connection;
-  const response = await relayShareResponseWithCredentials(
-    credentials,
-    `/sync/${encodeURIComponent(workspaceId)}/webhooks/${encodeURIComponent(webhookId)}`,
-    {
-      method: "DELETE",
-      signal: AbortSignal.timeout(AUTOMATION_HOST_REQUEST_TIMEOUT_MS),
-    },
-  );
-  const body: unknown = await response.json().catch(() => undefined);
-  relayShareResponses.throwIfEnded(response);
-  if (credentialCacheGeneration !== credentialGeneration) {
-    throw new Error("Your account changed while dohc deleted this incoming webhook.");
-  }
-  if (response.status !== 200) {
-    throw new Error(relayErrorMessage(body, "dohc could not delete this incoming webhook."));
-  }
+async function deleteIncomingWebhookState(workspaceId: string, webhookId: string) {
+  const { body, serverOrigin } = await writeIncomingWebhook(workspaceId, { action: "delete", webhookId });
   return {
     state: parseIncomingWebhooksList(body, serverOrigin),
     deleted: (body as { deleted?: unknown }).deleted !== false,
@@ -7253,7 +6976,7 @@ function workspaceHttpApprovalsFor(workspaceId: string): CollectionHttpApprovalG
       return null;
     }
     if (credentialCacheGeneration !== credentialGeneration) return null;
-    const response = await relayShareResponseWithCredentials(
+    const response = await relayShareResponses.response(
       credentials,
       `/sync/${encodeURIComponent(workspaceId)}/webhooks/http-approvals`,
       {
@@ -7301,7 +7024,7 @@ async function approveWorkspaceHttpStep(
   if (credentialCacheGeneration !== credentialGeneration) {
     throw new Error("Your account changed while dohc saved this webhook confirmation.");
   }
-  const response = await relayShareResponseWithCredentials(
+  const response = await relayShareResponses.response(
     credentials,
     `/sync/${encodeURIComponent(workspaceId)}/webhooks/http-approvals`,
     {
@@ -7411,7 +7134,7 @@ async function scheduleHostState(
       if (host !== null) {
         automationScheduler.startedHere(workspaceId, null, null);
         collectionAutomationsOf(workspaceId)?.hostChanged();
-        announceScheduleHost(workspaceId);
+        windowEmit.scheduleHostChanged(workspaceId);
       }
     }
     if (host === null)
@@ -7449,7 +7172,7 @@ async function scheduleHostState(
   }
   const path = `/sync/${encodeURIComponent(workspaceId)}/automation-host`;
   const request = async (init: RequestInit & { action?: string }) => {
-    const response = await relayShareResponseWithCredentials(
+    const response = await relayShareResponses.response(
       credentials,
       init.action ? `${path}/${init.action}` : path,
       { ...init, signal: AbortSignal.timeout(AUTOMATION_HOST_REQUEST_TIMEOUT_MS) },
@@ -7517,9 +7240,9 @@ const workspaceHosts = createWorkspaceHosts({
     collectionAutomationsOf(workspaceId)?.hasHostTriggers() ?? false,
   hostChanged: (workspaceId) => {
     collectionAutomationsOf(workspaceId)?.hostChanged();
-    announceScheduleHost(workspaceId);
+    windowEmit.scheduleHostChanged(workspaceId);
   },
-  elsewhereChanged: announceScheduleHost,
+  elsewhereChanged: windowEmit.scheduleHostChanged,
   logError: (workspaceId, error) =>
     console.warn(
       `[desktop] could not read where workspace ${workspaceId} runs its automations:`,
@@ -7579,7 +7302,7 @@ async function automationHandoverRecord(
   const entry = findWorkspace(workspaceId);
   if (!entry?.remote) return null;
   const { credentials } = await remoteForWorkspace(entry);
-  const response = await relayShareResponseWithCredentials(
+  const response = await relayShareResponses.response(
     credentials,
     `/sync/${encodeURIComponent(workspaceId)}/automation-host/groups?generation=${generation}`,
     {
@@ -7790,7 +7513,7 @@ function createCollectionAutomationsFor(
       if (!workspaceAuthorities.isCurrentAttachment(workspaceId, attachmentId))
         throw new Error("This workspace was closed. Open it again.");
     }),
-    onRunsChanged: () => notifyAutomationRunsChanged(workspaceId),
+    onRunsChanged: () => windowEmit.automationRunsChanged({workspaceId}),
     onUsageSuccess: (invocation) => {
       recordDesktopUsageSuccess(invocation);
     },
@@ -7819,7 +7542,7 @@ function createCollectionAutomationsFor(
           error,
         ),
       ),
-    onHoldsChanged: () => notifyAutomationHoldsChanged(workspaceId),
+    onHoldsChanged: () => windowEmit.automationHoldsChanged({workspaceId}),
     onAutomationsChanged: () => notifyCollectionAutomationsChanged(workspaceId),
     chat: {
       hasMessage: (messageId) =>
@@ -8166,7 +7889,7 @@ async function readAutomationHost(
   credentialGeneration: number,
   signal: AbortSignal,
 ) {
-  const response = await relayShareResponseWithCredentials(
+  const response = await relayShareResponses.response(
     credentials,
     `/sync/${encodeURIComponent(workspaceId)}/automation-host`,
     {
@@ -8268,14 +7991,13 @@ async function signedOutHome(
   });
 }
 async function openSignedInCopy(
-  workspace: RegistryEntry,
+  workspace: Pick<RegistryEntry, "workspaceId" | "rootPath">,
   datasetId: string,
-  credentials: Awaited<ReturnType<typeof sessionForMoved>>["credentials"],
+  origin: string,
+  credentials: CloudSessionCredentials,
   signal: AbortSignal,
   options: { existing?: boolean } = {},
 ) {
-  if (!credentials.relayUrl) return null;
-  const origin = new URL(credentials.relayUrl).origin;
   const ownerKey = datasetCopyOwnerKey(credentials);
   return withCopyWorkspace(workspace, signal, (copyWorkspace, lifetime) =>
     ownerDatasetCopies.get({
@@ -8310,7 +8032,8 @@ async function keptServerCollection(
   const session = await sessionForMoved(workspace).catch(() => null);
   if (!session) return "signed-out";
   try {
-    const copy = await openSignedInCopy(workspace, datasetId, session.credentials, signal, {
+    if (!session.credentials.relayUrl) return null;
+    const copy = await openSignedInCopy(workspace, datasetId, new URL(session.credentials.relayUrl).origin, session.credentials, signal, {
       existing: true,
     });
     return copy && (await copy.kept(signal));
@@ -8330,25 +8053,7 @@ async function openOwnerCopy(
   signal: AbortSignal,
   sourceSignal = signal,
 ) {
-  const ownerKey = datasetCopyOwnerKey(remote.credentials);
-  const copy = await withCopyWorkspace(workspace, signal, (copyWorkspace, lifetime) =>
-    ownerDatasetCopies.get({
-      ...copyWorkspace,
-      datasetId,
-      origin,
-      ownerKey,
-      lifetime,
-      signal,
-      assertOwner: () => {
-        if (!cachedCredentials || datasetCopyOwnerKey(cachedCredentials) !== ownerKey)
-          throw new Error("Sign in as this Collection's owner.");
-      },
-      runtime: datasetCopyRuntime(),
-      onChanged: (change) =>
-        notifyCollectionCopyChanged(workspace.workspaceId, datasetId, change?.revision),
-      anotherListens: () => anotherComputerListens(workspace.workspaceId),
-    }),
-  ).catch((error: unknown) => {
+  const copy = await openSignedInCopy(workspace, datasetId, origin, remote.credentials, signal).catch((error: unknown) => {
     if (error instanceof LocalStateUnavailableError) return null;
     throw error;
   });
@@ -8361,7 +8066,7 @@ async function openOwnerCopy(
     signal: sourceSignal,
     currentCredentialGeneration: () => credentialCacheGeneration,
     assertCurrent: () => sourceSignal.throwIfAborted(),
-    relayResponse: relayShareResponseWithCredentials,
+    relayResponse: relayShareResponses.response,
     onCollectionFileMissing: (missing) => copy.setCollectionFileMissing(missing),
   });
   return { copy, source };
@@ -8531,11 +8236,7 @@ async function serverDatasetIds(data: OwnerDatasetData): Promise<string[]> {
   }
 }
 let installedDatasetCompiler: ReturnType<typeof createInstalledDatasetCompiler> | undefined;
-const datasetRuntimePath = () =>
-  join(
-    app.isPackaged ? process.resourcesPath : join(desktopPackageRootInDev(), "resources"),
-    "app-backend-runtime",
-  );
+const datasetRuntimePath=()=>join(resourcesBasePath(),"app-backend-runtime");
 // Counts the finished days for the apps whose work summary is on. One run per workspace at a time;
 // returns the run, or nothing for a workspace that has none.
 const workSummaryRuns = new Map<string, Promise<void>>();
@@ -8581,10 +8282,7 @@ const localDatasetRuntimes = () => ({
     launch: createDesktopAppRuntimeLauncher(utilityProcess, true),
     entryPath: join(datasetRuntimePath(), "child.mjs"),
   },
-  persistentRuntime: {
-    launch: createDesktopAppRuntimeLauncher(utilityProcess, false),
-    entryPath: join(datasetRuntimePath(), "persistent-child.mjs"),
-  },
+  persistentRuntime: datasetCopyRuntime(),
   compile: async (source: string, path: string, signal: AbortSignal) => {
     installedDatasetCompiler ??= createInstalledDatasetCompiler(resourcesBasePath());
     return (await installedDatasetCompiler)(source, path, signal);
@@ -8977,7 +8675,7 @@ const deleteMessage = createMessageDeleteAction<RegistryEntry, CloudSessionCrede
   remoteForWorkspace,
   currentCredentialGeneration: () => credentialCacheGeneration,
   relayResponse: (credentials, path, init) =>
-    relayShareResponseWithCredentials(credentials, path, init),
+    relayShareResponses.response(credentials, path, init),
   serverAnswered: () => activity.reconnectCloudSyncs("failing"),
 });
 // The desktop window and the CLI delete the account through this one client.
@@ -10609,7 +10307,6 @@ const appLifecycle = createAppLifecycle<BrowserWindow, WorkspaceSummary, Desktop
           admittedCount: () => rendererWorkspaceSessions.admittedCount(window.webContents),
         }),
       current: () => targetWindow(undefined),
-      hasWorkspace: () => liveWorkspaceWindow() !== undefined,
       hasAny: () => BrowserWindow.getAllWindows().length !== 0,
       showOrCreate: showOrCreateMainWindow,
       activate: (window, workspace) => {
@@ -10638,7 +10335,7 @@ const appLifecycle = createAppLifecycle<BrowserWindow, WorkspaceSummary, Desktop
               stateDir,
               appVersion: app.getVersion(),
               coverage: DESKTOP_USAGE_COVERAGE,
-              onStop: usageRecordStopped,
+              onStop: windowEmit.usageRecordStopped,
             });
           } catch {
             usageStore = undefined;
@@ -10784,8 +10481,7 @@ const appLifecycle = createAppLifecycle<BrowserWindow, WorkspaceSummary, Desktop
         void linuxStableCliBinDir();
       },
     },
-    beforeQuit: beforeQuitWithTypingRecovery,
-    beforeQuitWithoutWindows: beforeQuitWithTypingRecovery,
+    beforeQuit: typingQuitRecovery.beforeQuit,
     shutdown: {
       budgetMs: WILL_QUIT_BUDGET_MS,
       deadlineExitCode: resolveShutdownDeadlineExitCode({
@@ -12605,7 +12301,7 @@ function registerIpcHandlers(): AgentDoors {
           relayJson: relayShareJsonWithCredentials,
           offline: {
             relayResponse: (credentials, path, init) =>
-              relayShareResponseWithCredentials(credentials, path, init, true),
+              relayShareResponses.response(credentials, path, init, true),
             cache,
             onAccessChanged: () =>
               windowEmit.collectionCopyChanged({ workspaceId: workspace.workspaceId }),
@@ -12789,7 +12485,7 @@ function registerIpcHandlers(): AgentDoors {
         signal,
         assertCurrent: authorize,
         maxBytes: 1024 * 1024 * 1024 + 2 * 1024 * 1024,
-        relayResponse: relayShareResponseWithCredentials,
+        relayResponse: relayShareResponses.response,
       });
       try {
         return (
@@ -13203,16 +12899,10 @@ function registerIpcHandlers(): AgentDoors {
       operation.assertCurrent();
       return launcher;
     });
-  const dryRunRuntime = () => ({
-    compileDataset: async (source: string, path: string, compileSignal: AbortSignal) => {
-      installedDatasetCompiler ??= createInstalledDatasetCompiler(resourcesBasePath());
-      return (await installedDatasetCompiler)(source, path, compileSignal);
-    },
-    datasetRuntime: {
-      launch: createDesktopAppRuntimeLauncher(utilityProcess, true),
-      entryPath: join(datasetRuntimePath(), "child.mjs"),
-    },
-  });
+  const dryRunRuntime = () => {
+    const { runtime, compile } = localDatasetRuntimes();
+    return { datasetRuntime: runtime, compileDataset: compile };
+  };
   const frontendVerification = () => ({
     ...dryRunRuntime(),
     runBrowser: runAppFrontendBrowserVerification,
@@ -13493,7 +13183,7 @@ function registerIpcHandlers(): AgentDoors {
           generation === credentialCacheGeneration
             ? findWorkspace(workspaceId)?.shareView
             : undefined,
-        send: (path, init) => relayShareResponseWithCredentials(credentials, path, init),
+        send: (path, init) => relayShareResponses.response(credentials, path, init),
       });
     },
     temporaryApp: async (operation, appRoot) => {
@@ -13889,7 +13579,6 @@ function registerIpcHandlers(): AgentDoors {
     localPublication,
     personalPublication,
     sharedVerifyFrontend,
-    resolveDatasetRevision,
     resolveDatasetArtifacts,
   });
   const cliOwnerPublication = createOwnerAppPublicationHandler<
@@ -13901,7 +13590,6 @@ function registerIpcHandlers(): AgentDoors {
     localPublication,
     personalPublication,
     sharedVerifyFrontend,
-    resolveDatasetRevision,
     resolveDatasetArtifacts,
     keptRules: (workspace, held, next, signal) =>
       checkKeptRules(held, next, () => listRulesOf(workspace, signal)),
@@ -14952,7 +14640,7 @@ function registerIpcHandlers(): AgentDoors {
     roomPostDelivery: (workspaceId, messageId) => linkedRoomSync.delivery(workspaceId, messageId),
     roomDeliveryChanges: (workspaceId) => linkedRoomSync.deliveryChanges(workspaceId),
     ownerOnlyThreads,
-    currentCredentialGeneration: () => credentialCacheGeneration,
+    readFileMentions:workspaceChatFileMentions,
     syncWorkspaceSharedChannels,
     syncSharedChannelsForChatTarget,
     chatLinks: workspaceChatLinks,
@@ -15255,18 +14943,7 @@ function registerIpcHandlers(): AgentDoors {
     },
     listT3CodeProjects: async () => ({ projects: await t3Code().projects() }),
     listT3CodeModels: async () => ({ providers: await t3Code().models() }),
-    listT3CodeThreads: async (input) => {
-      const page = await t3Code().threads(input);
-      return {
-        threads: page.threads.map(({ id, title, status, updatedAt }) => ({
-          id,
-          title,
-          status,
-          updatedAt,
-        })),
-        nextCursor: page.nextCursor,
-      };
-    },
+    listT3CodeThreads: (input) => t3Code().threads(input),
     startT3CodeThread: async (input) => ({ threadId: (await t3Code().startThread(input)).id }),
     readAgentThread: async ({ workspaceId, agentId }) => {
       const agent = await agentWithThreadFor(workspaceId, agentId);
