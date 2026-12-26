@@ -1,3 +1,4 @@
+use super::capture_write::head_sha256;
 use super::{
     VersionedTextStore, alias_object_id, bounded_identifier, committed, get_file_object,
     get_moment, get_snapshot, hash_author_fields, hash_fields, hash_optional_text_fields,
@@ -236,11 +237,7 @@ pub fn write_published_binary_in_tx(
         .or(revived_object)
         .unwrap_or_else(|| input.object_id.clone());
     let preimage = before.as_ref().map_or(Preimage::Absent, |snapshot| {
-        if snapshot.content_kind == "binary" {
-            Preimage::Present(snapshot.binary_sha256.clone().unwrap_or_default())
-        } else {
-            Preimage::Present(snapshot.blob_sha256.clone().unwrap_or_default())
-        }
+        Preimage::Present(head_sha256(snapshot).unwrap_or_default().to_owned())
     });
     let version_is_active = version_is_active(tx, &input.workspace_id, &input.version_id)?;
     write_binary_file_with_reuse_in_tx(

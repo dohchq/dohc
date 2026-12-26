@@ -3038,13 +3038,7 @@ fn capture_retire_on_store(
         }?;
         // The file is still there, so whatever waits for it keeps waiting.
         let Some(mut result) = retired else {
-            let stays = CaptureRetireResult {
-                pending_placement: false,
-                released_capture_hold: false,
-                retired: None,
-                deduped: false,
-            };
-            return Ok((stays, Vec::new()));
+            return Ok((CaptureRetireResult::default(), Vec::new()));
         };
         if result.retired.is_some() {
             placement_admission?;

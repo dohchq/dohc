@@ -73,7 +73,7 @@ pub fn project_collections_in_tx(
         .collect();
     let changed_schemas: HashSet<String> = changed
         .iter()
-        .filter(|path| path_basename(path) == COLLECTION_SCHEMA_FILENAME)
+        .filter(|path| last_name(path) == COLLECTION_SCHEMA_FILENAME)
         .map(|path| parent_path(path).to_owned())
         .collect();
     let read_text = |hash: &str| -> Result<String, crate::DomainError> {

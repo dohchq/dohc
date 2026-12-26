@@ -1294,13 +1294,8 @@ impl StoreCaptureSink {
     /// reconcile delete, an ownership reason for policy/non-ownable retires,
     /// None for a plain live delete); the pass correlation id always rides so
     /// a mid-pass delete cannot split the history group.
-    fn retire_head(
-        &self,
-        path: &str,
-        only_if_text_head: bool,
-        summary: Option<String>,
-    ) -> Result<(), CaptureError> {
-        self.retire_head_with(path, only_if_text_head, summary, true, false, None, None)
+    fn retire_head(&self, path: &str, summary: Option<String>) -> Result<(), CaptureError> {
+        self.retire_head_with(path, summary, true, false, None, None)
             .map(|_| ())
     }
 
@@ -1314,7 +1309,7 @@ impl StoreCaptureSink {
         summary: Option<String>,
         seen_sha256: Option<&str>,
     ) -> Result<(), CaptureError> {
-        self.retire_head_with(path, false, summary, true, true, seen_sha256, None)
+        self.retire_head_with(path, summary, true, true, seen_sha256, None)
             .map(|_| ())
     }
 
@@ -1388,7 +1383,7 @@ impl StoreCaptureSink {
                     // A non-regular replacement confirms the tracked regular
                     // file gone; absence confirms it outright.
                     Ok(_) => self
-                        .retire_head(path, false, self.provenance.for_path(path).summary)
+                        .retire_head(path, self.provenance.for_path(path).summary)
                         .map(|()| RetireOutcome::Retired),
                     Err(err) if absent_error(&err) => self.retire_deleted(path, seen_sha256),
                     // Indeterminate (permissions, locks): cannot prove
@@ -1413,7 +1408,6 @@ impl StoreCaptureSink {
     ) -> Result<RespelledRetire, CaptureError> {
         match self.retire_head_with(
             path,
-            false,
             self.provenance.for_path(path).summary,
             true,
             false,
@@ -1431,11 +1425,9 @@ impl StoreCaptureSink {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn retire_head_with(
         &self,
         path: &str,
-        only_if_text_head: bool,
         summary: Option<String>,
         allow_ydoc_origin: bool,
         confirm_absent: bool,
@@ -1451,7 +1443,7 @@ impl StoreCaptureSink {
             metadata_correlation_id: self.provenance.for_path(path).correlation_id,
             now_ms: self.now_ms,
             request_id: None,
-            only_if_text_head,
+            only_if_text_head: false,
             // The relay writes a folder's marker, so capture seldom owns it.
             // A marker the disk shows gone was moved or deleted by the owner,
             // and the rule must leave its old path too.
@@ -2168,7 +2160,7 @@ impl StoreCaptureSink {
             (PathClassification::Ignored, _) => Ok(()),
             (PathClassification::Secret, _) => Ok(()),
             (PathClassification::Tracked, Some(normalized)) if normalized == path => {
-                self.retire_head(path, false, Some("Stopped tracking by policy".to_owned()))
+                self.retire_head(path, Some("Stopped tracking by policy".to_owned()))
             }
             (PathClassification::Tracked, _) => Ok(()),
         }
@@ -2323,7 +2315,7 @@ impl CaptureSink for StoreCaptureSink {
             // on disk, a stale entry would suppress a genuine external
             // revert.
             self.self_writes.clear_path(&self.workspace_id, path);
-            self.retire_head(path, false, Some("Stopped tracking by policy".to_owned()))?;
+            self.retire_head(path, Some("Stopped tracking by policy".to_owned()))?;
             return Ok(IngestOutcome::NotOwned);
         }
         if !self.policy_admits_new_file(path) && !self.respelled.contains(path) {
@@ -2434,7 +2426,6 @@ impl CaptureSink for StoreCaptureSink {
                 // and self-heals rather than latching.
                 let retired = self.retire_head_with(
                     path,
-                    false,
                     Some("Stopped tracking non-text content".to_owned()),
                     false,
                     false,

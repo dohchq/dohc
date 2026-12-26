@@ -17,6 +17,7 @@ use crate::records::{
     CaptureRetireResult, DeleteResult, DeleteTextFile, FileObjectRecord, MomentOp, MomentRecord,
     SnapshotRecord, TextSnapshot, WriteResult, WriteText,
 };
+use dohc_engine_files::folder_names::last_name;
 use dohc_engine_files::media::{is_text_media_type, media_type_for_path};
 use dohc_engine_storage::text;
 use dohc_engine_storage::{
@@ -695,8 +696,7 @@ pub fn capture_retire_absent_in_tx(
              JOIN snapshots s ON s.workspace_id = a.workspace_id \
               AND s.version_id = a.version_id AND s.object_id = a.object_id \
              WHERE a.workspace_id = ?1 AND a.version_id = ?2 AND a.path = ?3 \
-               AND CASE COALESCE(s.content_kind, 'text') \
-                   WHEN 'binary' THEN s.binary_sha256 ELSE s.blob_sha256 END = ?4 \
+               AND COALESCE(s.binary_sha256, s.blob_sha256) = ?4 \
                AND NOT EXISTS (SELECT 1 FROM materialization_jobs j \
                    WHERE j.status = 'pending' AND j.operation = 'write' \
                      AND (j.workspace_id = a.workspace_id OR j.workspace_id = '') \
@@ -773,12 +773,7 @@ fn respell_keeps_content(
     let Some(head) = get_snapshot_meta(tx, workspace, version, &object_id)? else {
         return Ok(false);
     };
-    let sha = if head.content_kind == "binary" {
-        head.binary_sha256
-    } else {
-        head.blob_sha256
-    };
-    if sha.as_deref() != Some(to_sha256) || alias_object_id(tx, workspace, version, to)?.is_some() {
+    if head.sha256() != Some(to_sha256) || alias_object_id(tx, workspace, version, to)?.is_some() {
         return Ok(false);
     }
     let pending: bool = tx
@@ -842,21 +837,13 @@ pub fn capture_retire_in_tx(
             )?)
         };
         return Ok(CaptureRetireResult {
-            pending_placement: false,
-            released_capture_hold: false,
             retired,
             deduped: true,
+            ..Default::default()
         });
     }
 
-    // The folder never held a file that is set aside, so its absence there is
-    // no deletion.
-    let object_id = if is_set_aside_in(tx, &input.workspace_id, &input.version_id, &input.path)? {
-        None
-    } else {
-        alias_object_id(tx, &input.workspace_id, &input.version_id, &input.path)?
-    };
-    let Some(object_id) = object_id else {
+    let no_retirement = || {
         record_request(
             tx,
             input.request_id.as_deref(),
@@ -865,12 +852,17 @@ pub fn capture_retire_in_tx(
             input.now_ms,
             "versioned",
         )?;
-        return Ok(CaptureRetireResult {
-            pending_placement: false,
-            released_capture_hold: false,
-            retired: None,
-            deduped: false,
-        });
+        Ok(CaptureRetireResult::default())
+    };
+    // The folder never held a file that is set aside, so its absence there is
+    // no deletion.
+    let object_id = if is_set_aside_in(tx, &input.workspace_id, &input.version_id, &input.path)? {
+        None
+    } else {
+        alias_object_id(tx, &input.workspace_id, &input.version_id, &input.path)?
+    };
+    let Some(object_id) = object_id else {
+        return no_retirement();
     };
     if input.only_if_text_head || input.only_if_capture_origin {
         let head = get_snapshot(tx, &input.workspace_id, &input.version_id, &object_id)?.ok_or(
@@ -888,38 +880,12 @@ pub fn capture_retire_in_tx(
             && head.metadata_origin != CAPTURE_ORIGIN
             && !(input.allow_ydoc_origin && head_on_disk(tx, &input)?)
         {
-            record_request(
-                tx,
-                input.request_id.as_deref(),
-                &payload_hash,
-                0,
-                input.now_ms,
-                "versioned",
-            )?;
-            return Ok(CaptureRetireResult {
-                pending_placement: false,
-                released_capture_hold: false,
-                retired: None,
-                deduped: false,
-            });
+            return no_retirement();
         }
         if input.only_if_text_head && head.content_kind != "text" {
             // A live non-text head is not the caller's to retire; settle as a
             // no-op exactly like an absent path.
-            record_request(
-                tx,
-                input.request_id.as_deref(),
-                &payload_hash,
-                0,
-                input.now_ms,
-                "versioned",
-            )?;
-            return Ok(CaptureRetireResult {
-                pending_placement: false,
-                released_capture_hold: false,
-                retired: None,
-                deduped: false,
-            });
+            return no_retirement();
         }
     }
     let next_order = next_moment_order(tx)?;
@@ -933,7 +899,7 @@ pub fn capture_retire_in_tx(
         correlation,
         now_ms.as_bytes(),
     ]);
-    let moment_id = derive_capture_retire_moment_id(
+    let moment_id = derive_capture_moment_id(
         &producer_id,
         &input.workspace_id,
         &object_id,
@@ -968,10 +934,8 @@ pub fn capture_retire_in_tx(
         "versioned",
     )?;
     Ok(CaptureRetireResult {
-        pending_placement: false,
-        released_capture_hold: false,
         retired: Some(result),
-        deduped: false,
+        ..Default::default()
     })
 }
 
@@ -991,11 +955,8 @@ pub const CAPTURE_ORIGIN: &str = "capture";
 /// scanner, and disk-driven retires may destroy them.
 pub const YDOC_ORIGIN: &str = "ydoc";
 
-/// Maximum binary payload a capture ingest may persist. Mirrors
-/// `MAX_VERSIONED_BINARY_FILE_BYTES` (`versionedTextStore.ts`) and the files
-/// crate's `MAX_CAPTURE_BINARY_BYTES`. Replication applies it too: blob ingest
-/// and share replay both refuse a binary above this ceiling. The storage blob
-/// cap (64 MiB) is what remains for writers neither path covers.
+/// Ordinary binary capture limit. A file tracked for large-file storage
+/// can exceed it up to [`dohc_engine_storage::MAX_BLOB_BYTES`].
 pub const MAX_CAPTURE_BINARY_FILE_BYTES: usize = dohc_engine_storage::MAX_ORDINARY_FILE_BYTES;
 
 /// Record observed binary content without admission, in the caller's transaction.
@@ -1013,7 +974,7 @@ pub fn capture_ingest_binary_in_tx(
 /// Record observed binary content after admission, in the caller's transaction.
 ///
 /// Validates the coordinate, path, storage size cap, and version before replay.
-/// Bytes over the capture cap need a file tracked with `track_large`.
+/// Larger files require explicit tracking or an already tracked path.
 /// Matching request replay returns the recorded result without calling `admit`.
 /// Otherwise admission receives workspace, version, and the existing alias's
 /// object id or stable capture id, before object resolution and disambiguation.
@@ -1174,94 +1135,70 @@ where
     {
         return Err(DomainError::CaptureNotOwned.into());
     }
-    if let Some(before) = &before {
-        // Fail closed on partial head identity, mirroring the binary writer.
-        match before.content_kind.as_str() {
-            "text" if before.blob_sha256.is_some() => {}
-            "binary" if before.binary_sha256.is_some() => {}
-            "text" => {
-                return Err(DomainError::StateCorrupt {
-                    reason: "text snapshot is missing its blob",
-                }
-                .into());
-            }
-            "binary" => {
-                return Err(DomainError::StateCorrupt {
-                    reason: "binary snapshot is missing its blob",
-                }
-                .into());
-            }
-            _ => {
-                return Err(DomainError::StateCorrupt {
-                    reason: "snapshot has an unknown content kind",
-                }
-                .into());
+    if let Some(before) = &before
+        && before.content_kind == "binary"
+        && before.binary_sha256.as_deref() == Some(binary_sha256.as_str())
+    {
+        // Content-equality no-op: the interleave-safety guarantee.
+        let result_sha = binary_sha256.clone();
+        if is_large {
+            // The file on disk is whole, so it repairs a damaged stored
+            // copy. What it cannot repair stays as it was, and is no
+            // reason to refuse this file, unless the transaction ended.
+            match put_file_blob(
+                tx,
+                &binary_sha256,
+                input.bytes.len() as u64,
+                &mut input.bytes.as_slice(),
+            ) {
+                Ok(()) => {}
+                Err(StorageError::BlobIntegrity { .. } | StorageError::StateCorrupt { .. })
+                    if !tx.is_autocommit() => {}
+                Err(error) => return Err(DomainError::from(error).into()),
             }
         }
-        if before.content_kind == "binary"
-            && before.binary_sha256.as_deref() == Some(binary_sha256.as_str())
-        {
-            // Content-equality no-op: the interleave-safety guarantee.
-            let result_sha = binary_sha256.clone();
-            if is_large {
-                // The file on disk is whole, so it repairs a damaged stored
-                // copy. What it cannot repair stays as it was, and is no
-                // reason to refuse this file, unless the transaction ended.
-                match put_file_blob(
-                    tx,
-                    &binary_sha256,
-                    input.bytes.len() as u64,
-                    &mut input.bytes.as_slice(),
-                ) {
-                    Ok(()) => {}
-                    Err(StorageError::BlobIntegrity { .. } | StorageError::StateCorrupt { .. })
-                        if !tx.is_autocommit() => {}
-                    Err(error) => return Err(DomainError::from(error).into()),
-                }
-            }
-            let moment = get_moment(tx, &input.workspace_id, &before.latest_moment_id)?.ok_or(
-                DomainError::StateCorrupt {
-                    reason: "snapshot points at a missing moment",
-                },
-            )?;
-            // The head's bytes are verified on disk right now, so record the
-            // head generation as materialized (upsert: the creating write's
-            // own job may still be pending — its content is this same sha —
-            // and flipping it complete both records reality and lets the
-            // staleness gate supersede any older pending job that could
-            // otherwise regress disk behind the confirmed head).
-            dohc_engine_storage::record_completed_job(
-                tx,
-                &MaterializationJobSpec {
-                    job_id: binary_write_job_id(&moment.moment_id),
-                    workspace_id: input.workspace_id.clone(),
-                    target_path: path.clone(),
-                    content_sha256: result_sha.clone(),
-                    preimage: Preimage::Present(result_sha.clone()),
-                    target_generation: moment.moment_order,
-                    now_ms: input.now_ms,
-                },
-            )
-            .map_err(DomainError::from)?;
-            let result = CaptureIngestBinaryResult {
-                pending_placement: false,
-                released_capture_hold: false,
-                object_id: object_id.clone(),
-                moment_id: moment.moment_id.clone(),
-                moment_order: moment.moment_order,
-                binary_sha256: result_sha,
-                deduped: true,
-            };
-            record_request(
-                tx,
-                input.request_id.as_deref(),
-                &payload_hash,
-                result.moment_order,
-                input.now_ms,
-                "versioned",
-            )?;
-            return Ok(result);
-        }
+        let moment = get_moment(tx, &input.workspace_id, &before.latest_moment_id)?.ok_or(
+            DomainError::StateCorrupt {
+                reason: "snapshot points at a missing moment",
+            },
+        )?;
+        // The head's bytes are verified on disk right now, so record the
+        // head generation as materialized (upsert: the creating write's
+        // own job may still be pending — its content is this same sha —
+        // and flipping it complete both records reality and lets the
+        // staleness gate supersede any older pending job that could
+        // otherwise regress disk behind the confirmed head).
+        dohc_engine_storage::record_completed_job(
+            tx,
+            &MaterializationJobSpec {
+                job_id: binary_write_job_id(&moment.moment_id),
+                workspace_id: input.workspace_id.clone(),
+                target_path: path.clone(),
+                content_sha256: result_sha.clone(),
+                preimage: Preimage::Present(result_sha.clone()),
+                target_generation: moment.moment_order,
+                now_ms: input.now_ms,
+            },
+        )
+        .map_err(DomainError::from)?;
+        let result = CaptureIngestBinaryResult {
+            pending_placement: false,
+            released_capture_hold: false,
+            object_id: object_id.clone(),
+            moment_id: moment.moment_id.clone(),
+            moment_order: moment.moment_order,
+            binary_sha256: result_sha,
+            deduped: true,
+        };
+        record_request(
+            tx,
+            input.request_id.as_deref(),
+            &payload_hash,
+            result.moment_order,
+            input.now_ms,
+            "versioned",
+        )?;
+        return Ok(result);
     }
 
     if is_large {
@@ -1291,7 +1228,7 @@ where
         {
             "Became a binary file".to_owned()
         } else {
-            format!("Updated {}", path_basename(&path))
+            format!("Updated {}", last_name(&path))
         }
     });
     let now_ms = input.now_ms.to_string();
@@ -1502,7 +1439,7 @@ pub fn capture_manifest_seed_with_last_look(
 /// marks a head beside the full list's other rows.
 fn listed_heads_sql(one_object: bool) -> String {
     format!(
-        "SELECT a.path, COALESCE(s.content_kind, 'text'), \
+        "SELECT a.path, s.content_kind, \
                 s.blob_sha256, tb.byte_length, \
                 s.binary_sha256, bb.byte_length, 1 \
          FROM path_aliases a \
@@ -1517,8 +1454,7 @@ fn listed_heads_sql(one_object: bool) -> String {
                 WHERE j.status = 'pending' AND j.operation = 'write' \
                   AND (j.workspace_id = ?1 OR j.workspace_id = '') \
                   AND j.target_path = a.path \
-                  AND j.content_sha256 = CASE COALESCE(s.content_kind, 'text') \
-                      WHEN 'binary' THEN s.binary_sha256 ELSE s.blob_sha256 END \
+                  AND j.content_sha256 = COALESCE(s.binary_sha256, s.blob_sha256) \
                   AND (substr(j.job_id, 1, length(?3)) = ?3 \
                        OR substr(j.job_id, \
                              length('binary-rename-0-write-mat_') + 1, \
@@ -1606,14 +1542,9 @@ fn capture_manifest_seed_in(
                AND a.version_id = s.version_id AND a.object_id = s.object_id \
              JOIN blobs tb ON tb.sha256 = s.blob_sha256 \
              WHERE s.workspace_id = ?1 AND s.version_id = ?2 \
-               AND COALESCE(s.content_kind, 'text') = 'text' \
-               AND s.metadata_origin NOT IN ('capture', 'ydoc') \
-               AND NOT EXISTS ( \
-                   SELECT 1 FROM materialization_jobs j \
-                    WHERE j.status = 'pending' \
-                      AND (j.workspace_id = ?1 OR j.workspace_id = '') \
-                      AND j.target_path = a.path) \
-               AND NOT {SET_ASIDE_SQL}",
+               AND s.content_kind = 'text' \
+               AND {only_seen}",
+            only_seen = only_seen_head_sql(),
         ))
         .map_err(DomainError::sql_corrupt)?;
     let rows = markers
@@ -1704,7 +1635,7 @@ fn last_look_candidates_in(
     // CROSS JOIN reads snapshots first, as for the folder markers above.
     let mut stmt = conn
         .prepare(&format!(
-            "SELECT a.path, COALESCE(s.content_kind, 'text'), \
+            "SELECT a.path, s.content_kind, \
                     s.blob_sha256, tb.byte_length, s.binary_sha256, bb.byte_length, \
                     s.updated_at_ms, j.job_id, j.workspace_id = a.workspace_id, \
                     j.target_generation, j.created_at_ms, \
@@ -1725,8 +1656,7 @@ fn last_look_candidates_in(
              LEFT JOIN binary_blobs bb ON bb.sha256 = s.binary_sha256 \
              WHERE s.workspace_id = ?1 AND s.version_id = ?2 AND {only_seen} \
                AND j.status = 'complete' AND j.operation = 'write' \
-               AND j.content_sha256 = CASE COALESCE(s.content_kind, 'text') \
-                   WHEN 'binary' THEN s.binary_sha256 ELSE s.blob_sha256 END",
+               AND j.content_sha256 = COALESCE(s.binary_sha256, s.blob_sha256)",
             newest = NEWEST_JOB_AT_ALIAS_SQL,
             only_seen = only_seen_head_sql(),
         ))
@@ -1868,8 +1798,7 @@ fn head_on_disk_sql(ydoc: YdocHeads) -> String {
                   WHERE j.status = 'pending' AND j.operation = 'write' \
                     AND (j.workspace_id = a.workspace_id OR j.workspace_id = '') \
                     AND j.target_path = a.path \
-                    AND j.content_sha256 = CASE COALESCE(s.content_kind, 'text') \
-                        WHEN 'binary' THEN s.binary_sha256 ELSE s.blob_sha256 END))"
+                    AND j.content_sha256 = COALESCE(s.binary_sha256, s.blob_sha256)))"
         ),
     };
     format!(
@@ -1915,8 +1844,7 @@ fn placed_head_sql() -> String {
          WHERE m.workspace_id = a.workspace_id AND m.moment_id = s.latest_moment_id \
            AND m.version_id = a.version_id AND m.object_id = a.object_id \
            AND j.operation = 'write' AND ({families}) \
-           AND j.content_sha256 = CASE COALESCE(s.content_kind, \
-               'text') WHEN 'binary' THEN s.binary_sha256 ELSE s.blob_sha256 END \
+           AND j.content_sha256 = COALESCE(s.binary_sha256, s.blob_sha256) \
            AND NOT EXISTS (SELECT 1 FROM materialization_jobs k WHERE k.target_path = a.path \
                 AND (k.workspace_id = a.workspace_id OR k.workspace_id = '') \
                 AND (k.status = 'pending' OR (k.status <> 'cancelled' \
@@ -1999,8 +1927,7 @@ pub fn record_head_observed_in_tx(
                   AND m.moment_id = s.latest_moment_id \
                  WHERE a.workspace_id = ?1 AND a.version_id = ?2 AND a.path = ?3 \
                    AND {only_seen} \
-                   AND CASE COALESCE(s.content_kind, 'text') \
-                       WHEN 'binary' THEN s.binary_sha256 ELSE s.blob_sha256 END = ?4 \
+                   AND COALESCE(s.binary_sha256, s.blob_sha256) = ?4 \
                    AND NOT EXISTS (SELECT 1 FROM capture_file_holds h \
                        WHERE h.workspace_id = ?1 AND h.path = ?3) \
                    AND COALESCE((SELECT j.status FROM materialization_jobs j \
@@ -2575,26 +2502,9 @@ fn write_normalized_text_in_tx(
     // A reused content-addressed row may be corrupt. Preserve the hydration
     // check that the prepared fast path replaces unless this write inserted
     // the blob and therefore established its text and recorded byte length.
-    let read_back = !blob_inserted || known_object.is_none();
-
     let result_path = input.path.into_owned();
     let result_text = input.text.into_owned();
-    let (object, moment) = if read_back {
-        let object = get_file_object(tx, input.workspace_id, &object_id)?.ok_or(
-            DomainError::StateCorrupt {
-                reason: "written snapshot points at a missing object",
-            },
-        )?;
-        let moment = get_moment(tx, input.workspace_id, input.moment_id)?.ok_or(
-            DomainError::StateCorrupt {
-                reason: "moment vanished within its own write transaction",
-            },
-        )?;
-        (object, moment)
-    } else {
-        let object = known_object.ok_or(DomainError::StateCorrupt {
-            reason: "prepared capture result is missing its known object",
-        })?;
+    let (object, moment) = if let Some(object) = known_object.filter(|_| blob_inserted) {
         let byte_length = result_text.len() as i64;
         let after_text =
             (result_text.len() <= MOMENT_TEXT_HYDRATION_CAP_BYTES).then(|| result_text.clone());
@@ -2625,6 +2535,18 @@ fn write_normalized_text_in_tx(
             before_byte_length: None,
             before_path: None,
         };
+        (object, moment)
+    } else {
+        let object = get_file_object(tx, input.workspace_id, &object_id)?.ok_or(
+            DomainError::StateCorrupt {
+                reason: "written snapshot points at a missing object",
+            },
+        )?;
+        let moment = get_moment(tx, input.workspace_id, input.moment_id)?.ok_or(
+            DomainError::StateCorrupt {
+                reason: "moment vanished within its own write transaction",
+            },
+        )?;
         (object, moment)
     };
     Ok(WriteResult {
@@ -2944,7 +2866,7 @@ fn write_result_for_existing_head(
 }
 
 /// The sha256 of a head's bytes, whether it stores them as text or binary.
-fn head_sha256(head: &SnapshotRecord) -> Option<&str> {
+pub(super) fn head_sha256(head: &SnapshotRecord) -> Option<&str> {
     match head.content_kind.as_str() {
         "text" => head.blob_sha256.as_deref(),
         "binary" => head.binary_sha256.as_deref(),
@@ -3235,34 +3157,8 @@ pub fn derive_capture_moment_id(
     )
 }
 
-/// Derive a capture delete moment id with the same order-based scheme as a
-/// capture write.
-pub fn derive_capture_retire_moment_id(
-    producer_id: &str,
-    workspace_id: &str,
-    object_id: &str,
-    next_moment_order: i64,
-    operation: &str,
-    mutation_identity: &str,
-) -> String {
-    derive_capture_moment_id(
-        producer_id,
-        workspace_id,
-        object_id,
-        next_moment_order,
-        operation,
-        mutation_identity,
-    )
-}
-
 fn hash_request_fields(request_id: Option<&str>, fields: &[&[u8]]) -> String {
     request_id.map_or_else(String::new, |_| hash_fields(fields))
-}
-
-/// The path's final segment, for per-file capture summaries (TS
-/// `pathBasename` parity — paths are stored with `/` separators).
-fn path_basename(path: &str) -> &str {
-    path.rsplit('/').next().unwrap_or(path)
 }
 
 #[cfg(test)]
