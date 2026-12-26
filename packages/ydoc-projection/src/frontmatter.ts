@@ -503,7 +503,7 @@ export function keptFrontmatter(
     block.keys.forEach((key, index) => {
       const entry = entries[index]!;
       const region = block.yaml.slice(entry.line, entries[index + 1]?.line ?? block.yaml.length);
-      const split = entryTextEnd(region, entry.keptBlankLines, indent.length);
+      const split = entryTextEnd(region, entry, indent.length);
       if (Object.hasOwn(current, key) && !isWritten(key)) {
         kept += (lead.match(/[^\n]*\n/gu) ?? []).filter((line) => line.trim() === "").join("");
         kept += render(rendered.get(key)!);
@@ -689,7 +689,7 @@ export function keptTextRenamed(source: string, from: string, to: string): strin
       const textEnd = (index: number): number => {
         const entry = entries[index]!;
         const region = block.yaml.slice(entry.line, entries[index + 1]?.line ?? block.yaml.length);
-        return entry.line + entryTextEnd(region, entry.keptBlankLines, indent);
+        return entry.line + entryTextEnd(region, entry, indent);
       };
       edits.push({ start: stale === 0 ? 0 : textEnd(stale - 1), end: textEnd(stale), text: "" });
     }
@@ -722,7 +722,12 @@ function renderedEntries(values: Record<string, unknown>): Map<string, string> {
  * A top-level entry: where its line starts, the blank lines its value keeps,
  * and the text of a plain or quoted key, quotes included.
  */
-type RootKeyEntry = { line: number; keptBlankLines: number; key?: { start: number; end: number } };
+type RootKeyEntry = {
+  line: number;
+  keptBlankLines: number;
+  blockEnd: number;
+  key?: { start: number; end: number };
+};
 
 function mappingIndent(text: string, entries: RootKeyEntry[]): string {
   return entries.length === 0 ? "" : /^ */u.exec(text.slice(entries[0]!.line))![0];
@@ -734,10 +739,9 @@ function renderEntry(entry: string, indent: string, crlf: boolean): string {
 }
 
 /**
- * Where each top-level key's line starts, in document order, with the blank
- * lines after the entry that its value keeps: the line breaks a
- * keep-chomped block scalar (`|+`) holds. Undefined unless the root is a
- * block mapping with one written key per line.
+ * Where each top-level key's line starts, in document order, with the trailing
+ * whitespace-only lines its block scalar retains. Undefined unless the root
+ * is a block mapping with one written key per line.
  */
 function rootKeyEntries(text: string): RootKeyEntry[] | undefined {
   const events = yaml.parseEvents(text, { maxDepth: PARSER_MAX_DEPTH });
@@ -768,11 +772,18 @@ function rootKeyEntries(text: string): RootKeyEntry[] | undefined {
         event.type === EVENT_SCALAR &&
         (event.style === SCALAR_STYLE_LITERAL_BLOCK || event.style === SCALAR_STYLE_FOLDED_BLOCK)
       ) {
-        // Only a nonempty content line needs its own terminator.
+        last.blockEnd = event.valueEnd;
+        // Count lines in the decoded scalar so indentation and chomping
+        // determine which whitespace belongs to the value.
         const value = getScalarValue(text, event);
         let end = value.length;
-        while (end > 0 && value[end - 1] === "\n") end--;
-        last.keptBlankLines = end === 0 ? value.length : Math.max(0, value.length - end - 1);
+        while (end > 0) {
+          let start = value[end - 1] === "\n" ? end - 1 : end;
+          while (start > 0 && value[start - 1] !== "\n") start--;
+          if (value.slice(start, end).trim() !== "") break;
+          last.keptBlankLines++;
+          end = start;
+        }
       }
     }
     if (!isRootKey) continue;
@@ -795,7 +806,7 @@ function rootKeyEntries(text: string): RootKeyEntry[] | undefined {
       event.type === EVENT_SCALAR && (quote === 1 || event.style === SCALAR_STYLE_PLAIN)
         ? { start: event.valueStart - quote, end: event.valueEnd + quote }
         : undefined;
-    entries.push({ line, keptBlankLines: 0, ...(key ? { key } : {}) });
+    entries.push({ line, keptBlankLines: 0, blockEnd: 0, ...(key ? { key } : {}) });
   }
   return entries;
 }
@@ -803,9 +814,9 @@ function rootKeyEntries(text: string): RootKeyEntry[] | undefined {
 /**
  * Where an entry's own text ends: before its trailing blank lines and
  * comments at or above the mapping's indentation, which belong to the entry
- * below it, except the blank lines a keep-chomped block scalar keeps.
+ * below it, except lines retained by a block scalar.
  */
-function entryTextEnd(region: string, keptBlankLines: number, indent: number): number {
+function entryTextEnd(region: string, entry: RootKeyEntry, indent: number): number {
   let start = region.length;
   while (start > 0) {
     const lineStart = region.lastIndexOf("\n", start - 2) + 1;
@@ -818,7 +829,8 @@ function entryTextEnd(region: string, keptBlankLines: number, indent: number): n
       break;
     start = lineStart;
   }
-  for (let kept = 0; kept < keptBlankLines; kept += 1) {
+  for (let kept = 0; kept < entry.keptBlankLines; kept += 1) {
+    if (entry.line + start >= entry.blockEnd) break;
     const lineEnd = region.indexOf("\n", start) + 1;
     if (lineEnd === 0 || region.slice(start, lineEnd).trim() !== "") break;
     start = lineEnd;

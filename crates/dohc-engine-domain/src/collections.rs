@@ -1779,17 +1779,18 @@ pub struct FrontmatterEntryPosition {
     pub key: String,
     /// Byte offset in the YAML of the line the key starts on.
     pub line: usize,
-    /// Blank lines after the entry's last line that belong to its value:
-    /// the line breaks a keep-chomped block scalar (`|+`) keeps.
+    /// Trailing blank or whitespace-only lines retained by a block scalar.
     pub kept_blank_lines: usize,
+    /// Offset in the YAML past the block scalar that owns those lines.
+    pub block_end: usize,
 }
 
 struct LoadedFrontmatterYaml {
     document: Option<Rc<FrontmatterNode>>,
-    /// The line and kept blank lines of each top-level key, in document
+    /// The key line, kept blank lines, and scalar end in document
     /// order. `None` unless the root is a block mapping with one written key
     /// per line.
-    root_keys: Option<Vec<(usize, usize)>>,
+    root_keys: Option<Vec<(usize, usize, usize)>>,
 }
 
 struct LoadFrame {
@@ -1857,7 +1858,7 @@ fn load_frontmatter_yaml(source: &str) -> Option<LoadedFrontmatterYaml> {
     let mut nodes = 0usize;
     let mut bytes = 0usize;
     let mut aliases = 0usize;
-    let mut root_keys: Option<Vec<(usize, usize)>> = Some(Vec::new());
+    let mut root_keys: Option<Vec<(usize, usize, usize)>> = Some(Vec::new());
     for event in saphyr_parser::Parser::new_from_str(source) {
         let (event, span) = event.ok()?;
         let is_key = frames
@@ -1920,11 +1921,17 @@ fn load_frontmatter_yaml(source: &str) -> Option<LoadedFrontmatterYaml> {
                     && let Some(keys) = root_keys.as_mut()
                     && let Some(last) = keys.last_mut()
                 {
-                    // Only a nonempty content line needs its own terminator.
                     last.1 = if block {
-                        let content = text.trim_end_matches('\n');
-                        (text.len() - content.len())
-                            .saturating_sub(usize::from(!content.is_empty()))
+                        // Keep only whitespace inside this scalar, even if the
+                        // entry continues with a nested collection or comment.
+                        last.2 = line_starts
+                            .get(span.end.line() - 1)
+                            .copied()
+                            .unwrap_or(source.len());
+                        text.lines()
+                            .rev()
+                            .take_while(|line| line.trim().is_empty())
+                            .count()
                     } else {
                         0
                     };
@@ -2061,12 +2068,12 @@ fn load_frontmatter_yaml(source: &str) -> Option<LoadedFrontmatterYaml> {
                 || root_keys
                     .as_ref()
                     .and_then(|keys| keys.last())
-                    .is_some_and(|(last, _)| *last >= line)
+                    .is_some_and(|(last, ..)| *last >= line)
             {
                 root_keys = None;
             }
             if let Some(keys) = root_keys.as_mut() {
-                keys.push((line, 0));
+                keys.push((line, 0, 0));
             }
         }
         match frames.last_mut() {
@@ -2177,11 +2184,14 @@ fn frontmatter_block(
         .map(|lines| {
             keys.into_iter()
                 .zip(lines)
-                .map(|(key, (line, kept_blank_lines))| FrontmatterEntryPosition {
-                    key,
-                    line,
-                    kept_blank_lines,
-                })
+                .map(
+                    |(key, (line, kept_blank_lines, block_end))| FrontmatterEntryPosition {
+                        key,
+                        line,
+                        kept_blank_lines,
+                        block_end,
+                    },
+                )
                 .collect()
         });
     let Value::Object(value) = frontmatter_node_json(&document) else {
