@@ -286,9 +286,11 @@ export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyn
   let backoffDueAtMs: number | null = null;
   // Set while large files wait for their next try.
   let largeFilesTimer: ReturnType<typeof setTimeout> | undefined;
-  // A queued edit or an unfinished batch needs a send. A pending count alone
-  // can also mean the last pull failed, which should not bypass a refusal.
-  let largeFilesPending = false;
+  // A reopened home can already have files to send. Only a scan can clear
+  // this flag, even if an ordinary push drains the backlog during a pull.
+  // The pending count can also mean the last pull failed, which should
+  // not bypass a refusal.
+  let largeFilesPending = !!operations.sendLargeFiles;
   // The pull a quiet engine makes on its own after `idlePullMs`.
   let idlePullTimer: ReturnType<typeof setTimeout> | undefined;
   // The cursor a reported change was past, until a pass starts to pull it.
@@ -737,9 +739,12 @@ export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyn
     // sent. They never hold up or fail the pass. Whoever waits for this pass
     // waits for the rest only.
     const sendLargeFiles = async () => {
-      if (!operations.sendLargeFiles || pushed || guard || uploadRefused || pushHasMore || stopped)
-        return;
+      if (!operations.sendLargeFiles || pushed || guard || uploadRefused || stopped) return;
       if (largeFilesTimer !== undefined && !retrying && !largeFilesPending) return;
+      if (pushHasMore) {
+        largeFilesPending = true;
+        return;
+      }
       clearTimeout(largeFilesTimer);
       largeFilesTimer = undefined;
       largeFilesPending = false;
@@ -850,6 +855,7 @@ export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyn
       rebased = true;
       if (!bootstrapPass) {
         await push();
+        await sendLargeFiles();
       }
       if (pullUnneeded()) return skipPull();
       pullResult = await pull();

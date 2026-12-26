@@ -318,6 +318,57 @@ describe("large files", () => {
     },
   );
 
+  it("scans a reopened home even if an ordinary backlog drains during a long pull", async () => {
+    const operations = mockOperations();
+    pushMock.mockResolvedValueOnce({ ...pushed, hasMore: true, sharingDeclined: [] });
+    operations.pull = async (runBatch, filesArriving) => {
+      await filesArriving();
+      return runBatch(pullMock);
+    };
+    const sync = engine({ capture: capture(), operations });
+    await sync.start();
+    expect(pushMock).toHaveBeenCalledTimes(2);
+    expect(sendLargeFilesMock).not.toHaveBeenCalled();
+    expect(sync.snapshot()).toMatchObject({ pendingChangeCount: 1, lastSyncedAtMs: null });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(sendLargeFilesMock).toHaveBeenCalledTimes(1);
+    expect(sync.snapshot()).toMatchObject({ pendingChangeCount: 0, lastSyncedAtMs: 12345 });
+    await sync.stop();
+  });
+
+  it("checks a joined home even if sharing takes the first continuation", async () => {
+    const sync = engine({ capture: capture(), joinBootstrap: true });
+    await sync.start();
+    await sync.pushRecorded();
+    expect(sendLargeFilesMock).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(sendLargeFilesMock).toHaveBeenCalledTimes(1);
+    await sync.stop();
+  });
+
+  it.each([false, true])(
+    "honors refusal backoff when a backlog drains during a long pull, manual=%s",
+    async (manual) => {
+      const operations = mockOperations();
+      operations.pull = async (runBatch, filesArriving) => {
+        await filesArriving();
+        return runBatch(pullMock);
+      };
+      const sync = engine({ capture: capture(), operations });
+      sendLargeFilesMock.mockResolvedValueOnce(refused);
+      await sync.start();
+      expect(sendLargeFilesMock).toHaveBeenCalledTimes(1);
+      pushMock.mockResolvedValueOnce({ ...pushed, hasMore: true, sharingDeclined: [] });
+      if (manual) await sync.retryNow({ countsAsAttempt: true });
+      else sync.queuePull();
+      await vi.advanceTimersByTimeAsync(500);
+      expect(sendLargeFilesMock).toHaveBeenCalledTimes(manual ? 2 : 1);
+      await vi.advanceTimersByTimeAsync(600000);
+      expect(sendLargeFilesMock).toHaveBeenCalledTimes(2);
+      await sync.stop();
+    },
+  );
+
   it("resume after an ordinary push during a long download", async () => {
     sendLargeFilesMock.mockResolvedValueOnce({ ...sent, hasMore: true });
     const operations = mockOperations();
@@ -751,6 +802,7 @@ describe("relaySyncEngine", () => {
       pullMock.mockRejectedValueOnce(new RelayOriginDivergedError());
       await sync.start();
       expect(recoverMock).toHaveBeenCalledTimes(1);
+      expect(sendLargeFilesMock).toHaveBeenCalledTimes(1);
       expect(sync.snapshot()).toMatchObject({ pendingChangeCount: 0, syncFailure: null });
       await sync.stop();
     });
