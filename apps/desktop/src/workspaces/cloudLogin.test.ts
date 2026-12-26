@@ -77,7 +77,67 @@ const DEVICE = {
   verification_uri_complete: "https://cloud.test/device?user_code=ABCD1234",
 };
 
+const SESSION_A: CloudCredentials = {
+  serverUrl: "https://cloud.test",
+  email: "a@dohc.test",
+  userId: "usr_a",
+  token: "token-a",
+};
+
+function signInRoutes(user: { id: string; email: string }, token: string) {
+  return {
+    "/api/auth/device/code": () => ({ body: DEVICE }),
+    "/api/auth/device/token": () => ({ body: { access_token: token } }),
+    "/api/auth/get-session": () => ({ body: { user } }),
+  };
+}
+
 describe("cloud device-flow login", () => {
+  it.each([408, 429, 502, 503])(
+    "keeps the self-hosted attempt alive after HTTP %i",
+    async (status) => {
+      const routes = signInRoutes({ id: "person", email: "person@example.test" }, "token");
+      let unavailable = true;
+      const { impl } = fakeFetch({
+        ...routes,
+        "/api/auth/device/token": () =>
+          unavailable
+            ? { status, body: { error: "unavailable" } }
+            : routes["/api/auth/device/token"](),
+      });
+      const store = memoryStore();
+      const login = createCloudLogin({ store, fetch: impl });
+      const { attempt } = await login.start("https://cloud.test");
+      await expect(login.poll({ attempt })).rejects.toThrow("temporarily unavailable");
+      expect(store.saved).toBeNull();
+      unavailable = false;
+      await expect(login.poll({ attempt })).resolves.toMatchObject({ status: "complete" });
+    },
+  );
+
+  it("keeps polling when a self-hosted server explicitly requests a slowdown", async () => {
+    const { impl } = fakeFetch({
+      "/api/auth/device/code": () => ({ body: DEVICE }),
+      "/api/auth/device/token": () => ({ status: 429, body: { error: "slow_down" } }),
+    });
+    const login = createCloudLogin({ store: memoryStore(), fetch: impl });
+    await login.start("https://cloud.test");
+    await expect(login.poll()).resolves.toEqual({ status: "pending" });
+  });
+
+  it("reports a temporary outage when a proxy returns an HTML page during sign-in", async () => {
+    const { impl } = fakeFetch({ "/api/auth/device/code": () => ({ body: DEVICE }) });
+    const login = createCloudLogin({
+      store: memoryStore(),
+      fetch: async (url, init) =>
+        String(url).endsWith("/api/auth/device/token")
+          ? new Response("<p>Unavailable</p>", { status: 503 })
+          : impl(url, init),
+    });
+    await login.start("https://cloud.test");
+    await expect(login.poll()).rejects.toThrow("temporarily unavailable");
+  });
+
   it("keeps the discovery advice for self-hosted servers", async () => {
     const login = createCloudLogin({
       store: memoryStore(),
@@ -232,34 +292,28 @@ describe("cloud device-flow login", () => {
     await expect(login.poll()).resolves.toMatchObject({ status });
   });
 
-  it.each(["https://other.test/device?user_code=ABCD1234"])(
-    "rejects a verification address outside the selected server: %s",
-    async (verificationUri) => {
-      const { impl, calls } = fakeFetch({
-        "/api/auth/device/code": () => ({
-          body: { ...DEVICE, verification_uri_complete: verificationUri },
-        }),
-      });
-      const store = memoryStore();
-      const login = createCloudLogin({ store, fetch: impl });
-      await expect(login.start("https://cloud.test")).rejects.toThrow("invalid sign-in address");
-      expect(store.saved).toBeNull();
-      expect(calls.map((call) => new URL(call.url).origin)).toEqual([
-        "https://cloud.test",
-        "https://cloud.test",
-      ]);
-      await expect(login.poll()).rejects.toThrow("No cloud login in progress");
-    },
-  );
-
-  it("forbids redirecting device credentials and session tokens", async () => {
+  it("rejects a verification address outside the selected server", async () => {
+    const verificationUri = "https://other.test/device?user_code=ABCD1234";
     const { impl, calls } = fakeFetch({
-      "/api/auth/device/code": () => ({ body: DEVICE }),
-      "/api/auth/device/token": () => ({ body: { access_token: "secret" } }),
-      "/api/auth/get-session": () => ({
-        body: { user: { id: "user", email: "user@example.test" } },
+      "/api/auth/device/code": () => ({
+        body: { ...DEVICE, verification_uri_complete: verificationUri },
       }),
     });
+    const store = memoryStore();
+    const login = createCloudLogin({ store, fetch: impl });
+    await expect(login.start("https://cloud.test")).rejects.toThrow("invalid sign-in address");
+    expect(store.saved).toBeNull();
+    expect(calls.map((call) => new URL(call.url).origin)).toEqual([
+      "https://cloud.test",
+      "https://cloud.test",
+    ]);
+    await expect(login.poll()).rejects.toThrow("No cloud login in progress");
+  });
+
+  it("forbids redirecting device credentials and session tokens", async () => {
+    const { impl, calls } = fakeFetch(
+      signInRoutes({ id: "user", email: "user@example.test" }, "secret"),
+    );
     const login = createCloudLogin({ store: memoryStore(), fetch: impl });
     await login.start("https://cloud.test");
     await login.poll();
@@ -314,13 +368,9 @@ describe("cloud device-flow login", () => {
 
   it("answers a poll that names its sign-in only for that sign-in", async () => {
     const store = memoryStore();
-    const { impl, calls } = fakeFetch({
-      "/api/auth/device/code": () => ({ body: DEVICE }),
-      "/api/auth/device/token": () => ({ body: { access_token: "session-token-xyz" } }),
-      "/api/auth/get-session": () => ({
-        body: { user: { email: "ice@dohc.test", id: "usr_ice" } },
-      }),
-    });
+    const { impl, calls } = fakeFetch(
+      signInRoutes({ email: "ice@dohc.test", id: "usr_ice" }, "session-token-xyz"),
+    );
     const login = createCloudLogin({ store, fetch: impl });
     const first = await login.start("https://cloud.test");
     const second = await login.start("https://cloud.test");
@@ -344,13 +394,9 @@ describe("cloud device-flow login", () => {
 
   it("saves nothing when the person cancels at the warning, and can start again", async () => {
     const store = memoryStore();
-    const { impl } = fakeFetch({
-      "/api/auth/device/code": () => ({ body: DEVICE }),
-      "/api/auth/device/token": () => ({ body: { access_token: "session-token-xyz" } }),
-      "/api/auth/get-session": () => ({
-        body: { user: { email: "ice@dohc.test", id: "usr_ice" } },
-      }),
-    });
+    const { impl } = fakeFetch(
+      signInRoutes({ email: "ice@dohc.test", id: "usr_ice" }, "session-token-xyz"),
+    );
     const login = createCloudLogin({ store, fetch: impl });
     await login.start("https://cloud.test");
     const asked: string[] = [];
@@ -427,13 +473,6 @@ describe("cloud device-flow login", () => {
 // inside the store's mutation queue. A login save can never land between the
 // check and the clear — the queue orders them whole.
 describe("invalidateSessionIf", () => {
-  const SESSION_A: CloudCredentials = {
-    serverUrl: "https://cloud.test",
-    email: "a@dohc.test",
-    userId: "usr_a",
-    token: "token-a",
-  };
-
   it("cannot delete a login whose save is in flight when the 401 lands", async () => {
     const saveStarted = deferred<void>();
     const releaseSave = deferred<void>();
@@ -444,15 +483,7 @@ describe("invalidateSessionIf", () => {
       await releaseSave.promise;
       store.saved = credentials;
     };
-    const { impl } = fakeFetch({
-      "/api/auth/device/code": () => ({ body: DEVICE }),
-      "/api/auth/device/token": () => ({
-        body: { access_token: "token-b" },
-      }),
-      "/api/auth/get-session": () => ({
-        body: { user: { email: "b@dohc.test", id: "usr_b" } },
-      }),
-    });
+    const { impl } = fakeFetch(signInRoutes({ email: "b@dohc.test", id: "usr_b" }, "token-b"));
     const login = createCloudLogin({
       store,
 
@@ -552,12 +583,6 @@ describe("invalidateSessionIf", () => {
 });
 
 describe("invalidateAccount", () => {
-  const SESSION_A: CloudCredentials = {
-    serverUrl: "https://cloud.test",
-    email: "a@dohc.test",
-    userId: "usr_a",
-    token: "token-a",
-  };
   const ACCOUNT_A = { serverUrl: SESSION_A.serverUrl, userId: SESSION_A.userId };
 
   // A sign-in whose get-session answer the test holds, so the server reads the
@@ -565,11 +590,7 @@ describe("invalidateAccount", () => {
   function heldSessionFetch(user: { id: string; email: string }) {
     const asked = deferred<void>();
     const answer = deferred<void>();
-    const { impl } = fakeFetch({
-      "/api/auth/device/code": () => ({ body: DEVICE }),
-      "/api/auth/device/token": () => ({ body: { access_token: "token-late" } }),
-      "/api/auth/get-session": () => ({ body: { user } }),
-    });
+    const { impl } = fakeFetch(signInRoutes(user, "token-late"));
     const fetchImpl = (async (input: string | URL | Request, init?: RequestInit) => {
       if (String(input).endsWith("/api/auth/get-session")) {
         asked.resolve(undefined);
@@ -599,13 +620,9 @@ describe("invalidateAccount", () => {
 
     const restarted = createCloudLogin({
       store,
-      fetch: fakeFetch({
-        "/api/auth/device/code": () => ({ body: DEVICE }),
-        "/api/auth/device/token": () => ({ body: { access_token: "token-again" } }),
-        "/api/auth/get-session": () => ({
-          body: { user: { id: SESSION_A.userId, email: SESSION_A.email } },
-        }),
-      }).impl,
+      fetch: fakeFetch(
+        signInRoutes({ id: SESSION_A.userId, email: SESSION_A.email }, "token-again"),
+      ).impl,
     });
     await restarted.start("https://cloud.test");
     await expect(restarted.poll()).rejects.toThrow("You deleted this account on this server.");

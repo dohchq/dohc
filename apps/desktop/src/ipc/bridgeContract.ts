@@ -4603,9 +4603,12 @@ export type CloudStatusPayload = z.infer<typeof CloudStatusPayload>;
 /** Whose work the window shows, as main decides it: see workspaces/windowAccount.ts. */
 export const WindowAccountAnswer = z.object({
   account: z.string().nullable(),
+  /** The account's session ran out. What it left unfinished is still its own. */
   expired: z.boolean(),
   relay: z.string().nullable(),
+  /** Rises each time the account changes, so a window that hears A twice knows B came between. */
   changes: z.number().int().nonnegative(),
+  /** Rises with each answer, so a window drops one that arrives late. */
   answer: z.number().int().positive(),
 });
 

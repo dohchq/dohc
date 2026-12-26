@@ -1,16 +1,5 @@
 import { randomUUID } from "node:crypto";
-
-/** Whose work a window shows: an account, as its server and user id, or nobody. */
-export interface WindowAccountAnswer {
-  account: string | null;
-  /** The account's session ran out. What it left unfinished is still its own. */
-  expired: boolean;
-  relay: string | null;
-  /** Rises each time the account changes, so a window that hears A twice knows B came between. */
-  changes: number;
-  /** Rises with each answer, so a window drops one that arrives late. */
-  answer: number;
-}
+import type { WindowAccountAnswer } from "../ipc/bridgeContract";
 
 /** What a window says of a save of a list's changes. */
 export interface ListSave {

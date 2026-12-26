@@ -859,7 +859,6 @@ import { createLocalAuthorship } from "./workspaces/localAuthorship";
 import {
   createCloudLogin,
   runCloudLogoutTransition,
-  settleStartupAccountCaches,
   type CloudLogin,
 } from "./workspaces/cloudLogin";
 import { createServerAccountDeletion } from "./workspaces/serverAccountDeletion";
@@ -2172,14 +2171,11 @@ async function refreshCredentialCache(): Promise<void> {
     await credentialSessionCache.refresh(() => cloudLogin().credentials());
     refreshed = true;
   } finally {
-    await settleStartupAccountCaches({
-      cleanupSiblingCaches: async () => {
-        if (!cachedCredentials) await namedDatasetPages.credentialsChanged(null);
-      },
-      reconcileDirectCache: async () => {
-        if (refreshed) await settleDirectCache(cachedCredentials);
-      },
-    });
+    try {
+      if (!cachedCredentials) await namedDatasetPages.credentialsChanged(null);
+    } finally {
+      if (refreshed) await settleDirectCache(cachedCredentials);
+    }
   }
 }
 async function warmCredentialCache(): Promise<void> {
@@ -10322,16 +10318,12 @@ const appLifecycle = createAppLifecycle<BrowserWindow, WorkspaceSummary, Desktop
         void credentialSessionCache
           .warm(() => cloudLogin().credentials())
           .then(async (unreadable) => {
-            await settleStartupAccountCaches({
-              cleanupSiblingCaches: async () => {
-                if (!cachedCredentials) await namedDatasetPages.credentialsChanged(null);
-              },
-              reconcileDirectCache: async () => {
-                if (!unreadable && !ownerDatasetCopies.sessionChanging()) {
-                  await settleDirectCache(cachedCredentials);
-                }
-              },
-            });
+            try {
+              if (!cachedCredentials) await namedDatasetPages.credentialsChanged(null);
+            } finally {
+              if (!unreadable && !ownerDatasetCopies.sessionChanging())
+                await settleDirectCache(cachedCredentials);
+            }
           })
           .catch((error: unknown) => console.error("[desktop] chat wake sign-in:", error));
         app.on("browser-window-focus", () => {

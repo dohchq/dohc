@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { signInUserAgent } from "@dohc/interface-words/devices";
+import type { CloudLoginPollResult } from "../ipc/bridgeContract";
 import {
   isCloudCredentialEmail,
   type CloudCredentials,
@@ -61,6 +62,8 @@ export interface CloudLoginOptions {
   allowInsecureLoopbackForTests?: boolean;
 }
 
+type Session = Pick<CloudCredentials, "userId" | "serverUrl" | "token">;
+
 export interface CloudLogin {
   // `attempt` names this sign-in. A poll that names an attempt answers only for
   // it, so a sign-in started elsewhere can't finish someone else's.
@@ -68,7 +71,7 @@ export interface CloudLogin {
   poll(options?: {
     attempt?: number;
     confirmCredentials?: (credentials: CloudCredentials) => Promise<boolean>;
-  }): Promise<{ status: "pending" | "complete" | "denied" | "expired"; email?: string }>;
+  }): Promise<CloudLoginPollResult>;
   status(): Promise<{
     connected: boolean;
     email?: string;
@@ -86,11 +89,7 @@ export interface CloudLogin {
   // can never delete a login that just completed. Unlike logout, it does not
   // cancel an in-progress login attempt: the attempt belongs to the next
   // session, not the dead one.
-  invalidateSessionIf(expected: {
-    serverUrl: string;
-    userId: string;
-    token: string;
-  }): Promise<boolean>;
+  invalidateSessionIf(expected: Session): Promise<boolean>;
   // The same, matched by account instead of token: every session of a deleted
   // account is dead, including one saved after the deletion began. The
   // account is recorded as deleted, so a sign-in that finishes later is
@@ -161,17 +160,6 @@ async function adoptCredentialTransition(
   if (failures.length > 0) throwTransitionFailures(failures);
 }
 
-export async function settleStartupAccountCaches(options: {
-  cleanupSiblingCaches(): Promise<void>;
-  reconcileDirectCache(): Promise<void>;
-}): Promise<void> {
-  try {
-    await options.cleanupSiblingCaches();
-  } finally {
-    await options.reconcileDirectCache();
-  }
-}
-
 export interface CloudLogoutTransitionOptions {
   clearCachedCredentials(): void;
   logout(): Promise<void>;
@@ -227,11 +215,6 @@ type PendingLogin = {
   deviceCode: string;
 };
 
-type CloudLoginPollResult = {
-  status: "pending" | "complete" | "denied" | "expired";
-  email?: string;
-};
-
 export function createCloudLogin(options: CloudLoginOptions): CloudLogin {
   const fetchImpl = options.fetch ?? fetch;
   const insecureLoopback = options.allowInsecureLoopbackForTests === true;
@@ -243,33 +226,12 @@ export function createCloudLogin(options: CloudLoginOptions): CloudLogin {
   // persistent record could not be deleted. status() and credentials()
   // honor it until a deletion succeeds — no surface may report connected
   // from a record the session layer knows is dead.
-  let invalidatedSession: {
-    serverUrl: string;
-    userId: string;
-    token: string;
-  } | null = null;
-  function matchesInvalidatedSession(credentials: CloudCredentials | null): boolean {
-    return (
-      invalidatedSession !== null &&
-      credentials !== null &&
-      credentials.token === invalidatedSession.token &&
-      credentials.serverUrl === invalidatedSession.serverUrl &&
-      credentials.userId === invalidatedSession.userId
-    );
+  let invalidatedSession: Session | null = null;
+  function sameSession(left: Session, right: Session) {
+    return left.token === right.token && sameAccount(left, right);
   }
   function hashToken(token: string): string {
     return createHash("sha256").update(token).digest("hex");
-  }
-  function markerFor(session: {
-    serverUrl: string;
-    userId: string;
-    token: string;
-  }): InvalidSessionMarker {
-    return {
-      serverUrl: session.serverUrl,
-      userId: session.userId,
-      tokenHash: hashToken(session.token),
-    };
   }
   // Loaded once; invalidateAccount keeps it current.
   let deletedAccounts: Promise<DeletedAccount[]> | null = null;
@@ -310,33 +272,18 @@ export function createCloudLogin(options: CloudLoginOptions): CloudLogin {
   // account — the marker is what survives a restart while the store still
   // holds the dead record.
   async function sessionIsDead(credentials: CloudCredentials): Promise<boolean> {
-    if (matchesInvalidatedSession(credentials)) return true;
+    if (invalidatedSession && sameSession(credentials, invalidatedSession)) return true;
     if (await isDeletedAccount(credentials)) return true;
     const marker = await options.store.loadInvalidMarker().catch(() => null);
     return (
       marker !== null &&
-      marker.serverUrl === credentials.serverUrl &&
-      marker.userId === credentials.userId &&
+      sameAccount(marker, credentials) &&
       marker.tokenHash === hashToken(credentials.token)
     );
   }
-  // Deleted-on-load: before any surface accepts a stored session that the
-  // marker names dead, retry the deletion that failed last time.
-  async function retryInvalidatedDeletion(dead: CloudCredentials): Promise<void> {
-    await mutateStore(async () => {
-      const saved = await options.store.load();
-      if (
-        saved === null ||
-        saved.token !== dead.token ||
-        saved.serverUrl !== dead.serverUrl ||
-        saved.userId !== dead.userId
-      ) {
-        return;
-      }
-      await options.store.clear();
-      invalidatedSession = null;
-      await options.store.clearInvalidMarker().catch(() => undefined);
-    });
+  // A read that finds an invalid session retries the same conditional deletion.
+  function clearSession(dead: Session) {
+    return mutateStore(() => clearSavedIf((saved) => sameSession(saved, dead)));
   }
   // Callers run it inside the store's mutation queue, so a login save cannot
   // land between the compare and the clear.
@@ -358,7 +305,13 @@ export function createCloudLogin(options: CloudLoginOptions): CloudLogin {
       // deletion.
       lastCompletedAttempt = null;
       invalidatedSession = dead;
-      await options.store.saveInvalidMarker(markerFor(dead)).catch(() => undefined);
+      await options.store
+        .saveInvalidMarker({
+          serverUrl: dead.serverUrl,
+          userId: dead.userId,
+          tokenHash: hashToken(dead.token),
+        })
+        .catch(() => undefined);
       throw error;
     }
   }
@@ -383,7 +336,7 @@ export function createCloudLogin(options: CloudLoginOptions): CloudLogin {
   } | null = null;
 
   function assertCurrentAttempt(attempt: PendingLogin): void {
-    if (pending !== attempt || attempt.epoch !== attemptEpoch) {
+    if (pending !== attempt) {
       throw new Error("Server sign-in was cancelled.");
     }
   }
@@ -396,8 +349,8 @@ export function createCloudLogin(options: CloudLoginOptions): CloudLogin {
     };
   }
 
-  function failCloudLoginIdentity(attempt: PendingLogin): never {
-    if (pending === attempt && attempt.epoch === attemptEpoch) pending = null;
+  function failCloudLoginIdentity(): never {
+    pending = null;
     throw new Error("The server could not confirm your identity. Contact its administrator.");
   }
 
@@ -413,6 +366,14 @@ export function createCloudLogin(options: CloudLoginOptions): CloudLogin {
   // An unavailable device endpoint can return JSON or an HTML error page.
   // Neither is an answer about the code or the account.
   type LoginStep = "code" | "token" | "session";
+  function unavailable(status: number): boolean {
+    return status >= 500 || status === 429 || status === 408;
+  }
+
+  function pollUnavailable(): Error {
+    return new Error("This server is temporarily unavailable. Try signing in again in a moment.");
+  }
+
   async function loginRequest(origin: string, step: LoginStep, init: RequestInit) {
     const path = step === "session" ? "get-session" : `device/${step}`;
     const drive = origin === DRIVE_SERVER_ORIGIN;
@@ -425,8 +386,7 @@ export function createCloudLogin(options: CloudLoginOptions): CloudLogin {
       throw new Error("dohc could not reach this server. Check your connection, then try again.");
     }
     const { status } = response;
-    const unavailable = status >= 500 || status === 429 || status === 408;
-    if (drive && (unavailable || (step === "code" && !response.ok))) {
+    if (drive && (unavailable(status) || (step === "code" && !response.ok))) {
       await response.body?.cancel();
       throw driveConnectionError(step, status);
     }
@@ -438,6 +398,7 @@ export function createCloudLogin(options: CloudLoginOptions): CloudLogin {
       return await response.json();
     } catch (cause) {
       if (origin === DRIVE_SERVER_ORIGIN) throw driveConnectionError(step, response.status);
+      if (step === "token" && unavailable(response.status)) throw pollUnavailable();
       throw cause;
     }
   }
@@ -468,6 +429,11 @@ export function createCloudLogin(options: CloudLoginOptions): CloudLogin {
       access_token?: string;
       error?: string;
     };
+    assertCurrentAttempt(attempt);
+    // A rate-limited server can still explicitly ask us to keep polling.
+    if (data?.error === "slow_down" || data?.error === "authorization_pending")
+      return { status: "pending" };
+    if (unavailable(response.status)) throw pollUnavailable();
     if (data.access_token) {
       // Resolve who we are so the UI can show it; the token itself stays in
       // the encrypted store.
@@ -478,7 +444,7 @@ export function createCloudLogin(options: CloudLoginOptions): CloudLogin {
         signal: AbortSignal.timeout(10_000),
       });
       assertCurrentAttempt(attempt);
-      if (!session.ok) failCloudLoginIdentity(attempt);
+      if (!session.ok) failCloudLoginIdentity();
       const body = (await loginBody(session, serverUrl, "session")) as {
         user?: { email?: unknown; id?: unknown };
       } | null;
@@ -487,11 +453,11 @@ export function createCloudLogin(options: CloudLoginOptions): CloudLogin {
       // never the email — so no PII replicates into the CRDT.
       const userId = body?.user?.id;
       if (typeof userId !== "string" || userId.length === 0) {
-        failCloudLoginIdentity(attempt);
+        failCloudLoginIdentity();
       }
       const email = body?.user?.email;
       if (!isCloudCredentialEmail(email)) {
-        failCloudLoginIdentity(attempt);
+        failCloudLoginIdentity();
       }
       const credentials = {
         serverUrl,
@@ -501,12 +467,11 @@ export function createCloudLogin(options: CloudLoginOptions): CloudLogin {
         userId,
         token: data.access_token,
       };
-      assertCurrentAttempt(attempt);
       if (confirmCredentials) {
         const proceed = await confirmCredentials(credentials);
         assertCurrentAttempt(attempt);
         if (!proceed) {
-          if (pending === attempt && attempt.epoch === attemptEpoch) pending = null;
+          pending = null;
           throw new Error("Sign-in cancelled. dohc didn't remove anything from this computer.");
         }
       }
@@ -514,32 +479,17 @@ export function createCloudLogin(options: CloudLoginOptions): CloudLogin {
         assertCurrentAttempt(attempt);
         // A sign-in that read the session before its account was deleted.
         if (await isDeletedAccount(credentials)) {
-          if (pending === attempt && attempt.epoch === attemptEpoch) pending = null;
+          pending = null;
           throw new Error("You deleted this account on this server. Sign in with another account.");
         }
         await options.store.save(credentials);
-        // logout invalidates attempts immediately while its clear waits behind
-        // this save. A superseding start cannot interleave because it uses the
-        // same mutation queue.
-        assertCurrentAttempt(attempt);
         lastCompletedAttempt = attempt.epoch;
         pending = null;
       });
       return { status: "complete", email };
     }
-    assertCurrentAttempt(attempt);
-    switch (data.error) {
-      case "authorization_pending":
-      case "slow_down":
-        return { status: "pending" };
-      case "access_denied":
-        pending = null;
-        return { status: "denied" };
-      default:
-        // expired_token and anything unrecognized: the code is dead.
-        pending = null;
-        return { status: "expired" };
-    }
+    pending = null;
+    return { status: data.error === "access_denied" ? "denied" : "expired" };
   }
 
   return {
@@ -624,7 +574,7 @@ export function createCloudLogin(options: CloudLoginOptions): CloudLogin {
       const credentials = await loadSession();
       if (credentials === null) return { connected: false };
       if (await sessionIsDead(credentials)) {
-        await retryInvalidatedDeletion(credentials).catch(() => undefined);
+        await clearSession(credentials).catch(() => undefined);
         return { connected: false };
       }
       return {
@@ -654,16 +604,7 @@ export function createCloudLogin(options: CloudLoginOptions): CloudLogin {
       });
     },
 
-    async invalidateSessionIf(expected) {
-      return mutateStore(() =>
-        clearSavedIf(
-          (saved) =>
-            saved.token === expected.token &&
-            saved.serverUrl === expected.serverUrl &&
-            saved.userId === expected.userId,
-        ),
-      );
-    },
+    invalidateSessionIf: clearSession,
 
     async invalidateAccount(account) {
       await mutateStore(async () => {
@@ -682,7 +623,7 @@ export function createCloudLogin(options: CloudLoginOptions): CloudLogin {
       // A tombstoned record is a dead session: handing it out would let a
       // sync engine retry the dead token as if it were live.
       if (await sessionIsDead(loaded)) {
-        await retryInvalidatedDeletion(loaded).catch(() => undefined);
+        await clearSession(loaded).catch(() => undefined);
         return null;
       }
       return loaded;

@@ -1,3 +1,4 @@
+import { readBoundedJson } from "@dohc/service-http";
 import {
   canonicalCloudOrigin,
   driveConnectionError,
@@ -24,13 +25,14 @@ export async function discoverServer(
   const canonical = (value: string) => canonicalCloudOrigin(value, allowInsecureLoopbackForTests);
   const origin = canonical(serverUrl);
   if (!origin) throw new Error("Enter the server's https address, like https://dohc.example.com.");
+  const signal = AbortSignal.timeout(DISCOVERY_TIMEOUT_MS);
   let response: Response;
   try {
     response = await fetchImpl(`${origin}/.well-known/dohc-server`, {
       redirect: "error",
       credentials: "omit",
       cache: "no-store",
-      signal: AbortSignal.timeout(DISCOVERY_TIMEOUT_MS),
+      signal,
     });
   } catch {
     if (origin === DRIVE_SERVER_ORIGIN) throw driveConnectionError("discovery");
@@ -59,30 +61,11 @@ export async function discoverServer(
     await response.body?.cancel();
     throw invalidDescription();
   }
-  const reader = response.body.getReader();
-  const chunks: Uint8Array[] = [];
-  let size = 0;
   let value: unknown;
   try {
-    while (true) {
-      const { value: bytes, done } = await reader.read();
-      if (done) break;
-      size += bytes.byteLength;
-      if (size > MAX_DESCRIPTOR_BYTES) throw new Error("descriptor too large");
-      chunks.push(bytes);
-    }
-    const buffer = new Uint8Array(size);
-    let offset = 0;
-    for (const chunk of chunks) {
-      buffer.set(chunk, offset);
-      offset += chunk.byteLength;
-    }
-    value = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(buffer));
+    value = await readBoundedJson(response, MAX_DESCRIPTOR_BYTES, signal);
   } catch {
     throw invalidDescription();
-  } finally {
-    await reader.cancel().catch(() => undefined);
-    reader.releaseLock();
   }
   if (!value || typeof value !== "object" || Array.isArray(value)) {
     throw invalidDescription();
@@ -93,9 +76,6 @@ export async function discoverServer(
   const shareUrl = typeof descriptor.shareUrl === "string" ? canonical(descriptor.shareUrl) : null;
   if (
     descriptor.version !== 1 ||
-    !authUrl ||
-    !relayUrl ||
-    !shareUrl ||
     authUrl !== origin ||
     relayUrl !== origin ||
     shareUrl !== origin ||
