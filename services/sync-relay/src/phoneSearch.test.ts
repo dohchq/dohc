@@ -1,12 +1,6 @@
 import type { WorkspaceSearchResult } from "@dohc/workspace-contracts/retrieval";
-import { afterEach, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import { searchWorkspacePages, type PhoneSearchFiles } from "./phoneSearch";
-import { closeTestStorages } from "./testing";
-
-afterEach(async () => {
-  await closeTestStorages();
-});
-
 type Hit = WorkspaceSearchResult["results"][number];
 
 function hit(overrides: Partial<Hit>): Hit {

@@ -363,9 +363,7 @@ async function relayAndOwner(
   };
   const same = async (operation: string, args: Record<string, JsonValue>, expected: unknown) =>
     expect(shared(await route(operation, args)), operation).toEqual(shared(expected));
-  /** Waits for every sync the copy started, as a step a read mark leaves running. */
-  const copySettled = () => lane;
-  return { storage, relay, relayUrl, owner, openCopy, route, same, copySettled };
+  return { storage, relay, relayUrl, owner, openCopy, route, same };
 }
 
 it.skipIf(engine.missing)(

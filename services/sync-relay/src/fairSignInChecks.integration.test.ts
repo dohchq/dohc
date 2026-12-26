@@ -80,7 +80,7 @@ describe.skipIf(!pgAvailable || loopbackListenDenied)("one account's burst", () 
     const agent = new Agent({ keepAlive: true, maxSockets: Infinity });
     /** `takenIn` is called once the relay has this request: Node answers "continue" as it hands the request over. */
     const call = (bearer: string, path: string, body?: unknown, takenIn?: () => void) =>
-      new Promise<{ status: number; retryAfter: string | undefined }>((resolve, reject) => {
+      new Promise<{ status: number }>((resolve, reject) => {
         const data = body === undefined ? undefined : JSON.stringify(body);
         const request = httpRequest(
           `${running.baseUrl}${path}`,
@@ -98,7 +98,6 @@ describe.skipIf(!pgAvailable || loopbackListenDenied)("one account's burst", () 
             response.on("end", () =>
               resolve({
                 status: response.statusCode!,
-                retryAfter: response.headers["retry-after"],
               }),
             );
           },

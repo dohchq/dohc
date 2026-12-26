@@ -1,10 +1,5 @@
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, expect, it } from "vitest";
 import { TokenBucketLimiter } from "@dohc/service-http";
-import {
-  UnauthorizedError,
-  type AccountSession,
-  type ResolveAccountSession,
-} from "@dohc/workspace-auth/session";
 import {
   NOTICE_DISMISSED_RETENTION_MS,
   NOTICE_MARK_KEY_MAX_CHARS,
@@ -12,6 +7,7 @@ import {
 } from "@dohc/workspace-contracts/relay";
 import { type PostNoticeInput } from "./storage/notices";
 import {
+  pausableSession,
   closeTestStorages,
   denialBytes,
   jsonBody,
@@ -20,10 +16,7 @@ import {
   testStorage,
 } from "./testing";
 
-afterEach(async () => {
-  vi.useRealTimers();
-  await closeTestStorages();
-});
+afterEach(closeTestStorages);
 
 const NOW = 50_000_000;
 
@@ -32,42 +25,7 @@ async function relay() {
   storage.workspaces.claim({ workspaceId: "trip", ownerUserId: "ana", createdAtMs: 1 });
   storage.workspaces.claim({ workspaceId: "bens", ownerUserId: "ben", createdAtMs: 1 });
   let clock = NOW;
-  let rename: string | null = null;
-  let checks = 0;
-  let held: { at: number; reached(): void; open: Promise<void> } | null = null;
-  const resolveAccountSession: ResolveAccountSession = async (incoming) => {
-    const match = /^Bearer session:([\w-]+):([\w-]+)$/u.exec(
-      incoming.headers.get("authorization") ?? "",
-    );
-    if (!match) throw new UnauthorizedError();
-    checks += 1;
-    if (held !== null && checks === held.at) {
-      const hold = held;
-      held = null;
-      hold.reached();
-      await hold.open;
-    }
-    return {
-      userId: match[1]!,
-      sessionId: rename ?? match[2]!,
-      expiresAtMs: Number.MAX_SAFE_INTEGER,
-      clientKind: "desktop",
-    } satisfies AccountSession;
-  };
-  const holdSession = (nth: number) => {
-    let reached!: () => void, release!: () => void;
-    const waiting = new Promise<void>((resolve) => {
-      reached = resolve;
-    });
-    held = {
-      at: checks + nth,
-      reached,
-      open: new Promise<void>((resolve) => {
-        release = resolve;
-      }),
-    };
-    return { reached: waiting, release: () => release() };
-  };
+  const { resolveAccountSession, holdSession, signOut } = pausableSession();
   const h = testHandler(storage, {
     resolvePhoneCapableAccountSession: resolveAccountSession,
     nowMs: () => clock,
@@ -121,9 +79,7 @@ async function relay() {
     advance: (ms: number) => {
       clock += ms;
     },
-    signOut: () => {
-      rename = "another";
-    },
+    signOut,
   };
 }
 
