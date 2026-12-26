@@ -1,3 +1,4 @@
+import { postgresAvailable } from "./postgres.test-helper";
 import { EventEmitter } from "node:events";
 import { readFile } from "node:fs/promises";
 import pg from "pg";
@@ -15,19 +16,7 @@ import {
 // DOHC_REQUIRE_POSTGRES=1 makes that a failure.
 const POSTGRES_URL = process.env.POSTGRES_URL ?? DEV_POSTGRES_URL;
 const MIGRATIONS = new URL("../../workspace-postgres/src/db/migrations/", import.meta.url);
-const probe = new pg.Client({ connectionString: POSTGRES_URL, connectionTimeoutMillis: 30_000 });
-let pgAvailable = false;
-try {
-  await probe.connect();
-  await probe.end();
-  pgAvailable = true;
-} catch (error) {
-  if (process.env.DOHC_REQUIRE_POSTGRES === "1") {
-    throw new Error(`DOHC_REQUIRE_POSTGRES=1 but no Postgres is reachable at ${POSTGRES_URL}.`, {
-      cause: error,
-    });
-  }
-}
+const pgAvailable = await postgresAvailable(POSTGRES_URL);
 
 describe.skipIf(!pgAvailable)("the credential fence", () => {
   const schema = `fence_test_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;

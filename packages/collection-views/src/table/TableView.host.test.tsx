@@ -1,35 +1,28 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { fireEvent, render, screen, within } from "@testing-library/react";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import type { CollectionRecord } from "@dohc/workspace-contracts";
 import {
   TableView,
   type CollectionCellChange,
   type TableCellStatus,
-  type TableCellStatuses,
   type TableHostCell,
   type TableViewProps,
 } from "./TableView";
-import { indexedValue, makeRecord, makeSchema } from "../testSupport";
+import { virtualViewport, statusStore, indexedValue, makeRecord, makeSchema } from "../testSupport";
 
-// The virtualizer measures its scroll element, which jsdom reports as 0, so
-// every element gets a nonzero box (TableView.test.tsx precedent).
-const offsetDescriptors = {
-  offsetHeight: Object.getOwnPropertyDescriptor(HTMLElement.prototype, "offsetHeight"),
-  offsetWidth: Object.getOwnPropertyDescriptor(HTMLElement.prototype, "offsetWidth"),
-};
-
-beforeEach(() => {
-  Object.defineProperty(HTMLElement.prototype, "offsetHeight", { configurable: true, value: 600 });
-  Object.defineProperty(HTMLElement.prototype, "offsetWidth", { configurable: true, value: 900 });
-});
-
-afterEach(() => {
-  cleanup();
-  for (const [name, descriptor] of Object.entries(offsetDescriptors)) {
-    if (descriptor) Object.defineProperty(HTMLElement.prototype, name, descriptor);
-  }
-});
+virtualViewport();
+function copy(grid: HTMLElement) {
+  let text = "";
+  fireEvent.copy(grid, {
+    clipboardData: {
+      setData: (format: string, value: string) => {
+        if (format === "text/plain") text = value;
+      },
+    },
+  });
+  return text.replaceAll("\r\n", "\n");
+}
 
 describe("what the host allows and has not confirmed", () => {
   const schema = makeSchema([
@@ -47,24 +40,6 @@ describe("what the host allows and has not confirmed", () => {
         indexedValue("tags", ["alpha"]),
       ]),
     );
-
-  function statusStore(initial: Record<string, TableCellStatus> = {}) {
-    let statuses = new Map(Object.entries(initial));
-    const listeners = new Set<() => void>();
-    const store: TableCellStatuses = {
-      subscribe: (listener) => {
-        listeners.add(listener);
-        return () => listeners.delete(listener);
-      },
-      get: (recordId, field) => statuses.get(`${recordId}:${field}`),
-    };
-    const set = (next: Record<string, TableCellStatus>) =>
-      act(() => {
-        statuses = new Map(Object.entries(next));
-        for (const listener of listeners) listener();
-      });
-    return { store, set };
-  }
 
   it("toggles the visible checkbox after a refusal", () => {
     const { store } = statusStore({
@@ -119,18 +94,7 @@ describe("what the host allows and has not confirmed", () => {
     expect(press("ArrowRight", { shiftKey: true })).toBe(false);
     expect(grid.querySelectorAll("[aria-selected=true]")).toHaveLength(4);
     expect(grid.getAttribute("aria-activedescendant")).toBe(cell(1, 1).id);
-    const copy = () => {
-      let text = "";
-      fireEvent.copy(grid, {
-        clipboardData: {
-          setData: (format: string, value: string) => {
-            if (format === "text/plain") text = value;
-          },
-        },
-      });
-      return text.replaceAll("\r\n", "\n");
-    };
-    expect(copy()).toBe("Task a\t3\nTask b\t3");
+    expect(copy(grid)).toBe("Task a\t3\nTask b\t3");
     fireEvent.click(within(cell(1, 2)).getByRole("checkbox"), { shiftKey: true });
     expect(onCellChange).not.toHaveBeenCalled();
     expect(grid.querySelectorAll("[aria-selected=true]")).toHaveLength(6);
@@ -143,7 +107,7 @@ describe("what the host allows and has not confirmed", () => {
       />,
     );
     expect(grid.querySelectorAll("[aria-selected=true]")).toHaveLength(6);
-    expect(copy()).toBe("Task b\t3\tfalse\nTask a\t3\tfalse");
+    expect(copy(grid)).toBe("Task b\t3\tfalse\nTask a\t3\tfalse");
     expect(onCellChange).not.toHaveBeenCalled();
   });
 
@@ -180,21 +144,10 @@ describe("what the host allows and has not confirmed", () => {
     const { cell, grid, editor, press, onCellChange } = setup({
       records: [makeRecord("a", [indexedValue("title", 'Sam "Ice" Lee')]), makeRecord("b", [])],
     });
-    const copy = () => {
-      let text = "";
-      fireEvent.copy(grid, {
-        clipboardData: {
-          setData: (_format: string, value: string) => {
-            text = value;
-          },
-        },
-      });
-      return text;
-    };
     const paste = (text: string) =>
       fireEvent.paste(grid, { clipboardData: { getData: () => text } });
     fireEvent.click(cell(0, 0), { detail: 1 });
-    const single = copy();
+    const single = copy(grid);
     press("ArrowDown");
     paste(single);
     const input = editor()!.querySelector("input")!;

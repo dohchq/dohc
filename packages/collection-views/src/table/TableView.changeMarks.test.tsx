@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { CollectionRecord, CollectionSchema } from "@dohc/workspace-contracts";
+import { fireEvent, render, screen } from "@testing-library/react";
+import { describe, expect, it, vi } from "vitest";
+import { indexedValue, makeRecord, makeSchema, virtualViewport } from "../testSupport";
 import {
   TableView,
   type TableChangeMark,
@@ -9,61 +9,15 @@ import {
   type TableRowChangeMark,
 } from "./TableView";
 
-const offsetDescriptors = {
-  offsetHeight: Object.getOwnPropertyDescriptor(HTMLElement.prototype, "offsetHeight"),
-  offsetWidth: Object.getOwnPropertyDescriptor(HTMLElement.prototype, "offsetWidth"),
-};
+virtualViewport();
 
-beforeEach(() => {
-  Object.defineProperty(HTMLElement.prototype, "offsetHeight", {
-    configurable: true,
-    value: 600,
-  });
-  Object.defineProperty(HTMLElement.prototype, "offsetWidth", {
-    configurable: true,
-    value: 900,
-  });
-});
-
-const SCHEMA: CollectionSchema = {
-  name: "Tasks",
-  description: null,
-  views: [],
-  fields: [
-    { name: "title", type: "text" },
-    { name: "status", type: "text" },
-  ],
-};
-
-const RECORDS: CollectionRecord[] = [
-  {
-    id: "rec-1",
-    path: "Tasks/a.md",
-    conflicted: false,
-    values: [
-      {
-        field: "title",
-        value: "Ship change marks",
-        validation: { status: "valid" },
-        resolvedRelations: [],
-      },
-      { field: "status", value: "Done", validation: { status: "valid" }, resolvedRelations: [] },
-    ],
-  },
-  {
-    id: "rec-2",
-    path: "Tasks/b.md",
-    conflicted: false,
-    values: [
-      {
-        field: "title",
-        value: "Untouched task",
-        validation: { status: "valid" },
-        resolvedRelations: [],
-      },
-      { field: "status", value: "Open", validation: { status: "valid" }, resolvedRelations: [] },
-    ],
-  },
+const SCHEMA = makeSchema([
+  { name: "title", type: "text" },
+  { name: "status", type: "text" },
+]);
+const RECORDS = [
+  makeRecord("rec-1", [indexedValue("title", "Ship change marks"), indexedValue("status", "Done")]),
+  makeRecord("rec-2", [indexedValue("title", "Untouched task"), indexedValue("status", "Open")]),
 ];
 
 function makeMarks(
@@ -76,13 +30,6 @@ function makeMarks(
     getRow: (recordId) => rows[recordId],
   };
 }
-
-afterEach(() => {
-  cleanup();
-  for (const [name, descriptor] of Object.entries(offsetDescriptors)) {
-    if (descriptor) Object.defineProperty(HTMLElement.prototype, name, descriptor);
-  }
-});
 
 describe("TableView inline change marks", () => {
   it("renders row bar, cell highlight, and opens diff popover on mark click without starting edit", () => {

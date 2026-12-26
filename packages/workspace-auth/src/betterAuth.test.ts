@@ -1,5 +1,6 @@
+import { postgresAvailable } from "./postgres.test-helper";
 import { createHmac } from "node:crypto";
-import { Client, Pool } from "pg";
+import { Pool } from "pg";
 import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
 import { DEV_POSTGRES_URL } from "./devPostgres";
 import { createWorkspaceAuth, emailedLinkNextPage, type WorkspaceAuth } from "./betterAuth";
@@ -37,31 +38,7 @@ function linkIn(message: EmailMessage): URL {
   return new URL(match[0]);
 }
 
-// A refused connection fails at once, so a run without Postgres still skips
-// immediately. The timeout covers only a slow answer: under the full JS gate a
-// 2 s bound timed out against a healthy database.
-const probe = new Client({ connectionString: POSTGRES_URL, connectionTimeoutMillis: 30_000 });
-let pgAvailable = false;
-try {
-  await probe.connect();
-  await probe.end();
-  pgAvailable = true;
-} catch (error) {
-  // Self-skipping is right for local dev, and wrong anywhere this suite is the
-  // thing standing between a change and the collab surface's authorization
-  // behaviour. In CI a Postgres that failed to start would otherwise skip every
-  // test here and report green -- a hollow pass. DOHC_REQUIRE_POSTGRES turns an
-  // unreachable database into a failure instead.
-  if (process.env.DOHC_REQUIRE_POSTGRES === "1") {
-    throw new Error(
-      `DOHC_REQUIRE_POSTGRES=1 but no Postgres is reachable at ${POSTGRES_URL}. ` +
-        "These tests apply the real 0001_better_auth.sql migration and exercise " +
-        "session/authorization behaviour through it; skipping them here would " +
-        "report green without checking anything.",
-      { cause: error },
-    );
-  }
-}
+const pgAvailable = await postgresAvailable(POSTGRES_URL);
 
 const describeWithPostgres = describe.skipIf(!pgAvailable);
 
@@ -114,12 +91,8 @@ if (pgAvailable) {
   beforeAll(async () => {
     pool = new Pool({ connectionString: POSTGRES_URL });
     const { readFile } = await import("node:fs/promises");
-    const migration = await readFile(
-      new URL("../../workspace-postgres/src/db/migrations/0001_better_auth.sql", import.meta.url),
-      "utf8",
-    );
-    await pool.query(migration);
     for (const migration of [
+      "0001_better_auth.sql",
       "0004_account_deletion.sql",
       "0005_credential_fences.sql",
       "0006_session_created_on_database_clock.sql",

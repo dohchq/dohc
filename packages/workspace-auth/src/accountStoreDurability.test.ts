@@ -1,3 +1,4 @@
+import { postgresAvailable } from "./postgres.test-helper";
 import { randomUUID } from "node:crypto";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
@@ -8,19 +9,7 @@ import { DEV_POSTGRES_URL } from "./devPostgres";
 // Postgres they skip, unless DOHC_REQUIRE_POSTGRES=1 makes that a failure. Server-wide settings are
 // shared with other tests, so scripts/self-host/accounts.docker.test.mjs changes those on its own server.
 const POSTGRES_URL = process.env.POSTGRES_URL ?? DEV_POSTGRES_URL;
-const probe = new pg.Client({ connectionString: POSTGRES_URL, connectionTimeoutMillis: 30_000 });
-let pgAvailable = false;
-try {
-  await probe.connect();
-  await probe.end();
-  pgAvailable = true;
-} catch (error) {
-  if (process.env.DOHC_REQUIRE_POSTGRES === "1") {
-    throw new Error(`DOHC_REQUIRE_POSTGRES=1 but no Postgres is reachable at ${POSTGRES_URL}.`, {
-      cause: error,
-    });
-  }
-}
+const pgAvailable = await postgresAvailable(POSTGRES_URL);
 
 const guard = () =>
   accountStoreGuard(undefined, (text) => {

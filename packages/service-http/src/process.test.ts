@@ -3,8 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import { closeServer } from "./process";
 import { ClientClosedRequest, serveFetchHandler } from "./serveFetchHandler";
 
-// Carriage return and line feed, which end each line of an HTTP request.
-const LINE_END = String.fromCharCode(13, 10);
+const get = (path: string) => `GET ${path} HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n`;
 
 describe("closeServer", () => {
   it("answers every accepted pipelined request during shutdown", async () => {
@@ -35,7 +34,6 @@ describe("closeServer", () => {
     let answered = "";
     socket.setEncoding("utf8").on("data", (chunk: string) => (answered += chunk));
     const ended = new Promise<void>((resolve) => socket.once("close", () => resolve()));
-    const get = (path: string) => `GET ${path} HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n`;
     socket.write(get("/first"));
     await inFlight;
 
@@ -63,11 +61,9 @@ describe("closeServer", () => {
         const path = new URL(request.url).pathname;
         arrived.get(path)?.();
         if (path.startsWith("/wait")) {
-          // A long poll: it answers when there is news, or when its request ends.
-          if (path !== "/wait-with-news")
-            await new Promise<void>((resolve) =>
-              request.signal.addEventListener("abort", () => resolve(), { once: true }),
-            );
+          await new Promise<void>((resolve) =>
+            request.signal.addEventListener("abort", () => resolve(), { once: true }),
+          );
           aborted.set(path, request.signal);
           return new Response(path);
         }
@@ -81,29 +77,22 @@ describe("closeServer", () => {
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
     const address = server.address();
     if (!address || typeof address === "string") throw new Error("no TCP port");
-    /** One connection that sends `paths` one after another without waiting for answers. */
-    const pipeline = (...paths: string[]) => {
+    const request = (path: string) => {
       const socket = connect(address.port, "127.0.0.1");
       let answered = "";
       socket.setEncoding("utf8").on("data", (chunk: string) => (answered += chunk));
       const closed = new Promise<void>((resolve) => socket.once("close", () => resolve()));
-      const send = (...more: string[]) =>
-        socket.write(
-          more
-            .map((path) => ["GET " + path + " HTTP/1.1", "Host: 127.0.0.1", "", ""].join(LINE_END))
-            .join(""),
-        );
-      send(...paths);
-      return { send, closed, answered: () => answered };
+      socket.write(get(path));
+      return { closed, answered: () => answered };
     };
-    return { server, arrival, aborted, release: () => release(), pipeline };
+    return { server, arrival, aborted, release: () => release(), request };
   }
 
   it("closes at once the connection of a request that only waits, and lets one that works finish", async () => {
-    const { server, arrival, aborted, release, pipeline } = await waitingAndWorking();
+    const { server, arrival, aborted, release, request } = await waitingAndWorking();
     const arrivals = Promise.all([arrival("/wait"), arrival("/work")]);
-    const waiting = pipeline("/wait");
-    const working = pipeline("/work");
+    const waiting = request("/wait");
+    const working = request("/work");
     await arrivals;
 
     const startedAt = Date.now();

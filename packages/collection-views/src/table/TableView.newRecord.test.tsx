@@ -1,34 +1,17 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
-import type { ReactElement } from "react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { describe, expect, it, vi } from "vitest";
 import type { CollectionSchema, CollectionValue } from "@dohc/workspace-contracts";
+import { TableView, type TableNewRecord } from "./TableView";
 import {
-  TableView,
-  type TableNewRecord,
-  type TableUnsavedRow,
-  type TableViewProps,
-} from "./TableView";
-import { indexedValue, makeRecord, makeSchema, recordShakes } from "../testSupport";
+  virtualViewport,
+  indexedValue,
+  makeRecord,
+  makeSchema,
+  recordShakes,
+} from "../testSupport";
 
-// The virtualizer measures its scroll element, which jsdom reports as 0, so
-// every element gets a nonzero box (TableView.test.tsx precedent).
-const offsetDescriptors = {
-  offsetHeight: Object.getOwnPropertyDescriptor(HTMLElement.prototype, "offsetHeight"),
-  offsetWidth: Object.getOwnPropertyDescriptor(HTMLElement.prototype, "offsetWidth"),
-};
-
-beforeEach(() => {
-  Object.defineProperty(HTMLElement.prototype, "offsetHeight", { configurable: true, value: 600 });
-  Object.defineProperty(HTMLElement.prototype, "offsetWidth", { configurable: true, value: 900 });
-});
-
-afterEach(() => {
-  cleanup();
-  for (const [name, descriptor] of Object.entries(offsetDescriptors)) {
-    if (descriptor) Object.defineProperty(HTMLElement.prototype, name, descriptor);
-  }
-});
+virtualViewport();
 
 const FIELDS: CollectionSchema["fields"] = [
   { name: "title", type: "text" },
@@ -50,74 +33,41 @@ type Stop = { field: string; reason: string };
  * save it takes never answers the table again: the save is the host's.
  * `stops` answers a value that stops a save, before anything is taken.
  */
-function host(
-  extra: Partial<TableNewRecord> = {},
-  stops: (values: Values) => Stop | undefined = () => undefined,
-) {
+function setup({
+  schema: rowSchema = schema,
+  stops,
+}: { schema?: typeof schema; stops?: (values: Values) => Stop | undefined } = {}) {
   const saves: Values[] = [];
-  let table: { start(): void; shows(recordId: string): boolean } | null = null;
-  const unsaved = vi.fn<(row: TableUnsavedRow) => string | void>();
+  let table: { start(): void } | null = null;
   const newRecord: TableNewRecord = {
-    save: (values) => {
-      const stop = stops({ ...values });
+    save(values) {
+      const stop = stops?.({ ...values });
       if (stop) return stop;
       saves.push({ ...values });
     },
-    bind: (handle) => {
+    bind(handle) {
       table = handle;
       return () => {
         table = null;
       };
     },
-    onUnsaved: unsaved,
-    ...extra,
+    onUnsaved: vi.fn(),
   };
-  return {
-    newRecord,
-    saves,
-    unsaved,
-    begin: () => table?.start(),
-    start: () => act(() => table?.start()),
-    shows: (recordId: string) => table?.shows(recordId),
-  };
-}
-
-/** The host's own New record, as the Collection page puts it above the table. */
-function hosted(made: { begin(): void }, table: ReactElement) {
-  return (
+  render(
     <>
-      <button type="button" data-starts-new-record="" onClick={made.begin}>
+      <button type="button" data-starts-new-record="" onClick={() => table?.start()}>
         New record
       </button>
-      {table}
-    </>
+      <TableView
+        schema={rowSchema}
+        records={records()}
+        onCellChange={() => 1}
+        onOpenRecord={vi.fn()}
+        newRecord={newRecord}
+      />
+    </>,
   );
-}
-
-function setup(
-  props: Partial<TableViewProps> = {},
-  extra: Partial<TableNewRecord> = {},
-  stops?: (values: Values) => Stop | undefined,
-) {
-  const made = host(extra, stops);
-  const onCellChange = vi.fn(() => 1);
-  const all: TableViewProps = {
-    schema,
-    records: records(),
-    onCellChange,
-    onOpenRecord: vi.fn(),
-    newRecord: made.newRecord,
-    ...props,
-  };
-  const page = (next: Partial<TableViewProps> = {}) =>
-    hosted(made, <TableView {...all} {...next} />);
-  const view = render(page());
-  return {
-    ...made,
-    ...view,
-    onCellChange,
-    again: (next: Partial<TableViewProps>) => view.rerender(page(next)),
-  };
+  return { saves };
 }
 
 const grid = () => screen.getByRole("grid");
@@ -198,11 +148,12 @@ describe("a new record's row", () => {
 
   it("keeps a row whose save a value stops, sends nothing for it, and goes on typing in it", () => {
     // Every record after the first needs an estimate.
-    const { saves } = setup({}, {}, (values) =>
-      values.title !== "One" && values.estimate === undefined
-        ? { field: "estimate", reason: "Enter estimate." }
-        : undefined,
-    );
+    const { saves } = setup({
+      stops: (values) =>
+        values.title !== "One" && values.estimate === undefined
+          ? { field: "estimate", reason: "Enter estimate." }
+          : undefined,
+    });
     press(addRow());
     type("One", "Enter");
     type("Two", "Enter");

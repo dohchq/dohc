@@ -1,26 +1,16 @@
 import type {
   ChannelThreadSummary,
-  ChatAgentReader,
   ChatChannel,
   ChatChannelSummary,
   ChatMessage,
   ChatReaction,
-  ChatStreamItem,
   ChatThread,
 } from "@dohc/workspace-contracts/engine";
-import type {
-  ChatReadStore,
-  ChatsHost,
-  DispatchFacts,
-  ErrorDetail,
-  ProvisionedChannel,
-} from "../chats";
+import type { ChatReadStore, ChatsHost, DispatchFacts, ProvisionedChannel } from "../chats";
 import type { AnswerStages, ChatWriteHost, ChatWriteReadStore } from "../chatWrites";
 
 type Decision = Awaited<ReturnType<ChatReadStore["listThreadDecisions"]>>[number];
 type ProjectionInput = Parameters<ChatReadStore["getThreadProjection"]>[0];
-type StreamInput = Parameters<ChatReadStore["listGroupStream"]>[0];
-type StreamPosition = ChatStreamItem["position"];
 type StoreMethod = keyof ChatReadStore | "getMessage" | "getThread";
 
 export const WORKSPACE_ID = "workspace-1";
@@ -37,10 +27,6 @@ export class MemoryChatStore implements ChatReadStore, ChatWriteReadStore {
   readonly decisions = new Map<string, Decision[]>();
   /** Active reactions, oldest first. */
   readonly reactions: ChatReaction[] = [];
-  readonly readSequence = new Map<string, number>();
-  readonly wireIds = new Map<string, string>();
-  readonly agentUnread = new Set<string>();
-  readonly agentReaders: ChatAgentReader[] = [];
   readonly projections: ProjectionInput[] = [];
   private clock = 1_000;
 
@@ -129,10 +115,6 @@ export class MemoryChatStore implements ChatReadStore, ChatWriteReadStore {
     return reaction;
   }
 
-  private reactionsOn(messageId: string): ChatReaction[] {
-    return this.reactions.filter((reaction) => reaction.messageId === messageId);
-  }
-
   async ensureGeneralChannel(input: { workspaceId: string }): Promise<ChatChannel> {
     this.enter("ensureGeneralChannel", input.workspaceId);
     return (
@@ -151,7 +133,7 @@ export class MemoryChatStore implements ChatReadStore, ChatWriteReadStore {
     channelId: string;
   }): Promise<string | null> {
     this.enter("getChannelWireId", input.workspaceId);
-    return this.wireIds.get(input.channelId) ?? null;
+    return null;
   }
 
   async listChannelThreads(input: {
@@ -166,12 +148,11 @@ export class MemoryChatStore implements ChatReadStore, ChatWriteReadStore {
       .sort((left, right) => right.updatedAtMs - left.updatedAtMs)
       .map((thread) => {
         const messageCount = this.messages.get(thread.id)?.length ?? 0;
-        const lastReadSequence = Math.min(messageCount, this.readSequence.get(thread.id) ?? 0);
         return {
           thread,
           messageCount,
-          lastReadSequence,
-          unreadCount: messageCount - lastReadSequence,
+          lastReadSequence: 0,
+          unreadCount: messageCount,
           openDecisionCount: (this.decisions.get(thread.id) ?? []).filter(
             (decision) => decision.state === "open",
           ).length,
@@ -241,73 +222,12 @@ export class MemoryChatStore implements ChatReadStore, ChatWriteReadStore {
     };
   }
 
-  // Posts and conversation messages in one order: time, then a post before a
-  // message, then id. Pages come from the newest end.
-  async listGroupStream(input: StreamInput) {
-    this.enter("listGroupStream", input.workspaceId);
-    const items: ChatStreamItem[] = [];
-    for (const thread of this.threads.filter(
-      (candidate) => candidate.channelId === input.channelId,
-    )) {
-      const messages = this.messages.get(thread.id) ?? [];
-      const decisionFor = (message: ChatMessage) => {
-        const decision = this.decisions
-          .get(thread.id)
-          ?.find((candidate) => candidate.messageId === message.id);
-        if (!decision) return {};
-        const { workspaceId: _workspaceId, ...rest } = decision;
-        return { decision: rest };
-      };
-      if ((thread.lane ?? "posts") === "posts") {
-        const [first, ...replies] = messages;
-        if (!first) continue;
-        items.push({
-          position: { createdAtMs: first.createdAtMs, lane: "posts", id: thread.id },
-          message: first,
-          ...decisionFor(first),
-          reactions: this.reactionsOn(first.id),
-          post: {
-            replyCount: replies.length,
-            repliers: replies
-              .slice(-1)
-              .map((reply) => ({ author: reply.author, lastReplyAtMs: reply.createdAtMs })),
-            ...(replies.length ? { lastReplyAtMs: replies.at(-1)!.createdAtMs } : {}),
-            openDecisionCount: 0,
-          },
-        });
-      } else {
-        for (const message of messages.filter((candidate) => !candidate.parentMessageId)) {
-          items.push({
-            position: { createdAtMs: message.createdAtMs, lane: "chat", id: message.id },
-            message,
-            ...decisionFor(message),
-            reactions: this.reactionsOn(message.id),
-          });
-        }
-      }
-    }
-    const order = (left: StreamPosition, right: StreamPosition) =>
-      left.createdAtMs - right.createdAtMs ||
-      (left.lane === right.lane ? 0 : left.lane === "posts" ? -1 : 1) ||
-      (left.id < right.id ? -1 : left.id > right.id ? 1 : 0);
-    items.sort((left, right) => order(left.position, right.position));
-    const before = input.before;
-    const older = before ? items.filter((item) => order(item.position, before) < 0) : items;
-    const limit = Math.min(100, input.limit ?? 50);
-    const page = older.slice(Math.max(0, older.length - limit));
-    return {
-      items: page,
-      nextBefore: page.length < older.length ? page[0]!.position : null,
-      readPosition: null,
-    };
+  async listGroupStream(): Promise<never> {
+    throw new Error("Unexpected group stream read.");
   }
 
-  async listAgentUnreadThreads(workspaceId: string, reader: ChatAgentReader) {
-    this.enter("listAgentUnreadThreads", workspaceId);
-    this.agentReaders.push(reader);
-    return this.threads
-      .filter((thread) => this.agentUnread.has(thread.id))
-      .map((thread) => ({ ...thread, lastRead: { createdAtMs: 0, messageId: "" } }));
+  async listAgentUnreadThreads(): Promise<never> {
+    throw new Error("Unexpected agent inbox read.");
   }
 }
 
@@ -321,9 +241,6 @@ export function memoryHost(
     writable?: boolean;
     files?: Record<string, string>;
     dispatch?: DispatchFacts;
-    errorDetail?: ErrorDetail;
-    // Reads one thread or message by its id, as a host that hides none does.
-    exact?: boolean;
   } = {},
 ): ChatsHost & { provisions: ProvisionedChannel[] } {
   const files = options.files ?? {};
@@ -333,8 +250,7 @@ export function memoryHost(
     store,
     provisions,
     writable: options.writable ?? true,
-    errorDetail: options.errorDetail ?? "full",
-    ...(options.exact ? { exact: store } : {}),
+    errorDetail: "full",
     fileObjectId: async (path) => files[path] ?? null,
     filePath: async (objectId) =>
       Object.entries(files).find(([, id]) => id === objectId)?.[0] ?? null,
@@ -428,38 +344,11 @@ export function memoryWriteHost(store: MemoryChatStore, options: { findMessage?:
         resolve,
       });
     },
-    async answerMany(command, checkTargets, use) {
-      store.log.push("admit");
-      await checkTargets();
-      return await use({
-        reply: async () => {
-          store.log.push("reply");
-          commands.push({ reply: command });
-          return write(command);
-        },
-        resolve,
-      });
+    async answerWith() {
+      throw new Error("Unexpected answer with an existing reply.");
     },
-    async answerWith(command, use) {
-      store.log.push("admit");
-      return await use({
-        reply: await store.getMessage({ workspaceId: WORKSPACE_ID, messageId: command.replyId }),
-        resolve,
-      });
-    },
-    async react(command) {
-      store.log.push("admit", "react");
-      commands.push({ react: command });
-      const reaction: ChatReaction = {
-        reactionId: `${command.messageId}:${command.emoji}`,
-        threadId: command.threadId,
-        messageId: command.messageId,
-        emoji: command.emoji,
-        author: { authorId: "user-1", kind: "human", displayName: "Sam" },
-        state: command.state,
-        atMs: store.now(),
-      };
-      return reaction;
+    async react() {
+      throw new Error("Unexpected reaction.");
     },
   };
   return { host, commands };
