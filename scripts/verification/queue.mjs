@@ -198,8 +198,9 @@ const sameWork = (a, b) =>
  * a running one finishes, because someone may already rely on it.
  */
 export function placeSubmission(requests, submission) {
+  // A preparation timeout can still retry under the same request ID.
   const live = requests.filter(
-    (entry) => !terminalStates.has(entry.status.state) && !entry.status.stopping,
+    (entry) => !terminalStates.has(entry.status.state) && entry.status.stopping !== "cancelled",
   );
   const attach =
     live.find(
