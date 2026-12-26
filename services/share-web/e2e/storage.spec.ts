@@ -1,6 +1,13 @@
 import { type Page, type Request } from "@playwright/test";
 import { expect, seedShare, test } from "./harness";
 
+const EMPTY_STORAGE = {
+  cacheNames: [],
+  databaseNames: [],
+  localStorageEntries: [],
+  serviceWorkerRegistrations: [],
+  sessionStorageEntries: [],
+};
 const OBSERVER_CONTROL = "__dohcIso10StorageObserverControl_b7e15162";
 const CONTENT_WINDOW_MARKER = "__dohcIso10StorageContentMarker_b7e15162";
 const ORDINARY_HOSTILE_TEXT = "Hostile storage fixture ordinary text remains readable.";
@@ -133,9 +140,6 @@ async function installObserver(page: Page): Promise<void> {
       Reflect.set(window, controlName, {
         broadcastMessages,
         channel,
-        onBroadcast,
-        onServiceWorkerMessage,
-        onStorage,
         serviceWorkerMessages,
         storageEvents,
       });
@@ -196,13 +200,7 @@ test("keeps shared content from creating viewer-origin browser storage", async (
     const observerUrl = observerPage.url();
 
     await installObserver(observerPage);
-    expect(await storageSnapshot(observerPage)).toEqual({
-      cacheNames: [],
-      databaseNames: [],
-      localStorageEntries: [],
-      serviceWorkerRegistrations: [],
-      sessionStorageEntries: [],
-    });
+    expect(await storageSnapshot(observerPage)).toEqual(EMPTY_STORAGE);
     expect(await observerSnapshot(observerPage)).toEqual({
       broadcastMessages: [],
       serviceWorkerMessages: [],
@@ -225,24 +223,14 @@ test("keeps shared content from creating viewer-origin browser storage", async (
       await hostilePage.evaluate((name) => Reflect.has(window, name), CONTENT_WINDOW_MARKER),
     ).toBe(false);
 
-    const hostileStorage = await storageSnapshot(hostilePage);
-    expect(hostileStorage.localStorageEntries).toEqual([]);
-    expect(hostileStorage.sessionStorageEntries).toEqual([]);
-    expect(hostileStorage.databaseNames).toEqual([]);
-    expect(hostileStorage.cacheNames).toEqual([]);
-    expect(hostileStorage.serviceWorkerRegistrations).toEqual([]);
+    expect(await storageSnapshot(hostilePage)).toEqual(EMPTY_STORAGE);
     expect(await observerSnapshot(observerPage)).toEqual({
       broadcastMessages: [],
       serviceWorkerMessages: [],
       storageEvents: [],
     });
 
-    const observerStorage = await storageSnapshot(observerPage);
-    expect(observerStorage.localStorageEntries).toEqual([]);
-    expect(observerStorage.sessionStorageEntries).toEqual([]);
-    expect(observerStorage.databaseNames).toEqual([]);
-    expect(observerStorage.cacheNames).toEqual([]);
-    expect(observerStorage.serviceWorkerRegistrations).toEqual([]);
+    expect(await storageSnapshot(observerPage)).toEqual(EMPTY_STORAGE);
 
     const shareCookies = await context.cookies();
     const sessionCookies = shareCookies.filter(

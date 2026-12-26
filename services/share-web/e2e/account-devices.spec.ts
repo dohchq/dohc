@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { openWorkspaceFixture } from "./workspaceFixture";
+import { openWorkspaceFixture, screenshots } from "./workspaceFixture";
 
 // Someone who lost their phone removes it from a browser.
 for (const [size, viewport] of [
@@ -47,23 +47,14 @@ for (const [size, viewport] of [
       expect(
         await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth),
       ).toBe(true);
-      const shoot = async (name: string) => {
-        for (const colorScheme of ["light", "dark"] as const) {
-          await page.emulateMedia({ colorScheme });
-          await page.screenshot({
-            path: testInfo.outputPath(`${name}-${colorScheme}.png`),
-            animations: "disabled",
-          });
-        }
-        await page.emulateMedia({ colorScheme: "light" });
-      };
-      await shoot(`devices-${size}`);
+      const shoot = screenshots(testInfo);
+      await shoot(page, `devices-${size}`);
 
       expect(await asPhone()).toBe(200);
       await section.getByRole("button", { name: /^Remove dohc on Android, signed in / }).click();
       const dialog = page.getByRole("dialog", { name: "Remove dohc on Android?" });
       await expect(dialog).toContainText("Its browser may still be signed in");
-      await shoot(`remove-${size}`);
+      await shoot(page, `remove-${size}`);
       expect(await asPhone()).toBe(200);
       await dialog.getByRole("button", { name: "Remove", exact: true }).click();
       await expect(rows).toHaveCount(2);

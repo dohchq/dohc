@@ -12,6 +12,7 @@ import {
   type BrowserContext,
   type BrowserContextOptions,
   type Page,
+  type TestInfo,
 } from "@playwright/test";
 import { getCookies } from "better-auth/cookies";
 import { UnauthorizedError, type AccountSessionSummary } from "@dohc/workspace-auth/session";
@@ -26,6 +27,8 @@ import { ensureLocalhostTls } from "../src/testing/device-control/localhostTls.j
 
 const exchangeKey = "member-workspace-browser-exchange-key-32b";
 const accounts = {
+  "ben@example.test": { id: "ben", name: "Ben" },
+  "cara@example.test": { id: "cara", name: "Cara" },
   "sam@example.test": { id: "sam", name: "Sam" },
   "ana@example.test": { id: "owner", name: "Ana" },
 } as const;
@@ -346,5 +349,18 @@ export async function openWorkspaceFixture(
     newPage,
     signIn,
     close,
+  };
+}
+
+export function screenshots(testInfo: TestInfo) {
+  return async (page: Page, name: string) => {
+    for (const colorScheme of ["light", "dark"] as const) {
+      await page.emulateMedia({ colorScheme });
+      await page.screenshot({
+        path: testInfo.outputPath(`${name}-${colorScheme}.png`),
+        animations: "disabled",
+      });
+    }
+    await page.emulateMedia({ colorScheme: "light" });
   };
 }

@@ -1,6 +1,14 @@
 import { randomBytes } from "node:crypto";
 import { type BrowserContext, type Page } from "@playwright/test";
-import { createSeededLink, expect, ownerHeaders, seedShare, test } from "./harness";
+import {
+  type SeededShare,
+  expectHttpOk,
+  createSeededLink,
+  expect,
+  ownerHeaders,
+  seedShare,
+  test,
+} from "./harness";
 
 // The viewer posts only from share-web's own https://<Host> origin, so the browser
 // reaches it through the harness's HTTPS front and its self-signed certificate.
@@ -11,25 +19,18 @@ function frontUrl(stack: { httpsUrl: string | null }): string {
   return stack.httpsUrl;
 }
 
-async function requireOk(response: Response, operation: string): Promise<Response> {
-  if (response.ok) return response;
-  throw new Error(`${operation} failed with ${String(response.status)}: ${await response.text()}`);
-}
-
-async function appendNamedComment(input: {
-  relayUrl: string;
-  shareId: string;
-  workspaceId: string;
-  ownerUserId: string;
-  body: string;
-}): Promise<string> {
-  const response = await requireOk(
-    await fetch(`${input.relayUrl}/sync/shares/${encodeURIComponent(input.shareId)}/discussion`, {
+async function appendNamedComment(
+  relayUrl: string,
+  seeded: SeededShare,
+  comment: string,
+): Promise<string> {
+  const response = await expectHttpOk(
+    await fetch(`${relayUrl}/sync/shares/${encodeURIComponent(seeded.shareId)}/discussion`, {
       method: "POST",
-      headers: ownerHeaders(input.ownerUserId, true),
+      headers: ownerHeaders(seeded.ownerUserId, true),
       body: JSON.stringify({
-        workspaceId: input.workspaceId,
-        body: input.body,
+        workspaceId: seeded.workspaceId,
+        body: comment,
         idempotencyKey: `named-${randomBytes(8).toString("hex")}`,
       }),
     }),
@@ -42,23 +43,21 @@ async function appendNamedComment(input: {
   return body.message.messageId;
 }
 
-async function deleteComment(input: {
-  relayUrl: string;
-  shareId: string;
-  workspaceId: string;
-  ownerUserId: string;
-  messageId: string;
-}): Promise<void> {
-  await requireOk(
+async function deleteComment(
+  relayUrl: string,
+  seeded: SeededShare,
+  messageId: string,
+): Promise<void> {
+  await expectHttpOk(
     await fetch(
-      `${input.relayUrl}/sync/shares/${encodeURIComponent(input.shareId)}/discussion/moderation`,
+      `${relayUrl}/sync/shares/${encodeURIComponent(seeded.shareId)}/discussion/moderation`,
       {
         method: "POST",
-        headers: ownerHeaders(input.ownerUserId, true),
+        headers: ownerHeaders(seeded.ownerUserId, true),
         body: JSON.stringify({
           action: "delete",
-          messageId: input.messageId,
-          workspaceId: input.workspaceId,
+          messageId,
+          workspaceId: seeded.workspaceId,
         }),
       },
     ),
@@ -93,13 +92,7 @@ test("keeps mixed View and Comment links isolated over one committed discussion"
   });
   const viewLink = await createSeededLink(stack.relayUrl, seeded, "view");
   const namedBody = "Named comment before either link opens.";
-  const namedMessageId = await appendNamedComment({
-    relayUrl: stack.relayUrl,
-    shareId: seeded.shareId,
-    workspaceId: seeded.workspaceId,
-    ownerUserId: seeded.ownerUserId,
-    body: namedBody,
-  });
+  const namedMessageId = await appendNamedComment(stack.relayUrl, seeded, namedBody);
   const context = await browser.newContext();
   try {
     const commentPage = await openLink(context, frontUrl(stack), seeded.secret);
@@ -146,13 +139,7 @@ test("keeps mixed View and Comment links isolated over one committed discussion"
     await expect(viewPage.getByLabel("Comment", { exact: true })).toHaveCount(0);
     await expect(viewPage.getByRole("button", { name: "Post comment" })).toHaveCount(0);
 
-    await deleteComment({
-      relayUrl: stack.relayUrl,
-      shareId: seeded.shareId,
-      workspaceId: seeded.workspaceId,
-      ownerUserId: seeded.ownerUserId,
-      messageId: namedMessageId,
-    });
+    await deleteComment(stack.relayUrl, seeded, namedMessageId);
     await Promise.all([commentPage.reload(), viewPage.reload()]);
     await Promise.all([openComments(commentPage), openComments(viewPage)]);
     for (const page of [commentPage, viewPage]) {

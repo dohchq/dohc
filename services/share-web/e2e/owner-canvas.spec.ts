@@ -1,4 +1,4 @@
-import { test, expect, type Browser, type Page, type TestInfo } from "@playwright/test";
+import { test, expect, type Browser, type TestInfo } from "@playwright/test";
 import {
   canvasFolder,
   inkPath,
@@ -7,7 +7,7 @@ import {
   type Card,
 } from "@dohc/workspace-contracts/canvas";
 import { AMOUNT, DATASET, ITEM, openTripBudget, TABLE } from "./tripBudget";
-import { openWorkspaceFixture } from "./workspaceFixture";
+import { openWorkspaceFixture, screenshots } from "./workspaceFixture";
 
 // Ana opens their home in a browser with no dohc app: the canvas, its page, its list and its Room, at laptop
 // width, while their desktop writes to the same workspace. Real viewer, share-web, relay and list host.
@@ -121,16 +121,7 @@ async function openHome(browser: Browser, testInfo: TestInfo) {
       ].map(([reference, target]) => ({ reference, target, createdAtMs: 1 })),
     }),
   });
-  const shoot = async (page: Page, name: string) => {
-    for (const colorScheme of ["light", "dark"] as const) {
-      await page.emulateMedia({ colorScheme });
-      await page.screenshot({
-        path: testInfo.outputPath(`${name}-${colorScheme}.png`),
-        animations: "disabled",
-      });
-    }
-    await page.emulateMedia({ colorScheme: "light" });
-  };
+  const shoot = screenshots(testInfo);
   return { ...fixture, budget: budget!, layout, cards, shoot };
 }
 

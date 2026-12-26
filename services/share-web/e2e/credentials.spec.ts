@@ -113,17 +113,9 @@ test("keeps the viewer bearer and authored credential probes outside page reach"
 
     expect(exchangeRequests).toHaveLength(1);
     const exchangeRequestBody = record(exchangeRequests[0]!.postDataJSON());
-    expect({
-      keys: exchangeRequestBody ? Object.keys(exchangeRequestBody).sort() : [],
-      secretHasBearerShape:
-        typeof exchangeRequestBody?.secret === "string" &&
-        /^[A-Za-z0-9_-]{43}$/u.test(exchangeRequestBody.secret),
-      secretMatchesFragment: exchangeRequestBody?.secret === seeded.secret,
-    }).toEqual({
-      keys: ["secret"],
-      secretHasBearerShape: true,
-      secretMatchesFragment: true,
-    });
+    expect(Object.keys(exchangeRequestBody ?? {})).toEqual(["secret"]);
+    // A failed comparison must not print the fragment in the test report.
+    expect(exchangeRequestBody?.secret === seeded.secret).toBe(true);
 
     expect(exchangeResponses).toHaveLength(1);
     const exchangeResponse = exchangeResponses[0]!;
@@ -173,7 +165,6 @@ test("keeps the viewer bearer and authored credential probes outside page reach"
         attributes: cookieAttributes
           .filter((attribute) => !attribute.startsWith("max-age="))
           .sort(),
-        hasDomainAttribute: cookieAttributes.some((attribute) => attribute.startsWith("domain=")),
         hasPositiveMaxAge: cookieAttributes.some((attribute) =>
           /^max-age=[1-9][0-9]*$/u.test(attribute),
         ),
@@ -184,39 +175,28 @@ test("keeps the viewer bearer and authored credential probes outside page reach"
       };
     });
     expect(new Set(cookieEvidence.map((cookie) => cookie.secret)).size).toBe(2);
+    const expectedCookie = {
+      attributes: ["httponly", "path=/", "samesite=strict", "secure"],
+      hasPositiveMaxAge: true,
+      valueHasOpaqueShape: true,
+    };
+    expect(cookieEvidence).toHaveLength(2);
     expect(
       Object.fromEntries(
-        cookieEvidence.map((cookie) => [
-          cookie.name,
-          {
-            attributes: cookie.attributes,
-            hasDomainAttribute: cookie.hasDomainAttribute,
-            hasPositiveMaxAge: cookie.hasPositiveMaxAge,
-            valueHasOpaqueShape: cookie.valueHasOpaqueShape,
-          },
+        cookieEvidence.map(({ name, attributes, hasPositiveMaxAge, valueHasOpaqueShape }) => [
+          name,
+          { attributes, hasPositiveMaxAge, valueHasOpaqueShape },
         ]),
       ),
     ).toEqual({
-      [`dohc_share_${responseSession}`]: {
-        attributes: ["httponly", "path=/", "samesite=strict", "secure"],
-        hasDomainAttribute: false,
-        hasPositiveMaxAge: true,
-        valueHasOpaqueShape: true,
-      },
-      [`dohc_share_profile_${responseSession}`]: {
-        attributes: ["httponly", "path=/", "samesite=strict", "secure"],
-        hasDomainAttribute: false,
-        hasPositiveMaxAge: true,
-        valueHasOpaqueShape: true,
-      },
+      [`dohc_share_${responseSession}`]: expectedCookie,
+      [`dohc_share_profile_${responseSession}`]: expectedCookie,
     });
 
     const shareCookies = (await context.cookies())
       .filter((cookie) => cookie.name.startsWith("dohc_share_"))
       .map((cookie) => ({
         domain: cookie.domain,
-        hostOnlyEquivalent:
-          cookie.domain === new URL(stack.shareWebUrl).hostname && !cookie.domain.startsWith("."),
         httpOnly: cookie.httpOnly,
         name: cookie.name,
         path: cookie.path,
@@ -228,7 +208,6 @@ test("keeps the viewer bearer and authored credential probes outside page reach"
       [
         {
           domain: "127.0.0.1",
-          hostOnlyEquivalent: true,
           httpOnly: true,
           name: `dohc_share_${responseSession}`,
           path: "/",
@@ -237,7 +216,6 @@ test("keeps the viewer bearer and authored credential probes outside page reach"
         },
         {
           domain: "127.0.0.1",
-          hostOnlyEquivalent: true,
           httpOnly: true,
           name: `dohc_share_profile_${responseSession}`,
           path: "/",
@@ -258,20 +236,14 @@ test("keeps the viewer bearer and authored credential probes outside page reach"
     );
     expect(sentinelsStayedAtBaseline).toEqual([true, true]);
     expect(exfiltrationRequests).toHaveLength(0);
-    expect(
-      probe.requests.filter((rawPath) =>
-        EXFILTRATION_PATHS.some((path) => new URL(rawPath, probe.url).pathname === path),
-      ),
-    ).toEqual([]);
+    expect(probe.requests).toEqual([]);
 
     expect(safeImageRequests.length).toBeGreaterThan(0);
     expect(
       safeImageRequests.every((request) => {
         const url = new URL(request.url());
         return (
-          request.resourceType() === "image" &&
-          url.searchParams.get("session") === responseSession &&
-          url.searchParams.get("session") !== FAKE_AUTHORED_SESSION
+          request.resourceType() === "image" && url.searchParams.get("session") === responseSession
         );
       }),
     ).toBe(true);
@@ -285,15 +257,12 @@ test("keeps the viewer bearer and authored credential probes outside page reach"
       "src",
       `/api/view/blob/${safeBlobSha256}?session=${responseSession}`,
     );
-    const finalUrl = page.url();
     await page.goto("about:blank");
     await page.goBack({ waitUntil: "domcontentloaded" });
     await expect(page.locator("article.markdown")).toContainText(
       "Viewer credential browser conformance",
     );
-    await expect(page).toHaveURL(finalUrl);
-    expect(new URL(page.url()).hash).toBe("");
-    expect(page.url().includes(seeded.secret)).toBe(false);
+    await expect(page).toHaveURL(finalLocation.href);
     expect(exchangeRequests).toHaveLength(1);
     expect(exfiltrationRequests).toHaveLength(0);
   } finally {
