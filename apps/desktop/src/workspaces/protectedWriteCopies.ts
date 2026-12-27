@@ -6,10 +6,10 @@ import { atomicWriteFile } from "../atomicReplaceFile";
 import { PROTECTED_COPY_FINAL_ERROR } from "../ipc/errorWords";
 import {
   localStateFolder,
-  localStateOpened,
-  LocalStateUnavailableError,
+  retryAfterLocalStateOpen,
   type LocalStateWorkspace,
 } from "./workspaceLocalState";
+import { createWriteCopyQueue } from "./writeCopyQueue";
 
 // Text of a protected file that a sync was about to replace and History did
 // not hold. It stays on this computer: `.dohc` is never captured, synced,
@@ -52,7 +52,7 @@ export class ProtectedCopyFinalError extends Error {
   override name = PROTECTED_COPY_FINAL_ERROR;
 }
 
-export class ProtectedCopyIdError extends Error {
+class ProtectedCopyIdError extends Error {
   override name = "ProtectedCopyIdError";
   constructor() {
     super("That protected copy id is not valid.");
@@ -87,15 +87,7 @@ async function readCopy(dir: string, name: string): Promise<ProtectedCopy> {
 }
 
 export function protectedWriteCopies(workspace: LocalStateWorkspace) {
-  let pending = Promise.resolve();
-  function enqueue<T>(task: () => Promise<T>): Promise<T> {
-    const result = pending.then(task);
-    pending = result.then(
-      () => undefined,
-      () => undefined,
-    );
-    return result;
-  }
+  const enqueue = createWriteCopyQueue();
   const directory = () => localStateFolder(workspace, "protected-copies", guard);
   // Facts by file name, so a poll rereads no text. Each name is written once.
   const known = new Map<string, CopyFacts>();
@@ -130,12 +122,7 @@ export function protectedWriteCopies(workspace: LocalStateWorkspace) {
       // Right after launch the sync client's first request reopens the
       // engine's binding, so a list refused meanwhile waits once for that open.
       return enqueue(async () => {
-        const copies = await load(onReadError).catch(async (error: unknown) => {
-          if (!(error instanceof LocalStateUnavailableError) || error.refusal !== "not-opened")
-            throw error;
-          await localStateOpened(workspace);
-          return load(onReadError);
-        });
+        const copies = await retryAfterLocalStateOpen(workspace, () => load(onReadError));
         return copies.map((copy): ProtectedCopyRow => [copy.path, copy.id, copy.createdAtMs]);
       });
     },
@@ -180,5 +167,3 @@ export function protectedWriteCopies(workspace: LocalStateWorkspace) {
     },
   };
 }
-
-export type ProtectedWriteCopies = ReturnType<typeof protectedWriteCopies>;

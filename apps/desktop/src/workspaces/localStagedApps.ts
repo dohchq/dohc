@@ -47,8 +47,7 @@ import {
 } from "./ownerAppPublication";
 import {
   localStateFolder,
-  localStateOpened,
-  LocalStateUnavailableError,
+  retryAfterLocalStateOpen,
   readOwnedLocalStateFolder,
 } from "./workspaceLocalState";
 import {
@@ -589,16 +588,13 @@ export function createLocalStagedApps(deps: LocalStagedAppsDependencies) {
     rootPath: deps.workspaceRoot,
     attachmentId: deps.attachmentId,
   };
-  const stagedRootForWrite = async (signal?: AbortSignal): Promise<string> => {
+  const stagedRootForWrite = (signal?: AbortSignal): Promise<string> => {
     const guard = { path: ".dohc/local/staged-apps", lead: "dohc could not stage this app." };
-    try {
-      return await localStateFolder(localState, "staged-apps", guard);
-    } catch (error) {
-      if (!(error instanceof LocalStateUnavailableError) || error.refusal !== "not-opened")
-        throw error;
-      await localStateOpened(localState, signal);
-      return await localStateFolder(localState, "staged-apps", guard);
-    }
+    return retryAfterLocalStateOpen(
+      localState,
+      () => localStateFolder(localState, "staged-apps", guard),
+      signal,
+    );
   };
   const removeStageDir = async (
     root: string,

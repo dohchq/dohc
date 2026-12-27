@@ -151,6 +151,22 @@ export async function localStateOpened(
   }
 }
 
+/** Retry once if the workspace was still opening. The signal limits only the wait. */
+export async function retryAfterLocalStateOpen<T>(
+  workspace: LocalStateWorkspace,
+  work: () => Promise<T>,
+  signal?: AbortSignal,
+): Promise<T> {
+  try {
+    return await work();
+  } catch (error) {
+    if (!(error instanceof LocalStateUnavailableError) || error.refusal !== "not-opened")
+      throw error;
+    await localStateOpened(workspace, signal);
+    return work();
+  }
+}
+
 /**
  * The workspace's `.dohc/local` for a reader, or null when it is not a real
  * folder in the workspace. Throws LocalStateUnavailableError("denied") when

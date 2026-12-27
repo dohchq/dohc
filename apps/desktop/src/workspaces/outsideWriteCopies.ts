@@ -23,11 +23,11 @@ import {
   currentLocalStateOpen,
   existingLocalStateDir,
   localStateFolder,
-  localStateOpened,
-  LocalStateUnavailableError,
+  retryAfterLocalStateOpen,
   type LocalStateWorkspace,
 } from "./workspaceLocalState";
 import { assertResolvedWorkspacePath } from "./workspaceRealPath";
+import { createWriteCopyQueue } from "./writeCopyQueue";
 
 const CopyRecord = z
   .object({
@@ -137,15 +137,7 @@ export class OutsideWriteCopyError extends Error {
 // These copies are ordinary files. The native keptCopies API can list and
 // move native displacements, but cannot register a desktop preimage.
 export function outsideWriteCopies(workspace: LocalStateWorkspace) {
-  let pending = Promise.resolve();
-  function enqueue<T>(task: () => Promise<T>): Promise<T> {
-    const result = pending.then(task);
-    pending = result.then(
-      () => undefined,
-      () => undefined,
-    );
-    return result;
-  }
+  const enqueue = createWriteCopyQueue();
   const copyFailure = async (path: string, cause: unknown): Promise<never> => {
     throw await OutsideWriteCopyError.from(path, cause, workspace.rootPath);
   };
@@ -700,14 +692,7 @@ export function outsideWriteCopies(workspace: LocalStateWorkspace) {
     ): Promise<[string, string, string][]> {
       // Right after launch the sync client's first request reopens the
       // engine's binding, so a list refused meanwhile waits once for that open.
-      return enqueue(() =>
-        list(onReadError).catch(async (error: unknown) => {
-          if (!(error instanceof LocalStateUnavailableError) || error.refusal !== "not-opened")
-            throw error;
-          await localStateOpened(workspace);
-          return list(onReadError);
-        }),
-      );
+      return enqueue(() => retryAfterLocalStateOpen(workspace, () => list(onReadError)));
     },
     beforeWrite(
       path: string,

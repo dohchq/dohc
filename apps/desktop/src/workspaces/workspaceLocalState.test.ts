@@ -24,6 +24,7 @@ import {
   readLocalStateFrom,
   readOwnedLocalState,
   readOwnedLocalStateFolder,
+  retryAfterLocalStateOpen,
 } from "./workspaceLocalState";
 import { canOpenWithoutStore } from "./collectionsHolder";
 import { recordJoined } from "./syncHistory";
@@ -126,6 +127,36 @@ describe("an older home with no list storage or staged app decisions", () => {
 });
 
 describe("this computer's .dohc/local", () => {
+  it("stops waiting on abort and reports the result of the one retry", async () => {
+    const workspace = { workspaceId: "opening", rootPath: await createTestScratch("opening-") };
+    const controller = new AbortController();
+    const waiting = Promise.withResolvers<void>();
+    const opening = Promise.withResolvers<void>();
+    readLocalStateFrom({
+      currentBinding: () => null,
+      localStateOpenAt: async () => null,
+      openInProgress: () => {
+        waiting.resolve();
+        return opening.promise;
+      },
+    });
+    const failure = new Error("still unavailable");
+    const work = vi
+      .fn<() => Promise<string>>()
+      .mockRejectedValueOnce(new LocalStateUnavailableError("not-opened"))
+      .mockRejectedValue(failure);
+    try {
+      const result = retryAfterLocalStateOpen(workspace, work, controller.signal);
+      await waiting.promise;
+      controller.abort();
+      await expect(result).rejects.toBe(failure);
+      expect(work).toHaveBeenCalledTimes(2);
+    } finally {
+      opening.resolve();
+      readLocalStateFrom(null);
+    }
+  });
+
   it("refuses a writer until this workspace's engine open finished, and creates nothing", async () => {
     const { workspace, open } = await engine();
     expect(await refusal(localStateDir(workspace))).toBe("not-opened");

@@ -117,7 +117,7 @@ import {
 } from "./localDatasetFolders";
 import {
   currentLocalStateOpen,
-  localStateOpened,
+  retryAfterLocalStateOpen,
   LocalStateUnavailableError,
   readOwnedLocalState,
   type LocalStateWorkspace,
@@ -2647,18 +2647,11 @@ async function assertStoreFiles(path: string): Promise<void> {
 // A Collection folder in `.dohc/local`, which only the engine's open
 // prepares. It waits for an open already under way, never starts one, and
 // refuses if the folder still isn't ready.
-async function folderOnceOpened(
+function folderOnceOpened(
   localState: LocalStateWorkspace,
   folder: LocalDatasetFolder,
 ): Promise<string> {
-  try {
-    return await localDatasetFolder(localState, folder);
-  } catch (error) {
-    if (!(error instanceof LocalStateUnavailableError) || error.refusal !== "not-opened")
-      throw error;
-    await localStateOpened(localState);
-    return await localDatasetFolder(localState, folder);
-  }
+  return retryAfterLocalStateOpen(localState, () => localDatasetFolder(localState, folder));
 }
 
 // The folder of the store at `store`, such as OLD_STORE_PATH, once each
