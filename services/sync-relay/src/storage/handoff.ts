@@ -128,13 +128,14 @@ export function redeemLinkHandoffCode(
     if (!constantTimeHashEqual(input.codeHash, code.codeHash)) {
       return { ok: false };
     }
-    const deleteCode = (): void => {
+    const refuseAndConsume = (): LinkHandoffRedeemResult => {
       storage.db
         .prepare(
           `DELETE FROM sync_relay_link_handoff_codes
              WHERE code_id = ? AND code_hash = ?`,
         )
         .run(code.codeId, code.codeHash);
+      return { ok: false };
     };
     const recordResultGrant = (grantId: string): boolean => {
       const recorded = storage.db
@@ -146,21 +147,13 @@ export function redeemLinkHandoffCode(
         .run(grantId, code.codeId, code.codeHash);
       return Number(recorded.changes ?? 0) === 1;
     };
-    if (code.expiresAtMs <= input.redeemedAtMs) {
-      deleteCode();
-      return { ok: false };
-    }
+    if (code.expiresAtMs <= input.redeemedAtMs) return refuseAndConsume();
 
     const replayedGrant =
       code.resultGrantId === null ? null : storage.getShareGrant(code.resultGrantId);
     if (code.resultGrantId !== null && replayedGrant?.principalUserId !== input.principalUserId) {
       return { ok: false };
     }
-
-    const refuseAndConsume = (): LinkHandoffRedeemResult => {
-      deleteCode();
-      return { ok: false };
-    };
 
     let authorized = false;
     try {

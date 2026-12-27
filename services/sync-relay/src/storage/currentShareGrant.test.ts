@@ -7,7 +7,7 @@ import {
   type CurrentShareGrantQuery,
 } from "./currentShareGrant";
 import { insertShareGrant } from "./shares";
-import type { SyncRelayShareGrantRow } from "./types";
+import type { SyncRelayShareGrantRow, SyncRelayStorage } from "./types";
 
 afterEach(closeTestStorages);
 
@@ -140,6 +140,24 @@ describe("readCurrentShareGrant", () => {
 });
 
 describe("link transitions derived from a grant", () => {
+  const handoffCode = (codeId: string) => ({
+    codeId,
+    codeHash: `${codeId}-hash`,
+    grantId: "link",
+    generation: 1,
+    mintedAtMs: 10,
+    expiresAtMs: 100,
+  });
+  function redeemHeld(storage: SyncRelayStorage, principalUserId: string, grantId: string) {
+    return storage.redeemLinkHandoffCode({
+      codeHash: "held-hash",
+      principalUserId,
+      redeemedAtMs: 20,
+      mintGrantId: () => grantId,
+      guard: () => true,
+    });
+  }
+
   it("refuse sessions and handoff codes once the granter lost the workspace", async () => {
     const { storage, raw } = await fixture();
     const session = (sessionId: string) => ({
@@ -150,33 +168,20 @@ describe("link transitions derived from a grant", () => {
       mintedAtMs: 10,
       expiresAtMs: 100,
     });
-    const code = (codeId: string) => ({
-      codeId,
-      codeHash: `${codeId}-hash`,
-      grantId: "link",
-      generation: 1,
-      mintedAtMs: 10,
-      expiresAtMs: 100,
-    });
-    const redeem = () =>
-      storage.redeemLinkHandoffCode({
-        codeHash: "held-hash",
-        principalUserId: "visitor",
-        redeemedAtMs: 20,
-        mintGrantId: () => "redeemed",
-        guard: () => true,
-      });
+    const mint = (codeId: string) =>
+      storage.mintLinkHandoffCode({ code: handoffCode(codeId), guard: () => true });
+    const redeem = () => redeemHeld(storage, "visitor", "redeemed");
     expect(storage.mintLinkSession({ session: session("before") })).toBe(true);
-    expect(storage.mintLinkHandoffCode({ code: code("held"), guard: () => true })).toBe(true);
+    expect(mint("held")).toBe(true);
 
     raw.prepare("UPDATE sync_relay_workspaces SET owner_user_id = 'new-owner'").run();
     expect(storage.mintLinkSession({ session: session("after") })).toBe(false);
-    expect(storage.mintLinkHandoffCode({ code: code("late"), guard: () => true })).toBe(false);
+    expect(mint("late")).toBe(false);
     expect(redeem()).toEqual({ ok: false });
     expect(storage.hasLinkHandoffCode("held-hash")).toBe(false);
 
     raw.prepare("UPDATE sync_relay_workspaces SET owner_user_id = 'owner'").run();
-    expect(storage.mintLinkHandoffCode({ code: code("held"), guard: () => true })).toBe(true);
+    expect(mint("held")).toBe(true);
     expect(redeem()).toMatchObject({
       ok: true,
       grant: { grantId: "redeemed", parentGrantId: "link" },
@@ -185,22 +190,8 @@ describe("link transitions derived from a grant", () => {
 
   it("return an existing named grant from a handoff code only while it is current", async () => {
     const { storage, raw } = await fixture();
-    const code = {
-      codeId: "held",
-      codeHash: "held-hash",
-      grantId: "link",
-      generation: 1,
-      mintedAtMs: 10,
-      expiresAtMs: 100,
-    };
-    const redeem = () =>
-      storage.redeemLinkHandoffCode({
-        codeHash: "held-hash",
-        principalUserId: "holder",
-        redeemedAtMs: 20,
-        mintGrantId: () => "unused",
-        guard: () => true,
-      });
+    const code = handoffCode("held");
+    const redeem = () => redeemHeld(storage, "holder", "unused");
     const setLinkAccess = (access: string) =>
       raw
         .prepare("UPDATE sync_relay_share_grants SET access = ? WHERE grant_id = 'link'")

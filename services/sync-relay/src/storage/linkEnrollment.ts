@@ -1,6 +1,6 @@
 import type { StorageContext } from "./context";
 import type { SyncRelayLinkPrincipalRow } from "./types";
-import { nullableText, rowToLinkPrincipalRow } from "./rows";
+import { nullableText } from "./rows";
 import { LINK_DISCUSSION_PRINCIPAL_FIXED_STORAGE_BYTES } from "./limits";
 import { currentShareGrantSql } from "./currentShareGrant";
 
@@ -29,12 +29,10 @@ export function readLinkEnrollment(
     .get(input.capabilityHash);
   if (!authority || Number(authority.minted_at_ms) > now || Number(authority.expires_at_ms) <= now)
     return null;
-  const row = storage.db
-    .prepare(`SELECT principal_id, grant_id, mint_generation, profile_token_hash,
-      display_name, created_at_ms, blocked_at_ms, discussion_revision, storage_bytes
-    FROM sync_relay_link_principals WHERE grant_id = ? AND profile_token_hash = ? LIMIT 1`)
-    .get(authority.grant_id, input.profileTokenHash);
-  const principal = row ? rowToLinkPrincipalRow(row) : null;
+  const principal = storage.getLinkPrincipalForGrantProfile(
+    String(authority.grant_id),
+    input.profileTokenHash,
+  );
   const sessionPrincipalId = nullableText(authority.session_principal_id);
   if (sessionPrincipalId !== null && sessionPrincipalId !== principal?.principalId) return null;
   return { authority, principal, sessionPrincipalId };
