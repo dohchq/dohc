@@ -70,6 +70,51 @@ macro_rules! assert_invalid_refusal {
     };
 }
 
+pub(crate) fn claim_observed_owner(
+    store: &mut EngineStore,
+    object: &str,
+    path: &str,
+    original: &[u8],
+) -> (
+    dohc_engine_collab::owner_outbox::draft::ObservedOwnerBinding,
+    Vec<u8>,
+) {
+    use dohc_engine_collab::owner_outbox::{OwnerOutboxLimits, draft::ObservedOwnerBinding};
+    use dohc_engine_collab::{ContentKind, DocKey, LiveObjectBinding};
+    let key = DocKey::new("ws", "main", object).unwrap();
+    dohc_engine_collab::claim_base(store, &key, ContentKind::Richdoc, original, &NoFaults, 2)
+        .unwrap();
+    let checkpoint = store
+        .read_with(|conn| dohc_engine_collab::load_doc_in(conn, &key))
+        .unwrap()
+        .encode_full_state();
+    let observed = ObservedOwnerBinding {
+        binding: LiveObjectBinding {
+            workspace_id: "ws".into(),
+            main_version_id: "main".into(),
+            object_id: object.into(),
+            lineage_claim_id: dohc_engine_storage::hex_sha256(original),
+            current_path: path.into(),
+            selector_paths: vec![path.into()],
+            restore_fence_generation: 0,
+        },
+        relay_database_namespace: "relay".into(),
+        revision: 1,
+        accepted_cursor: 0,
+        native_head_sequence: store
+            .read_with(|conn| dohc_engine_collab::read_marker_in(conn, &key))
+            .unwrap()
+            .unwrap()
+            .head_update_seq,
+        checkpoint_digest: dohc_engine_storage::hex_sha256(&checkpoint),
+        limits: OwnerOutboxLimits {
+            max_pending_bytes: 1_000_000,
+            max_pending_age_ms: 60_000,
+        },
+    };
+    (observed, checkpoint)
+}
+
 fn seed_blob(engine: &mut EngineStore, text: &str) -> String {
     let sha = dohc_engine_storage::hex_sha256(text.as_bytes());
     engine
