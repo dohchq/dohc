@@ -1,4 +1,4 @@
-use super::body_sequence::tests::{same_document, shown};
+use super::body_sequence::tests::{opened, same_document, shown};
 use super::*;
 
 const FOLDS: &str =
@@ -25,15 +25,6 @@ struct After {
     markdown: String,
 }
 
-fn note(before: &str) -> Ydoc {
-    let doc = Ydoc::wire();
-    let update = base64::engine::general_purpose::STANDARD
-        .decode(before)
-        .expect("base64");
-    doc.apply(&update).expect("the note applies");
-    doc
-}
-
 fn reading(doc: &Ydoc) -> Result<(serde_json::Value, String), CollabError> {
     let sequence = doc.doc.get_or_insert_text(ROOT_SEQUENCE);
     let containers = doc.doc.get_or_insert_map(ROOT_CONTAINERS);
@@ -47,13 +38,13 @@ fn reading(doc: &Ydoc) -> Result<(serde_json::Value, String), CollabError> {
 }
 
 fn folded(fold: &Fold) -> Result<(serde_json::Value, String), CollabError> {
-    let doc = note(&fold.before);
+    let doc = opened(&fold.before);
     doc.rewrite_content_to_markdown_for_fold(ContentKind::Richdoc, &fold.file)?;
     reading(&doc)
 }
 
 fn beside_its_peer(fold: &Fold, peer: &Peer) -> Result<String, CollabError> {
-    let doc = note(&fold.before);
+    let doc = opened(&fold.before);
     doc.rewrite_content_to_markdown_for_fold(ContentKind::Richdoc, &fold.file)?;
     let update = base64::engine::general_purpose::STANDARD
         .decode(&peer.update)
@@ -146,7 +137,7 @@ fn outside_inline_syntax_keeps_its_editor_reading_and_original_bytes() {
             ]),
         ),
     ] {
-        let doc = seeded(2, "Before\n");
+        let doc = seeded("Before\n");
         doc.fold_outside_save_derived(ContentKind::Richdoc, source, Some("Before\n"))
             .unwrap();
         let (body, canonical) = reading(&doc).unwrap();
@@ -156,7 +147,7 @@ fn outside_inline_syntax_keeps_its_editor_reading_and_original_bytes() {
             (source != canonical).then_some(source),
             "{source:?}"
         );
-        let reopened = seeded(2, "Before\n");
+        let reopened = seeded("Before\n");
         reopened
             .fold_outside_save_derived(ContentKind::Richdoc, &canonical, Some("Before\n"))
             .unwrap();
@@ -167,7 +158,7 @@ fn outside_inline_syntax_keeps_its_editor_reading_and_original_bytes() {
 
 #[test]
 fn held_source_leaves_the_note_untouched_until_a_supported_save() {
-    let doc = seeded(2, "Before\n");
+    let doc = seeded("Before\n");
     let before = doc.encode_full_state();
     for source in [
         "Before\n\n<div>\nplain\n</div>\n",
@@ -196,7 +187,7 @@ fn an_outside_table_save_keeps_the_table_and_a_peers_paragraph_edit() {
 
     let before = "Before\n\nAfter\n";
     let file = "Before\n\n| h | a |\n| :- | -: |\n| **bold** | `x|y` |\n| &#32; left \\| right | x |\n| `C:\\Users` | `, ` |\n\nAfter\n";
-    let doc = seeded(2, before);
+    let doc = seeded(before);
     doc.fold_outside_save_derived(ContentKind::Richdoc, file, Some(before))
         .unwrap();
     assert_eq!(doc.note_schema_version(), 2);
@@ -269,7 +260,7 @@ fn an_outside_table_save_keeps_the_table_and_a_peers_paragraph_edit() {
 
 #[test]
 fn a_rewrite_whose_reread_fails_leaves_its_note_alone() {
-    let doc = note(&shared_folds()[0].before);
+    let doc = opened(&shared_folds()[0].before);
     let (state, vector) = (doc.encode_full_state(), doc.encode_state_vector());
     let refused = refusing_the_reread_here(|| {
         doc.rewrite_content_to_markdown_for_fold(ContentKind::Richdoc, "Changed\n")
@@ -288,22 +279,28 @@ const CLIENTS: [u64; 3] = [
     0x1A_2B3C_4D5E_6F72,
 ];
 
-fn seeded(format: u8, file: &str) -> Ydoc {
-    let doc = Ydoc::with_client_id(CLIENTS[0]);
-    if format == 2 {
-        let meta = doc.doc.get_or_insert_map(ROOT_META);
-        meta.insert(
-            &mut doc.doc.transact_mut(),
-            "schemaVersion",
-            Any::Number(2.0),
-        );
+fn random_from(mut state: u64) -> impl FnMut(usize) -> usize {
+    move |below| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        (state % below as u64) as usize
     }
-    doc.rewrite_content_to_markdown_for_fold(ContentKind::Richdoc, file)
-        .expect("the seed");
+}
+
+fn seeded(file: &str) -> Ydoc {
+    let doc = Ydoc::with_client_id(CLIENTS[0]);
+    let meta = doc.doc.get_or_insert_map(ROOT_META);
+    meta.insert(
+        &mut doc.doc.transact_mut(),
+        "schemaVersion",
+        Any::Number(2.0),
+    );
+    fold(&doc, file);
     doc
 }
 
-fn copy(doc: &Ydoc, client: u64) -> Ydoc {
+pub(super) fn copy(doc: &Ydoc, client: u64) -> Ydoc {
     let copy = Ydoc::with_client_id(client);
     copy.apply(&doc.encode_full_state()).expect("the copy");
     copy
@@ -318,7 +315,7 @@ fn sequence_length(doc: &Ydoc) -> usize {
 #[test]
 fn a_fold_keeps_the_letters_a_peer_is_typing_into() {
     let note = "one\n\ntwo\n\nthree\n";
-    for (folded, typed, merged) in [
+    for (folded, typed, both) in [
         (
             "two\n\nthree\n",
             "one\n\ntwoX\n\nthree\n",
@@ -335,8 +332,7 @@ fn a_fold_keeps_the_letters_a_peer_is_typing_into() {
             "one\n\n- two\n\nXthree\n",
         ),
     ] {
-        let base = seeded(2, note);
-        let (ours, theirs) = (copy(&base, CLIENTS[1]), copy(&base, CLIENTS[2]));
+        let (ours, theirs) = peers(&seeded(note));
         let ours_update = ours
             .rewrite_content_to_markdown_for_fold(ContentKind::Richdoc, folded)
             .expect("our fold");
@@ -346,7 +342,7 @@ fn a_fold_keeps_the_letters_a_peer_is_typing_into() {
         ours.apply(&theirs_update).unwrap();
         theirs.apply(&ours_update).unwrap();
         for doc in [&ours, &theirs] {
-            assert_eq!(doc.project(ContentKind::Richdoc).unwrap().content, merged);
+            assert_eq!(markdown_of(doc), both);
         }
     }
 }
@@ -408,7 +404,7 @@ fn peers(base: &Ydoc) -> (Ydoc, Ydoc) {
 
 #[test]
 fn a_formatting_only_save_keeps_a_peer_delete() {
-    let base = seeded(2, "ab\n");
+    let base = seeded("ab\n");
     let (ours, theirs) = peers(&base);
     let length = sequence_length(&ours);
     fold(&ours, "**ab**\n");
@@ -425,10 +421,7 @@ fn folded_while(
     file: &str,
     edit: impl FnOnce(&mut yrs::TransactionMut, &yrs::TextRef, &MapRef),
 ) -> [String; 2] {
-    let (ours, theirs) = peers(&seeded(2, base));
-    fold(&ours, file);
-    edited(&theirs, edit);
-    merged(&ours, &theirs)
+    folded_beside(base, file, |doc| edited(doc, edit))
 }
 
 #[test]
@@ -454,7 +447,7 @@ fn a_line_added_or_deleted_takes_no_letters_from_the_line_above() {
     );
     assert_eq!(kept, [after, after]);
 
-    let (ours, theirs) = peers(&seeded(2, "# Title\n\nTitle\n"));
+    let (ours, theirs) = peers(&seeded("# Title\n\nTitle\n"));
     fold(&ours, "# Title\n");
     let title = boundaries(&theirs).swap_remove(0);
     edited(&theirs, move |txn, _, _| {
@@ -473,11 +466,10 @@ fn a_line_added_or_deleted_takes_no_letters_from_the_line_above() {
         sequence.remove_range(txn, 2, 1)
     });
     expect(kept, rule.1);
-    let level = [("level", Any::Number(2.0))];
     let (title, ruled) = ("# Title\n", "---\n\n# Title\n");
-    let kept = folded_beside(title, ruled, |doc| last_line_given(doc, &level));
+    let kept = folded_beside(title, ruled, set_last_heading_level);
     expect(kept, "***\n\n## Title\n");
-    let kept = folded_beside(ruled, title, |doc| last_line_given(doc, &level));
+    let kept = folded_beside(ruled, title, set_last_heading_level);
     expect(kept, "## Title\n");
     let kept = folded_beside("- [ ] a\n", "---\n\n- [ ] a\n", |doc| {
         let item = path_of(doc, 0).swap_remove(1);
@@ -490,23 +482,20 @@ fn a_line_added_or_deleted_takes_no_letters_from_the_line_above() {
 }
 
 fn folded_beside(base: &str, file: &str, peer: impl FnOnce(&Ydoc)) -> [String; 2] {
-    let (ours, theirs) = peers(&seeded(2, base));
+    let (ours, theirs) = peers(&seeded(base));
     fold(&ours, file);
     peer(&theirs);
     merged(&ours, &theirs)
 }
 
-fn last_line_given(doc: &Ydoc, attributes: &[(&'static str, Any)]) {
+fn set_last_heading_level(doc: &Ydoc) {
     let line = boundaries(doc).pop().unwrap();
-    let attributes = attributes.to_vec();
-    edited(doc, move |txn, _, _| {
-        for (name, value) in attributes {
-            line.insert_attribute(txn, name, value);
-        }
+    edited(doc, |txn, _, _| {
+        line.insert_attribute(txn, "level", Any::Number(2.0));
     });
 }
 
-fn writers(update: &[u8]) -> Vec<u64> {
+pub(super) fn writers(update: &[u8]) -> Vec<u64> {
     let update = Update::decode_v1(update).expect("an update");
     let mut clients: Vec<u64> = update.state_vector().iter().map(|(c, _)| c.get()).collect();
     clients.sort_unstable();
@@ -515,7 +504,7 @@ fn writers(update: &[u8]) -> Vec<u64> {
 
 #[test]
 fn two_computers_that_take_in_the_same_outside_save_in_format_two_write_it_once() {
-    let note = seeded(2, "# Plan\n\n- [ ] a\n  - b\n\nText\n");
+    let note = seeded("# Plan\n\n- [ ] a\n  - b\n\nText\n");
     let fold = |client: u64, file: &str| {
         let doc = copy(&note, client);
         let update = doc
@@ -642,10 +631,10 @@ fn saves_of_other_lines_come_out_whole_beside_each_other() {
         ("around a run of repeated lines that grew", "Aa\n\nxx\n\nxx\n\nxx\n\nxx\n\nZz\n", ["Aa one\n\nxx\n\nxx\n\nxx\n\nxx\n\nxx\n\nZz one\n", "Aa\n\nxx first\n\nxx\n\nxx third\n\nxx\n\nZz\n"], "Aa one\n\nxx first\n\nxx\n\nxx third\n\nxx\n\nxx\n\nZz one\n"),
     ];
     let mut wrong = Vec::new();
-    let written = |file: &str| markdown_of(&seeded(2, file));
+    let written = |file: &str| markdown_of(&seeded(file));
     for (name, base, saves, whole) in cases {
         for [mine, other] in [saves, [saves[1], saves[0]]] {
-            let (ours, theirs) = peers(&seeded(2, base));
+            let (ours, theirs) = peers(&seeded(base));
             fold(&ours, mine);
             fold(&theirs, other);
             assert_eq!(
@@ -680,7 +669,7 @@ fn typing_at_the_end_of_a_changed_line_stays_there_beside_empty_lines() {
     let save = "Alpha saved.\n\nDelta four.\n\nEpsilon saved.\n";
     let whole = "Alpha saved.\n\nDelta four.\n\nEpsilon saved. TYPED\n";
     for empty in [0, 1] {
-        let live = seeded(2, base);
+        let live = seeded(base);
         if empty == 1 {
             add_empty_line(&live);
         }
@@ -704,7 +693,7 @@ fn typing_at_the_end_of_a_changed_line_stays_there_beside_empty_lines() {
 
 #[test]
 fn a_save_keeps_what_a_peer_types_in_the_empty_line_below_the_last() {
-    let live = seeded(2, "One\n\nTwo\n");
+    let live = seeded("One\n\nTwo\n");
     add_empty_line(&live);
     let (ours, theirs) = peers(&live);
     fold(&ours, "One\n\nTwo more\n\nThree\n");
@@ -718,7 +707,7 @@ fn a_save_keeps_what_a_peer_types_in_the_empty_line_below_the_last() {
 
 /// What two saves of one note merge into, in either order, or where they differ.
 fn both_saves(base: &str, mine: &str, other: &str) -> String {
-    let live = seeded(2, base);
+    let live = seeded(base);
     add_empty_line(&live);
     let merged = [[1, 2], [2, 1]].map(|order| {
         let [ours, theirs] = order.map(|client| copy(&live, CLIENTS[client]));
@@ -815,7 +804,7 @@ fn a_save_weighs_a_bounded_number_of_lines() {
 
 /// What a peer's change of one setting and a save merge into, in both orders.
 fn setting_beside(base: &str, save: &str, change: impl Fn(&Ydoc)) -> [String; 2] {
-    let live = seeded(2, base);
+    let live = seeded(base);
     add_empty_line(&live);
     [[1, 2], [2, 1]].map(|order| {
         let [theirs, ours] = order.map(|client| copy(&live, CLIENTS[client]));
@@ -942,7 +931,7 @@ fn a_containers_settings_tell_equal_lines_apart() {
 /// each line is in.
 #[test]
 fn an_unread_embed_at_the_start_leaves_each_line_in_its_block() {
-    let live = seeded(2, "A\n\n# xx\n\nxx\n\n## xx\n\nZ\n");
+    let live = seeded("A\n\n# xx\n\nxx\n\n## xx\n\nZ\n");
     edited(&live, |txn, sequence, _| {
         sequence.insert_embed(txn, 0, Any::from("unread"));
     });
@@ -959,7 +948,7 @@ fn words_typed_below_an_empty_last_block_stay_below_it() {
     let mut wrong = Vec::new();
     for end in EMPTY_ENDS {
         let file = |first: &str| format!("{first}\n\n{end}\n");
-        let live = seeded(2, &file("One"));
+        let live = seeded(&file("One"));
         add_empty_line(&live);
         let (ours, theirs) = peers(&live);
         fold(&ours, &file("Two"));
@@ -967,7 +956,7 @@ fn words_typed_below_an_empty_last_block_stay_below_it() {
             let end = sequence.len(txn);
             sequence.insert(txn, end, "Typed");
         });
-        let whole = markdown_of(&seeded(2, &(file("Two") + "\nTyped\n")));
+        let whole = markdown_of(&seeded(&(file("Two") + "\nTyped\n")));
         let merged = merged(&ours, &theirs);
         if merged != [whole.clone(), whole.clone()] {
             wrong.push(format!("{end:?}: {merged:?}"));
@@ -1063,7 +1052,7 @@ fn saves_beside_a_live_empty_line_and_equal_lines_come_out_whole() {
     for (name, base, saves, whole) in cases {
         for empty in [false, true] {
             for order in [[1, 2], [2, 1]] {
-                let live = seeded(2, &base);
+                let live = seeded(&base);
                 if empty {
                     add_empty_line(&live);
                 }
@@ -1084,13 +1073,7 @@ fn saves_beside_a_live_empty_line_and_equal_lines_come_out_whole() {
 /// computers saved reads the same on both.
 #[test]
 fn random_saves_read_as_their_file_and_merge_alike() {
-    let mut state = 0x2545_f491_u64;
-    let mut random = |below: usize| {
-        state ^= state << 13;
-        state ^= state >> 7;
-        state ^= state << 17;
-        (state % below as u64) as usize
-    };
+    let mut random = random_from(0x2545_f491_u64);
     let words = [
         "ab",
         "bc",
@@ -1155,7 +1138,7 @@ fn random_saves_read_as_their_file_and_merge_alike() {
             front[random(3)].to_owned() + &blocks.join("\n\n") + "\n"
         };
         let saves = [save(&mut random), save(&mut random)];
-        let note = seeded(2, &(base.join("\n\n") + "\n"));
+        let note = seeded(&(base.join("\n\n") + "\n"));
         if random(2) == 0 {
             // Some lines lose their own boundary, as after a join.
             for _ in 0..1 + random(3) {
@@ -1192,7 +1175,7 @@ fn random_saves_read_as_their_file_and_merge_alike() {
             fold(doc, file);
             assert_eq!(
                 markdown_of(doc),
-                markdown_of(&seeded(2, file)),
+                markdown_of(&seeded(file)),
                 "{round}: {base:?} to {file:?}"
             );
         }
@@ -1207,7 +1190,7 @@ fn random_saves_read_as_their_file_and_merge_alike() {
 fn a_save_writes_only_the_lines_it_changes() {
     let lines: Vec<String> = (0..200).map(|n| format!("item {n} of the list")).collect();
     let file = |lines: &[String]| lines.join("\n\n") + "\n";
-    let (doc, mut saved) = (seeded(2, &file(&lines)), lines);
+    let (doc, mut saved) = (seeded(&file(&lines)), lines);
     for at in [0, 99, 199] {
         saved[at].push('!');
     }
@@ -1224,9 +1207,10 @@ fn two_changes_beside_a_bare_line_leak_no_formatting() {
     use yrs::types::{text::TextItem, Attrs};
     let bold = || Attrs::from([(Arc::from("bold"), Any::from(HashMap::<String, Any>::new()))]);
     let items = |tag: &str, marks: Attrs, file: &str| {
-        let doc = seeded(2, "x\n");
+        let doc = seeded("x\n");
+        let line = boundaries(&doc).swap_remove(0);
         edited(&doc, |txn, sequence, _| {
-            boundary_becomes(txn, sequence, tag);
+            line.insert_attribute(txn, "type", tag);
             sequence.remove_range(txn, 1, 1);
             sequence.insert_with_attributes(txn, 1, "ab", marks);
             let image = sequence.insert_embed(txn, 3, yrs::XmlElementPrelim::empty("image"));
@@ -1234,7 +1218,7 @@ fn two_changes_beside_a_bare_line_leak_no_formatting() {
         });
         assert_eq!(boundaries(&doc).len(), 1);
         fold(&doc, file);
-        assert_eq!(markdown_of(&doc), markdown_of(&seeded(2, file)));
+        assert_eq!(markdown_of(&doc), markdown_of(&seeded(file)));
         let mut items = Vec::new();
         let sequence = doc.doc.get_or_insert_text(ROOT_SEQUENCE);
         let _ = sequence.try_visit_items(&doc.doc.transact(), |item| {
@@ -1256,17 +1240,6 @@ fn two_changes_beside_a_bare_line_leak_no_formatting() {
     );
 }
 
-fn boundary_becomes(txn: &mut yrs::TransactionMut, sequence: &yrs::TextRef, tag: &str) {
-    let mut line = None;
-    let _ = sequence.try_visit_items(txn, |item| {
-        if let yrs::types::text::TextItem::Embed(Out::YXmlElement(element)) = item {
-            line = Some(element);
-        }
-        Ok::<_, ()>(())
-    });
-    line.expect("the line").insert_attribute(txn, "type", tag);
-}
-
 /// Saves that a fold once refused, because the letters it wrote took marks that
 /// begin or end just after them.
 #[test]
@@ -1279,16 +1252,16 @@ fn letters_written_beside_marks_take_only_their_own() {
         ("One\n\nc**ab**\n", "Two\n\ncX**b**\n"),
         ("One\n\n*a***b***c*\n", "Two\n\n*a*X*c*\n"),
     ] {
-        let doc = seeded(2, before);
+        let doc = seeded(before);
         doc.rewrite_content_to_markdown_for_fold(ContentKind::Richdoc, after)
             .unwrap_or_else(|error| panic!("{before:?} to {after:?}: {error:?}"));
-        assert_eq!(markdown_of(&doc), markdown_of(&seeded(2, after)));
+        assert_eq!(markdown_of(&doc), markdown_of(&seeded(after)));
     }
 }
 
 #[test]
 fn bold_taken_off_by_a_peer_does_not_come_back_past_new_paragraphs() {
-    let base = seeded(2, "**one\ntwo\nthree\nfour\nfive** end\n\nNext\n");
+    let base = seeded("**one\ntwo\nthree\nfour\nfive** end\n\nNext\n");
     let (ours, theirs) = peers(&base);
     fold(
         &ours,
@@ -1305,13 +1278,7 @@ fn bold_taken_off_by_a_peer_does_not_come_back_past_new_paragraphs() {
 /// say which of them changed, so there the lines may come in another order.
 #[test]
 fn random_saves_of_lines_apart_merge_into_exactly_both() {
-    let mut state = 0x1234_5677_u64;
-    let mut random = |below: usize| {
-        state ^= state << 13;
-        state ^= state >> 7;
-        state ^= state << 17;
-        (state % below as u64) as usize
-    };
+    let mut random = random_from(0x1234_5677_u64);
     let marked = [
         "ab",
         "**ab** c",
@@ -1377,8 +1344,8 @@ fn random_saves_of_lines_apart_merge_into_exactly_both() {
         if mine == base || other == base || mine.is_empty() || other.is_empty() {
             continue;
         }
-        let both = markdown_of(&seeded(2, &file(&apply(&[&edits[0], &edits[1]]))));
-        let live = seeded(2, &file(&base));
+        let both = markdown_of(&seeded(&file(&apply(&[&edits[0], &edits[1]]))));
+        let live = seeded(&file(&base));
         if round % 4 < 2 {
             add_empty_line(&live);
         }
@@ -1414,7 +1381,7 @@ fn a_save_of_very_many_lines_is_written_as_one_range() {
                 .map(|n| format!("i{n}{end}\n\n"))
                 .collect::<String>()
         };
-        let doc = seeded(2, file("").trim_end());
+        let doc = seeded(file("").trim_end());
         let update = doc
             .rewrite_content_to_markdown_for_fold(ContentKind::Richdoc, file("!").trim_end())
             .expect("the fold");
@@ -1435,7 +1402,7 @@ fn only_a_block_that_takes_too_much_work_is_written_as_one_range() {
                 .collect();
             format!("Aa{start}\n\n```\n{code}```\n\nMid{mid}\n\nZz{start}\n")
         };
-        let (ours, theirs) = peers(&seeded(2, &file("", "")));
+        let (ours, theirs) = peers(&seeded(&file("", "")));
         let update = ours
             .rewrite_content_to_markdown_for_fold(ContentKind::Richdoc, &file("!", ""))
             .expect("the fold");
@@ -1457,7 +1424,7 @@ fn a_block_with_too_many_changes_of_formatting_is_written_as_one_range() {
                 .to_owned()
                 + "\n"
         };
-        let doc = seeded(2, &file(""));
+        let doc = seeded(&file(""));
         let update = doc
             .rewrite_content_to_markdown_for_fold(ContentKind::Richdoc, &file("**"))
             .expect("the fold");
@@ -1592,22 +1559,14 @@ fn says_where(had: &[Said], given: &[(Said, Option<usize>)], lines: &[usize]) ->
 /// How random saves of lines apart came out.
 #[derive(Debug, Default)]
 struct Tally {
-    checked: usize,
     clear: usize,
     refused: Vec<String>,
     differ: Vec<String>,
     broken: Vec<String>,
-    broken_unclear: Vec<String>,
 }
 
 fn random_mixed_saves(seed: u64, rounds: usize) -> Tally {
-    let mut state = seed;
-    let mut random = |below: usize| {
-        state ^= state << 13;
-        state ^= state >> 7;
-        state ^= state << 17;
-        (state % below as u64) as usize
-    };
+    let mut random = random_from(seed);
     let marked = ["ab", "**ab** c", "a *b*", "`ab`", "**a**X", "é😀"];
     let mut tally = Tally::default();
     for round in 0..rounds {
@@ -1755,10 +1714,10 @@ fn random_mixed_saves(seed: u64, rounds: usize) -> Tally {
             continue;
         }
         let [mine, other] = [written(&mine, end), written(&other, end)];
-        let mut both = shown_lines(&markdown_of(&seeded(
-            2,
-            &written(&apply(&[&edits[0], &edits[1]]).0, end),
-        )));
+        let mut both = shown_lines(&markdown_of(&seeded(&written(
+            &apply(&[&edits[0], &edits[1]]).0,
+            end,
+        ))));
         let types = random(3) == 0;
         if types {
             both.push("Typed".to_owned());
@@ -1772,9 +1731,8 @@ fn random_mixed_saves(seed: u64, rounds: usize) -> Tally {
         };
         let clear = says_where(&flat, &my_lines, &changed(1))
             && says_where(&flat, &other_lines, &changed(0));
-        let live = seeded(2, &written(&base, end));
+        let live = seeded(&written(&base, end));
         add_empty_line(&live);
-        tally.checked += 1;
         tally.clear += usize::from(clear);
         for order in [[1, 2], [2, 1]] {
             let [ours, theirs] = order.map(|client| copy(&live, CLIENTS[client]));
@@ -1806,9 +1764,8 @@ fn random_mixed_saves(seed: u64, rounds: usize) -> Tally {
                 break;
             }
             if shown_lines(&merged[0]) != both {
-                match clear {
-                    true => tally.broken.push(told(&merged[0])),
-                    false => tally.broken_unclear.push(told(&merged[0])),
+                if clear {
+                    tally.broken.push(told(&merged[0]));
                 }
                 break;
             }
@@ -1826,15 +1783,6 @@ fn random_mixed_saves(seed: u64, rounds: usize) -> Tally {
 fn random_saves_of_mixed_lines_apart_merge_into_both() {
     let tally = random_mixed_saves(0x0bad_cafe_u64, 1_000);
     let some = |all: &[String]| all.iter().take(4).cloned().collect::<Vec<_>>().join("\n");
-    println!(
-        "MIXED checked {} clear {} refused {} differ {} broken {} unclear {}",
-        tally.checked,
-        tally.clear,
-        tally.refused.len(),
-        tally.differ.len(),
-        tally.broken.len(),
-        tally.broken_unclear.len()
-    );
     assert!(tally.refused.is_empty(), "{}", some(&tally.refused));
     assert!(tally.differ.is_empty(), "{}", some(&tally.differ));
     assert!(tally.broken.is_empty(), "{}", some(&tally.broken));
@@ -1848,13 +1796,7 @@ fn a_random_join_that_asks_nobody_holds_both_changes_to_the_space() {
     // A line's indent, then each word with the space before it, and what
     // follows it.
     type Line = Vec<String>;
-    let mut state = 0x0dd_ba11_u64;
-    let mut random = |below: usize| {
-        state ^= state << 13;
-        state ^= state >> 7;
-        state ^= state << 17;
-        (state % below as u64) as usize
-    };
+    let mut random = random_from(0x0dd_ba11_u64);
     let written = |code: bool, lines: &[Line]| {
         let line = |line: &Line| {
             let mark = if code { "" } else { "-" };
@@ -1939,7 +1881,7 @@ fn a_random_join_that_asks_nobody_holds_both_changes_to_the_space() {
                 _ => sides[1][2] = vec![String::new(), fresh(&mut random)],
             }
         }
-        let live = seeded(2, &written(code, &base));
+        let live = seeded(&written(code, &base));
         let (ours, theirs) = peers(&live);
         fold(&ours, &written(code, &sides[0]));
         fold(&theirs, &written(code, &sides[1]));
@@ -1948,7 +1890,7 @@ fn a_random_join_that_asks_nobody_holds_both_changes_to_the_space() {
         if one == had || two == had {
             continue;
         }
-        let both = markdown_of(&seeded(2, &written(code, &both)));
+        let both = markdown_of(&seeded(&written(code, &both)));
         clashes += usize::from(clash);
         if dohc_engine_domain::holds_both_changes(&had, &one, &two, &joined) {
             quiet += 1;

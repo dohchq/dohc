@@ -1,6 +1,4 @@
-//! The Markdown every fixture document settles to, byte for byte. `GOLDEN` was
-//! taken before the settled-text rule moved behind one function, so a change
-//! here changes what an existing file settles to.
+//! A change to the golden Markdown changes what an existing file settles to.
 use super::*;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -90,16 +88,6 @@ fn outside_save(doc: Ydoc, file: &str) -> Option<Case> {
     })
 }
 
-fn format_two() -> Ydoc {
-    let doc = Ydoc::wire();
-    doc.doc.get_or_insert_map(ROOT_META).insert(
-        &mut doc.doc.transact_mut(),
-        "schemaVersion",
-        Any::Number(2.0),
-    );
-    doc
-}
-
 fn corpora() -> Vec<(&'static str, Vec<Case>)> {
     let witnesses = json(WITNESSES);
     let witnesses = witnesses
@@ -173,7 +161,7 @@ fn corpora() -> Vec<(&'static str, Vec<Case>)> {
         .collect();
     let seeded_format_two_saves = files
         .iter()
-        .filter_map(|file| outside_save(format_two(), file))
+        .filter_map(|file| outside_save(empty_format_two_note_for_test(), file))
         .collect();
     vec![
         ("witnesses", witnesses),
