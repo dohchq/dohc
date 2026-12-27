@@ -1809,17 +1809,7 @@ mod tests {
     #[test]
     fn paused_road_at_each_kill_point() {
         use super::super::release;
-        use dohc_engine_storage::{FaultAction, FaultInjector, FaultPoint};
-        struct Crash(FaultPoint);
-        impl FaultInjector for Crash {
-            fn poll(&self, point: FaultPoint) -> FaultAction {
-                if point == self.0 {
-                    FaultAction::Crash
-                } else {
-                    FaultAction::Continue
-                }
-            }
-        }
+        use dohc_engine_storage::FaultPoint;
         for point in [
             FaultPoint::StorageBeforePersist,
             FaultPoint::StorageAfterCommitBeforeAck,
@@ -1832,7 +1822,7 @@ mod tests {
                 &mut store,
                 &mut cache,
                 &pause_input(&observed),
-                &Crash(point),
+                dohc_engine_testkit::ScriptedFaults::crash_at(point).as_ref(),
             )
             .is_err());
             if point == FaultPoint::StorageBeforePersist {

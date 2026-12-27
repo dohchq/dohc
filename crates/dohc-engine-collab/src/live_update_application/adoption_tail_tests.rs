@@ -124,22 +124,14 @@ fn native_tail_event(
             first_seen_deletes: Some(vec![]),
             checkpoint_coverage: None,
         },
-        update_bytes: bytes.clone(),
+        update_bytes: bytes,
     }
 }
 
-fn native_tail_apply(
-    f: &mut Fixture,
-    bytes: Vec<u8>,
-    delivery: String,
-    cursor: i64,
-) -> LiveUpdateHostApplicationAck {
+fn native_tail_apply(f: &mut Fixture, bytes: Vec<u8>, delivery: String, cursor: i64) {
     let event = native_tail_event(f, bytes.clone(), delivery, cursor);
-    let ApplicationResult::Applied(ack, _) = apply_event(f, event).unwrap() else {
-        panic!("application refused")
-    };
+    applies(f, event);
     f.doc.apply(&bytes).unwrap();
-    ack
 }
 
 /// An adopted owner's native agent edit declares the agent its journal row
@@ -275,11 +267,7 @@ fn apply_recipient_edit(
         metadata: AdmittedLiveUpdateMetadata {
             accepted: RelayAcceptedLiveUpdate {
                 receipt: LiveUpdateReceipt {
-                    delivery_id: if cursor == 1 {
-                        "recipient-edit".into()
-                    } else {
-                        format!("recipient-edit-{cursor}")
-                    },
+                    delivery_id: format!("recipient-edit-{cursor}"),
                     update_digest: hex_sha256(&bytes),
                     journal_cursor: cursor,
                     accepting_host_epoch: 1,
