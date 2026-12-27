@@ -1,38 +1,19 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useLayoutEffect, useRef, useState } from "react";
 import { ArrowRight, Globe, LockKeyhole } from "lucide-react";
 import type { IntakeResult } from "../../ipc/bridgeContract";
 import { APP_LINK_SECRET, appLinkUrl } from "../appReviewCollectionContext";
 import { bridge } from "../bridge";
 import { CloudLogin } from "../CloudLogin";
+import { FIELD_TYPE_LABELS } from "../collections/FieldForm";
 import { ipcErrorMessage } from "../ipcError";
 import { CopyButton } from "../ui/CopyButton";
 import { serverName } from "../workbench/accessReason";
 import { useWorkspaceQuery } from "../workspace/useWorkspaceQuery";
 import { useWorkspaceSession } from "../workspace/workspaceSession";
+import { useSessionRefresh } from "./intakeDeliveryMonitor";
 import "./publish.css";
 
-function useSessionRefresh(retry?: () => Promise<void>) {
-  useEffect(() => {
-    if (!retry) return;
-    return bridge().onCloudSessionChanged(({ phase }) => {
-      if (phase === "ready") void retry();
-    });
-  }, [retry]);
-}
-
-export { IntakeDeliveryMonitor, useIntakeDelivery } from "./intakeDeliveryMonitor";
-
-const reason = (error: unknown) =>
-  error instanceof Error ? error.message : "Couldn’t check the form. Try again.";
-
-const FIELD_TYPE_LABELS: Record<string, string> = {
-  number: "Number",
-  checkbox: "Checkbox",
-  date: "Date",
-  url: "URL",
-  select: "Choice",
-  "multi-select": "Multi-choice",
-};
+const reason = (error: unknown) => ipcErrorMessage(error, "Couldn’t check the form. Try again.");
 
 const needsSyncGuidance = (message: string) =>
   /only add records|can't be filled|numbers its records|custom rules|sign-in/i.test(message);
@@ -310,7 +291,7 @@ export function CanvasPublish({
                     {details.fields.map((field) => (
                       <li key={field.fieldId}>
                         {field.name}
-                        {field.type && FIELD_TYPE_LABELS[field.type] && (
+                        {field.type && field.type !== "text" && (
                           <small>{FIELD_TYPE_LABELS[field.type]}</small>
                         )}
                         {field.required && <small>Required</small>}
@@ -441,7 +422,6 @@ type ListedPublication = Extract<
 type SyncedPublishedEntry = {
   appRoot: string;
   liveCount: number;
-  audiences: string[];
   attention: string | null;
 };
 
@@ -472,14 +452,9 @@ function groupSyncedPublications(rows: readonly ListedPublication[]): SyncedPubl
     const entry: SyncedPublishedEntry = byApp.get(appRoot) ?? {
       appRoot,
       liveCount: 0,
-      audiences: [],
       attention: null,
     };
-    if (live) {
-      entry.liveCount += 1;
-      const audience = "Anyone with the link";
-      if (!entry.audiences.includes(audience)) entry.audiences.push(audience);
-    }
+    if (live) entry.liveCount += 1;
     if (!entry.attention && attention) entry.attention = attention;
     byApp.set(appRoot, entry);
   }
@@ -515,10 +490,7 @@ export function CanvasSyncedPublishedApps({
   const session = useWorkspaceSession();
   const preSync = useWorkspaceQuery(session, {
     key: "synced-presync-intakes",
-    load: async () => {
-      if (!bridge().publishIntake) return { account: null, items: [] };
-      return bridge().publishIntake({ workspaceId, action: "list" });
-    },
+    load: () => bridge().publishIntake({ workspaceId, action: "list" }),
   });
   const listed = useWorkspaceQuery(session, {
     key: "synced-published-apps",
@@ -616,7 +588,7 @@ export function CanvasSyncedPublishedApps({
             <Globe size={16} />
             <span className="min-w-0 break-all">
               {item.appRoot}
-              <small className="block">{item.audiences.join(" · ")}</small>
+              {item.liveCount > 0 && <small className="block">Anyone with the link</small>}
             </span>
             <small>{syncedPublicationStatus(item)}</small>
           </button>

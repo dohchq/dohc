@@ -4,7 +4,7 @@ import { bridge } from "../bridge";
 import { useWorkspaceQuery } from "../workspace/useWorkspaceQuery";
 import { useWorkspaceSession } from "../workspace/workspaceSession";
 
-function useSessionRefresh(retry?: () => Promise<void>) {
+export function useSessionRefresh(retry?: () => Promise<void>) {
   useEffect(() => {
     if (!retry) return;
     return bridge().onCloudSessionChanged(({ phase }) => {

@@ -22,6 +22,7 @@ import { nextLinkNavigation, type HeadingTarget } from "../MarkdownView";
 import { quotedCommentBody, withoutMarkdownMarks } from "../editor/commentAnchors";
 import { refuse } from "../reducedMotion";
 import { relativeTime } from "../relativeTime";
+import { useSessionRefresh } from "./intakeDeliveryMonitor";
 import { useWindowShown } from "../ui/useWindowShown";
 import { AgentName, ChatAvatar } from "../workbench/ChatAvatar";
 import {
@@ -137,12 +138,7 @@ export function useFileCommentThreads(props: {
   }, [enabled, path, retry, workspaceId]);
   // Main decides who may comment by the account signed in, and a sign-in
   // changes no file or chat.
-  useEffect(() => {
-    if (!enabled) return;
-    return bridge().onCloudSessionChanged(({ phase }) => {
-      if (phase === "ready") void retry();
-    });
-  }, [enabled, retry]);
+  useSessionRefresh(enabled ? retry : undefined);
   const updating = read.value?.kind === "updating";
   useEffect(() => {
     if (!updating) return;

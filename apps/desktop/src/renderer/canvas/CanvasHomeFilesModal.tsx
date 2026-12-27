@@ -78,21 +78,13 @@ export function CanvasHomeFilesModal(props: {
     return !needle ? indexedFiles : indexedFiles.filter((item) => item.folded.includes(needle));
   }, [indexedFiles, query]);
 
-  // Rows shown belong to one home and filter, so a new filter paints from the
-  // first rows on its first frame instead of an earlier filter's expanded list.
-  const scope = `${props.workspaceId}\0${query}`;
-  const [limitState, setLimitState] = useState({ scope, limit: INITIAL_VISIBLE_FILES });
-  const visibleLimit = limitState.scope === scope ? limitState.limit : INITIAL_VISIBLE_FILES;
+  const [visibleLimit, setVisibleLimit] = useState(INITIAL_VISIBLE_FILES);
   const hiddenCount = Math.max(0, visibleFiles.length - visibleLimit);
-  const showMore = () =>
-    setLimitState((current) => ({
-      scope,
-      limit: (current.scope === scope ? current.limit : INITIAL_VISIBLE_FILES) + VISIBLE_FILES_STEP,
-    }));
+  const showMore = () => setVisibleLimit((limit) => limit + VISIBLE_FILES_STEP);
   const listRef = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     if (listRef.current) listRef.current.scrollTop = 0;
-  }, [scope]);
+  }, [query]);
 
   async function createNote() {
     if (busy) return;
@@ -173,9 +165,8 @@ export function CanvasHomeFilesModal(props: {
           placeholder="Find a file…"
           value={query}
           onChange={(event) => {
-            const next = event.target.value;
-            setQuery(next);
-            setLimitState({ scope: `${props.workspaceId}\0${next}`, limit: INITIAL_VISIBLE_FILES });
+            setQuery(event.target.value);
+            setVisibleLimit(INITIAL_VISIBLE_FILES);
           }}
           className="h-7 min-w-0 flex-1 border-0 bg-transparent text-[13px] text-ink outline-none placeholder:text-subtle"
         />
