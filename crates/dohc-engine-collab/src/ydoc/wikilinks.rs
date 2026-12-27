@@ -117,15 +117,10 @@ impl Ydoc {
     /// Build the editor's native inline nodes for single-paragraph fixtures.
     /// The paragraph line may end with the note's final newline.
     pub fn richdoc_wikilinks_for_test(&self, markdown: &str) -> Result<Vec<u8>, CollabError> {
-        self.richdoc_wikilinks_after_markdown_for_test("", markdown)
-    }
-
-    /// Build one paragraph of plain letters, the way the editor holds a
-    /// `[[target]]` or `[label](target)` someone types.
-    pub fn richdoc_plain_text_for_test(&self, text: &str) -> Result<Vec<u8>, CollabError> {
-        assert!(!text.contains(['\n', '\r']));
-        assert!(self.body_sequence_roots().is_none(), "a format-1 note");
-        self.stage_source_preserving_edit(&format!("{text}\n"), |staged| {
+        let markdown = markdown.strip_suffix('\n').unwrap_or(markdown);
+        assert!(!markdown.contains(['\n', '\r']));
+        let source = format!("{markdown}\n");
+        self.stage_source_preserving_edit(&source, |staged| {
             let body = staged.doc.get_or_insert_xml_fragment(ROOT_BODY);
             let meta = staged.doc.get_or_insert_map(ROOT_META);
             let mut txn = staged.doc.transact_mut();
@@ -133,8 +128,27 @@ impl Ydoc {
             let len = body.len(&txn);
             body.remove_range(&mut txn, 0, len);
             let paragraph = body.insert(&mut txn, 0, XmlElementPrelim::empty("paragraph"));
-            let node = paragraph.insert(&mut txn, 0, XmlTextPrelim::new(""));
-            node.push(&mut txn, text);
+            let mut rest = markdown;
+            while let Some(start) = rest.find("[[") {
+                if start > 0 {
+                    linked_text_for_test(&paragraph, &mut txn, &rest[..start]);
+                }
+                let end = rest[start + 2..].find("]]").unwrap() + start + 2;
+                let (target, label) = rest[start + 2..end]
+                    .split_once('|')
+                    .map_or((&rest[start + 2..end], None), |(t, l)| (t, Some(l)));
+                let index = paragraph.len(&txn);
+                let element =
+                    paragraph.insert(&mut txn, index, XmlElementPrelim::empty("wikilink"));
+                element.insert_attribute(&mut txn, "target", target);
+                if let Some(label) = label {
+                    element.insert_attribute(&mut txn, "label", label);
+                }
+                rest = &rest[end + 2..];
+            }
+            if !rest.is_empty() {
+                linked_text_for_test(&paragraph, &mut txn, rest);
+            }
             Ok(())
         })
     }
@@ -174,59 +188,6 @@ impl Ydoc {
                 if let Some(label) = label {
                     link.insert_attribute(&mut txn, "label", label);
                 }
-            }
-            Ok(())
-        })
-    }
-
-    pub fn richdoc_wikilinks_after_markdown_for_test(
-        &self,
-        prefix: &str,
-        markdown: &str,
-    ) -> Result<Vec<u8>, CollabError> {
-        let markdown = markdown.strip_suffix('\n').unwrap_or(markdown);
-        assert!(!markdown.contains(['\n', '\r']));
-        let source = if prefix.is_empty() {
-            format!("{markdown}\n")
-        } else {
-            format!("{prefix}\n\n{markdown}\n")
-        };
-        self.stage_source_preserving_edit(&source, |staged| {
-            if !prefix.is_empty() {
-                staged.rewrite_content_to_markdown(ContentKind::Richdoc, prefix)?;
-            }
-            let body = staged.doc.get_or_insert_xml_fragment(ROOT_BODY);
-            let meta = staged.doc.get_or_insert_map(ROOT_META);
-            let mut txn = staged.doc.transact_mut();
-            meta.insert(&mut txn, "schemaVersion", Any::Number(1.0));
-            let len = body.len(&txn);
-            let index = if prefix.is_empty() {
-                body.remove_range(&mut txn, 0, len);
-                0
-            } else {
-                len
-            };
-            let paragraph = body.insert(&mut txn, index, XmlElementPrelim::empty("paragraph"));
-            let mut rest = markdown;
-            while let Some(start) = rest.find("[[") {
-                if start > 0 {
-                    linked_text_for_test(&paragraph, &mut txn, &rest[..start]);
-                }
-                let end = rest[start + 2..].find("]]").unwrap() + start + 2;
-                let (target, label) = rest[start + 2..end]
-                    .split_once('|')
-                    .map_or((&rest[start + 2..end], None), |(t, l)| (t, Some(l)));
-                let index = paragraph.len(&txn);
-                let element =
-                    paragraph.insert(&mut txn, index, XmlElementPrelim::empty("wikilink"));
-                element.insert_attribute(&mut txn, "target", target);
-                if let Some(label) = label {
-                    element.insert_attribute(&mut txn, "label", label);
-                }
-                rest = &rest[end + 2..];
-            }
-            if !rest.is_empty() {
-                linked_text_for_test(&paragraph, &mut txn, rest);
             }
             Ok(())
         })
