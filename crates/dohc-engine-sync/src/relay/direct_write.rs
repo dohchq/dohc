@@ -173,17 +173,28 @@ pub fn read_record_creation_statuses(
             return Err(SyncError::ShareBoundaryViolation);
         }
         let creation: Option<(String, String, i64)> = store.read_with(|conn| {
-            conn.query_row(
-                "SELECT blob.sha256,s.object_id,log.origin_seq FROM snapshots s JOIN replication_log log \
+            // Seek from the path into the moment index. The final equality must keep
+            // the snapshot's TEXT affinity: a numeric JSON ID can match a text ID.
+            // Probe the raw key (+ strips affinity) and the numeric range below ''.
+            let mut statement = conn.prepare_cached(
+                "WITH moments AS NOT MATERIALIZED ( \
+                   SELECT workspace_id,origin_id,origin_seq,payload_json, \
+                     json_extract(payload_json,'$.objectId') AS object_id \
+                   FROM replication_log INDEXED BY replication_log_moment_object \
+                   WHERE workspace_id=?1 AND op_kind='moment.append' AND imported=0 \
+                     AND json_extract(payload_json,'$.versionId')=?2) \
+                 SELECT blob.sha256,s.object_id,log.origin_seq FROM snapshots s CROSS JOIN moments log \
                  ON log.workspace_id=s.workspace_id JOIN sync_identity identity \
                  ON identity.workspace_id=log.workspace_id AND identity.origin_id=log.origin_id \
                  JOIN blobs blob ON blob.sha256=json_extract(log.payload_json,'$.payloadAfterBlobSha256') \
                  WHERE s.workspace_id=?1 AND s.version_id=?2 AND s.path=?3 \
-                 AND log.imported=0 AND log.op_kind='moment.append' \
-                 AND json_extract(log.payload_json,'$.objectId')=s.object_id \
-                 AND json_extract(log.payload_json,'$.versionId')=s.version_id \
+                 AND log.object_id IN (SELECT +s.object_id UNION ALL \
+                   SELECT object_id FROM moments WHERE object_id < '' AND object_id=s.object_id) \
+                 AND log.object_id=s.object_id \
                  AND json_extract(log.payload_json,'$.payloadBeforePath') IS NULL \
                  AND json_extract(log.payload_json,'$.operation')='write' ORDER BY log.origin_seq LIMIT 1",
+            ).map_err(SyncError::corrupt)?;
+            statement.query_row(
                 params![workspace_id, MAIN_VERSION_ID, path],
                 |row| Ok((text::prefix_from_row(conn, row, 0)?, row.get(1)?, row.get(2)?)),
             )
