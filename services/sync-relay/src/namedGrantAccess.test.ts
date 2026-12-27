@@ -1,14 +1,5 @@
 import { afterEach, expect, it } from "vitest";
-import { hashLinkBearer } from "./linkSecurity";
-import {
-  closeTestStorages,
-  LINK_KEY,
-  request,
-  seedDependentGrant,
-  seedLinkGrant,
-  testHandler,
-  testStorage,
-} from "./testing";
+import { closeTestStorages, request, seedJoinedLink, testHandler, testStorage } from "./testing";
 
 afterEach(closeTestStorages);
 
@@ -37,21 +28,12 @@ async function fixture() {
     },
     grant: { ...NAMED, grantId: "named", principalUserId: "reader", access: "view" },
   });
-  seedLinkGrant(storage, {
+  seedJoinedLink(storage, {
     shareId: "s",
-    grantId: "link",
-    secretHash: hashLinkBearer("a".repeat(43), LINK_KEY),
     access: "comment",
+    grantId: "dependent",
+    principalUserId: "holder",
   });
-  expect(
-    seedDependentGrant(storage, {
-      shareId: "s",
-      parentGrantId: "link",
-      grantId: "dependent",
-      principalUserId: "holder",
-      createdAtMs: 3,
-    }).ok,
-  ).toBe(true);
   const handle = testHandler(storage, { nowMs: () => 3000 });
   const retune = (userId: string | null, grantId: string, body: unknown, shareId = "s") =>
     handle(

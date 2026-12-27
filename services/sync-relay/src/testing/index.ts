@@ -16,6 +16,7 @@ import type {
   ChatThreadCreatePayload,
 } from "@dohc/workspace-contracts/engine";
 import { expect } from "vitest";
+import { hashLinkBearer } from "../linkSecurity";
 import type { TestGrantAccess } from "./seedNamedShare";
 import { openEmptyRelayTestStorage } from "./emptyRelayStorage";
 import {
@@ -841,6 +842,29 @@ export function seedDependentGrant(
   const grant = storage.getShareGrant(input.grantId);
   if (!grant) throw new Error("dependent grant did not insert");
   return { ok: true, grant };
+}
+
+/** Seeds a link and the named grant of a person who joined through it. */
+export function seedJoinedLink(
+  storage: SyncRelayStorage,
+  input: { shareId: string; access: TestGrantAccess; grantId: string; principalUserId: string },
+): void {
+  const { shareId, access, grantId, principalUserId } = input;
+  seedLinkGrant(storage, {
+    shareId,
+    grantId: "link",
+    secretHash: hashLinkBearer("a".repeat(43), LINK_KEY),
+    access,
+  });
+  expect(
+    seedDependentGrant(storage, {
+      shareId,
+      parentGrantId: "link",
+      grantId,
+      principalUserId,
+      createdAtMs: 3,
+    }).ok,
+  ).toBe(true);
 }
 
 /** When the owner paused link discussion writes on `shareId`, or null. */

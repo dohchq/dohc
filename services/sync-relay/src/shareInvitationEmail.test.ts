@@ -1,12 +1,8 @@
-import type { EmailMessage } from "@dohc/workspace-auth/smtp";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it } from "vitest";
 import {
   SHARE_INVITATION_EMAIL_DAILY_LIMIT,
   SHARE_INVITATION_EMAIL_WINDOW_HOURS,
 } from "./shareInvitationEmail";
-import type { SyncRelayStorage } from "./storage";
-import type { StorageContext } from "./storage/context";
-import { SHARE_INVITATION_EMAILS } from "./storage/shareInvitationEmails";
 import {
   appendLog,
   chatChannelCreate,
@@ -17,70 +13,18 @@ import {
   logOp,
   request,
   resetOpSeq,
-  testHandler,
-  testStorage,
-  RELAY_EXCHANGE_KEY,
   SHARE_WEB_ORIGIN,
-  type HandlerOverrides,
 } from "./testing";
+import { invitationFixture, ownerAttempts, RELAY_ORIGIN } from "./testing/shareInvitations";
 
+beforeEach(resetOpSeq);
 afterEach(closeTestStorages);
 
-const RELAY_ORIGIN = "https://relay.example.test";
 const WINDOW_MS = SHARE_INVITATION_EMAIL_WINDOW_HOURS * 60 * 60 * 1000;
 const LIMIT = { limit: 50, windowHours: 24, sent: 50 };
-const browserSessions = {
-  maxSessions: 8,
-  retentionMs: 30000,
-  maxPendingRequests: 4,
-  maxRequestBytes: 16384,
-  maxResponseBytes: 16384,
-  timeoutMs: 1000,
-};
-
-function attempts(storage: SyncRelayStorage, inviter: string): number {
-  return Number(
-    (storage as StorageContext).db
-      .prepare(`SELECT count(*) AS n FROM ${SHARE_INVITATION_EMAILS} WHERE inviter_user_id = ?`)
-      .get(inviter)!.n,
-  );
-}
-
-async function fixture(overrides: HandlerOverrides = {}) {
-  resetOpSeq();
-  const storage = await testStorage();
-  const sent: EmailMessage[] = [];
-  const clock = { nowMs: 1_000_000 };
-  const handler = testHandler(storage, {
-    nowMs: () => clock.nowMs,
-    sendShareInvitationEmail: async (message) => {
-      sent.push(message);
-    },
-    relayPublicOrigin: RELAY_ORIGIN,
-    relayExchangeKey: RELAY_EXCHANGE_KEY,
-    namedBrowserSessionLimits: browserSessions,
-    ...overrides,
-  });
-  await claimWorkspace(handler, "owner", "workspace");
-  const invite = async (
-    body: Record<string, unknown>,
-    inviter = "owner",
-    workspace = "workspace",
-  ) =>
-    json(
-      await handler(
-        request(
-          inviter,
-          `/sync/${workspace}/shares`,
-          jsonBody({ paths: ["docs"], access: "edit", subjectName: "Trip plan", ...body }),
-        ),
-      ),
-    );
-  return { storage, handler, sent, clock, invite };
-}
 
 it("emails the typed address the same way whether or not it has an account", async () => {
-  const { storage, sent, invite } = await fixture({
+  const { storage, sent, invite } = await invitationFixture({
     lookupUserDisplayName: (userId) => (userId === "owner" ? "Sam Rivera" : null),
   });
 
@@ -136,17 +80,19 @@ it("emails the typed address the same way whether or not it has an account", asy
 });
 
 it("sends nothing and counts nothing for an inviter whose own address is not verified", async () => {
-  const { storage, sent, invite } = await fixture({ lookupVerifiedUserEmail: () => null });
+  const { storage, sent, invite } = await invitationFixture({
+    lookupVerifiedUserEmail: () => null,
+  });
 
   const reply = await invite({ recipientEmail: "friend@dohc.test" });
 
   expect(reply).toMatchObject({ ok: true, invitationEmail: "unavailable" });
   expect(sent).toHaveLength(0);
-  expect(attempts(storage, "owner")).toBe(0);
+  expect(ownerAttempts(storage)).toBe(0);
 });
 
 it("stops emailing at 50 invitations in 24 hours, and deleting shares gives none back", async () => {
-  const f = await fixture();
+  const f = await invitationFixture();
   const start = f.clock.nowMs;
   for (let index = 0; index < SHARE_INVITATION_EMAIL_DAILY_LIMIT; index += 1) {
     f.clock.nowMs = start + index * 1000;
@@ -184,7 +130,7 @@ it("stops emailing at 50 invitations in 24 hours, and deleting shares gives none
     invitationEmailLimit: LIMIT,
   });
   expect(f.sent).toHaveLength(50);
-  expect(attempts(f.storage, "owner")).toBe(50);
+  expect(ownerAttempts(f.storage)).toBe(50);
 
   await claimWorkspace(f.handler, "neighbor", "other-workspace");
   expect(
@@ -212,7 +158,7 @@ it("stops emailing at 50 invitations in 24 hours, and deleting shares gives none
 
 it("sends the canvas's own address when the server has one, and answers Copy invitation with it", async () => {
   const CANVAS = "canvas-11111111-2222-4333-8444-555555555555";
-  const { handler, sent } = await fixture({ relayPublicOrigin: SHARE_WEB_ORIGIN });
+  const { handler, sent } = await invitationFixture({ relayPublicOrigin: SHARE_WEB_ORIGIN });
   await appendLog(
     handler,
     "owner",
