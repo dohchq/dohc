@@ -15,6 +15,7 @@ use dohc_engine_collab::ContentKind;
 use dohc_engine_collab::DocKey;
 use dohc_engine_collab::OwnerDeliveryReceipt;
 use dohc_engine_collab::owner_outbox::draft::{OwnerDraftDescriptor, OwnerDraftSnapshot};
+use dohc_engine_collab::owner_outbox::release::OwnerLiveStop;
 use dohc_engine_protocol::error::ErrorCode;
 use dohc_engine_protocol::error::WireError;
 use dohc_engine_protocol::transport::BlobEgress;
@@ -615,36 +616,38 @@ impl EngineService {
             .await
             .map_err(map_runtime)?
             .map_err(map_owner_outbox)?;
-        // A released row says whether its settlement wrote the file, so the
-        // desktop claims recovered edits only when they reached it.
-        let mut materialized = vec![false; rows.len()];
-        let mut settlement_reasons = vec![None; rows.len()];
-        if action == "release" {
-            for (index, row) in rows.iter().enumerate() {
-                if row.state != "released" {
-                    continue;
-                }
-                let (wrote, reason) = self
-                    .settle_owner_release(&open, &handle, row, &cancellation)
-                    .await?;
-                materialized[index] = wrote;
-                settlement_reasons[index] = reason;
-            }
+        self.owner_stop_response(&open, &handle, action, &rows, &cancellation)
+            .await
+    }
+
+    async fn owner_stop_response(
+        &self,
+        open: &OpenWorkspace,
+        handle: &WorkspaceHandle,
+        action: &str,
+        rows: &[OwnerLiveStop],
+        cancellation: &OperationCancellation,
+    ) -> Result<Value, WireError> {
+        if !matches!(action, "release" | "pause") {
+            return Ok(json!({ "stops": rows }));
         }
-        let mut stops = json!(rows);
-        if action == "release"
-            && let Some(values) = stops.as_array_mut()
-        {
-            for ((value, materialized), reason) in
-                values.iter_mut().zip(materialized).zip(settlement_reasons)
-            {
-                value["materialized"] = json!(materialized);
-                if let Some(reason) = reason {
-                    value["settlementReason"] = json!(reason);
-                }
+        let mut stops = Vec::with_capacity(rows.len());
+        for row in rows {
+            // A release still waiting for the relay has written nothing.
+            let (materialized, reason) = if action == "release" && row.state != "released" {
+                (false, None)
+            } else {
+                self.settle_owner_release(open, handle, row, cancellation)
+                    .await?
+            };
+            let mut value = json!(row);
+            value["materialized"] = json!(materialized);
+            if let Some(reason) = reason {
+                value["settlementReason"] = json!(reason);
             }
+            stops.push(value);
         }
-        Ok(json!({"stops":stops}))
+        Ok(json!({ "stops": stops }))
     }
 
     /// Settle a released note from its accepted state, as a release does:
@@ -654,7 +657,7 @@ impl EngineService {
         &self,
         open: &OpenWorkspace,
         handle: &WorkspaceHandle,
-        row: &dohc_engine_collab::owner_outbox::release::OwnerLiveStop,
+        row: &OwnerLiveStop,
         cancellation: &OperationCancellation,
     ) -> Result<(bool, Option<&'static str>), WireError> {
         let Some(b) = &row.binding else {
@@ -809,17 +812,8 @@ impl EngineService {
                 .map_err(map_runtime)?
                 .map_err(map_owner_outbox)?
         };
-        let mut value = json!(stop);
-        if pause {
-            let (wrote, reason) = self
-                .settle_owner_release(&open, &handle, &stop, &cancellation)
-                .await?;
-            value["materialized"] = json!(wrote);
-            if let Some(reason) = reason {
-                value["settlementReason"] = json!(reason);
-            }
-        }
-        Ok(json!({ "stops": [value] }))
+        self.owner_stop_response(&open, &handle, action, &[stop], &cancellation)
+            .await
     }
 
     pub(super) async fn owner_ydoc_outbox_append(
