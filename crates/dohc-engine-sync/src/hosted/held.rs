@@ -14,7 +14,7 @@ use dohc_engine_collab::live_update_application::{
 };
 
 use super::*;
-use crate::ydoc_apply::protection_failure;
+use crate::ydoc_apply::{protection_failure, stream_identity_in};
 
 /// What one held proof answers every caller that shares it: what it found,
 /// or why it failed.
@@ -500,14 +500,7 @@ fn held_key(
         )
         .optional()
         .map_err(SyncError::corrupt)?;
-    let feed = conn
-        .query_row(
-            "SELECT replication_epoch,stream_identity FROM sync_identity WHERE workspace_id=?1",
-            [workspace_id],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )
-        .optional()
-        .map_err(SyncError::corrupt)?;
+    let feed = stream_identity_in(conn, workspace_id)?;
     let hold_revision = conn
         .query_row(
             "SELECT revision FROM released_hold_revisions WHERE workspace_id=?1 AND object_id=?2",

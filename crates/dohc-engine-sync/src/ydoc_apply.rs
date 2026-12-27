@@ -315,8 +315,22 @@ fn keeps_unadmitted(
     .map_err(SyncError::corrupt)
 }
 
+/// The workspace's (replication epoch, stream identity), if configured.
+pub(crate) fn stream_identity_in(
+    conn: &Connection,
+    workspace_id: &str,
+) -> Result<Option<(String, String)>, SyncError> {
+    conn.query_row(
+        "SELECT replication_epoch,stream_identity FROM sync_identity WHERE workspace_id=?1",
+        [workspace_id],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )
+    .optional()
+    .map_err(SyncError::corrupt)
+}
+
 /// Whether any update of `key`'s note waits in its queue.
-fn note_queued_in(conn: &Connection, key: &DocKey) -> Result<bool, SyncError> {
+pub(crate) fn note_queued_in(conn: &Connection, key: &DocKey) -> Result<bool, SyncError> {
     conn.query_row(
         "SELECT EXISTS(SELECT 1 FROM ydoc_deferred_updates WHERE workspace_id=?1 \
            AND version_id=?2 AND object_id=?3)",
@@ -601,7 +615,11 @@ pub(crate) fn redelivered_conflicts_opened(
         conn.query_row(
             "SELECT payload_hash FROM engine_requests \
              WHERE request_id=?1 AND kind='sync-ydoc-conflict'",
-            [ydoc_conflict_decision_id(envelope)],
+            [ydoc_conflict_coordinate_id(
+                &envelope.workspace_id,
+                &envelope.origin_id,
+                envelope.origin_seq,
+            )],
             |row| row.get(0),
         )
         .optional()
@@ -619,14 +637,6 @@ pub(crate) fn redelivered_conflicts_opened(
 /// (crash-redelivery recount). The CONFLICT row itself is mutable — a later
 /// delta coalesces it and rewrites its incoming anchor — so the recount must
 /// never depend on it.
-fn ydoc_conflict_decision_id(envelope: &ReplicationEnvelope) -> String {
-    ydoc_conflict_coordinate_id(
-        &envelope.workspace_id,
-        &envelope.origin_id,
-        envelope.origin_seq,
-    )
-}
-
 pub(crate) fn ydoc_conflict_coordinate_id(
     workspace_id: &str,
     origin_id: &str,
@@ -679,11 +689,8 @@ fn apply_deferred_base(
     gate: impl FnOnce(&rusqlite::Transaction<'_>) -> Result<(), SyncError>,
 ) -> Result<Option<YdocLineageReplacement>, SyncError> {
     let incoming_base = &dohc_engine_collab::IncomingBase::new(bytes);
-    let key = key.clone();
-    let payload = payload.clone();
-    let origin_id = origin_id.to_owned();
-    let outcome = store.write_with(faults, move |tx| {
-        if let Some(leases)=recovery_leases { require_recovery_closed(tx,&key,leases)?; }
+    let outcome = store.write_with(faults, |tx| {
+        if let Some(leases)=recovery_leases { require_recovery_closed(tx,key,leases)?; }
         gate(tx)?;
         // The queued row keeps the replacement its first apply derived, so a
         // drain that applied it and then waited, crashed or was cancelled
@@ -691,20 +698,20 @@ fn apply_deferred_base(
         let replacement = (|| -> Result<Option<YdocLineageReplacement>, SyncError> {
         let already_preserved: bool = tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM engine_requests WHERE request_id=?1 AND kind='sync-ydoc-conflict')",
-            [ydoc_conflict_coordinate_id(&key.workspace_id, &origin_id, origin_seq)],
+            [ydoc_conflict_coordinate_id(&key.workspace_id, origin_id, origin_seq)],
             |row| row.get(0),
         ).map_err(SyncError::corrupt)?;
         if already_preserved {
             return Ok(None);
         }
-        if active_lineage_ordered_by_in_tx(tx, &key, &payload.lineage_claim_id)?.is_some() {
+        if active_lineage_ordered_by_in_tx(tx, key, &payload.lineage_claim_id)?.is_some() {
             resume_relay_base_in_tx(
                 tx,
-                &key,
+                key,
                 &payload.content_kind,
                 incoming_base,
                 &dohc_engine_collab::BaseRelayCoordinate::new(
-                    origin_id.clone(),
+                    origin_id,
                     origin_seq,
                     relay_seq,
                 )
@@ -714,19 +721,19 @@ fn apply_deferred_base(
             )?;
             return Ok(None);
         }
-        let unsent = match queued_base_order_in_tx(tx, &key.workspace_id, &origin_id, origin_seq)? {
+        let unsent = match queued_base_order_in_tx(tx, &key.workspace_id, origin_id, origin_seq)? {
             Some(unadmitted) => {
-                order_unadmitted_base_last_in_tx(tx, &key, &unadmitted, recorded_at_ms)?
+                order_unadmitted_base_last_in_tx(tx, key, &unadmitted, recorded_at_ms)?
             }
             None => false,
         };
         let claim = claim_relay_base_in_tx(
             tx,
             &RelayBase {
-                key: &key,
-                payload: &payload,
+                key,
+                payload,
                 incoming: incoming_base,
-                origin_id: &origin_id,
+                origin_id,
                 origin_seq,
                 relay_seq,
                 unsent,
@@ -757,7 +764,7 @@ fn apply_deferred_base(
                 // coordinate committed before a crash left its queue row.
                 let recorded = crate::ydoc_recovery::recorded_recovery_in_tx(
                     tx,
-                    &key,
+                    key,
                     &payload.path,
                     &crate::ydoc_recovery::RecoveryEnvelopeBinding {
                         content_kind: &payload.content_kind,
@@ -765,7 +772,7 @@ fn apply_deferred_base(
                         lineage_claim_id: &payload.lineage_claim_id,
                         is_base_state: payload.is_base_state,
                     },
-                    &origin_id,
+                    origin_id,
                     origin_seq,
                     recorded_at_ms,
                 )?;
@@ -794,7 +801,7 @@ fn apply_deferred_base(
             } => Ok((replaced || conflicts_opened.is_some()).then_some(replacement)),
         }
         })()?;
-        park_lineage_replacement(tx, &key.workspace_id, &origin_id, origin_seq, replacement)
+        park_lineage_replacement(tx, &key.workspace_id, origin_id, origin_seq, replacement)
     })?;
     match outcome {
         TxnOutcome::Committed(replacement) => Ok(replacement),
@@ -3901,14 +3908,7 @@ fn ingress_coordinate(
     relay_seq: Option<i64>,
     relay_namespace: Option<&str>,
 ) -> Result<(IncomingCoordinate, bool, bool), SyncError> {
-    let identity: Option<(String, String)> = tx
-        .query_row(
-            "SELECT replication_epoch,stream_identity FROM sync_identity WHERE workspace_id=?1",
-            [&key.workspace_id],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )
-        .optional()
-        .map_err(SyncError::corrupt)?;
+    let identity = stream_identity_in(tx, &key.workspace_id)?;
     let identified = identity.is_some();
     let (replication_epoch, stream_identity) = identity.unwrap_or_default();
     let unrecorded = retained_unrecorded(tx, op)?;
@@ -4082,14 +4082,7 @@ fn deferred_coordinate(
     origin_seq: i64,
     relay_seq: Option<i64>,
 ) -> Result<(IncomingCoordinate, bool), SyncError> {
-    let current: Option<(String, String)> = tx
-        .query_row(
-            "SELECT replication_epoch,stream_identity FROM sync_identity WHERE workspace_id=?1",
-            [&key.workspace_id],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )
-        .optional()
-        .map_err(SyncError::corrupt)?;
+    let current = stream_identity_in(tx, &key.workspace_id)?;
     let hosted = feed.ingress_kind == "hosted";
     let identified = current.is_some();
     let (replication_epoch, stream_identity) =
@@ -4178,14 +4171,7 @@ pub(crate) fn defer_ydoc_update_in_tx(
     let feed = if retained_unrecorded(tx, op)? {
         ("legacy-unknown", None, None, None)
     } else if crate::hosted::is_hosted(tx, &key.workspace_id)? {
-        let identity: Option<(String, String)> = tx
-            .query_row(
-                "SELECT replication_epoch,stream_identity FROM sync_identity WHERE workspace_id=?1",
-                [&key.workspace_id],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )
-            .optional()
-            .map_err(SyncError::corrupt)?;
+        let identity = stream_identity_in(tx, &key.workspace_id)?;
         match (
             relay_namespace.filter(|namespace| !namespace.is_empty()),
             identity,
@@ -4289,14 +4275,7 @@ pub(crate) fn released_binding_current(
     let lineage = dohc_engine_collab::read_marker_in(conn, &doc)
         .map_err(map_collab_hard_error)?
         .and_then(|marker| marker.lineage_claim_id);
-    let feed: Option<(String, String)> = conn
-        .query_row(
-            "SELECT replication_epoch,stream_identity FROM sync_identity WHERE workspace_id=?1",
-            [&doc.workspace_id],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )
-        .optional()
-        .map_err(SyncError::corrupt)?;
+    let feed = stream_identity_in(conn, &doc.workspace_id)?;
     let incoming = &binding.incoming;
     if feed
         .as_ref()
@@ -5056,15 +5035,7 @@ pub(crate) fn ydoc_lineage_completeness_in_tx(
     tx: &rusqlite::Transaction<'_>,
     key: &DocKey,
 ) -> Result<YdocLineageCompleteness, SyncError> {
-    let deferred: bool = tx
-        .query_row(
-            "SELECT EXISTS(SELECT 1 FROM ydoc_deferred_updates \
-             WHERE workspace_id=?1 AND version_id=?2 AND object_id=?3)",
-            params![key.workspace_id, key.version_id, key.object_id],
-            |row| row.get(0),
-        )
-        .map_err(SyncError::corrupt)?;
-    if deferred {
+    if note_queued_in(tx, key)? {
         return Ok(YdocLineageCompleteness::DeferredUpdates);
     }
     let Some(marker) =
@@ -8750,15 +8721,7 @@ pub(crate) fn apply_ydoc_envelope_in_batch(
             reason: "pulled ydoc.update is missing its relay sequence",
         });
     };
-    let has_deferred_updates = store.read_with(|conn| {
-        conn.query_row(
-            "SELECT EXISTS(SELECT 1 FROM ydoc_deferred_updates \
-             WHERE workspace_id=?1 AND version_id=?2 AND object_id=?3)",
-            params![key.workspace_id, key.version_id, key.object_id],
-            |row| row.get::<_, bool>(0),
-        )
-        .map_err(SyncError::corrupt)
-    })?;
+    let has_deferred_updates = store.read_with(|conn| note_queued_in(conn, &key))?;
     let live_lease = !payload.is_base_state && leases.is_live(&key);
     let cheap_probe_allowed = !payload.is_base_state
         && dohc_engine_collab::read_marker(store, &key)
