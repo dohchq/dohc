@@ -31,6 +31,7 @@ import { reportTextSave } from "../shell/useDocumentSaveNotices";
 import { openWorkLinkInDohc } from "../workLinkOpener";
 import { topModalPanel } from "../modalFocus";
 import { ChatMessageList } from "../workbench/chatMessages";
+import { PendingSendsProvider, resetPendingSendsForTests } from "../workbench/pendingSends";
 import { requestFileComment } from "../workbench/fileComments";
 import { WorkspaceSessionProvider } from "../workspace/workspaceSession";
 import { resetMarkdownChangeMarksCacheForTests } from "../editor/useMarkdownChangeMarks";
@@ -235,6 +236,14 @@ function TestDesk(props: {
 
 function renderHost(...args: Parameters<typeof hostElement>) {
   return render(hostElement(...args));
+}
+
+function renderCommentHost(onRuntime: (runtime: CanvasRuntimeHandle) => void) {
+  render(
+    <PendingSendsProvider workspaceId={WORKSPACE.workspaceId}>
+      {hostElement(vi.fn(), { onRuntime })}
+    </PendingSendsProvider>,
+  );
 }
 
 function hostElement(
@@ -564,6 +573,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  resetPendingSendsForTests();
   vi.unstubAllGlobals();
 });
 
@@ -1651,6 +1661,44 @@ describe("CanvasRuntimeHost", () => {
     );
   });
 
+  it("posts a local file reply with an explicit local session", async () => {
+    const thread = { id: "thread-local", title: "Timing", createdAtMs: 1, updatedAtMs: 1 };
+    const sendChatMessage = vi.fn(async () => ({}));
+    setupBridge({
+      cloudStatus: async () => ({ connected: false, settled: true }),
+      listFileComments: async () => ({
+        fileObjectId: "object-1",
+        canComment: true,
+        comments: [
+          {
+            thread,
+            messages: [commentMessage("first-local", thread.id, "What time?", "Kit")],
+            resolvedMarks: [],
+            viewerAuthorId: "me",
+          },
+        ],
+      }),
+      sendChatMessage,
+    });
+    let runtime: CanvasRuntimeHandle | null = null;
+    renderCommentHost((next) => (runtime = next));
+    await screen.findByTestId("canvas-body");
+    act(() => runtime!.openHomeFile("Notes/plan.md"));
+    fireEvent.click(await screen.findByTestId("file-comment"));
+    const reply = await screen.findByTestId<HTMLTextAreaElement>("file-comment-reply-composer");
+    fireEvent.change(reply, { target: { value: "At five." } });
+    fireEvent.submit(reply.closest("form")!);
+    await waitFor(() =>
+      expect(sendChatMessage).toHaveBeenCalledWith({
+        workspaceId: WORKSPACE.workspaceId,
+        threadId: thread.id,
+        body: "At five.",
+        sessionKey: null,
+      }),
+    );
+    await waitFor(() => expect(reply.value).toBe(""));
+  });
+
   it("opens a comment again for everyone with a reply when someone else resolved it too", async () => {
     const thread = { id: "thread-both", title: "Timing", createdAtMs: 1, updatedAtMs: 1 };
     const tick = (authorId: string, name: string) => ({
@@ -1685,10 +1733,11 @@ describe("CanvasRuntimeHost", () => {
         ],
       })),
       setChatReaction,
+      cloudStatus: async () => ({ connected: true, settled: true, sessionKey: "me" }),
       sendChatMessage,
     });
     let runtime: CanvasRuntimeHandle | null = null;
-    renderHost(vi.fn(), { onRuntime: (next) => (runtime = next) });
+    renderCommentHost((next) => (runtime = next));
     await screen.findByTestId("canvas-body");
     act(() => runtime!.openHomeFile("Notes/plan.md"));
 
@@ -1704,6 +1753,7 @@ describe("CanvasRuntimeHost", () => {
         workspaceId: "ws-canvas-1",
         threadId: "thread-both",
         body: "Opened again",
+        sessionKey: "me",
       }),
     );
     act(() => posted());
@@ -1887,7 +1937,8 @@ describe("CanvasRuntimeHost", () => {
   });
 
   it("keeps a new comment's draft when the one cancelled while posting lands", async () => {
-    let started!: (value: { thread: { id: string } }) => void;
+    const started = Promise.withResolvers<{ thread: { id: string } }>();
+    const createFileChat = vi.fn(() => started.promise);
     const sendChatMessage = vi.fn(async () => ({}));
     setupBridge({
       listFileComments: vi.fn(async () => ({
@@ -1895,11 +1946,12 @@ describe("CanvasRuntimeHost", () => {
         canComment: true,
         comments: [],
       })),
-      createFileChat: vi.fn(() => new Promise((resolve) => (started = resolve))),
+      createFileChat,
+      cloudStatus: async () => ({ connected: true, settled: true, sessionKey: "me" }),
       sendChatMessage,
     });
     let runtime: CanvasRuntimeHandle | null = null;
-    renderHost(vi.fn(), { onRuntime: (next) => (runtime = next) });
+    renderCommentHost((next) => (runtime = next));
     await screen.findByTestId("canvas-body");
     act(() => runtime!.openHomeFile("Notes/plan.md"));
     fireEvent.click(await screen.findByTestId("file-comments-toggle"));
@@ -1907,14 +1959,21 @@ describe("CanvasRuntimeHost", () => {
     const first = await screen.findByTestId("file-comment-draft-composer");
     fireEvent.change(first, { target: { value: "First" } });
     fireEvent.submit(first.closest("form")!);
+    await waitFor(() => expect(createFileChat).toHaveBeenCalledOnce());
     fireEvent.click(within(screen.getByTestId("file-comment-draft")).getByText("Cancel"));
     fireEvent.click(screen.getByTestId("file-comment-new"));
     fireEvent.change(await screen.findByTestId("file-comment-draft-composer"), {
       target: { value: "Second" },
     });
 
-    await act(async () => started({ thread: { id: "thread-first" } }));
+    await act(async () => started.resolve({ thread: { id: "thread-first" } }));
     await waitFor(() => expect(sendChatMessage).toHaveBeenCalledOnce());
+    expect(sendChatMessage).toHaveBeenCalledWith({
+      workspaceId: WORKSPACE.workspaceId,
+      threadId: "thread-first",
+      body: "First",
+      sessionKey: "me",
+    });
     expect((screen.getByTestId("file-comment-draft-composer") as HTMLTextAreaElement).value).toBe(
       "Second",
     );

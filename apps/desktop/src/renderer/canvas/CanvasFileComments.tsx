@@ -39,6 +39,7 @@ import {
   useCommentPlaces,
   useFileCommentRequest,
 } from "../workbench/fileComments";
+import { sessionAtPress, sessionMovedSince } from "../workbench/pendingSends";
 import { useWorkspaceQuery } from "../workspace/useWorkspaceQuery";
 import { useWorkspaceSession } from "../workspace/workspaceSession";
 import type { Report } from "./types";
@@ -46,6 +47,16 @@ import type { Report } from "./types";
 // A file's comments, read the way the agent's `fileChats` and `chat` read them:
 // each Comment is a chat linked to the file, its first message the comment and
 // the rest replies. A ✅ on the latest message resolves it.
+
+// Take the same session stamp as a Room message, before creating a comment's thread.
+async function commentSession() {
+  const pressed = sessionAtPress();
+  const key = await pressed.stamp;
+  if (sessionMovedSince(pressed.epoch))
+    throw new Error("Your account changed while the comment waited.");
+  if (key === undefined) throw new Error("dohc could not check who is signed in.");
+  return key;
+}
 
 const RESOLVED = COMMENT_RESOLVED_EMOJI;
 type Comment = {
@@ -367,6 +378,7 @@ export function FileCommentsColumn(props: {
     setPosting(true);
     let threadId = draft.threadId;
     try {
+      const sessionKey = await commentSession();
       if (!threadId) {
         threadId = (await bridge().createFileChat({ workspaceId, path })).thread.id;
         // Try again posts into the comment this press started; a draft begun since keeps its own.
@@ -376,7 +388,7 @@ export function FileCommentsColumn(props: {
       const body = draft.quote
         ? quotedCommentBody(draft.quote, draft.text.trim())
         : draft.text.trim();
-      await bridge().sendChatMessage({ workspaceId, threadId, body });
+      await bridge().sendChatMessage({ workspaceId, threadId, body, sessionKey });
       setDraft((current) => (current === draft || current?.threadId === threadId ? null : current));
       setSelected(threadId);
       void threads.retry();
@@ -610,6 +622,7 @@ function CommentCard(props: {
         workspaceId: props.workspaceId,
         threadId: thread.id,
         body: "Opened again",
+        sessionKey: await commentSession(),
       });
       props.onRead();
     } catch (error) {
@@ -623,7 +636,12 @@ function CommentCard(props: {
     if (!body || sending) return;
     setSending(true);
     try {
-      await bridge().sendChatMessage({ workspaceId: props.workspaceId, threadId: thread.id, body });
+      await bridge().sendChatMessage({
+        workspaceId: props.workspaceId,
+        threadId: thread.id,
+        body,
+        sessionKey: await commentSession(),
+      });
       setReply("");
       props.onRead();
     } catch (error) {
