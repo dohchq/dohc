@@ -7,14 +7,6 @@ import type { DeviceControlLimits } from "@dohc/live-session-contract/device-con
 import { DeviceEngineConnection } from "./deviceEngineConnection.js";
 import { startExistingOwnerDeviceTransport } from "./deviceExistingOwnerTransport.js";
 
-function deferred<T>() {
-  let resolve!: (value: T) => void;
-  const promise = new Promise<T>((done) => {
-    resolve = done;
-  });
-  return { promise, resolve };
-}
-
 const binding = {
   workspaceId: "workspace",
   mainVersionId: "main",
@@ -45,7 +37,7 @@ async function fixture() {
   let transport!: ReturnType<typeof startExistingOwnerDeviceTransport>,
     connection: DeviceEngineConnection | undefined,
     peer: EngineClient | undefined;
-  const started = deferred<void>();
+  const started = Promise.withResolvers<void>();
   const limits = { maxPayloadBytes: 4096, maxPendingBytes: 2_000_000 } as DeviceControlLimits;
   const start = {
     type: "liveHost.start" as const,
