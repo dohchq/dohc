@@ -3362,7 +3362,7 @@ pub(crate) fn retain_refused_moment_blobs(
     Ok(())
 }
 
-fn require_blob_text(tx: &Transaction<'_>, sha: &str) -> Result<String, SyncError> {
+pub(crate) fn require_blob_text(tx: &Transaction<'_>, sha: &str) -> Result<String, SyncError> {
     let row: Option<(i64, String)> = text::with_length(tx, sha)
         .optional()
         .map_err(SyncError::corrupt)?;
