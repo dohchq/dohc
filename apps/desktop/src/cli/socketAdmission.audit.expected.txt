@@ -1522,7 +1522,7 @@ joined workspace: {"ok":false,"error":"dohc: Only the owner's computer does this
 read-only view, no optional ports: {"ok":false,"error":"dohc: This workspace is read-only. Write in the owning workspace."} | counted refused | reached nothing
 read-only view, proven agent run: {"ok":false,"error":"dohc: This workspace is read-only. Write in the owning workspace."} | counted refused | reached nothing
 read-only view, agent run elsewhere: {"ok":false,"error":"dohc: This workspace is read-only. Write in the owning workspace."} | counted refused | reached nothing
-no optional ports: {"ok":false,"error":"dohc: Choose an available Markdown page, app or list. Make a work link to the page or folder first."} | counted refused | reached openWorkspace
+no optional ports: {"ok":false,"error":"dohc: Choose an available Markdown page, app, list or record. Make a work link first."} | counted refused | reached openWorkspace
 unknown agent you run: {"ok":false,"error":"dohc: No agent you run has this id in Settings › Agents."} | counted refused | reached connectedAgent(nobody)
 path outside the workspace: {"ok":false,"error":"dohc: reached:context.canvasLink"} | counted error | reached openWorkspace → context.canvasLink("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA")
 path with a colon: {"ok":false,"error":"dohc: reached:context.canvasLink"} | counted error | reached openWorkspace → context.canvasLink("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA")

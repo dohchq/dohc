@@ -1882,6 +1882,167 @@ describe("CLI socket server", () => {
       };
     });
 
+    describe("a design decision beside its screenshot", () => {
+      const reference = "R".repeat(43);
+      const datasetPath = "Decisions/dataset.json";
+      const operationId = cardId(7);
+      const key = cardId(8);
+      const revisionSha256 = "a".repeat(64);
+      const screenshot = { ...note, reference: "S".repeat(43) };
+      const design = { ...layout, title: "Navigation", cards: [screenshot] };
+      let recordId: string | number;
+      let rows: { id: string | number; version: number; values: Record<string, string> }[];
+      let reads: number;
+      let readable: string[];
+      beforeEach(async () => {
+        await writeFile(target, JSON.stringify(design));
+        readable = [key, name];
+        reads = 0;
+        recordId = 0;
+        rows = [{ id: 0, version: 3, values: { [name]: "Keep the map visible on mobile" } }];
+        context.makeWorkReference = async (input) => {
+          expect(input).toEqual({ kind: "transactionalRecord", datasetId, tableId, recordId });
+          return reference;
+        };
+        context.canvasLink = async (ref) =>
+          ref === reference
+            ? {
+                reference: ref,
+                kind: "data",
+                label: "Decisions",
+                open: { to: "data", datasetId, datasetPath, tableId, recordId },
+              }
+            : undefined;
+        context.dataset = async (request, agent) => {
+          expect(request).toMatchObject({ workspaceId: WORKSPACE_ID, datasetPath });
+          if (request.action === "describe")
+            return {
+              kind: "description",
+              dataset: {
+                datasetId,
+                datasetPath,
+                name: "Decisions",
+                revision: 4,
+                revisionSha256,
+                tables: [
+                  {
+                    tableId,
+                    name: "Design",
+                    primaryKeyFieldId: key,
+                    fields: [
+                      {
+                        fieldId: key,
+                        name: "ID",
+                        type: typeof recordId === "string" ? "text" : "number",
+                        required: true,
+                        unique: true,
+                      },
+                      {
+                        fieldId: name,
+                        name: "Decision",
+                        type: "text",
+                        required: true,
+                        unique: false,
+                      },
+                    ],
+                  },
+                ],
+                operations: [
+                  {
+                    tableId,
+                    operationId,
+                    name: "readDecisions",
+                    label: "Read decisions",
+                    access: "owner",
+                    kind: "read",
+                    readOnly: true,
+                    fieldIds: readable,
+                  },
+                ],
+              },
+            };
+          expect(agent).toMatchObject({ depth: 0 });
+          expect(request).toMatchObject({
+            action: "invoke",
+            operationId,
+            expectedDatasetId: datasetId,
+            revision: 4,
+            revisionSha256,
+            input: { limit: 1, filters: [{ fieldId: key, value: recordId }] },
+          });
+          reads++;
+          return {
+            kind: "invoked",
+            result: { rows, nextCursor: null },
+            revision: 4,
+            replayed: false,
+          };
+        };
+      });
+
+      it("places one opaque reference, moves it by revision and puts it back without a view", async () => {
+        const mcp = toolContext();
+        await expect(
+          mcpMakeLink(mcp, { path: "Decisions", tableId, recordId }),
+        ).resolves.toMatchObject({ reference, kind: "record" });
+        const at = bounds(screenshot.bounds.x + screenshot.bounds.width + 24);
+        const placed = await invokeAny("canvasPlace", { ...owner(), reference, bounds: at });
+        const { widgetId, revision } = placed;
+        expect(placed).toMatchObject({ status: "placed", link: `@[work:${reference}]` });
+        expect(await placeWidget(mcp, { reference })).toEqual({
+          ...placed,
+          status: "already-present",
+        });
+        expect((await saved()).cards).toEqual([
+          screenshot,
+          { id: widgetId, reference, bounds: at, z: screenshot.z + 1 },
+        ]);
+        const canvas = await requestDeclaredTool(mcp, "dohc_read_canvas", {});
+        expect(canvas).toMatchObject({
+          widgets: expect.arrayContaining([{ id: widgetId, reference, bounds: at, revision }]),
+        });
+        const widget = { ...owner(), widgetId, revision };
+        const view = { kind: "table" as const };
+        await expect(invokeAny("canvasPlace", { ...owner(), reference, view })).rejects.toThrow(
+          /Only a list/,
+        );
+        await expect(invokeAny("canvasUpdate", { ...widget, view })).rejects.toThrow(/Only a list/);
+        const moved = await invokeAny("canvasUpdate", { ...widget, bounds: bounds(-500) });
+        expect(moved).not.toHaveProperty("view");
+        await expect(invokeAny("canvasRemove", widget)).rejects.toThrow(/Read the canvas again/);
+        const removed = await invokeAny("canvasRemove", { ...widget, revision: moved.revision });
+        expect(removed).toEqual({ title: design.title, widgetId, reference, bounds: moved.bounds });
+        expect(await saved()).toEqual(design);
+        expect(reads).toBe(2);
+        await expect(
+          placeWidget(mcp, { reference: removed.reference, bounds: removed.bounds }),
+        ).resolves.toMatchObject({ status: "placed" });
+      });
+
+      it("never scans a list that can't read the key or places from a received share", async () => {
+        readable = [name];
+        const place = () => invokeAny("canvasPlace", { ...owner(), reference });
+        await expect(place()).rejects.toThrow(/primary key/);
+        readable = [key, name];
+        registryWorkspace.readOnly = context.readOnly = true;
+        await expect(place()).rejects.toThrow();
+        expect(reads).toBe(0);
+        expect(writes).toBe(0);
+      });
+
+      it("never falls back to the list or a differently typed ID when a record is gone", async () => {
+        const place = () => invokeAny("canvasPlace", { ...owner(), reference });
+        rows = [];
+        await expect(place()).rejects.toThrow(/record is unavailable/);
+        recordId = "1";
+        rows = [{ id: 1, version: 1, values: {} }];
+        await expect(place()).rejects.toThrow(/record is unavailable/);
+        expect(writes).toBe(0);
+        rows[0]!.id = "1";
+        await expect(place()).resolves.toMatchObject({ status: "placed" });
+      });
+    });
+
     it("changes only what it is given and answers with the next revision", async () => {
       const revision = await revisionOf(list.id);
       const moved = await invokeAny("canvasUpdate", {

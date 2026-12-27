@@ -20,7 +20,11 @@ import {
 import { inkPath, isCanvasFolder } from "../canvasFolder";
 import { placeCards, removeCard, savedView, tableView, widgetSize } from "../canvasPlacement";
 import { relationTarget, validateTableView } from "../collectionTableViews";
-import { isGeneratedRecordIdField, tableRead } from "../renderer/transactionalCollectionModel";
+import {
+  isGeneratedRecordIdField,
+  parsePage,
+  tableRead,
+} from "../renderer/transactionalCollectionModel";
 import { resolveWorkspaceFile } from "../workspaces/workspaceAssets";
 import {
   canvasFileTooLargeWords,
@@ -42,7 +46,7 @@ import { HIDDEN_IN_NAMES } from "@dohc/workspace-contracts/names";
 import { isAppFolder } from "@dohc/workspace-core/sites";
 import type { CliServerOptions, CliWorkspaceContext } from "./cliServer";
 import { CliCommandError } from "./socketAdmission";
-import { editOrigin } from "./socketWriter";
+import { datasetAgent, editOrigin } from "./socketWriter";
 
 const roomRequired = "Ask a local agent in a private canvas Room to do this.";
 const ownerRequired = "Only the owner's agents can use canvas commands in this home.";
@@ -95,7 +99,7 @@ export function keepCanvasLayout(path: string) {
     (name === folder || name === marker(folder.slice("canvas-".length)))
   )
     throw new Error(
-      "Leave the canvas folder and layout file in place. Use canvas place, update or remove for a page, app or list.",
+      "Leave the canvas folder and layout file in place. Use canvas place, update or remove for widgets.",
     );
 }
 
@@ -457,10 +461,11 @@ async function describeList(
       datasetPath: source.path,
       expectedDatasetId: source.datasetId,
     },
-    null,
+    datasetAgent(context.writer),
   );
   if (
     described?.kind !== "description" ||
+    described.dataset.datasetId !== source.datasetId ||
     described.dataset.archived ||
     !described.dataset.operations.some(
       (op) => op.tableId === source.tableId && op.kind === "read" && op.readOnly,
@@ -472,6 +477,55 @@ async function describeList(
   return described.dataset;
 }
 
+// A work link can outlive the row. Verify just its typed key through an approved read.
+// Only the opaque reference reaches the layout, even when a read returns more fields.
+async function checkTablePlacement(
+  context: CliWorkspaceContext,
+  source: Extract<Source, { kind: "table" }>,
+  check: () => void,
+) {
+  const dataset = await describeList(context, source);
+  const { recordId, tableId } = source;
+  if (recordId === undefined) return;
+  const fieldId = dataset.tables.find((table) => table.tableId === tableId)?.primaryKeyFieldId;
+  const read =
+    fieldId &&
+    dataset.operations.find(
+      (op) =>
+        op.tableId === tableId &&
+        op.kind === "read" &&
+        op.readOnly &&
+        op.fieldIds.includes(fieldId),
+    );
+  if (!fieldId || !read)
+    throw new CliCommandError(
+      "This list needs a read operation that includes its primary key to show one record.",
+    );
+  check();
+  const reply = await context.dataset?.(
+    {
+      action: "invoke",
+      workspaceId: context.workspaceId,
+      datasetPath: source.path,
+      expectedDatasetId: source.datasetId,
+      revision: dataset.revision,
+      revisionSha256: dataset.revisionSha256,
+      operationId: read.operationId,
+      input: { limit: 1, filters: [{ fieldId, value: recordId }] },
+      idempotencyKey: randomUUID(),
+    },
+    datasetAgent(context.writer),
+  );
+  if (reply?.kind !== "invoked")
+    throw new CliCommandError(
+      "Could not check this record. Check the list and your access, then try again.",
+    );
+  if (parsePage(reply.result, read.fieldIds, 1).rows[0]?.id !== recordId)
+    throw new CliCommandError(
+      "This record is unavailable. Check its ID and type or choose a current record.",
+    );
+}
+
 // The window offers only readable fields other than the record's own id, a date
 // field for a calendar, and what validateTableView accepts.
 async function listView(
@@ -479,8 +533,10 @@ async function listView(
   source: Source | undefined,
   view: CanvasView,
 ): Promise<CanvasView> {
-  if (source?.kind !== "table")
-    throw new CliCommandError("Only a list widget has a view. Omit view for a page or app.");
+  if (source?.kind !== "table" || source.recordId !== undefined)
+    throw new CliCommandError(
+      "Only a list widget has a view. Omit view for a record, page or app.",
+    );
   const dataset = await describeList(context, source);
   const table = dataset.tables.find((table) => table.tableId === source.tableId);
   const read = tableRead(dataset.operations, source.tableId);
@@ -524,7 +580,7 @@ function savedWidget(layout: Layout, { widgetId, revision }: ExistingWidget): Wo
   const card = layout.cards.find((card) => card.id === widgetId);
   if (card && (!isWorkCard(card) || card.reference === "room"))
     throw new CliCommandError(
-      "Only a page, app or list widget can be changed or removed. Choose another widget ID.",
+      "Only a page, app, list or record widget can be changed or removed. Choose another widget ID.",
     );
   if (!card || widgetRevision(card) !== revision)
     throw new CliCommandError("This widget wasn't found or has changed. Read the canvas again.");
@@ -572,12 +628,12 @@ export async function removeWidget(
 ): Promise<CliResultByVerb["canvasRemove"]> {
   return withOwnedCanvasLayout(context, options, target.canvas, async (layout, _folder, check) => {
     const { id, reference, view, bounds } = savedWidget(layout, target);
-    const kind = (await canvasSource(context, reference))?.kind;
+    const source = await canvasSource(context, reference);
     // A source that no longer resolves may be an app that is still open.
     const assertClosed = () => {
       if (
-        kind !== "file" &&
-        kind !== "table" &&
+        source?.kind !== "file" &&
+        source?.kind !== "table" &&
         options.appOpen?.(context.workspaceId, id) !== false
       )
         throw new CliCommandError(
@@ -592,7 +648,11 @@ export async function removeWidget(
         widgetId: id,
         reference,
         // A plain table saves no view. Naming it keeps a put-back from matching another view of the list.
-        ...(view ? { view } : kind === "table" ? { view: { kind: "table" } } : {}),
+        ...(view
+          ? { view }
+          : source?.kind === "table" && source.recordId === undefined
+            ? { view: { kind: "table" } }
+            : {}),
         bounds,
       },
       layout: removeCard(layout, id),
@@ -668,7 +728,7 @@ export async function placeWidget(
           ? { ...found, view: await listView(context, found, target.view) }
           : found;
       const unavailable =
-        "Choose an available Markdown page, app or list. Make a work link to the page or folder first.";
+        "Choose an available Markdown page, app, list or record. Make a work link first.";
       if (!source) throw new CliCommandError(unavailable);
       if (source.kind === "file") {
         // The engine may still have a snapshot after an external change.
@@ -679,7 +739,7 @@ export async function placeWidget(
         if (info.size > MAX_CANVAS_FILE_BYTES)
           throw new CliCommandError(canvasFileTooLargeWords("This page", info.size, true));
       } else if (source.kind === "table") {
-        if (!target.view) await describeList(context, source);
+        if (!target.view) await checkTablePlacement(context, source, check);
       } else if (source.kind !== "app") {
         throw new CliCommandError(unavailable);
       } else {

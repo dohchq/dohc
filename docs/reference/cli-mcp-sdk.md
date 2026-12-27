@@ -431,7 +431,7 @@ Returns `{ ok: true, operationId, undo, path, trashed, trashPath?, withoutHistor
 
 ### `dohc_place_widget`
 
-Place an existing Markdown page, app or list on a canvas in this home. A private Room run targets its own canvas; other agents can pass `canvas` (from dohc_list_canvases) or omit it when the home has one canvas. Pass the reference from dohc_link for the Markdown file or the app or list folder. For a list, view sets a table, board or calendar: a calendar needs a date field and a board needs a field to group by, in field. With view, the same list can have one widget per kind and field. Pass bounds in canvas coordinates to set place and size. Repeating a placement returns the existing widget as is, with its bounds and revision. Placement grants no access. Put the returned link in your reply.
+Place a Markdown page, app, list or one live Data Collection record on a canvas in this home. A private Room run targets its own canvas. Other agents can pass `canvas` from dohc_list_canvases or omit it when the home has one canvas. Pass the reference from dohc_link for the Markdown file or the app or list folder. For one record, give dohc_link the typed recordId and tableId, then place its reference without view. Only lists take a view. Choose table, board or calendar. Pass field for board grouping or a calendar date. A list can have one widget per kind and field. Pass bounds in canvas coordinates to set position and size. Repeating a placement returns the existing widget unchanged with its bounds and revision. Placement grants no access. Put the returned link in your reply.
 
 Changes the workspace, so a shared view does not offer it.
 
@@ -600,7 +600,7 @@ Returns `{ title, folder, references, widgets: { id, bounds, view?, reference, r
 
 ### `dohc_update_widget`
 
-Change a list widget's view, or a page, app or list widget's bounds, on a canvas in this home. On a canvas someone shared with you with Edit, pass only bounds: it moves the widget for everyone. Pass widgetId and revision from dohc_read_canvas, with view, bounds or both. A new view replaces the old one; omit view or bounds to keep it. A calendar needs a date field and a board needs a field to group by, in field. Refused if someone changed the widget since: read the canvas again. For a run dohc started, Undo run in History restores the whole canvas layout, and skips it if anyone changed that canvas since.
+Change a list widget's view or any work widget's bounds on a canvas in this home. For a single record, pass bounds only. Edit the original row through its Collection. On a canvas someone shared with you with Edit, pass only bounds: it moves the widget for everyone. Pass widgetId and revision from dohc_read_canvas, with view, bounds or both. A new view replaces the old one. Omit view or bounds to keep it. A calendar needs a date field and a board needs a field to group by, in field. If someone changed the widget, read the canvas again. For a run dohc started, Undo run in History restores the whole canvas layout, and skips it if anyone changed that canvas since.
 
 Available in a received canvas with Edit access, for bounds only.
 
@@ -614,7 +614,7 @@ Returns `{ title, widgetId, view?: { kind, search?, filters?, sort?, field? }, b
 
 ### `dohc_remove_widget`
 
-Remove a page, app or list widget from a canvas in this home. Its source and everyone's access stay. Pass widgetId and revision from dohc_read_canvas. Refused if someone changed the widget since or if the widget is an open app. Returns the reference, view and bounds dohc_place_widget needs to put it back. For a run dohc started, Undo run in History restores the whole canvas layout, and skips it if anyone changed that canvas since.
+Remove a page, app, list or record widget from a canvas in this home. Its source and everyone's access stay. Pass widgetId and revision from dohc_read_canvas. Refused if someone changed the widget since or if the widget is an open app. Returns the reference, bounds and any list view dohc_place_widget needs to put it back. For a run dohc started, Undo run in History restores the whole canvas layout, and skips it if anyone changed that canvas since.
 
 Changes the workspace, so a shared view does not offer it.
 
@@ -1524,9 +1524,9 @@ A private Room run targets its own canvas. External and owner agents can pass --
 dohc canvas place <reference> [options]
 ```
 
-Place a Markdown page, app or list without granting access.
+Place a Markdown page, app, list or record without granting access.
 
-Run dohc chat link --path <path> on the Markdown file or the app or list folder. For a list, supply --table there if needed. Use the 43 characters inside the work link. Repeating a placement returns the existing widget. A view is { kind: table|board|calendar, field, search, filters, sort }. A calendar needs a date field and a board needs a field to group by, using a field id from dataset describe. With --view, the same list can have one widget per kind and field.
+Run dohc chat link --path <path> on the Markdown file or the app or list folder. For one Data Collection record, add --record <JSON ID> to that command, preserving the ID's type. Add --table if needed. Place the 43 characters inside the work link. Omit --view for a record. Repeating a placement returns the existing widget. A view is { kind: table|board|calendar, field, search, filters, sort }. A calendar needs a date field and a board needs a field to group by, using a field id from dataset describe. With --view, the same list can have one widget per kind and field.
 
 - `--view <json>`: Show a list in this view.
 - `--bounds <json>`: Place it at { x, y, width, height }.
@@ -1540,7 +1540,7 @@ With `--json`, prints `{ schemaVersion, title, widgetId, status, bounds: { x, y,
 dohc canvas update <widget-id> [options]
 ```
 
-Change a widget's view or bounds.
+Change a list's view or a widget's bounds.
 
 Pass --view, --bounds or both. A new --view replaces the old one; omit --view or --bounds to keep it. Refused if someone changed the widget since: run canvas show again. On a canvas someone shared with you with Edit, pass only bounds: it moves the widget for everyone. For a run dohc started, Undo run in History restores the whole canvas layout, and skips it if anyone changed that canvas since.
 
@@ -1557,7 +1557,7 @@ With `--json`, prints `{ schemaVersion, title, widgetId, view?: { kind, search?,
 dohc canvas remove <widget-id> [options]
 ```
 
-Remove a widget and keep its page, app or list.
+Remove a widget and keep its page, app, list or record.
 
 Keeps the source and everyone's access. Refuses to remove an open app. Prints the reference, view and bounds canvas place needs to put it back. For a run dohc started, Undo run in History restores the whole canvas layout, and skips it if anyone changed that canvas since.
 
