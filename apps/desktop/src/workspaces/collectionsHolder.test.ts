@@ -223,6 +223,40 @@ describe("keeping the Collections on this computer", () => {
 });
 
 describe("keeping the Collections of an earlier installation of dohc on this computer", () => {
+  it("leaves the holder unchanged if the store is replaced during confirmation", async () => {
+    await named(laptop, storeId);
+    await addStore();
+    const before = await recordNow();
+    let current = storeId;
+    const kept = steps({
+      storeIdHere: async () => current,
+      confirm: async () => {
+        current = "3f532af5-453b-4fa5-993a-a23a39502d9f";
+        return true;
+      },
+    });
+    await expect(keepCollectionsHere(root, workspaceId, here, kept)).rejects.toThrow(
+      "This computer does not have Laptop's copy of the Collections.",
+    );
+    expect(kept.adoptStore).not.toHaveBeenCalled();
+    expect(await recordNow()).toEqual(before);
+  });
+
+  it("refuses a store that arrives during confirmation when the holder names none", async () => {
+    await named(laptop);
+    const before = await recordNow();
+    const kept = steps({
+      confirm: async () => {
+        await addStore("state.sqlite-wal");
+        return true;
+      },
+    });
+    const error = await refusal(keepCollectionsHere(root, workspaceId, here, kept));
+    expect(error.code).toBe("collections-elsewhere");
+    expect(kept.adoptStore).not.toHaveBeenCalled();
+    expect(await recordNow()).toEqual(before);
+  });
+
   it("asks, then names this installation for the store the record names, keeping its id", async () => {
     await named({ installId: "install-old", label: "Studio" }, storeId);
     await addStore();
