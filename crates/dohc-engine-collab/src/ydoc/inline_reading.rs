@@ -267,7 +267,7 @@ fn decoded_literals(text: &str) -> String {
 fn with_literal(marks: &[MarkdownMark]) -> Vec<MarkdownMark> {
     let mut marks = marks.to_vec();
     marks.push(plain(MarkKind::LiteralPunctuation));
-    marks.sort_by_key(|mark| mark.kind.rank());
+    marks.sort_by_key(|mark| mark.kind);
     marks
 }
 
@@ -448,7 +448,7 @@ fn add_mark(marks: &[MarkdownMark], mark: MarkdownMark) -> Read<Vec<MarkdownMark
     }
     let mut marks = marks.to_vec();
     marks.push(mark);
-    marks.sort_by_key(|mark| mark.kind.rank());
+    marks.sort_by_key(|mark| mark.kind);
     Ok(marks)
 }
 

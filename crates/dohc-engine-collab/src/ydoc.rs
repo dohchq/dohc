@@ -7248,6 +7248,7 @@ impl PartialEq for MarkdownMark {
     }
 }
 
+// Derived ordering controls mark nesting. Keep this order in sync with `append_markdown_text`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum MarkKind {
     Link,
@@ -7262,19 +7263,6 @@ enum MarkKind {
 }
 
 impl MarkKind {
-    fn rank(self) -> usize {
-        match self {
-            Self::Link => 0,
-            Self::Highlight => 1,
-            Self::LiteralPunctuation => 2,
-            Self::Bold => 3,
-            Self::Code => 4,
-            Self::Italic => 5,
-            Self::Strike => 6,
-            Self::Underline => 7,
-        }
-    }
-
     fn name(self) -> &'static str {
         match self {
             Self::Link => "link",
@@ -7423,88 +7411,37 @@ fn append_markdown_text(
     for key in attrs.keys() {
         *source_text_bytes = checked_projection_len(*source_text_bytes, key.len())?;
     }
-    push_mark(
-        &mut marks,
-        MarkKind::Link,
-        attrs.get("link"),
-        depth + 2,
-        remaining_nodes,
-        source_text_bytes,
-    )?;
-    push_mark(
-        &mut marks,
-        MarkKind::Highlight,
-        attrs.get("highlight"),
-        depth + 2,
-        remaining_nodes,
-        source_text_bytes,
-    )?;
-    push_mark(
-        &mut marks,
-        MarkKind::LiteralPunctuation,
-        attrs.get(MarkKind::LiteralPunctuation.name()),
-        depth + 2,
-        remaining_nodes,
-        source_text_bytes,
-    )?;
-    push_mark(
-        &mut marks,
-        MarkKind::Bold,
-        attrs.get("bold").or_else(|| attrs.get("strong")),
-        depth + 2,
-        remaining_nodes,
-        source_text_bytes,
-    )?;
-    push_mark(
-        &mut marks,
-        MarkKind::Code,
-        attrs.get("code"),
-        depth + 2,
-        remaining_nodes,
-        source_text_bytes,
-    )?;
-    push_mark(
-        &mut marks,
-        MarkKind::Italic,
-        attrs.get("italic").or_else(|| attrs.get("em")),
-        depth + 2,
-        remaining_nodes,
-        source_text_bytes,
-    )?;
-    push_mark(
-        &mut marks,
-        MarkKind::Strike,
-        attrs.get("strike").or_else(|| attrs.get("strikethrough")),
-        depth + 2,
-        remaining_nodes,
-        source_text_bytes,
-    )?;
-    push_mark(
-        &mut marks,
-        MarkKind::Underline,
-        attrs.get("underline"),
-        depth + 2,
-        remaining_nodes,
-        source_text_bytes,
-    )?;
+    for (kind, value) in [
+        (MarkKind::Link, attrs.get("link")),
+        (MarkKind::Highlight, attrs.get("highlight")),
+        (
+            MarkKind::LiteralPunctuation,
+            attrs.get(MarkKind::LiteralPunctuation.name()),
+        ),
+        (
+            MarkKind::Bold,
+            attrs.get("bold").or_else(|| attrs.get("strong")),
+        ),
+        (MarkKind::Code, attrs.get("code")),
+        (
+            MarkKind::Italic,
+            attrs.get("italic").or_else(|| attrs.get("em")),
+        ),
+        (
+            MarkKind::Strike,
+            attrs.get("strike").or_else(|| attrs.get("strikethrough")),
+        ),
+        (MarkKind::Underline, attrs.get("underline")),
+    ] {
+        if let Some(value) = value {
+            let value =
+                projection_any_to_json(value, depth + 2, remaining_nodes, source_text_bytes)?;
+            marks.push(MarkdownMark::new(kind, value));
+        }
+    }
     let mut value = String::new();
     append_admitted_projection_text(&mut value, text);
     runs.push(TextRun { text: value, marks });
-    Ok(())
-}
-
-fn push_mark(
-    marks: &mut Vec<MarkdownMark>,
-    kind: MarkKind,
-    attrs: Option<&Any>,
-    depth: usize,
-    remaining_nodes: &mut usize,
-    source_text_bytes: &mut usize,
-) -> ProjectionResult<()> {
-    if let Some(attrs) = attrs {
-        let attrs = projection_any_to_json(attrs, depth, remaining_nodes, source_text_bytes)?;
-        marks.push(MarkdownMark::new(kind, attrs));
-    }
     Ok(())
 }
 
@@ -10433,8 +10370,8 @@ fn render_inline(
             if !blank[index] {
                 continue;
             }
-            let back = |mark: &MarkdownMark| contains_same_mark(&from_before[index], mark);
-            let ahead = |mark: &MarkdownMark| contains_same_mark(&from_after[index], mark);
+            let back = |mark: &MarkdownMark| from_before[index].contains(mark);
+            let ahead = |mark: &MarkdownMark| from_after[index].contains(mark);
             // Code marks are written before this, as code spans.
             run.marks
                 .retain(|mark| mark.kind == MarkKind::Link || (back(mark) && ahead(mark)));
@@ -10464,7 +10401,7 @@ fn render_inline(
                 let shared = run
                     .marks
                     .iter()
-                    .filter(|mark| contains_same_mark(carried, mark))
+                    .filter(|mark| carried.contains(mark))
                     .cloned()
                     .collect();
                 reached[index] = shared;
@@ -10553,10 +10490,6 @@ fn render_inline(
 
 fn has_mark(marks: &[MarkdownMark], kind: MarkKind) -> bool {
     marks.iter().any(|mark| mark.kind == kind)
-}
-
-fn contains_same_mark(marks: &[MarkdownMark], expected: &MarkdownMark) -> bool {
-    marks.contains(expected)
 }
 
 fn active_mark(marks: &[MarkdownMark], kind: MarkKind) -> Option<&MarkdownMark> {

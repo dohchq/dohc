@@ -7,9 +7,9 @@ use super::held_characters::{
     OPAQUE_OPEN, SCOPE_CLOSE, SCOPE_OPEN, TYPED, TYPED_LITERAL,
 };
 use super::{
-    active_mark, checked_projection_len, contains_same_mark, is_js_whitespace, js_value_string,
-    remove_active, set_active, split_leading_js_whitespace, split_trailing_js_whitespace, MarkKind,
-    MarkdownMark, ProjectionBuffer, ProjectionResult,
+    active_mark, checked_projection_len, is_js_whitespace, js_value_string, remove_active,
+    set_active, split_leading_js_whitespace, split_trailing_js_whitespace, MarkKind, MarkdownMark,
+    ProjectionBuffer, ProjectionResult,
 };
 
 pub(super) enum Piece {
@@ -245,11 +245,10 @@ fn marks_to_open(
     if to_open.len() <= 1 {
         return to_open;
     }
-    let inner_first =
-        |left: &MarkdownMark, right: &MarkdownMark| right.kind.rank().cmp(&left.kind.rank());
+    let inner_first = |left: &MarkdownMark, right: &MarkdownMark| right.kind.cmp(&left.kind);
     let (mut ending, mut continuing): (Vec<_>, Vec<_>) = to_open
         .into_iter()
-        .partition(|mark| !next.is_some_and(|next| contains_same_mark(next, mark)));
+        .partition(|mark| !next.is_some_and(|next| next.contains(mark)));
     ending.sort_by(inner_first);
     continuing.sort_by(inner_first);
     ending.extend(continuing);
@@ -262,14 +261,13 @@ fn marks_to_close_at_end(
     next: Option<&[MarkdownMark]>,
 ) -> Vec<MarkKind> {
     if let Some(next) = next.filter(|next| !next.is_empty()) {
-        if next.len() == current.len() && next.iter().all(|mark| contains_same_mark(current, mark))
-        {
+        if next.len() == current.len() && next.iter().all(|mark| current.contains(mark)) {
             return Vec::new();
         }
         return active
             .iter()
             .rev()
-            .filter(|mark| !contains_same_mark(next, mark))
+            .filter(|mark| !next.contains(mark))
             .map(|mark| mark.kind)
             .collect();
     }
@@ -348,7 +346,7 @@ impl Writer<'_> {
         }
         let mut end = index;
         while let Some(Piece::Text { marks, .. }) = self.pieces.get(end + 1) {
-            if !contains_same_mark(marks, mark) {
+            if !marks.contains(mark) {
                 break;
             }
             end += 1;
@@ -391,7 +389,7 @@ impl Writer<'_> {
         }
         let mut opens = after_marks
             .iter()
-            .filter(|mark| !contains_same_mark(marks, mark))
+            .filter(|mark| !marks.contains(mark))
             .peekable();
         if opens.peek().is_some() {
             return !opens.any(|mark| flanking(mark.kind));
@@ -710,7 +708,7 @@ fn write_marks(pieces: &[Piece], plain: bool) -> ProjectionResult<Option<String>
         let current = by_kind(marks);
         let to_close: Vec<MarkKind> = current
             .iter()
-            .filter(|mark| next.is_none_or(|next| !contains_same_mark(next, mark)))
+            .filter(|mark| next.is_none_or(|next| !next.contains(mark)))
             .map(|mark| mark.kind)
             .collect();
         let blank = source.chars().all(is_js_whitespace);
