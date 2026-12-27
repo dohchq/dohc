@@ -7,14 +7,11 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { compareAppCollectionPaths } from "@dohc/security-contract/app-collection-checks";
 import { OwnerAppPublicationResult } from "@dohc/cli/app-publication";
-import type { DatasetDefinition } from "@dohc/security-contract/dataset";
 import type { MomentWriteAuthor } from "@dohc/workspace-contracts/engine";
 import { sourceCaptureAdapter } from "../testing/sourceCaptureAdapter";
 import { createDatasetFixtureCompiler } from "../testing/datasetFixtureCompiler";
 import { canAutoUpdateApp } from "./liveReloadPolicy";
 import { compileClosedApp } from "./closedAppCompiler";
-import { generateDatasetFormSources } from "./datasetFormGenerator";
-import { generateDatasetSources } from "./datasetGenerator";
 import { createLocalAppLaunchHost, LocalAppUnavailableError } from "./localAppLaunch";
 import {
   LocalCollectionRefusal,
@@ -63,10 +60,6 @@ function fakeEngine() {
     active: "main",
     down: false,
     writeDown: false,
-    lookupDown: false,
-    hold: null as Promise<void> | null,
-    readHold: null as Promise<void> | null,
-    heldReads: 0,
     failAfterCommit: false,
     afterCommit: null as (() => void) | null,
     writes: [] as Envelope[],
@@ -97,18 +90,12 @@ function fakeEngine() {
     },
     async readText({ versionId, path }) {
       check();
-      if (state.readHold && path.endsWith(".md")) {
-        state.heldReads++;
-        await state.readHold;
-      }
       return versions.get(versionId)?.get(path) ?? null;
     },
     async create(envelope) {
       check();
       if (state.writeDown) throw new Error("The engine connection closed.");
       state.writes.push(structuredClone(envelope));
-      if (state.hold) await state.hold;
-      check();
       const prior = moments.get(envelope.momentId);
       if (prior) return { objectId: prior.objectId, momentId: envelope.momentId };
       if (envelope.versionId !== state.active)
@@ -133,81 +120,21 @@ function fakeEngine() {
       return { objectId: moments.get(envelope.momentId)!.objectId, momentId: envelope.momentId };
     },
     async moment(momentId) {
-      if (state.lookupDown || state.down) throw new Error("The engine stopped.");
+      check();
       return moments.get(momentId) ?? null;
     },
   };
   return {
     api,
     state,
-    versions,
     moments,
-    files: (versionId = state.active) => versions.get(versionId)!,
-    fork(versionId: string) {
-      versions.set(versionId, new Map(versions.get(state.active)));
-    },
+    files: () => versions.get(state.active)!,
   };
 }
-type Engine = ReturnType<typeof fakeEngine>;
-
-const definition: DatasetDefinition = {
-  formatVersion: 1,
-  datasetId: "00000000-0000-4000-8000-000000000001",
-  name: "Trips",
-  schemaPath: "data/schema.sql",
-  operationsPath: "data/operations.js",
-  tables: [
-    {
-      tableId: "00000000-0000-4000-8000-000000000002",
-      name: "Responses",
-      sqlName: "responses",
-      primaryKey: "id",
-      fields: [
-        {
-          fieldId: "00000000-0000-4000-8000-000000000003",
-          name: "ID",
-          sqlColumn: "id",
-          type: "text",
-          required: true,
-          unique: true,
-        },
-        {
-          fieldId: "00000000-0000-4000-8000-000000000004",
-          name: "Name",
-          sqlColumn: "name",
-          type: "text",
-          required: true,
-          unique: false,
-        },
-      ],
-    },
-  ],
-  operations: [
-    {
-      operationId: "00000000-0000-4000-8000-000000000006",
-      name: "submit",
-      label: "Submit",
-      tableId: "00000000-0000-4000-8000-000000000002",
-      kind: "create",
-      access: "link",
-      readOnly: false,
-      fieldIds: ["00000000-0000-4000-8000-000000000004"],
-    },
-  ],
-};
-
-async function fixture(
-  options: {
-    workspaceRoot?: string;
-    engine?: Engine;
-    author?: (activated: boolean) => Promise<MomentWriteAuthor>;
-    readFields?: string[];
-  } = {},
-) {
-  const workspaceRoot =
-    options.workspaceRoot ?? (await mkdtemp(join(tmpdir(), "dohc-collection-app-")));
-  if (!options.workspaceRoot) roots.push(workspaceRoot);
-  const engine = options.engine ?? fakeEngine();
+async function fixture(options: { readFields?: string[] } = {}) {
+  const workspaceRoot = await mkdtemp(join(tmpdir(), "dohc-collection-app-"));
+  roots.push(workspaceRoot);
+  const engine = fakeEngine();
   const open = async () => {
     // Workers and exports live in .dohc/local, which an engine open prepares.
     await openedLocalState({ workspaceId: "w", rootPath: workspaceRoot });
@@ -222,7 +149,7 @@ async function fixture(
         if (engine.state.down) throw new Error("The engine is not running.");
         return engine.api;
       },
-      collectionAuthor: options.author ?? (async () => person),
+      collectionAuthor: async () => person,
     });
     hosts.push(host);
     return host;
@@ -232,10 +159,7 @@ async function fixture(
     ["trip/main.ts", "document.body.textContent = 'Trip';"],
     ["trip/responses/collection.yaml", schema],
   ]);
-  const collectionApp = (
-    readFields = options.readFields ?? ["destination", "name"],
-    versionId = "main",
-  ) => {
+  const collectionApp = () => {
     sources.set(
       "trip/app.publish.json",
       JSON.stringify({
@@ -248,12 +172,12 @@ async function fixture(
           collectionPath: "responses",
           allowedFields: ["destination", "name"],
           requiredFields: ["destination"],
-          readFields,
+          readFields: options.readFields ?? ["destination", "name"],
         },
       }),
     );
     return prepareLocalAppPublication(
-      { workspaceId: "w", appRoot: "trip", versionId },
+      { workspaceId: "w", appRoot: "trip", versionId: "main" },
       {
         deferredWrites: [],
         adapter: sourceCaptureAdapter(sources),
@@ -292,15 +216,12 @@ async function fixture(
     idempotencyKey = "response-1",
     target = host,
     revision = published.authorityRevision,
-    activated?: boolean,
   ) =>
-    target.apps.request(
-      published.publicationId,
-      "create",
-      { authorityRevision: revision, idempotencyKey, fields },
-      undefined,
-      activated,
-    ) as Promise<{
+    target.apps.request(published.publicationId, "create", {
+      authorityRevision: revision,
+      idempotencyKey,
+      fields,
+    }) as Promise<{
       kind: "accepted";
       acceptanceId: string;
       objectId: string;
@@ -328,45 +249,6 @@ async function fixture(
       db.close();
     }
   };
-  let approvedDataset: Awaited<ReturnType<LocalDatasetHost["approve"]>> | undefined;
-  const datasetApp = async (target: LocalDatasetHost) => {
-    if (!approvedDataset) {
-      for (const [path, source] of Object.entries(generateDatasetSources(definition).files))
-        sources.set(path, source);
-      sources.set("data/dataset.json", JSON.stringify(definition));
-      const preparation = await target.prepare({
-        descriptorPath: "data/dataset.json",
-        adapter: sourceCaptureAdapter(sources),
-      });
-      approvedDataset = await target.approve({
-        preparationId: preparation.preparationId,
-        revisionSha256: preparation.revision.revisionSha256,
-      });
-    }
-    const revision = approvedDataset;
-    const form = generateDatasetFormSources({
-      datasetPath: "data/dataset.json",
-      approvedRevision: revision,
-      tableId: definition.tables[0]!.tableId,
-      createOperationId: definition.operations[0]!.operationId,
-      appRoot: "trip",
-      fieldIds: [definition.tables[0]!.fields[1]!.fieldId],
-    });
-    for (const [path, source] of Object.entries(form.files)) sources.set(`trip/${path}`, source);
-    return prepareLocalAppPublication(
-      { workspaceId: "w", appRoot: "trip", versionId: "main" },
-      {
-        deferredWrites: [],
-        adapter: sourceCaptureAdapter(sources),
-        compile: compileClosedApp,
-        signal: signal(),
-        assertCurrent() {},
-        async resolveDatasetRevision(binding) {
-          return target.approvedArtifacts(binding.datasetId).revision;
-        },
-      },
-    );
-  };
   return {
     host,
     engine,
@@ -376,7 +258,6 @@ async function fixture(
     published,
     collectionApp,
     unconnectedApp,
-    datasetApp,
     create,
     list,
     inspect,
@@ -385,6 +266,31 @@ async function fixture(
 }
 
 describe("local document Collection apps", () => {
+  it("pages records and scans file metadata past the same nested folder", async () => {
+    const f = await fixture();
+    const files = f.engine.files();
+    const first = "trip/responses/a.md",
+      last = "trip/responses/b0.md";
+    const text = "---\ndestination: Tokyo\nnote: private\n---\n";
+    for (let i = 0; i < 500; i++) files.set(`trip/responses/0-${i}.txt`, "");
+    files.set(first, text);
+    files.set("trip/responses/b/nested.md", text);
+    files.set(last, text);
+    const page = await f.list({ limit: 1 });
+    expect(page).toEqual({
+      records: [{ path: first, recordId: null, fields: { destination: "Tokyo" } }],
+      nextPath: first,
+    });
+    expect(await f.list({ limit: 1, afterPath: first })).toMatchObject({
+      records: [{ path: last }],
+      nextPath: null,
+    });
+    const { publicationId, authorityRevision } = f.published;
+    expect(await f.host.apps.collectionFiles!(publicationId, authorityRevision)).toEqual(
+      [first, last].map((path) => ({ path, latestMomentId: path, sha256: text })),
+    );
+  });
+
   it("refuses reads without approved read fields, foreign actions, and stale authority", async () => {
     const f = await fixture({ readFields: [] });
     await expect(f.list()).rejects.toThrow(/cannot read/);

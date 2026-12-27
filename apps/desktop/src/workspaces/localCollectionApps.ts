@@ -1,7 +1,6 @@
 import { sha256Hex } from "@dohc/workspace-core/hash";
 import { createHash } from "node:crypto";
 import {
-  parseAppCollectionCapability,
   parseAppCollectionCreateRequest,
   parseAppPublicationCandidate,
   type AppCollectionCapability,
@@ -192,10 +191,8 @@ export function createLocalCollectionApps(options: {
   engine(): LocalCollectionEngine;
   /** Who a create is made by. See localCollectionAuthor. */
   author(activated: boolean): Promise<MomentWriteAuthor>;
-  now?(): number;
 }) {
-  const { db } = options,
-    now = options.now ?? Date.now;
+  const { db } = options;
   // Admitted requests per publication, and the one reconciliation per create key. Neither joins the Dataset host's unbounded close.
   const requests = new Map<string, Set<AbortController>>(),
     settling = new Map<string, Promise<void>>();
@@ -478,7 +475,7 @@ export function createLocalCollectionApps(options: {
         )
         .digest();
     const acceptanceId = `accepted_${derive("acceptance").toString("hex").slice(0, 32)}`,
-      createdAt = now();
+      createdAt = Date.now();
     const text = `---\n${JSON.stringify({ ...fields.value, id: `rec_${base32(derive("record")).slice(0, 26)}`, created_at: createdAt, acceptance_id: acceptanceId })}\n---\n`;
     if (Buffer.byteLength(text) > APP_COLLECTION_MAX_RECORD_BYTES)
       throw new Error("Collection response is too large.");
@@ -524,6 +521,37 @@ export function createLocalCollectionApps(options: {
     });
     return answer(raced ?? stored(publicationId, key)!);
   }
+  async function* recordFiles(
+    folder: string,
+    versionId: string,
+    signal?: AbortSignal,
+    cursor?: string,
+  ) {
+    for (;;) {
+      const afterPath = cursor;
+      const page = await call(signal, (engine) =>
+        engine.listFiles({
+          versionId,
+          folder,
+          ...(afterPath === undefined ? {} : { afterPath }),
+          limit: 500,
+        }),
+      );
+      let more = page.more;
+      for (const file of page.files) {
+        cursor = file.path;
+        // Skip a nested folder in one step: `0` follows `/` in byte order.
+        const nested = file.path.indexOf("/", folder.length + 1);
+        if (nested >= 0) {
+          cursor = `${file.path.slice(0, nested)}0`;
+          more = true;
+          break;
+        }
+        if (isAppCollectionRecordPath(folder, file.path)) yield file;
+      }
+      if (!more || page.files.length === 0) return;
+    }
+  }
   async function list(
     publicationId: string,
     raw: { authorityRevision: number; limit: unknown; afterPath?: unknown },
@@ -540,60 +568,32 @@ export function createLocalCollectionApps(options: {
     const versionId = approval.candidate.versionId;
     const approvedSchema = await schema(capability, versionId, signal);
     // Only direct-child Markdown files in the workspace can be records. No other file reaches the page, so no cursor names one.
-    const prefix = `${capability.collectionPath}/`,
-      rows: Array<{ path: string; record: AppCollectionPage["records"][number] | null }> = [];
-    let cursor = afterPath,
-      scanning = true,
-      more = false;
-    while (scanning) {
-      const after = cursor;
-      const listed = await call(signal, (engine) =>
-        engine.listFiles({
-          versionId,
-          folder: capability.collectionPath,
-          ...(after === undefined ? {} : { afterPath: after }),
-          limit: 500,
-        }),
-      );
-      scanning = listed.more;
-      for (const file of listed.files) {
-        cursor = file.path;
-        // Skip a nested folder in one step: `0` follows `/` in byte order.
-        const nested = file.path.indexOf("/", prefix.length);
-        if (nested >= 0) {
-          cursor = `${file.path.slice(0, nested)}0`;
-          scanning = true;
-          break;
-        }
-        if (
-          !isAppCollectionRecordPath(capability.collectionPath, file.path) ||
-          !contained(file.path)
-        )
-          continue;
-        if (rows.length === limit) {
-          more = true;
-          scanning = false;
-          break;
-        }
-        const text =
-          file.contentKind !== "text" ||
-          file.byteLength === null ||
-          file.byteLength > APP_COLLECTION_MAX_RECORD_BYTES
-            ? null
-            : await call(signal, (engine) => engine.readText({ versionId, path: file.path }));
-        rows.push({
-          path: file.path,
-          record:
-            text === null
-              ? null
-              : projectAppCollectionRecord(
-                  file.path,
-                  new TextEncoder().encode(text),
-                  capability,
-                  approvedSchema,
-                ),
-        });
+    const rows: Array<{ path: string; record: AppCollectionPage["records"][number] | null }> = [];
+    let more = false;
+    for await (const file of recordFiles(capability.collectionPath, versionId, signal, afterPath)) {
+      if (!contained(file.path)) continue;
+      if (rows.length === limit) {
+        more = true;
+        break;
       }
+      const text =
+        file.contentKind !== "text" ||
+        file.byteLength === null ||
+        file.byteLength > APP_COLLECTION_MAX_RECORD_BYTES
+          ? null
+          : await call(signal, (engine) => engine.readText({ versionId, path: file.path }));
+      rows.push({
+        path: file.path,
+        record:
+          text === null
+            ? null
+            : projectAppCollectionRecord(
+                file.path,
+                new TextEncoder().encode(text),
+                capability,
+                approvedSchema,
+              ),
+      });
     }
     const page = pageAppCollectionRecords(rows, more);
     current(publicationId, raw.authorityRevision);
@@ -603,36 +603,16 @@ export function createLocalCollectionApps(options: {
   async function files(
     publicationId: string,
     authorityRevision: number,
-    signal: AbortSignal | undefined,
   ): Promise<CollectionFile[]> {
     const { row, capability } = current(publicationId, authorityRevision);
     const found: CollectionFile[] = [];
-    const from = capability.collectionPath.length + 1;
-    let afterPath: string | undefined;
-    for (;;) {
-      const page = await call(signal, (engine) =>
-        engine.listFiles({
-          versionId: row.candidate.versionId,
-          folder: capability.collectionPath,
-          ...(afterPath === undefined ? {} : { afterPath }),
-          limit: 500,
-        }),
-      );
-      let more = page.more;
-      for (const { path, sha256, latestMomentId } of page.files) {
-        afterPath = path;
-        // Skips a nested folder in one step, as a list does.
-        const nested = path.indexOf("/", from);
-        if (nested >= 0) {
-          afterPath = `${path.slice(0, nested)}0`;
-          more = true;
-          break;
-        }
-        if (isAppCollectionRecordPath(capability.collectionPath, path))
-          found.push({ path, sha256, latestMomentId });
-      }
-      if (!more || page.files.length === 0) return found;
+    for await (const { path, sha256, latestMomentId } of recordFiles(
+      capability.collectionPath,
+      row.candidate.versionId,
+    )) {
+      found.push({ path, sha256, latestMomentId });
     }
+    return found;
   }
   const pendingCount = (publicationId: string) => pendingKeys(publicationId).length;
   return {
@@ -658,10 +638,9 @@ export function createLocalCollectionApps(options: {
       options.assertCurrent();
       signal.throwIfAborted();
       const candidate = parseAppPublicationCandidate(prepared.candidate, APP_PUBLICATION_LIMITS),
-        declared = candidate.capabilities[0];
-      if (declared?.kind !== "collection-create")
+        capability = candidate.capabilities[0];
+      if (capability?.kind !== "collection-create")
         throw new Error("Choose an app connected to a Collection.");
-      const capability = parseAppCollectionCapability(declared);
       // Local response files have no share-grant disclosure, so write-only fields need no read approval.
       await schema(capability, candidate.versionId, signal);
       const publicationId = sha256Hex(

@@ -126,7 +126,7 @@ export function createLocalApps({
     request: async (id, ...rest) => of(id).request(id, ...rest),
     operation: (id, revision, name, alias) =>
       approvedOperation(store.row(id, revision).candidate, name, alias),
-    collectionFiles: (id, revision, signal) => collection.files(id, revision, signal),
+    collectionFiles: collection.files,
     external: async (publicationId, input, signal, visitor) => {
       kind(publicationId, input.authorityRevision);
       const operation = store
