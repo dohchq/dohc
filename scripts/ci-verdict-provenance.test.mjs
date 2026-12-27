@@ -114,7 +114,8 @@ function workflowExpression(
 ) {
   const source = expression
     .replace(/^\$\{\{\s*|\s*\}\}$/g, "")
-    .replace(/\bsteps\.([a-z0-9-]+)\b/g, 'steps["$1"]');
+    .replace(/\bsteps\.([a-z0-9-]+)\b/g, 'steps["$1"]')
+    .replaceAll(".outputs.cache-hit", '.outputs["cache-hit"]');
   return Function(
     "github",
     "vars",
@@ -525,7 +526,7 @@ test("one job runs the share page's tests while it waits, and people edit togeth
   assert.deepEqual(together.needs, ["changes"]);
   const named = (step) => step.id ?? step.name ?? step.uses.split("@")[0];
   /** The steps that run when `broken` ones fail, and whether the job passes. */
-  const runJob = (broken = [], { cancelledAfter } = {}) => {
+  const runJob = (broken = [], { cancelledAfter, cached = false } = {}) => {
     const steps = {},
       ran = [];
     let failed = false,
@@ -536,7 +537,7 @@ test("one job runs the share page's tests while it waits, and people edit togeth
         (/\b(?:always|cancelled)\(\)/u.test(condition) || (!failed && !cancelled)) &&
         workflowExpression(condition, { github: {}, steps, cancelled });
       const outcome = !chosen ? "skipped" : broken.includes(named(step)) ? "failure" : "success";
-      if (step.id) steps[step.id] = { outcome, outputs: {} };
+      if (step.id) steps[step.id] = { outcome, outputs: { "cache-hit": String(cached) } };
       if (chosen) ran.push(named(step));
       if (outcome === "failure" && !step["continue-on-error"]) failed = true;
       if (named(step) === cancelledAfter) cancelled = true;
@@ -549,7 +550,21 @@ test("one job runs the share page's tests while it waits, and people edit togeth
   assert.equal(step(sharing).run, "pnpm --filter @dohc/share-web test:e2e");
   assert.equal(step(editing).run, "pnpm test:together");
 
+  const parallel = "Test sharing and editing with the cached engine";
+  const hit = runJob([], { cached: true });
+  assert.equal(hit.passed, true);
+  assert.ok(hit.ran.includes(parallel));
+  for (const name of ["install-browser", sharing, "wait-prepared", "unpack-prepared", editing])
+    assert.ok(!hit.ran.includes(name));
+  assert.equal(runJob([parallel], { cached: true }).passed, false);
+  assert.match(
+    step(parallel).run,
+    /reader-test-node\.mjs[^]*stage-engine-reader\.mjs[^]*wait "\$reader"[^]*pnpm test:together/u,
+  );
+  assert.match(step(parallel).run, /playwright install chromium[^]*wait "\$browser"/u);
+  assert.match(step(parallel).run, /run-playwright.mjs --config playwright.config.ts/u);
   const { ran, passed } = runJob();
+  assert.ok(!ran.includes(parallel));
   assert.equal(passed, true);
   const order = ["install-browser", sharing, "wait-prepared", "unpack-prepared", editing];
   assert.deepEqual(

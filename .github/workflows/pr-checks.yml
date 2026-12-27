@@ -887,10 +887,7 @@ jobs:
         working-directory: apps/mobile/android
         run: ./gradlew compileDebugSources --build-cache --no-daemon --console=plain --stacktrace
 
-  # Headless browsers against a dohc server of its own on the runner. The share page's end-to-end
-  # tests run while shared preparation builds the engine, then people edit one shared note together,
-  # whether or not the first suite passed. Neither is part of a gate's time: the job has its own
-  # filter and its own limit.
+  # The share and editing suites run on their own server, outside the JS gate.
   together:
     name: editing together and share page
     needs: [changes]
@@ -932,13 +929,55 @@ jobs:
           key: node-cache-${{ runner.os }}-x64-pnpm-${{ hashFiles('pnpm-lock.yaml') }}
           restore-keys: node-cache-${{ runner.os }}-x64-pnpm-
       - name: Install dependencies
-        run: pnpm install --frozen-lockfile && pnpm --filter @dohc/app-backend-runtime build
+        run: |
+          (rustup show active-toolchain || rustup toolchain install) &
+          toolchain=$!
+          pnpm install --frozen-lockfile
+          pnpm --filter @dohc/app-backend-runtime build
+          wait "$toolchain"
+      - id: linux-engine-key
+        if: inputs.cache != 'cold'
+        run: echo "key=$(node scripts/verification/build.mjs --engine-cache-key linux-debug)" >> "$GITHUB_OUTPUT"
+      - id: linux-engine-bin
+        if: inputs.cache != 'cold'
+        uses: actions/cache/restore@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
+        with:
+          path: |
+            target/debug/dohc-workspace-engine
+            .dohc-dev/verification/build.json
+          key: ${{ steps.linux-engine-key.outputs.key }}
       - id: install-browser
         name: Install the browser
+        if: steps.linux-engine-bin.outputs.cache-hit != 'true'
         run: pnpm --filter @dohc/desktop exec playwright install chromium
-      # These tests start no engine and build the viewer themselves in seconds, so they use the time
-      # this job would spend waiting. A hung suite ends here, so people still edit together below.
+      # Both suites only read the built viewer. With an exact engine cache hit
+      # neither needs the desktop, so start them together on separate ports.
+      - name: Test sharing and editing with the cached engine
+        if: steps.linux-engine-bin.outputs.cache-hit == 'true'
+        timeout-minutes: 10
+        env:
+          DOHC_REQUIRE_ENGINE_E2E: '1'
+          POSTGRES_URL: postgres://dohc:dohc@127.0.0.1:${{ job.services.postgres.ports[5432] }}/dohc
+        run: |
+          node --input-type=module -e 'import { assertPrepared } from "./scripts/verification/build.mjs"; assertPrepared({ engineOnly: true })'
+          pnpm --filter @dohc/desktop exec playwright install chromium &
+          browser=$!
+          # The test daemons use the same pinned Node and Markdown reader as the desktop.
+          install -D -m 0755 "$(node tools/rust-engine-program/reader-test-node.mjs)" apps/desktop/resources/app-compiler/node
+          node apps/desktop/scripts/stage-engine-reader.mjs &
+          reader=$!
+          pnpm --filter @dohc/share-web build
+          wait "$reader"
+          wait "$browser"
+          (cd services/share-web && node ../../apps/desktop/scripts/run-playwright.mjs --config playwright.config.ts) &
+          share=$!
+          edit_status=0
+          pnpm test:together || edit_status=$?
+          wait "$share"
+          exit "$edit_status"
+      # On a miss, share links run while shared preparation builds the engine.
       - name: Open and use share links
+        if: steps.linux-engine-bin.outputs.cache-hit != 'true'
         timeout-minutes: 10
         env:
           POSTGRES_URL: postgres://dohc:dohc@127.0.0.1:${{ job.services.postgres.ports[5432] }}/dohc
@@ -946,7 +985,7 @@ jobs:
       # From here on, each step runs when the step it needs passed, also after the share page's tests failed.
       - id: wait-prepared
         name: Wait for shared preparation
-        if: ${{ !cancelled() && steps.install-browser.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.install-browser.outcome == 'success' && steps.linux-engine-bin.outputs.cache-hit != 'true' }}
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: node scripts/verification/wait-preparation.mjs js
