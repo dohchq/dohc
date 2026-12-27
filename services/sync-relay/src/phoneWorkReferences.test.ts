@@ -2,17 +2,12 @@ import { currentAccountFeedCursor } from "./accountFeed";
 import { canvasReferences } from "./phoneWorkReferences";
 import { afterEach, describe, expect, it } from "vitest";
 import { PHONE_READS } from "@dohc/workspace-contracts/phone-reads";
-import {
-  UnauthorizedError,
-  type AccountSession,
-  type ResolveAccountSession,
-} from "@dohc/workspace-auth/session";
+import { phoneOperation } from "./testing/phoneOperation";
 import { saveAccountName } from "./storage/accountNames";
 import type { StorageContext } from "./storage/context";
 import {
   appendLog,
   chatChannelCreate,
-  chatMessageAppend,
   chatThreadCreate,
   claimWorkspace,
   closeTestStorages,
@@ -23,6 +18,7 @@ import {
   putBlob,
   request,
   resetOpSeq,
+  resolveTestAccountSession,
   sequenced,
   testHandler,
   testStorage,
@@ -38,37 +34,19 @@ const refs = {
   plan: "A".repeat(43),
   secret: "B".repeat(43),
   thread: "C".repeat(43),
-  message: "D".repeat(43),
   elsewhere: "E".repeat(43),
   env: "F".repeat(43),
-  chat: "G".repeat(43),
   tasks: "H".repeat(43),
   app: "I".repeat(43),
   draft: "J".repeat(43),
-  unknown: "Z".repeat(43),
 } as const;
 
-const resolve: ResolveAccountSession = async (req) => {
-  const match = /^Bearer session:([\w-]+)$/u.exec(req.headers.get("authorization") ?? "");
-  if (!match) throw new UnauthorizedError();
-  return {
-    userId: match[1]!,
-    sessionId: "phone",
-    expiresAtMs: Number.MAX_SAFE_INTEGER,
-    clientKind: "phone",
-  } satisfies AccountSession;
-};
-
 const ask = (workspaceId: string, userId: string, args: unknown) =>
-  new Request(`http://relay.test/sync/${workspaceId}/ops/workReferences`, {
-    method: "POST",
-    headers: { authorization: `Bearer session:${userId}`, "content-type": "application/json" },
-    body: JSON.stringify(args),
-  });
+  phoneOperation(workspaceId, "workReferences", userId, args);
 
 async function fixture() {
   const storage = (await testStorage()) as StorageContext;
-  const h = testHandler(storage, { resolvePhoneCapableAccountSession: resolve });
+  const h = testHandler(storage, { resolvePhoneCapableAccountSession: resolveTestAccountSession });
   for (const workspaceId of [ws, "notes"]) await claimWorkspace(h, "ana", workspaceId);
   for (const [path, objectId, versionId = "main"] of [
     ["docs/plan.md", "plan"],
@@ -88,7 +66,6 @@ async function fixture() {
     sequenced([
       chatChannelCreate("group", { type: "both", folderPath: "docs" }),
       chatThreadCreate("thread", "group"),
-      chatMessageAppend("message", "thread", "Plan", { authorUserId: "ana" }),
     ]),
     { originId: "chat-device" },
   );
@@ -127,13 +104,7 @@ async function fixture() {
     { reference: refs.tasks, target: file("tasks", "documentCollection"), createdAtMs: 1 },
     { reference: refs.app, target: file("app", "app"), createdAtMs: 1 },
     { reference: refs.draft, target: file("draft", "file", "draft"), createdAtMs: 1 },
-    { reference: refs.chat, target: { kind: "chat", channelId: "channel-group" }, createdAtMs: 1 },
     { reference: refs.thread, target: thread, createdAtMs: 1 },
-    {
-      reference: refs.message,
-      target: { ...thread, kind: "message", messageId: "message" },
-      createdAtMs: 1,
-    },
   ]);
   await register("notes", [{ reference: refs.elsewhere, target: file("other"), createdAtMs: 1 }]);
   const read = async (userId: string, references: readonly string[], workspaceId = ws) => {
@@ -205,7 +176,7 @@ describe("a phone's work links", () => {
       h(
         new Request(
           `http://relay.test/sync/${ws}/ops/fileBytes?path=docs%2Fplan.md&expectedObjectId=${expected}`,
-          { headers: { authorization: "Bearer session:ana" } },
+          { headers: { authorization: "Bearer phone:ana" } },
         ),
       );
     expect((await bytes("another-object")).status).toBe(404);
