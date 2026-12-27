@@ -167,8 +167,7 @@ pub(super) fn angle_email(text: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use crate::ydoc::{ContentKind, Ydoc};
-    use base64::Engine as _;
+    use crate::ydoc::ContentKind;
 
     const WITNESSES: &str = include_str!(
         "../../../../packages/ydoc-projection/src/fixtures/link-spelling-witness.json"
@@ -188,11 +187,7 @@ mod tests {
         let notes: Vec<Witnessed> = serde_json::from_str(WITNESSES).expect("the notes parse");
         assert_eq!(notes.len(), 2);
         for note in notes {
-            let doc = Ydoc::wire();
-            let update = base64::engine::general_purpose::STANDARD
-                .decode(&note.update)
-                .expect("the note's update is base64");
-            doc.apply(&update).expect("the note's update applies");
+            let doc = crate::ydoc::body_sequence::tests::opened(&note.update);
             let canonical = doc
                 .project(ContentKind::Richdoc)
                 .expect("it writes")

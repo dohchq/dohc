@@ -1076,11 +1076,7 @@ pub(super) mod tests {
         Vec::deserialize(&mut json).expect("the shared notes parse")
     }
 
-    fn stored(note: &Note) -> Ydoc {
-        opened(&note.update)
-    }
-
-    fn opened(update: &str) -> Ydoc {
+    pub(in crate::ydoc) fn opened(update: &str) -> Ydoc {
         let doc = Ydoc::wire();
         let update = base64::engine::general_purpose::STANDARD
             .decode(update)
@@ -1089,20 +1085,15 @@ pub(super) mod tests {
         doc
     }
 
-    fn note_of(write: impl FnOnce(&mut yrs::TransactionMut<'_>, &yrs::TextRef)) -> Ydoc {
+    fn empty_note() -> Ydoc {
         let doc = Ydoc::with_client_id(5);
-        let sequence = doc.doc.get_or_insert_text(ROOT_SEQUENCE);
+        doc.doc.get_or_insert_text(ROOT_SEQUENCE);
         let meta = doc.doc.get_or_insert_map(ROOT_META);
         {
             let mut txn = doc.doc.transact_mut();
-            write(&mut txn, &sequence);
             meta.insert(&mut txn, "schemaVersion", Any::Number(2.0));
         }
         doc
-    }
-
-    fn empty_note() -> Ydoc {
-        note_of(|_, _| {})
     }
 
     fn under_body(note: &Ydoc, text: &str) {
@@ -1111,12 +1102,6 @@ pub(super) mod tests {
         let at = body.len(&txn);
         let paragraph = body.insert(&mut txn, at, XmlElementPrelim::empty(PARAGRAPH));
         paragraph.insert(&mut txn, 0, XmlTextPrelim::new(text));
-    }
-
-    fn written_elsewhere(write: impl FnOnce(&Doc)) -> Vec<u8> {
-        let elsewhere = Ydoc::wire();
-        write(&elsewhere.doc);
-        elsewhere.encode_full_state()
     }
 
     fn read(
@@ -1136,14 +1121,10 @@ pub(super) mod tests {
         Ok(json!({ "type": TOP, "content": shown(&blocks) }))
     }
 
-    fn spent(doc: &Ydoc) -> (usize, usize) {
+    fn nodes_spent(doc: &Ydoc) -> usize {
         let (mut nodes, mut bytes) = (MAX_PROJECTION_NODES, 0);
         read(doc, &mut nodes, &mut bytes).expect("the note reads");
-        (MAX_PROJECTION_NODES - nodes, bytes)
-    }
-
-    fn nodes_spent(doc: &Ydoc) -> usize {
-        spent(doc).0
+        MAX_PROJECTION_NODES - nodes
     }
 
     fn live_items(doc: &Ydoc) -> usize {
@@ -1264,7 +1245,7 @@ pub(super) mod tests {
         let same_line = |recorded: &String, here: &String| recorded == here;
         let mut differences = Vec::new();
         for note in &notes {
-            let doc = stored(note);
+            let doc = opened(&note.update);
             match document(&doc) {
                 Ok(read) if same_document(&note.document, &read) => {}
                 Ok(read) => {
@@ -1306,11 +1287,11 @@ pub(super) mod tests {
         assert!(admitted(&note).is_err());
 
         let note = empty_note();
-        let keyed = written_elsewhere(|doc| {
-            let body = doc.get_or_insert_map(ROOT_BODY);
-            body.insert(&mut doc.transact_mut(), "key", Any::from("value"));
-        });
-        note.apply(&keyed).expect("the item applies");
+        let elsewhere = Ydoc::wire();
+        let body = elsewhere.doc.get_or_insert_map(ROOT_BODY);
+        body.insert(&mut elsewhere.doc.transact_mut(), "key", Any::from("value"));
+        note.apply(&elsewhere.encode_full_state())
+            .expect("the item applies");
         assert!(admitted(&note).is_err());
     }
 
