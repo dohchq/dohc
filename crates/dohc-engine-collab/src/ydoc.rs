@@ -4967,9 +4967,7 @@ fn parse_table_row_heights(line: &str) -> Option<Vec<(usize, i64)>> {
     let mut heights = Vec::new();
     for pair in pairs.split(',') {
         let (row, height) = pair.split_once(':')?;
-        if row.is_empty()
-            || height.is_empty()
-            || !row.bytes().all(|byte| byte.is_ascii_digit())
+        if !row.bytes().all(|byte| byte.is_ascii_digit())
             || !height.bytes().all(|byte| byte.is_ascii_digit())
         {
             return None;
@@ -8415,7 +8413,9 @@ fn render_node(node: &MarkdownNode, context: RenderContext<'_>) -> ProjectionRes
                     Ok(output.into_string())
                 }
             }
-            "blockquote" => render_prefixed_blocks(children, tag, attrs, ">", table_cell),
+            "blockquote" => {
+                render_prefixed_blocks(children, tag, attrs, table_cell).map(|(body, _)| body)
+            }
             "bulletList" | "orderedList" | "taskList" => {
                 // A loose list keeps a blank line between its items.
                 let separator = if attr_bool(attrs, "loose") == Some(true) {
@@ -8477,10 +8477,9 @@ fn render_prefixed_blocks(
     children: &[MarkdownNode],
     parent_tag: &str,
     parent_attrs: &BTreeMap<String, Value>,
-    prefix: &str,
     table_cell: bool,
-) -> ProjectionResult<String> {
-    let separator = format!("\n{prefix}\n");
+) -> ProjectionResult<(String, bool)> {
+    let mut has_body = false;
     let mut body = ProjectionBuffer::new();
     for (index, child) in children.iter().enumerate() {
         let rendered = render_node(
@@ -8496,20 +8495,21 @@ fn render_prefixed_blocks(
         if index != 0 && joins_mixed_list(&children[index - 1], child) {
             body.push('\n')?;
         } else if index != 0 {
-            body.push_str(&separator)?;
+            body.push_str("\n>\n")?;
         }
-        body.push_str(&prefix_lines(&rendered, prefix)?)?;
+        has_body |= !trim_js(&rendered).is_empty();
+        body.push_str(&prefix_lines(&rendered)?)?;
     }
-    Ok(body.into_string())
+    Ok((body.into_string(), has_body))
 }
 
-fn prefix_lines(block: &str, prefix: &str) -> ProjectionResult<String> {
+fn prefix_lines(block: &str) -> ProjectionResult<String> {
     let mut output = ProjectionBuffer::new();
     for (index, line) in block.split('\n').enumerate() {
         if index != 0 {
             output.push('\n')?;
         }
-        output.push_str(prefix)?;
+        output.push('>')?;
         if !trim_js(line).is_empty() {
             output.push(' ')?;
             output.push_str(line)?;
@@ -8548,34 +8548,30 @@ fn render_list_item(
     let mut output =
         ProjectionBuffer::with_capacity(prefix.len().saturating_add(first_rendered.len()))?;
     output.push_str(prefix)?;
-    if !first_rendered.trim_matches([' ', '\t']).is_empty() {
+    let indent = if task_prefix.is_some() {
+        2
+    } else {
+        prefix.len()
+    };
+    let blank = first_rendered.trim_matches([' ', '\t']).is_empty();
+    if !blank {
         for (index, line) in first_rendered.split('\n').enumerate() {
             if index != 0 {
                 output.push('\n')?;
-                output.push_repeat(
-                    ' ',
-                    if task_prefix.is_some() {
-                        2
-                    } else {
-                        prefix.len()
-                    },
-                )?;
+                output.push_repeat(' ', indent)?;
             }
             output.push_str(line)?;
         }
     }
-    let empty_marker = task_prefix.is_none() && first_rendered.trim_matches([' ', '\t']).is_empty();
+    let empty_marker = task_prefix.is_none() && blank;
     for (index, child) in nested.iter().enumerate() {
+        let previous = index.checked_sub(1).map_or(first, |i| &nested[i]);
         let child_rendered = render_node(
             child,
             RenderContext {
                 parent_tag: "listItem",
                 parent_attrs: &BTreeMap::new(),
-                previous: if index == 0 {
-                    Some(first)
-                } else {
-                    Some(&nested[index - 1])
-                },
+                previous: Some(previous),
                 index: index + 1,
                 table_cell: context.table_cell,
             },
@@ -8592,18 +8588,10 @@ fn render_list_item(
             if line_index != 0 {
                 indented.push('\n')?;
             }
-            indented.push_repeat(
-                ' ',
-                if task_prefix.is_some() {
-                    2
-                } else {
-                    prefix.len()
-                },
-            )?;
+            indented.push_repeat(' ', indent)?;
             indented.push_str(line)?;
         }
         let first_line = child_rendered.split('\n').next().unwrap_or_default();
-        let previous = index.checked_sub(1).map_or(first, |i| &nested[i]);
         let list_interrupts = match element_tag(child) {
             Some("orderedList") => first_line
                 .strip_prefix("1. ")
@@ -8657,13 +8645,12 @@ fn render_code_block(
     output.push_str(&language)?;
     if children.is_empty() {
         output.push_str("\n\n")?;
-        output.push_str(&fence)?;
     } else {
         output.push('\n')?;
         output.push_str(&content)?;
         output.push('\n')?;
-        output.push_str(&fence)?;
     }
+    output.push_str(&fence)?;
     Ok(output.into_string())
 }
 
@@ -8689,10 +8676,6 @@ fn markdown_text_content(nodes: &[MarkdownNode]) -> ProjectionResult<String> {
     Ok(output.into_string())
 }
 
-fn backtick_fence(value: &str, minimum: usize) -> ProjectionResult<String> {
-    delimiter_fence(value, minimum, '`')
-}
-
 fn delimiter_fence(value: &str, minimum: usize, delimiter: char) -> ProjectionResult<String> {
     let mut longest = 0usize;
     let mut current = 0usize;
@@ -8711,7 +8694,7 @@ fn delimiter_fence(value: &str, minimum: usize, delimiter: char) -> ProjectionRe
 }
 
 fn render_inline_code(value: &str) -> ProjectionResult<String> {
-    let fence = backtick_fence(value, 1)?;
+    let fence = delimiter_fence(value, 1, '`')?;
     let has_edge_backtick = value.starts_with('`') || value.ends_with('`');
     let has_edge_space = value.starts_with(' ') || value.ends_with(' ');
     let only_spaces = value.chars().all(|character| character == ' ');
@@ -8875,38 +8858,14 @@ fn render_callout(
     } else {
         format!("[!{callout_type}]{fold} {title}")
     };
-    let mut blocks = ProjectionBuffer::new();
-    let mut has_body = false;
-    for (index, child) in children.iter().enumerate() {
-        let rendered = render_node(
-            child,
-            RenderContext {
-                parent_tag: "callout",
-                parent_attrs: attrs,
-                previous: index.checked_sub(1).map(|previous| &children[previous]),
-                index,
-                table_cell,
-            },
-        )?;
-        has_body |= !trim_js(&rendered).is_empty();
-        if index != 0 && joins_mixed_list(&children[index - 1], child) {
-            blocks.push('\n')?;
-        } else if index != 0 {
-            blocks.push_str("\n>\n")?;
-        }
-        blocks.push_str(&prefix_lines(&rendered, ">")?)?;
-    }
-    if !has_body {
-        let mut output = ProjectionBuffer::new();
-        output.push_str("> ")?;
-        output.push_str(&header)?;
-        return Ok(output.into_string());
-    }
+    let (blocks, has_body) = render_prefixed_blocks(children, "callout", attrs, table_cell)?;
     let mut output = ProjectionBuffer::new();
     output.push_str("> ")?;
     output.push_str(&header)?;
-    output.push('\n')?;
-    output.push_str(&blocks.into_string())?;
+    if has_body {
+        output.push('\n')?;
+        output.push_str(&blocks)?;
+    }
     Ok(output.into_string())
 }
 
@@ -8970,10 +8929,7 @@ fn table_row_height_in_range(height: i64) -> bool {
 /// height.
 fn render_table_row_heights(row_heights: &[(usize, i64)]) -> ProjectionResult<String> {
     let mut output = ProjectionBuffer::new();
-    if row_heights.is_empty() {
-        return Ok(output.into_string());
-    }
-    output.push_str("<!-- dohc:table row-heights=")?;
+    output.push_str(TABLE_ROW_HEIGHTS_PREFIX)?;
     for (position, (row, height)) in row_heights.iter().enumerate() {
         if position != 0 {
             output.push(',')?;
