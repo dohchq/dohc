@@ -1,0 +1,11 @@
+{
+  "version": 8,
+  "entryPath": "index.tsx",
+  "inputs": ["index.tsx", "covers.tsx", "shelf.css"],
+  "dataset": {
+    "kind": "dataset",
+    "datasetPath": "my-corner/books/dataset.json",
+    "operations": ["listBooks", "moveBookmark"],
+    "fieldNames": true
+  }
+}

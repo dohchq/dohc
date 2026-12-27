@@ -1,0 +1,66 @@
+{
+  "formatVersion": 2,
+  "datasetId": "ce2eb744-ad21-46a4-993b-f35be3163161",
+  "name": "Reading list",
+  "tables": [
+    {
+      "name": "Books",
+      "sqlName": "books",
+      "primaryKey": "id",
+      "fields": [
+        {
+          "name": "Record ID",
+          "sqlColumn": "id",
+          "type": "text",
+          "required": true,
+          "unique": true,
+          "generated": "record-id"
+        },
+        { "name": "Title", "sqlColumn": "title", "type": "text", "required": true },
+        { "name": "Page", "sqlColumn": "page", "type": "number", "default": 0, "required": true },
+        { "name": "Pages", "sqlColumn": "pages", "type": "number", "required": true },
+        { "name": "Author", "sqlColumn": "author", "type": "text" },
+        { "name": "From", "sqlColumn": "provenance", "type": "text" }
+      ]
+    }
+  ],
+  "operations": [
+    {
+      "name": "listBooks",
+      "label": "Read books",
+      "table": "books",
+      "kind": "read",
+      "fields": ["id", "title", "page", "pages", "author", "provenance"]
+    },
+    {
+      "name": "addBook",
+      "label": "Add a book",
+      "table": "books",
+      "kind": "create",
+      "fields": ["title", "page", "pages", "author", "provenance"]
+    },
+    {
+      "name": "editBook",
+      "label": "Edit a book",
+      "table": "books",
+      "kind": "edit",
+      "reversible": true,
+      "fields": ["title", "page", "pages", "author", "provenance"]
+    },
+    {
+      "name": "moveBookmark",
+      "label": "Change the page",
+      "table": "books",
+      "kind": "edit",
+      "reversible": true,
+      "fields": ["page"]
+    },
+    {
+      "name": "removeBook",
+      "label": "Remove a book",
+      "table": "books",
+      "kind": "delete",
+      "fields": []
+    }
+  ]
+}

@@ -371,8 +371,8 @@ async function openHome(
     collectionAutomationsOf: () => ({ handleWatcherEvents: () => undefined }),
   });
   const shell = (activation?: { id: number; target: NoticeTarget }) => (
-    <PendingSendsProvider workspaceId={HOME.workspaceId}>
-      <ReactionStoreProvider workspaceId={HOME.workspaceId}>
+    <PendingSendsProvider workspaceId={workspace.workspaceId}>
+      <ReactionStoreProvider workspaceId={workspace.workspaceId}>
         <CanvasShell
           onSwitchWorkspace={vi.fn()}
           workspace={workspace}
@@ -419,8 +419,8 @@ async function openHome(
   return {
     writes,
     named,
-    setSync: async (sync: WorkspaceSummary["sync"]) => {
-      workspace = { ...workspace, sync };
+    showWorkspace: async (next: WorkspaceSummary) => {
+      workspace = next;
       view.rerender(shell());
       await settle();
     },
@@ -508,7 +508,7 @@ it("refreshes a missing file when its reference arrives and drops the server mes
   await home.after(() => home.sync({ files: false }));
   expect(await screen.findByText(note)).toBeTruthy();
   home.named.listLargeFiles = async () => ({ files: [], missing: [] });
-  await home.setSync("paused");
+  await home.showWorkspace({ ...HOME, sync: "paused" });
   expect(screen.queryByText(note)).toBeNull();
 });
 
@@ -844,6 +844,97 @@ const press = async (key: string, more: KeyboardEventInit = {}) => {
   fireEvent.keyDown(document.activeElement!, { key, code: key, ...more });
   await act(async () => void (await vi.advanceTimersByTimeAsync(300)));
 };
+
+it("keeps the expanded widget per tab until the person returns to the canvas", async () => {
+  const other = { ...card, id: "00000000-0000-4000-8000-000000000002", reference: "b".repeat(43) };
+  const home = await openHome([card, other]);
+  const tab = (index: number) => document.querySelectorAll("[data-cv-tab]")[index]!;
+  const expand = (id: string) =>
+    fireEvent.doubleClick(
+      document.querySelector(`[data-current-canvas] [data-cv-id="${id}"] .cv-grip`)!,
+    );
+  const expanded = () =>
+    document.querySelector<HTMLElement>("[data-current-canvas] [data-cv-expanded]")?.dataset.cvId;
+
+  fireEvent.click(tab(0));
+  expand(card.id);
+  expect(expanded()).toBe(card.id);
+  fireEvent.click(tab(1));
+  expect(expanded()).toBeUndefined();
+  expand(other.id);
+  await press("Digit1", { ctrlKey: true });
+  expect(expanded()).toBe(card.id);
+  fireEvent.click(tab(0));
+  expect(expanded()).toBeUndefined();
+  fireEvent.click(tab(1));
+  expect(expanded()).toBe(other.id);
+  await press("Digit1", { ctrlKey: true });
+  expect(expanded()).toBeUndefined();
+
+  // Someone relinked the other widget while its tab was away.
+  await home.after(() => {
+    const path = `${canvasFolder(tab(1).getAttribute("data-cv-tab")!)}/canvas.dohc.json`;
+    const layout = JSON.parse(home.texts.get(path)!) as Layout;
+    layout.cards[1]!.reference = "c".repeat(43);
+    home.texts.set(path, JSON.stringify(layout));
+    home.notifyRenderer({ workspaceId: HOME.workspaceId });
+  });
+  fireEvent.click(tab(1));
+  expect(expanded()).toBeUndefined();
+});
+
+it("does not resurrect an old expansion after landing on a canvas by settling another", async () => {
+  await openHome([card]);
+  const tab = (name: string) => fireEvent.click(screen.getByRole("button", { name }));
+  const widget = () => document.querySelector(`[data-current-canvas] [data-cv-id="${card.id}"]`)!;
+  tab("Fair");
+  fireEvent.doubleClick(widget().querySelector(".cv-grip")!);
+  expect(widget().hasAttribute("data-cv-expanded")).toBe(true);
+  tab("Shop");
+  await settleCanvas("Shop");
+  expect(shownCanvas()).toBe("Fair");
+  expect(widget().hasAttribute("data-cv-expanded")).toBe(false);
+  tab("Notes");
+  tab("Fair");
+  expect(widget().hasAttribute("data-cv-expanded")).toBe(false);
+});
+
+it("resumes an expanded private thread only while it still belongs to that tab", async () => {
+  const home = await openHome([card]);
+  const link = { id: card.id, bounds: card.bounds, title: "Ideas" };
+  home.named.listCanvasThreads = async () => [link];
+  const tab = async (name: string) => {
+    fireEvent.click(screen.getByRole("button", { name }));
+    await home.settle();
+  };
+  const widget = () =>
+    document.querySelector(`[data-current-canvas] [data-cv-id="thread:${link.id}"]`);
+  await tab("Fair");
+  fireEvent.doubleClick(widget()!.querySelector(".cv-grip")!);
+  expect(widget()!.hasAttribute("data-cv-expanded")).toBe(true);
+  await tab("Shop");
+  await tab("Fair");
+  expect(widget()!.hasAttribute("data-cv-expanded")).toBe(true);
+  await tab("Shop");
+  home.named.listCanvasThreads = async () => [];
+  await tab("Fair");
+  expect(widget()).toBeNull();
+  expect(document.querySelector("[data-current-canvas] [data-cv-expanded]")).toBeNull();
+});
+
+it("forgets expanded widgets when changing homes, even with the same canvas and widget IDs", async () => {
+  const home = await openHome([card]);
+  const tab = (name: string) => fireEvent.click(screen.getByRole("button", { name }));
+  const widget = () => document.querySelector(`[data-current-canvas] [data-cv-id="${card.id}"]`)!;
+  tab("Fair");
+  fireEvent.doubleClick(widget().querySelector(".cv-grip")!);
+  expect(widget().hasAttribute("data-cv-expanded")).toBe(true);
+  tab("Shop");
+  await home.showWorkspace({ ...HOME, workspaceId: "copy", rootPath: "/tmp/copy" });
+  tab("Shop");
+  tab("Fair");
+  expect(widget().hasAttribute("data-cv-expanded")).toBe(false);
+});
 
 it("takes back a widget's move and removal with the Undo key, but not while a text field has focus", async () => {
   await openHome([card]);

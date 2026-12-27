@@ -1,5 +1,50 @@
 # Renderer profiling harness
 
+## Measure small apps on one canvas
+
+Use an idle Windows desktop. Prepare an isolated checkout with `pnpm setup:worktree` and
+`pnpm qa:prepare`, then run from the repository root.
+
+```powershell
+pnpm exec playwright test -c tools/perf-profiling/interactive-views.playwright.mjs --max-failures=1
+```
+
+Add `--grep "10 (static|apps)$"` for one pair or `--repeat-each=3` for three passes.
+The run uses the checkout's built Electron desktop and debug engine with desktop test isolation.
+Each case seeds a fresh home, relaunches on a blank canvas and opens a five-column grid of
+5, 10 or 20 widgets. Both arms have the same local HTML counters, local approvals and tiny PNGs.
+The grid references either the PNGs or the counters. Counters have no background work or storage.
+The profiling slot checks registered builds, verification and heavy JS checks throughout each case.
+An overlapping job fails the case. Rerun when clear. Other host activity can still affect timings.
+
+Each case prints its `metrics.json` path under `.agent-artifacts/interactive-views`. Keep sibling
+desktop logs, profiles and screenshots private. Compare cases at the same size, viewport, render tier
+and view budget. Check the test result before interpreting the measurements.
+
+- `initial` counts resolved placements, mounted webviews (cross-checked against live Electron guests)
+  and explicit **App paused** cards. `interactive` counts guests that advanced their own counter after
+  a trusted pointer click. These sequential probes test the resident set without rotating it.
+- A first click without an acknowledged change in two seconds leaves `after` and its timing null.
+  The harness warns, recomputes the hit point and records a separate `delayed` click. Two misses
+  fail the case. Delayed actions never contribute to first-click counts or latency statistics.
+  Check for misses even on passing runs. Timing distributions include successes only.
+- `inputFramesMs` spans the guest click event timestamp to its second animation frame after changing
+  the count, before and after switching. `zoomFrames` covers renderer frame intervals during two
+  zoom-out and two zoom-in commands. Frame callbacks approximate presentation.
+- `firstSwitchMs`, `awayMs` and `backMs` time the tab click to a frame after the stage and card shells
+  appear. `firstReadyObservedMs` includes polling until images decode or apps report painted or paused.
+  `preserved` counts resident counters that retained their value across the switch.
+- `recoveryMs` spans sending **Open** through observing a successful click inside each app paused
+  on return, including automation overhead. Each recovery also records when the desktop removed
+  the webview's opacity mask (`paintedMarkerMs`), whether the first guest read then missed the
+  counter, and when it was readable (`documentMs`). The mask can disappear before the app is usable.
+  `eviction` checks one previously used counter again
+  after displacement. A reset here concerns volatile document state only.
+- `memory` gives Windows process-tree snapshots after a one-second pause on the blank canvas, with
+  the fitted grid shown, while away and at the end. Compare `shown.total.privateBytes` against
+  `blank.total.privateBytes` within each case, then compare that increase across arms. Working sets
+  can count shared pages repeatedly. These snapshots cannot establish peak memory or leaks.
+
 ## Measure a Windows release package
 
 Use this workload when comparing release startup, editing, workspace switches, and idle cost.

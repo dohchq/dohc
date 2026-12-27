@@ -74,11 +74,11 @@ it("shows only the selected example and its corresponding guide", async () => {
     Array.from(document.querySelectorAll(".idea:not([hidden]) a"), (link) =>
       link.getAttribute("href"),
     );
-  expect(visibleGuides()).toEqual(["/examples/lightbox"]);
+  expect(visibleGuides()).toEqual(["/examples/my-corner"]);
   for (const [index, name] of [
-    [1, "fundraiser"],
-    [2, "accounting"],
-    [0, "lightbox"],
+    [1, "little-shop"],
+    [2, "family-supper"],
+    [0, "my-corner"],
   ]) {
     choices[index].click();
     expect(visibleGuides()).toEqual([`/examples/${name}`]);

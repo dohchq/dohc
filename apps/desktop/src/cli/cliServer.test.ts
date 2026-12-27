@@ -1979,6 +1979,24 @@ describe("CLI socket server", () => {
       expect(writes).toBe(0);
     });
 
+    it("filters the existing stock table by date only on a revision-checked update", async () => {
+      const view = {
+        kind: "table" as const,
+        filters: [{ fieldId: due, value: "2026-05-16" }],
+      };
+      const placed = await invokeAny("canvasPlace", { ...owner(), reference: stock, view });
+      expect(placed).toMatchObject({ status: "already-present", widgetId: list.id });
+      expect(writes).toBe(0);
+
+      await invokeAny("canvasUpdate", {
+        ...owner(),
+        widgetId: placed.widgetId,
+        revision: placed.revision,
+        view,
+      });
+      expect((await saved()).cards).toEqual([{ ...list, view }, ...layout.cards.slice(1)]);
+    });
+
     it("places a second view of one list where asked, once", async () => {
       const place = { ...owner(), reference: stock };
       await expect(invokeAny("canvasPlace", place)).resolves.toMatchObject({

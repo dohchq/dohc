@@ -38,6 +38,7 @@ The desktop MCP server registers over 75 tools, including sync recovery and shar
 
 - Recall and files: `dohc_search_workspace`, `dohc_list_files`, `dohc_read_file`, `dohc_search_files`, `dohc_write_file`, `dohc_create_document`, `dohc_read_document`, `dohc_edit_document`
 - Structured data: `dohc_query_collection`, `dohc_create_record`, `dohc_set_record_fields`, `dohc_dataset`, `dohc_import_data`, `dohc_query_database`
+- Canvas tools include `dohc_read_canvas`, `dohc_link`, `dohc_place_widget`, `dohc_update_widget` and `dohc_remove_widget`. Check for existing lists and pages before adding an app.
 - Apps: `dohc_create_app`, `dohc_test_app`, `dohc_publish_app`
 - Automations, chat, and safety: `dohc_list_automations`, `dohc_switch_automation`, `dohc_list_groups`, `dohc_start_group_chat`, `dohc_start_file_chat`, `dohc_reply_to_chat`, `dohc_create_private_copy`, `dohc_review_private_copy`, `dohc_merge_private_copy`
 
@@ -54,4 +55,5 @@ The desktop MCP server registers over 75 tools, including sync recovery and shar
 - [Self-hosted backup and recovery](https://dohc.computer/docs/self-host-recovery): Encrypted snapshots, continuity checks, salvage, and host migration.
 - [Usage and error reports](https://dohc.computer/docs/usage-and-error-reports): Optional desktop telemetry disclosures and opt-out settings.
 - [How dohc isolates workspace apps](https://dohc.computer/engineering/sandboxed-personal-apps): Compiler containment (Seatbelt, Landlock + seccomp, Windows Job Objects), sandboxed `srcdoc` iframes, QuickJS Wasm SQLite operations, Member app dual-reach rules, and write-only host-pinned secrets.
-- [Runnable examples](https://dohc.computer/examples): Working workspace apps including [Accounting](https://dohc.computer/examples/accounting), [Fundraiser](https://dohc.computer/examples/fundraiser), [Team roadmap](https://dohc.computer/examples/team-roadmap), [Lightbox](https://dohc.computer/examples/lightbox), and [SignalBook](https://dohc.computer/examples/quant-workbench).
+- [Canvas examples](https://dohc.computer/examples) include a reading list and shelf in [My Corner](https://dohc.computer/examples/my-corner), two canvases using the same stock in [Little Shop](https://dohc.computer/examples/little-shop), and a private plan with a separate invitation in [Family Supper](https://dohc.computer/examples/family-supper).
+- Other examples include [Accounting](https://dohc.computer/examples/accounting), [Fundraiser](https://dohc.computer/examples/fundraiser), [Team roadmap](https://dohc.computer/examples/team-roadmap), [Lightbox](https://dohc.computer/examples/lightbox), and [SignalBook](https://dohc.computer/examples/quant-workbench).

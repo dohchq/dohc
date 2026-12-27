@@ -30,6 +30,18 @@ it("finds exact commands before pages mentioning them, including in long referen
   expect(matches(index, "nonsense2040999")).toEqual([]);
 });
 
+it("starts each canvas with the widget that creates its list", () => {
+  for (const [slug, widget] of [
+    ["my-corner", "Nightstand"],
+    ["little-shop", "Print shelf"],
+    ["family-supper", "Seating plan"],
+  ]) {
+    const page = routes.get(`/examples/${slug}`)!;
+    expect(page.markdown).toContain(`Search the Library for **${widget}**`);
+    expect(page.markdown).toContain("App access");
+  }
+});
+
 it("pairs every example with its own archive and local setup steps", () => {
   for (const [path, slug] of exampleArchives) {
     const route = `/examples/${slug}`;
