@@ -34,21 +34,15 @@ import {
   createWorkspaceEngineCapture,
   type WorkspaceEngineCapture,
   type WorkspaceEngineCaptureOptions,
-  type WorkspaceEngineCaptureFailure,
   type EngineDiskWriter,
 } from "./workspaceEngineCapture";
 import {
-  type EngineYdocProviderSession,
   type EngineYdocProviderSessionOptions,
   VERSIONED_METHOD,
   type Request,
 } from "@dohc/workspace-engine-client";
 import { VersionedLoopbackEngine } from "@dohc/workspace-engine-client/testing";
-import { EngineWorkspaceSessions } from "@dohc/workspace-engine-client/daemon";
-import {
-  createCaptureLiveStores,
-  type CaptureVersionedTextStore,
-} from "./workspaceEngineCaptureLiveStore";
+import { createCaptureLiveStores } from "./workspaceEngineCaptureLiveStore";
 import * as Y from "yjs";
 import { createTestScratch } from "./testTemp";
 import { openedLocalState } from "../testing/preparedLocalState";
@@ -130,32 +124,12 @@ it("replays a keyed text restore without reversing a later edit", async () => {
   await engine.stop();
 });
 
-interface CaptureOptions {
-  diskWriter?: EngineDiskWriter;
-  preserveUnsentState?: WorkspaceEngineCaptureOptions["preserveUnsentState"];
-  discardUnsentState?: WorkspaceEngineCaptureOptions["discardUnsentState"];
-  store?: CaptureVersionedTextStore;
-  createId?: () => string;
-  onError?: (context: string, error: unknown) => void;
-  onCaptureOutcome?: (failure: WorkspaceEngineCaptureFailure, detail?: string | null) => void;
-  onAtomicPlacementUnavailable?: () => void;
-  onRecoveryUnavailable?: (unavailable: boolean) => void;
-  onSecretKeyUnavailable?: WorkspaceEngineCaptureOptions["onSecretKeyUnavailable"];
-  onOutsideWriteCopies?: WorkspaceEngineCaptureOptions["onOutsideWriteCopies"];
-  onProtectedCopies?: (
-    copies: readonly (readonly [string, string, number])[] | null,
-    readError: string | null,
-  ) => void;
-  onKeptFiles?: WorkspaceEngineCaptureOptions["onKeptFiles"];
-  onRetainedCopies?: WorkspaceEngineCaptureOptions["onRetainedCopies"];
-  onHeldFiles?: WorkspaceEngineCaptureOptions["onHeldFiles"];
-  onOutsideChanges?: WorkspaceEngineCaptureOptions["onOutsideChanges"];
-  onOutsideChangeTaken?: WorkspaceEngineCaptureOptions["onOutsideChangeTaken"];
-  rustEngineSessions?: EngineWorkspaceSessions;
-  openRustYDocProviderSession?: (
-    options: EngineYdocProviderSessionOptions,
-  ) => Promise<EngineYdocProviderSession>;
-}
+type CaptureOptions = Partial<
+  Pick<
+    WorkspaceEngineCaptureOptions,
+    "diskWriter" | "store" | "onError" | "rustEngineSessions" | "openRustYDocProviderSession"
+  >
+>;
 
 function capture(root: string, options: CaptureOptions = {}) {
   const { rustEngineSessions, ...rest } = options;
@@ -171,8 +145,7 @@ function capture(root: string, options: CaptureOptions = {}) {
 // Daemon-path capture: `rustEngineSessions` selects the Rust engine, and the
 // VersionedLoopbackEngine behind it holds real state and real sha256 — so the
 // history these tests read back is recorded engine state, not a hand-written
-// responder. Passing the same loopback to two captures models two sessions
-// against one workspace, the way two sessions shared one engine.db before.
+// responder.
 function liveCapture(
   root: string,
   loopback: VersionedLoopbackEngine,
@@ -271,13 +244,7 @@ describe("workspaceEngineCapture batch capture", () => {
     }
   });
 
-  // The engine owns the.md: it materializes a changed projection and
-  // leaves a drifted file alone. The desktop mirrored the settled content
-  // over the file anyway, so an edit made outside dohc while the document was
-  // open vanished from disk. The desktop no longer writes here at all, and
-  // every case below drives the real onSettled against a real file; only the
-  // daemon session is a fake, and it calls onSettled exactly where
-  // ydocProviderSession's runSettle does.
+  // The fake daemon session calls the real onSettled where runSettle does.
   function driftFixture(settled: { sha256: string; content: string | null; path?: string }) {
     return async (options: EngineYdocProviderSessionOptions) => {
       const doc = new Y.Doc();
@@ -286,9 +253,8 @@ describe("workspaceEngineCapture batch capture", () => {
         initialUpdate: Y.encodeStateAsUpdate(doc),
         contentKind: "plaintext",
         path: settled.path ?? "note.md",
-        // Stated by hand: `as never` below stops tsc checking this literal, and
-        // an absent `head` would silently disable the absent-head refusal for
-        // every drift case here.
+        // The cast below hides missing fields from tsc. Omitting head would
+        // silently disable the absent-head check.
         head: "present" as const,
         // A fresh document: an existing lineage would settle once at open.
         lineage: "absent" as const,
@@ -795,13 +761,51 @@ describe("workspaceEngineCapture relay sync materialization", () => {
     return result;
   }
 
+  it("includes the pinned version when sizing file lookups for a relay page", async () => {
+    const root = await createTestScratch("resolve-page-");
+    await openedLocalState({ workspaceId: WORKSPACE_ID, rootPath: root });
+    const loopback = new VersionedLoopbackEngine();
+    // The targets alone take 49,141 bytes. With the version and keys they exceed 48 KiB.
+    const first = "a".repeat(103) + ".md";
+    const dir = "界".repeat(60);
+    const paths = [
+      first,
+      ...Array.from({ length: 127 }, (_, i) => `${dir}/${dir}/${String(i).padStart(9, "0")}.md`),
+    ];
+    const page: RelayMaterializedPath[] = paths.map((path) => {
+      loopback.seedTextFile({
+        workspace: WORKSPACE_ID,
+        versionId: "main",
+        path,
+        text: "new",
+        origin: "sync",
+      });
+      return { path, versionId: "main", operation: "write", contentKind: "text" };
+    });
+    await write(root, first, "local");
+    const requests: Request[] = [];
+    const engine = liveCapture(root, loopback, { requests });
+    try {
+      await engine.runRelaySync((apply) => apply(page));
+      const batches = requests.filter((r) => r.method === "files.resolve").map((r) => r.params);
+      expect(batches).toEqual([
+        { versionId: "main", targets: paths.slice(0, -1).map((path) => ({ path })) },
+        { versionId: "main", targets: [{ path: paths.at(-1) }] },
+      ]);
+      expect(await readFile(join(root, paths.at(-1)!), "utf8")).toBe("new");
+    } finally {
+      await engine.stop();
+    }
+  });
+
   // Data-safety gate finding: the relay fetch cursor must only commit after
   // the pulled state is safely on disk. A failed materialization leaves the
   // cursor un-advanced so the next pass retries the same ops.
   it("commits the relay fetch cursor only after disk materialization succeeds", async () => {
     const root = await createTestScratch("dohc-engine-capture-");
     const loopback = new VersionedLoopbackEngine();
-    const engine = liveCapture(root, loopback);
+    const requests: Request[] = [];
+    const engine = liveCapture(root, loopback, { requests });
     loopback.seedTextFile({
       workspace: WORKSPACE_ID,
       versionId: "main",
@@ -838,15 +842,12 @@ describe("workspaceEngineCapture relay sync materialization", () => {
       "remote machine wrote this\n",
     );
 
-    // A quiescent pass (chat-only or own-origin ops) still commits: cursor
-    // progress must not depend on file materialization work existing.
-    const quiescentCommit = vi.fn(async () => {});
-    await engine.runRelaySync(
-      async (materializePage) =>
-        await deliverRelayPage(materializePage, { fastForwardedPaths: [] }, quiescentCommit),
-    );
+    await engine.runRelaySync(async (apply) => {
+      const before = requests.length;
+      await apply([]);
+      expect(requests).toHaveLength(before);
+    });
     await engine.stop();
-    expect(quiescentCommit).toHaveBeenCalledTimes(1);
   });
 
   it("leaves out a file set aside, and finishes a page whose late file can't be written", async () => {
@@ -1006,7 +1007,6 @@ describe("workspaceEngineCapture agent attribution", () => {
     const engine = liveCapture(root, new VersionedLoopbackEngine());
     const target = join(root, "automations.yaml");
     await writeFile(target, "version: 1\n");
-    const hash = (text: string) => createHash("sha256").update(text).digest("hex");
     // The loopback engine models agent authors; the daemon takes an automation's the same way.
     const author = {
       kind: "agent",
@@ -1017,13 +1017,13 @@ describe("workspaceEngineCapture agent attribution", () => {
 
     await expect(
       engine.writeAuthoredFile(target, "changed\n", author, {
-        expectedContentHash: hash("something else\n"),
+        expectedContentHash: sha256Utf8("something else\n"),
       }),
     ).rejects.toBeInstanceOf(AuthoredTextChangedError);
     expect(await readFile(target, "utf8")).toBe("version: 1\n");
 
     await engine.writeAuthoredFile(target, "version: 1\nautomations: []\n", author, {
-      expectedContentHash: hash("version: 1\n"),
+      expectedContentHash: sha256Utf8("version: 1\n"),
     });
     expect(await readFile(target, "utf8")).toBe("version: 1\nautomations: []\n");
     expect(await liveMomentAuthors(engine)).toContainEqual([author]);
