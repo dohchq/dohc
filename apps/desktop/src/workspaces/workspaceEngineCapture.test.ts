@@ -127,7 +127,7 @@ it("replays a keyed text restore without reversing a later edit", async () => {
 type CaptureOptions = Partial<
   Pick<
     WorkspaceEngineCaptureOptions,
-    "store" | "onError" | "rustEngineSessions" | "openRustYDocProviderSession"
+    "diskWriter" | "store" | "onError" | "rustEngineSessions" | "openRustYDocProviderSession"
   >
 >;
 
