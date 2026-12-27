@@ -220,6 +220,7 @@ export interface TransactionalCollectionPageProps extends CollectionResources {
     value: CollectionTableView;
     change(view: CollectionTableView, defer?: DateChoice): void;
     offerHistory?(id: string, name: string, open: () => void): () => void;
+    addRecordToCanvas?(recordId: string | number, title: string): void;
     /** Answers once whether a table just made here may start its first record. */
     claimFirstRow?(): boolean;
   };
@@ -2405,7 +2406,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
     // A row no read has shown yet opens as a link to its record does, with what the read finds.
     else if (now && !row) applyFocusRef.current({ lookup: { kind: "key", recordKey: record.id } });
   }, []);
-  // A row's menu: Open, and Delete record… where the record panel offers it.
+  // A row's menu follows the record panel's available actions.
   const [rowMenu, setRowMenu] = useState<{
     key: string;
     at: { x: number; y: number };
@@ -3428,6 +3429,18 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
       changeQuery({ after: null, search: "" });
     },
   };
+  // A record widget needs to be able to read this row again by its primary key.
+  const placeRecord =
+    props.owner &&
+    !offline &&
+    !failure &&
+    table.primaryKeyFieldId &&
+    read.fieldIds.includes(table.primaryKeyFieldId)
+      ? placement?.addRecordToCanvas
+      : undefined;
+  const addToCanvas = placeRecord
+    ? (row: TransactionalRow) => placeRecord(row.id, recordName(row, fields))
+    : undefined;
   // The open record, in the panel. It shows no key and no version: the record's name is its heading.
   const nameField = fields.find((field) => field.fieldId === nameFieldId);
   const shownPanel = (() => {
@@ -3516,6 +3529,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
         unavailable={unavailable}
         {...(!visual && recordPanel.navigation(records, openRecord, disabled || editor !== null))}
         commands={commands}
+        onAddToCanvas={details && addToCanvas && !paused ? () => addToCanvas(details) : undefined}
         width={recordPanel.width}
         onWidthChange={recordPanel.setWidth}
         onClose={() => closePanel("opener")}
@@ -3749,6 +3763,16 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
       width={208}
       items={[
         { id: "open", label: "Open", icon: icon(Maximize2), onSelect: rowPick(openPanel) },
+        ...(addToCanvas
+          ? [
+              {
+                id: "add-to-canvas",
+                label: "Add to canvas",
+                icon: icon(PanelsTopLeft),
+                onSelect: rowPick(addToCanvas),
+              },
+            ]
+          : []),
         ...(remove && confirmDelete
           ? [
               {

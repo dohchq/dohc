@@ -2450,6 +2450,142 @@ it("keeps table records from tables that had answered, while they are still list
   expect(screen.getByRole("button", { name: "Add to canvas" })).toBeTruthy();
 });
 
+function decisionSearch(search: boolean, placed: (string | number | undefined)[] = []) {
+  const path = "design/dataset.json";
+  const datasetId = "design";
+  const tableId = "decisions";
+  const table = { kind: "table", path, datasetId, tableId };
+  api.dataset.mockImplementation(async ({ action }) =>
+    action === "invoke"
+      ? {
+          kind: "invoked",
+          result: {
+            rows: [
+              { id: 0, version: 1, values: { decision: "Keep the caption", status: "Review" } },
+              { id: 1, version: 2, values: { decision: "Widen the crop", status: "Review" } },
+              { id: "1", version: 3, values: { decision: "Move the logo", status: "Review" } },
+            ],
+            nextCursor: null,
+          },
+        }
+      : {
+          kind: "list",
+          nextCursor: null,
+          datasets: [
+            {
+              datasetId,
+              datasetPath: path,
+              name: "Design",
+              operations: [
+                { kind: "read", readOnly: true, tableId, fieldIds: ["key", "status", "decision"] },
+              ],
+              tables: [
+                {
+                  tableId,
+                  primaryKeyFieldId: "key",
+                  name: "Decisions",
+                  fields: [
+                    { fieldId: "key", name: "Key", type: "text", generated: "record-id" },
+                    { fieldId: "status", name: "Status", type: "select", options: ["Review"] },
+                    { fieldId: "decision", name: "Decision", type: "text" },
+                  ],
+                },
+              ],
+            },
+          ],
+        },
+  );
+  const canvas = newCanvas("Screenshots");
+  const links = placed.map((recordId, index) => {
+    const reference = String(index).repeat(43);
+    canvas.cards.push({
+      reference,
+      id: crypto.randomUUID(),
+      z: index + 1,
+      bounds: { x: 0, y: 0, width: 400, height: 400 },
+      view: { kind: "board", field: "status" },
+    });
+    return { reference, open: { to: "data", datasetPath: path, datasetId, tableId, recordId } };
+  });
+  api.describeWorkReferences.mockResolvedValue({ links });
+  const jump = vi.fn();
+  const home = context();
+  home.folder = canvasFolder(canvas.id);
+  const { ctx, close } = picker(home, { search, findCanvases: [canvas], onOpenWidget: jump });
+  const type = (value: string) =>
+    fireEvent.change(screen.getByRole("textbox"), { target: { value } });
+  type("Rev");
+  return { ctx, close, jump, table, canvas, type };
+}
+
+it("adds a decision beside the screenshot from Library search without opening its list", async () => {
+  const { ctx, close, table } = decisionSearch(false);
+  fireEvent.click(
+    await screen.findByRole("button", { name: /^Add Keep the caption, record, Decisions/ }),
+  );
+  expect(ctx.open).toHaveBeenCalledExactlyOnceWith({
+    ...table,
+    recordId: 0,
+    name: "Keep the caption",
+  });
+  expect(close).toHaveBeenCalledOnce();
+  expect(api.searchWorkspace).not.toHaveBeenCalled();
+});
+
+it("opens a record preview and places that record with no list settings", async () => {
+  const { ctx, table } = decisionSearch(true);
+  fireEvent.click(await screen.findByRole("button", { name: /^Preview Move the logo/ }));
+  expect(screen.getByText("Record · Decisions")).toBeTruthy();
+  expect(screen.getByText("Status · Review")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Add to canvas" }));
+  expect(ctx.open).toHaveBeenCalledExactlyOnceWith({
+    ...table,
+    recordId: "1",
+    name: "Move the logo",
+  });
+});
+
+it("drops a preview when the matching decision is deleted", async () => {
+  const { ctx } = decisionSearch(true);
+  fireEvent.click(await screen.findByRole("button", { name: /^Preview Keep the caption/ }));
+  expect(screen.getByText("Record · Decisions")).toBeTruthy();
+  const read = api.dataset.getMockImplementation()!;
+  api.dataset.mockImplementation(async (input) =>
+    input.action === "invoke" ? page([]) : read(input),
+  );
+  act(() =>
+    api.onCollectionRecordsChanged.mock.calls.at(-1)![0]({
+      workspaceId: "home",
+      datasetId: "design",
+    }),
+  );
+  await screen.findByText("No matches");
+  expect(screen.queryByRole("button", { name: "Add to canvas" })).toBeNull();
+  expect(ctx.open).not.toHaveBeenCalled();
+});
+
+it("jumps to exact typed record widgets before the list and places only the matching row", async () => {
+  const { ctx, table, canvas, jump, type } = decisionSearch(true, [undefined, 1, "1"]);
+  await screen.findByRole("button", { name: /^Open Move the logo/ });
+  type("Review");
+  for (const title of ["Keep the caption", "Widen the crop", "Move the logo"])
+    fireEvent.click(screen.getByRole("button", { name: new RegExp("^Open " + title) }));
+  expect(jump.mock.calls.map(([location]) => location.card)).toEqual(
+    canvas.cards.map((card) => card.id),
+  );
+  expect(jump.mock.calls[1]![0].view).toBeUndefined();
+  expect(screen.queryByRole("button", { name: /^Add Move the logo/ })).toBeNull();
+  expect(ctx.open).not.toHaveBeenCalled();
+  fireEvent.click(
+    screen.getByRole("button", { name: "Add Keep the caption from Decisions to this canvas" }),
+  );
+  expect(ctx.open).toHaveBeenCalledExactlyOnceWith({
+    ...table,
+    recordId: 0,
+    name: "Keep the caption",
+  });
+});
+
 it("finds a table's record past any that match only by an id the table doesn't show", async () => {
   const hidden = Array.from({ length: 50 }, (_, i) => ({ id: `Ope-${i}`, status: "Done" }));
   await searchTables("Ope", async ({ input }) =>
@@ -2459,6 +2595,7 @@ it("finds a table's record past any that match only by an id the table doesn't s
   );
   const found = await screen.findByRole("button", { name: /^Preview Open/ });
   expect(found.textContent).toContain("Items");
+  expect(screen.queryByTitle("Add this record to the canvas")).toBeNull();
   expect(screen.queryByRole("button", { name: /Done/ })).toBeNull();
 });
 

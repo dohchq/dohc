@@ -2018,6 +2018,72 @@ describe("the changes this computer kept for the owner of a Collection on a serv
   });
 });
 
+it("adds just the saved decision from the row menu or open record with its original key", async () => {
+  const data = dataset();
+  data.tables[0]!.primaryKeyFieldId = amount;
+  const addRecordToCanvas = vi.fn();
+  const decisions = ["Keep the caption", "Use the wider crop", "Move the logo"];
+  const invoke = vi.fn(async () => ({
+    result: {
+      rows: [0, 1, "1"].map((key, index) => ({
+        id: key,
+        version: 3,
+        values: { [name]: decisions[index]!, [amount]: key, [status]: "New" },
+      })),
+      nextCursor: null,
+    },
+  }));
+  const { props, rerender } = setup({
+    owner: true,
+    dataset: data,
+    invoke,
+    placementView: {
+      value: { viewId: id(27), name: "Design", kind: "table", filters: [], sort: null, search: "" },
+      change: vi.fn(),
+      addRecordToCanvas,
+    },
+  });
+  await screen.findByText("Keep the caption");
+  const action = { name: "Add to canvas" };
+  fireEvent.click(cell("Name"));
+  fireEvent.keyDown(grid(), { key: "F10", shiftKey: true });
+  fireEvent.click(screen.getByRole("menuitem", action));
+  expect(screen.queryByRole("menu")).toBeNull();
+  expect(document.activeElement).toBe(grid());
+  fireEvent.contextMenu(cell("Name", 1));
+  fireEvent.click(screen.getByRole("menuitem", action));
+  fireEvent.click(screen.getByRole("button", { name: "Open Move the logo" }));
+  fireEvent.click(within(panel()).getByRole("button", action));
+  expect(addRecordToCanvas.mock.calls).toEqual([
+    [0, "Keep the caption"],
+    [1, "Use the wider crop"],
+    ["1", "Move the logo"],
+  ]);
+  expect(invoke).toHaveBeenCalledOnce();
+  rerender(<TransactionalCollectionPage {...props} owner={false} />);
+  expect(screen.queryByRole("button", action)).toBeNull();
+  fireEvent.contextMenu(cell("Name"));
+  expect(screen.queryByRole("menuitem", action)).toBeNull();
+});
+
+it("keeps records in the list when its read cannot look them up by primary key", async () => {
+  const data = dataset();
+  data.tables[0]!.primaryKeyFieldId = secret;
+  setup({
+    owner: true,
+    dataset: data,
+    placementView: {
+      value: { viewId: id(27), name: "Design", kind: "table", filters: [], sort: null, search: "" },
+      change: vi.fn(),
+      addRecordToCanvas: vi.fn(),
+    },
+  });
+  await screen.findByText("Alice");
+  expect(within(openPanel()).queryByRole("button", { name: "Add to canvas" })).toBeNull();
+  fireEvent.contextMenu(cell("Name"));
+  expect(screen.queryByRole("menuitem", { name: "Add to canvas" })).toBeNull();
+});
+
 it("offers the current owner's exact table to canvas History until the widget loses access", async () => {
   const remove = vi.fn();
   const offerHistory = vi.fn((_id: string, _name: string, _open: () => void) => remove);

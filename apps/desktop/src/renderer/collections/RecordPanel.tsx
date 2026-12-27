@@ -91,6 +91,8 @@ export interface RecordPanelProps {
   backLabel?: string;
   /** Opens the record as a page. Absent, the record has no page. */
   onOpenAsPage?: () => void;
+  /** Places this saved record on the current canvas. */
+  onAddToCanvas?: () => void;
   /** Steps to the previous record in the current view. */
   onPrevious?: () => void;
   /** Steps to the next record in the current view. */
@@ -397,6 +399,17 @@ export function RecordPanel(props: RecordPanelProps) {
         <span className="min-w-0 flex-1 truncate px-1 text-[12px] text-muted">
           {collectionName}
         </span>
+        {props.onAddToCanvas && unavailable === undefined && !loading ? (
+          <GhostButton
+            size="toolbar"
+            aria-label="Add to canvas"
+            title="Add this record to the canvas"
+            onClick={props.onAddToCanvas}
+          >
+            <Plus size={14} aria-hidden />
+            {width >= RECORD_PANEL_MIN_WIDTH && "Add to canvas"}
+          </GhostButton>
+        ) : null}
         {items.length > 0 ? (
           <Menu
             label="Record actions"
