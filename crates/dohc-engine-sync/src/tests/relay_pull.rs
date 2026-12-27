@@ -1,11 +1,7 @@
 use super::*;
 
 fn open_document_pull_fixture(later: i64, live: bool) -> (i64, i64, u128) {
-    let (_scratch, _path, mut engine) = open_store();
-    seed_identity(&mut engine);
-    VersionedTextStore::new(&mut engine)
-        .ensure_main_version("ws", "main", 1000, &NoFaults)
-        .unwrap();
+    let (_scratch, _path, mut engine) = open_synced_store();
     let key = dohc_engine_collab::DocKey::new("ws", "main", "shared").unwrap();
     let doc = dohc_engine_collab::Ydoc::wire();
     doc.plaintext_insert(0, "before");
@@ -60,17 +56,7 @@ fn open_document_pull_fixture(later: i64, live: bool) -> (i64, i64, u128) {
         .map(|chunk| {
             let start = cursor;
             cursor += chunk.len() as i64;
-            (
-                start,
-                PullResponse {
-                    work_references: Vec::new(),
-                    next_reference_after: None,
-                    reference_has_more: false,
-                    ops: chunk.to_vec(),
-                    next_cursor: cursor,
-                    has_more: cursor < total as i64,
-                },
-            )
+            (start, page(chunk.to_vec(), cursor, cursor < total as i64))
         })
         .collect::<Vec<_>>();
     let mut relay = PagedRelay::new(pages);

@@ -163,15 +163,10 @@ impl Devices {
         let store = &mut self.stores[who];
         let end = i64::try_from(self.relay.len()).expect("a short log");
         let pages = (0..=self.relay.len()).map(|from| {
-            let page = PullResponse {
-                work_references: Vec::new(),
-                next_reference_after: None,
-                reference_has_more: false,
-                ops: self.relay[from..].to_vec(),
-                next_cursor: end,
-                has_more: false,
-            };
-            (i64::try_from(from).expect("a short log"), page)
+            (
+                i64::try_from(from).expect("a short log"),
+                page(self.relay[from..].to_vec(), end, false),
+            )
         });
         let mut relay = PagedRelay::new(pages);
         let journaled = store

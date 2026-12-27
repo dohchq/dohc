@@ -475,28 +475,8 @@ fn lane_open_recipient_retains_pending_pull_across_restart_and_local_edits_survi
     drain(&mut source);
     hydrate(&source, &mut peer);
     let client = RelaySyncClient::new(PagedRelay::new([
-        (
-            0,
-            PullResponse {
-                work_references: Vec::new(),
-                next_reference_after: None,
-                reference_has_more: false,
-                ops: vec![exports(&source)[1].clone()],
-                next_cursor: 2,
-                has_more: false,
-            },
-        ),
-        (
-            2,
-            PullResponse {
-                work_references: Vec::new(),
-                next_reference_after: None,
-                reference_has_more: false,
-                ops: Vec::new(),
-                next_cursor: 2,
-                has_more: false,
-            },
-        ),
+        (0, page(vec![exports(&source)[1].clone()], 2, false)),
+        (2, page(Vec::new(), 2, false)),
     ]));
     let first = client
         .pull_chat_workspace(

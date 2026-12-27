@@ -98,17 +98,7 @@ fn pull_with(
 ) -> Result<SyncPassOutcome, RelayError> {
     let ops = in_relay_order(ops);
     let cursor = i64::try_from(ops.len()).unwrap();
-    let relay = PagedRelay::new([(
-        0,
-        PullResponse {
-            work_references: Vec::new(),
-            next_reference_after: None,
-            reference_has_more: false,
-            ops,
-            next_cursor: cursor,
-            has_more: false,
-        },
-    )]);
+    let relay = PagedRelay::new([(0, page(ops, cursor, false))]);
     let client = RelaySyncClient::new(relay);
     let page = client.fetch_pull(engine, "ws", &NoFaults).unwrap();
     client.apply_pull(
@@ -882,19 +872,9 @@ fn a_refused_mark_stays_refused_when_this_copy_recovers_its_origin() {
         ],
     );
     assert_eq!(unread(&mut engine).0, 1);
-    RelaySyncClient::new(PagedRelay::new([(
-        0,
-        PullResponse {
-            work_references: Vec::new(),
-            next_reference_after: None,
-            reference_has_more: false,
-            ops: Vec::new(),
-            next_cursor: 0,
-            has_more: false,
-        },
-    )]))
-    .recover_origin(&mut engine, "ws", "recovered", &NoFaults)
-    .expect("recover this copy's origin");
+    RelaySyncClient::new(PagedRelay::new([(0, page(Vec::new(), 0, false))]))
+        .recover_origin(&mut engine, "ws", "recovered", &NoFaults)
+        .expect("recover this copy's origin");
     assert_eq!(
         account_thread_mark(&engine, THREAD),
         Some((2_500, "newer-2".to_owned()))

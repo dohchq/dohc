@@ -15,27 +15,17 @@ fn pull_token(engine: &EngineStore) -> Option<String> {
 /// One padding op per page, so a pass stops at its page limit, then an
 /// empty end of the log for a later pull.
 fn padded_relay(pages: i64) -> PagedRelay {
-    let end = PullResponse {
-        work_references: Vec::new(),
-        next_reference_after: None,
-        reference_has_more: false,
-        ops: Vec::new(),
-        next_cursor: pages,
-        has_more: false,
-    };
+    let end = page(Vec::new(), pages, false);
     PagedRelay::new(
         (0..pages)
             .map(|seq| {
                 (
                     seq,
-                    PullResponse {
-                        work_references: Vec::new(),
-                        next_reference_after: None,
-                        reference_has_more: false,
-                        ops: vec![envelope("padding-peer", seq, "probe.padding", json!({}))],
-                        next_cursor: seq + 1,
-                        has_more: seq + 1 < pages,
-                    },
+                    page(
+                        vec![envelope("padding-peer", seq, "probe.padding", json!({}))],
+                        seq + 1,
+                        seq + 1 < pages,
+                    ),
                 )
             })
             .chain([(pages, end)]),
@@ -92,17 +82,7 @@ pub(super) fn prepared_file_relay() -> PagedRelay {
             )
         })
         .collect();
-    let mut relay = PagedRelay::new([(
-        0,
-        PullResponse {
-            work_references: Vec::new(),
-            next_reference_after: None,
-            reference_has_more: false,
-            ops,
-            next_cursor: 2,
-            has_more: false,
-        },
-    )]);
+    let mut relay = PagedRelay::new([(0, page(ops, 2, false))]);
     relay.blobs = blobs;
     relay
 }
@@ -129,11 +109,7 @@ fn prepared_counts(engine: &EngineStore) -> (i64, i64) {
 #[test]
 fn prepared_pull_restart_replays_before_apply_during_apply_and_before_cursor_commit() {
     for boundary in ["before apply", "partial apply", "after apply"] {
-        let (scratch, path, mut engine) = open_store();
-        seed_identity(&mut engine);
-        VersionedTextStore::new(&mut engine)
-            .ensure_main_version("ws", "main", 1_000, &NoFaults)
-            .unwrap();
+        let (scratch, path, mut engine) = open_synced_store();
         let client = RelaySyncClient::new(prepared_file_relay());
         let page = client.fetch_pull(&mut engine, "ws", &NoFaults).unwrap();
         assert_eq!(prepared_counts(&engine), (0, 0));

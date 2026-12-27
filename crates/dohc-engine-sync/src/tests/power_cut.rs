@@ -4,9 +4,7 @@
 //! does.
 
 use super::ordinary_pull_progress::{CrashAt, pass, prepared_file_relay};
-use super::share_proposal::{
-    journal_local_moment, local_moment_payload, proposal_fixture, proposal_grant,
-};
+use super::share_proposal::{journal_local_moment, local_moment_payload, proposal_grant};
 use super::*;
 use dohc_engine_storage::{SyncedCommitWatch, hex_sha256, watch_synced_commits};
 use std::cell::Cell;
@@ -239,7 +237,7 @@ fn capture_and_send(
 
 #[test]
 fn a_power_cut_after_a_share_update_leaves_no_edit_to_send() {
-    let (_scratch, db, mut engine) = proposal_fixture(&[]);
+    let (_scratch, db, mut engine) = open_synced_store();
     let client = RelaySyncClient::new(share_relay(&[
         &[(NOTE, Some("old\n")), (REMOVED, Some("kept\n"))],
         &[(NOTE, Some("new\n")), (ADDED, Some("added\n"))],
@@ -277,7 +275,7 @@ fn a_power_cut_after_a_share_update_leaves_no_edit_to_send() {
 fn a_share_pull_that_comes_again_syncs_what_the_first_one_applied() {
     let mut applied_nothing_new = 0;
     for nth in 0.. {
-        let (_scratch, db, mut engine) = proposal_fixture(&[]);
+        let (_scratch, db, mut engine) = open_synced_store();
         let client = RelaySyncClient::new(share_relay(&[&[
             (NOTE, Some("new\n")),
             (ADDED, Some("added\n")),
@@ -306,11 +304,7 @@ fn a_share_pull_that_comes_again_syncs_what_the_first_one_applied() {
 fn a_home_pull_that_comes_again_syncs_what_the_first_one_applied() {
     let mut stops = 0;
     for nth in 0.. {
-        let (_scratch, db, mut engine) = open_store();
-        seed_identity(&mut engine);
-        VersionedTextStore::new(&mut engine)
-            .ensure_main_version("ws", "main", 1_000, &NoFaults)
-            .unwrap();
+        let (_scratch, db, mut engine) = open_synced_store();
         let client = RelaySyncClient::new(prepared_file_relay());
         let page = client.fetch_pull(&mut engine, "ws", &NoFaults).unwrap();
         let synced = SyncedStore::watch(&db);
@@ -345,11 +339,7 @@ fn a_home_pull_that_comes_again_syncs_what_the_first_one_applied() {
 
 #[test]
 fn a_power_cut_after_a_home_update_keeps_it() {
-    let (_scratch, db, mut engine) = open_store();
-    seed_identity(&mut engine);
-    VersionedTextStore::new(&mut engine)
-        .ensure_main_version("ws", "main", 1_000, &NoFaults)
-        .unwrap();
+    let (_scratch, db, mut engine) = open_synced_store();
     let client = RelaySyncClient::new(prepared_file_relay());
     let synced = SyncedStore::watch(&db);
     pass(&client, &mut engine);
@@ -364,30 +354,16 @@ fn a_power_cut_after_a_home_update_keeps_it() {
 
 #[test]
 fn a_pull_that_applies_nothing_syncs_nothing() {
-    let (_scratch, db, mut engine) = proposal_fixture(&[]);
+    let (_scratch, db, mut engine) = open_synced_store();
     let synced = SyncedStore::watch(&db);
     let client = RelaySyncClient::new(share_relay(&[]));
     assert_eq!(pull(&client, &mut engine).unwrap().applied, 0);
     assert_eq!(synced.commits.get(), 0, "share");
     drop(synced);
 
-    let (_scratch, db, mut engine) = open_store();
-    seed_identity(&mut engine);
-    VersionedTextStore::new(&mut engine)
-        .ensure_main_version("ws", "main", 1_000, &NoFaults)
-        .unwrap();
+    let (_scratch, db, mut engine) = open_synced_store();
     let synced = SyncedStore::watch(&db);
-    let client = RelaySyncClient::new(PagedRelay::new([(
-        0,
-        PullResponse {
-            work_references: Vec::new(),
-            next_reference_after: None,
-            reference_has_more: false,
-            ops: Vec::new(),
-            next_cursor: 0,
-            has_more: false,
-        },
-    )]));
+    let client = RelaySyncClient::new(PagedRelay::new([(0, page(Vec::new(), 0, false))]));
     pass(&client, &mut engine);
     assert_eq!(synced.commits.get(), 0, "home");
 }

@@ -135,6 +135,16 @@ pub(crate) fn claim_observed_owner(
     (observed, checkpoint)
 }
 
+/// A store with the local identity journaled at sequence zero and a main version.
+fn open_synced_store() -> (ScratchDir, std::path::PathBuf, EngineStore) {
+    let (scratch, path, mut engine) = open_store();
+    seed_identity(&mut engine);
+    VersionedTextStore::new(&mut engine)
+        .ensure_main_version("ws", "main", 1_000, &NoFaults)
+        .expect("main version");
+    (scratch, path, engine)
+}
+
 fn seed_blob(engine: &mut EngineStore, text: &str) -> String {
     let sha = dohc_engine_storage::hex_sha256(text.as_bytes());
     engine

@@ -2,11 +2,7 @@ use super::*;
 
 #[test]
 fn cloned_engines_capture_distinct_moments_and_converge_after_origin_recovery() {
-    let (_source_scratch, source_path, mut source) = open_store();
-    seed_identity(&mut source);
-    VersionedTextStore::new(&mut source)
-        .ensure_main_version("ws", "main", 1_000, &NoFaults)
-        .expect("main version");
+    let (_source_scratch, source_path, mut source) = open_synced_store();
     let capture = |engine: &mut EngineStore, text: &str, now_ms: i64| {
         let result = VersionedTextStore::new(engine)
             .capture_ingest(
@@ -58,14 +54,11 @@ fn cloned_engines_capture_distinct_moments_and_converge_after_origin_recovery() 
         list_replication_ops(&left, "ws", "local", -1, 10).expect("original stream");
     let recovery = RelaySyncClient::new(PagedRelay::new([(
         0,
-        PullResponse {
-            work_references: Vec::new(),
-            next_reference_after: None,
-            reference_has_more: false,
-            next_cursor: i64::try_from(original_stream.len()).expect("stream cursor"),
-            has_more: false,
-            ops: original_stream.clone(),
-        },
+        page(
+            original_stream.clone(),
+            i64::try_from(original_stream.len()).expect("stream cursor"),
+            false,
+        ),
     )]));
     let recovered = recovery
         .recover_origin(&mut right, "ws", "recovered-clone", &NoFaults)
@@ -283,17 +276,7 @@ fn recover_origin_rebases_ydoc_suffix_coordinates_before_repair_and_arbitration(
             ..envelope("local", 1, "probe.shared", json!({}))
         },
     ];
-    let relay = PagedRelay::new([(
-        0,
-        PullResponse {
-            work_references: Vec::new(),
-            next_reference_after: None,
-            reference_has_more: false,
-            ops: shared_prefix,
-            next_cursor: 2,
-            has_more: false,
-        },
-    )]);
+    let relay = PagedRelay::new([(0, page(shared_prefix, 2, false))]);
     let client = RelaySyncClient::new(relay);
     let recovered = client
         .recover_origin(&mut engine, "ws", "recovered-ydoc", &NoFaults)
