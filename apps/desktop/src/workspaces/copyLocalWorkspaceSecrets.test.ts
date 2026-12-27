@@ -152,6 +152,61 @@ describe("copyLocalWorkspaceSecrets", () => {
     ]);
   });
 
+  it("stops without retrying if the account changes during backoff", async () => {
+    const names = ["EXISTING", "COPIED", "LIMITED", "LATER"];
+    const serverUrl = "https://sync.example.com";
+    const calls: string[] = [];
+    let generation = 1;
+    const result = await copyLocalWorkspaceSecrets({
+      workspaceId: "ws-1",
+      input: { expectedServerUrl: serverUrl, names },
+      syncPaused: false,
+      credentials: { serverUrl },
+      credentialGeneration: generation,
+      currentGeneration: () => generation,
+      normalizeServerUrl: (url) => url,
+      store: {
+        canKeep: () => true,
+        list: async () => names.map((name) => summary(name)),
+        readSecretForExecution: async (_ws, name) => {
+          calls.push(`read ${name}`);
+          return { summary: summary(name), value: "fixture" };
+        },
+      },
+      requestRelay: async (path, init) => {
+        if (init.method === "GET") return jsonResponse({ secrets: [summary("EXISTING")] });
+        calls.push(`${init.method} ${path}`);
+        return path.endsWith("/LIMITED") ? jsonResponse({}, 429) : jsonResponse({ ok: true });
+      },
+      relay: noopRelay(),
+      sleep: async (ms) => {
+        calls.push(`sleep ${ms}`);
+        generation++;
+      },
+      onComplete: () => calls.push("complete"),
+      refreshState: async () => {
+        calls.push("refresh");
+        return { kind: "none" };
+      },
+    });
+
+    expect(calls).toEqual([
+      "read COPIED",
+      "PUT /sync/ws-1/secrets/COPIED",
+      "read LIMITED",
+      "PUT /sync/ws-1/secrets/LIMITED",
+      "sleep 2100",
+      "complete",
+      "refresh",
+    ]);
+    expect(result).toEqual({
+      copied: ["COPIED"],
+      skipped: ["EXISTING"],
+      failed: [{ name: "LIMITED", error: "Your account changed while copying secrets." }],
+      state: { kind: "none" },
+    });
+  });
+
   it("retries 429 with backoff on bulk copy and preserves partial results if final refresh fails", async () => {
     const names = Array.from({ length: 25 }, (_, i) => `SECRET_${String(i + 1).padStart(2, "0")}`);
     const uploaded: WorkspaceSecretSummary[] = [];
