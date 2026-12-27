@@ -1,15 +1,11 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { TokenBucketLimiter } from "@dohc/service-http";
 import { UnauthorizedError, type ResolveAccountSession } from "@dohc/workspace-auth/session";
-import { createAccountFeedWaits } from "./accountFeed";
-import { createAccountOperationRoute } from "./accountOperationRoutes";
-import { createChatWakeWaits } from "./chatWakeRoutes";
-import { DiscussionActivityHub } from "./discussionActivity";
 import { errorResponse } from "./errors";
 import { binding, scope } from "./liveTickets.test-helper";
 import { personalRouteFixture } from "./personalLiveDocumentRoutes.test-helper";
 import { fenceAccount, initializeAccountDeletion } from "./storage/accountDeletion";
 import type { StorageContext } from "./storage/context";
+import { testAccountRoute } from "./testing/accountRoute";
 
 const cleanup: Array<() => Promise<void> | void> = [];
 afterEach(async () => {
@@ -43,16 +39,11 @@ async function page(here: string[]) {
     asked.workspaceId === scope.workspaceId && asked.objectId === binding.objectId ? here : [],
   );
   const lookupPresenceName = vi.fn(async (userId: string) => NAMES[userId] ?? null);
-  const hub = new DiscussionActivityHub();
-  const route = createAccountOperationRoute({
+  const route = testAccountRoute({
     storage: f.storage,
     resolveAccountSession,
     copies: () => undefined,
     nowMs: () => 2_000,
-    limiter: new TokenBucketLimiter(1_000, 1_000, 4_096),
-    feedWaits: createAccountFeedWaits(f.storage, hub),
-    wakeWaits: createChatWakeWaits(f.storage, hub),
-    runs: { read: () => ({ digest: "0".repeat(32), active: [] }) },
     peopleOnPage,
     lookupPresenceName,
   });

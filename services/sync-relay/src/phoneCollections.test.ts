@@ -7,7 +7,6 @@ import { PHONE_READS } from "@dohc/workspace-contracts/phone-reads";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it } from "vitest";
-import { TokenBucketLimiter } from "@dohc/service-http";
 import { describeDatasetRevision } from "@dohc/security-contract/dataset-artifacts";
 import { generateDatasetOperations } from "@dohc/security-contract/dataset-operations";
 import { PersistentRuntimeError } from "@dohc/app-backend-runtime/persistent";
@@ -18,17 +17,14 @@ import {
   type DatasetDescription,
 } from "@dohc/security-contract/dataset";
 import { UnauthorizedError, type ResolveAccountSession } from "@dohc/workspace-auth/session";
-import { createAccountFeedWaits } from "./accountFeed";
-import { createAccountOperationRoute } from "./accountOperationRoutes";
-import { createChatWakeWaits } from "./chatWakeRoutes";
 import { createRelayDatasetHost, type RelayDatasetHost } from "./datasetHost";
 import { fixture as baseFixture, limits, owner, pushFile } from "./datasetTestFixture";
-import { DiscussionActivityHub } from "./discussionActivity";
 import { errorResponse } from "./errors";
 import { createPhoneCollections, PHONE_COLLECTION_PAGE } from "./phoneCollections";
 import type { SyncRelayStorage } from "./storage";
 import { fenceAccount, initializeAccountDeletion } from "./storage/accountDeletion";
 import { prepareWorkReferenceRegistration } from "./storage/workReferences";
+import { testAccountRoute } from "./testing/accountRoute";
 
 const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => {
@@ -389,17 +385,12 @@ async function phone(keys = KEYS.slice(0, 2), { empty = false } = {}) {
       return answer;
     },
   };
-  const hub = new DiscussionActivityHub();
   let check: ResolveAccountSession = resolveAccountSession;
-  const route = createAccountOperationRoute({
+  const route = testAccountRoute({
     storage,
     resolveAccountSession: (request) => check(request),
     copies: () => undefined,
     nowMs: () => 2_000,
-    limiter: new TokenBucketLimiter(1_000, 1_000, 4_096),
-    feedWaits: createAccountFeedWaits(storage, hub),
-    wakeWaits: createChatWakeWaits(storage, hub),
-    runs: { read: () => ({ digest: "0".repeat(32), active: [] }) },
     phoneCollections: createPhoneCollections({ storage, host: reading }),
   });
   async function opRaw(operation: string, args: unknown, as = "owner:phone-1:phone") {
