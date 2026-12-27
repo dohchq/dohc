@@ -5,15 +5,8 @@
 //! storage fault points), and every reconstruct reads the content-addressed
 //! blobs the log/snapshots reference.
 //!
-//! ## Two regimes (never conflated — plan correction)
-//!
-//! [`Regime::LocalOnly`] keeps the log as a prunable fast-resume cache. The
-//! workspace file is the durable artifact, and a closed session prunes every
-//! CRDT row to the bare marker. [`Regime::Replicated`] makes the CRDT lineage
-//! durable canonical:
-//! the base is emitted exactly once, local edits journal `ydoc.update` ops
-//! (surfaced via [`AppendOutcome::emit_outbound`]), and close never prunes — a
-//! peer bootstraps from the persisted lineage.
+//! Local-only documents can discard the log on close. Replicated documents
+//! retain a base and the updates a peer needs to bootstrap.
 
 use dohc_engine_domain::ChangeAttribution;
 use dohc_engine_storage::{
@@ -1855,6 +1848,25 @@ fn insert_base_snapshot(
     Ok(())
 }
 
+/// Delete all updates and snapshots for this document, returning the two row counts
+/// in that order. Callers handle author coverage, deferred updates and the marker
+/// in the same transaction.
+pub fn delete_lineage_rows_in_tx(
+    tx: &Transaction<'_>,
+    key: &DocKey,
+) -> rusqlite::Result<(usize, usize)> {
+    let params = rusqlite::params![key.workspace_id, key.version_id, key.object_id];
+    let updates = tx.execute(
+        "DELETE FROM ydoc_updates WHERE workspace_id=?1 AND version_id=?2 AND object_id=?3",
+        params,
+    )?;
+    let snapshots = tx.execute(
+        "DELETE FROM ydoc_snapshots WHERE workspace_id=?1 AND version_id=?2 AND object_id=?3",
+        params,
+    )?;
+    Ok((updates, snapshots))
+}
+
 fn replace_base_snapshot(
     tx: &Transaction<'_>,
     key: &DocKey,
@@ -1866,16 +1878,7 @@ fn replace_base_snapshot(
 ) -> Result<(), CollabError> {
     let state_vector = base.doc()?.encode_state_vector();
     crate::author_coverage::reset_in(tx, key, false)?;
-    tx.execute(
-        "DELETE FROM ydoc_updates WHERE workspace_id=?1 AND version_id=?2 AND object_id=?3",
-        rusqlite::params![key.workspace_id, key.version_id, key.object_id],
-    )
-    .map_err(map_sql)?;
-    tx.execute(
-        "DELETE FROM ydoc_snapshots WHERE workspace_id=?1 AND version_id=?2 AND object_id=?3",
-        rusqlite::params![key.workspace_id, key.version_id, key.object_id],
-    )
-    .map_err(map_sql)?;
+    delete_lineage_rows_in_tx(tx, key).map_err(map_sql)?;
     let base_sha = put_binary_blob_with_sha(tx, base.bytes, incoming_claim_id)?;
     let sv_sha = put_binary_blob(tx, &state_vector)?;
     insert_base_snapshot(tx, key, &base_sha, &sv_sha, now_ms)?;
@@ -2107,18 +2110,7 @@ pub fn replace_reviewed_lineage_with_successor_in_tx(
         put_binary_blob_with_sha(tx, &successor.update, &successor.lineage_claim_id)?;
     let successor_state_vector_sha = put_binary_blob(tx, &successor.state_vector)?;
     crate::author_coverage::reset_in(tx, key, false)?;
-    tx.execute(
-        "DELETE FROM ydoc_updates \
-         WHERE workspace_id=?1 AND version_id=?2 AND object_id=?3",
-        rusqlite::params![key.workspace_id, key.version_id, key.object_id],
-    )
-    .map_err(map_sql)?;
-    tx.execute(
-        "DELETE FROM ydoc_snapshots \
-         WHERE workspace_id=?1 AND version_id=?2 AND object_id=?3",
-        rusqlite::params![key.workspace_id, key.version_id, key.object_id],
-    )
-    .map_err(map_sql)?;
+    delete_lineage_rows_in_tx(tx, key).map_err(map_sql)?;
     insert_base_snapshot(
         tx,
         key,
@@ -3292,20 +3284,8 @@ pub fn close_session(
     }
     store.write_with(faults, |tx| {
         crate::author_coverage::clear_native_in(tx, key)?;
-        let removed_updates = tx
-            .execute(
-                "DELETE FROM ydoc_updates \
-                 WHERE workspace_id = ?1 AND version_id = ?2 AND object_id = ?3",
-                rusqlite::params![key.workspace_id, key.version_id, key.object_id],
-            )
-            .map_err(map_sql)?;
-        let removed_snapshots = tx
-            .execute(
-                "DELETE FROM ydoc_snapshots \
-                 WHERE workspace_id = ?1 AND version_id = ?2 AND object_id = ?3",
-                rusqlite::params![key.workspace_id, key.version_id, key.object_id],
-            )
-            .map_err(map_sql)?;
+        let (removed_updates, removed_snapshots) =
+            delete_lineage_rows_in_tx(tx, key).map_err(map_sql)?;
         // `last_settled_sha` clears with the cache: it described the pruned
         // lineage. The next open reseeds from the file, and its settle
         // expectation must be the OPEN-TIME head — a retained sha from the
@@ -3343,16 +3323,8 @@ fn validate_update_size(update: &[u8]) -> Result<(), CollabError> {
 pub(crate) fn validate_update_bytes(update: &[u8]) -> Result<(), CollabError> {
     validate_update_size(update)?;
     // Constraint 5: reject truncated/malformed bytes before journaling.
-    // `Ydoc::validate_update` runs the abort-safe pre-validator
-    // (`replay_parity::prevalidate_update_bytes`) first — before any call that
-    // can reach yrs 0.27.3's uncatchable `Update::decode_v1` hard-abort on
-    // malformed input (`catch_unwind` cannot intercept it; see
-    // `replay_parity::safe_read_string`'s doc comment) — so this single call
-    // covers the pre-validation for both ingestion paths that reach here (the
-    // local edit path `record_local_update` and the remote replication path
-    // `apply_remote_update`). No separate pre-validate call is needed: it would
-    // just re-walk the whole wire and re-allocate the fingerprints a second
-    // time on this hot durable path.
+    // Validate the wire before yrs decodes it. A malformed string can abort
+    // the process before unwind containment can run.
     Ydoc::validate_update(update)?;
     Ok(())
 }
@@ -3646,10 +3618,8 @@ pub fn lineage_origin_in(
     }))
 }
 
-/// The sha of the content the last settle materialized (or `None` if never
-/// settled) — the durable settle-handoff marker the local-only close guard reads.
-/// Full durable admission check for a remote update without applying it:
-/// byte validation (empty/5 MiB cap/abort-safe prevalidation) plus the
+/// Check admission without applying the remote update. Enforce the
+/// `MAX_YDOC_UPDATE_BYTES` limit and run the
 /// replay-parity gate against the lineage's current base, with the
 /// already-acked-but-deferred predecessors in `pending` replayed onto the
 /// gate doc first — a later deferred update may only become invalid after its
@@ -3801,20 +3771,13 @@ fn captured_head_sha(conn: &Connection, key: &DocKey) -> Result<Option<String>, 
     .map(Option::flatten)
 }
 
-/// The content-addressed dedup probe: the earliest un-folded log row already
-/// holding exactly these bytes. Both admission paths run it before the
-/// replay-parity gate: an in-log sha means the gate already admitted these
-/// bytes against the base they extended, and re-applying them is a CRDT no-op —
-/// re-gating against today's newer base could only spuriously refuse. Folded
-/// bytes (row pruned by compaction) miss the probe and take the full gate (the
-/// DEDUP SPAN in [`crate::replication`]'s module doc).
+/// Find the first matching unfolded row before the replay gate. These bytes
+/// already passed against their original base. Checking them against a newer
+/// base can refuse a valid retry. Folded updates no longer have a row and
+/// pass through the gate again.
 ///
-/// A hit acks only after re-reading the canonical stored blob and comparing it
-/// to the incoming `bytes`. The gate's lineage rebuild verifies every stored
-/// blob it reads, so before the hoist a rotted blob surfaced as
-/// [`CollabError::Corrupt`]; a probe that skipped this check would false-ack a
-/// dedup while the retry in hand carries the intact bytes, leaving the rot
-/// undetected.
+/// Verify the stored blob before acknowledging a duplicate so a retry with
+/// intact bytes still reports corruption in the stored copy.
 pub(crate) fn blob_seq_in_log(
     conn: &Connection,
     key: &DocKey,

@@ -2719,16 +2719,8 @@ pub(super) fn ydoc_open_state_on_store(
                 .map_err(StorageError::persist_public)?;
             dohc_engine_collab::author_coverage::reset_in(tx, &key, false)
                 .map_err(StorageError::persist_public)?;
-            tx.execute(
-                "DELETE FROM ydoc_updates                  WHERE workspace_id = ?1 AND version_id = ?2 AND object_id = ?3",
-                params![key.workspace_id, key.version_id, key.object_id],
-            )
-            .map_err(StorageError::persist_public)?;
-            tx.execute(
-                "DELETE FROM ydoc_snapshots                  WHERE workspace_id = ?1 AND version_id = ?2 AND object_id = ?3",
-                params![key.workspace_id, key.version_id, key.object_id],
-            )
-            .map_err(StorageError::persist_public)?;
+            dohc_engine_collab::durable::delete_lineage_rows_in_tx(tx, &key)
+                .map_err(StorageError::persist_public)?;
             tx.execute(
                 "UPDATE ydoc_docs SET head_update_seq = 0, head_snapshot_seq = 0,                  last_settled_sha = NULL, settled_update_seq = NULL, seed_source_sha256 = NULL, updated_at_ms = ?4                  WHERE workspace_id = ?1 AND version_id = ?2 AND object_id = ?3",
                 params![key.workspace_id, key.version_id, key.object_id, now_ms],

@@ -222,7 +222,10 @@ fn a_head_the_engine_wrote_but_never_landed_still_refuses_the_local_close() {
                 close_session(&mut ts.store, &key, false, None, &NoFaults, 1_500)
                     .expect("matching capture covers this close")
             ),
-            CloseOutcome::Pruned { .. }
+            CloseOutcome::Pruned {
+                removed_updates: 1,
+                removed_snapshots: 0
+            }
         ));
     }
 }

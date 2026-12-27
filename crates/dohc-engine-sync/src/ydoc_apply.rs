@@ -1273,18 +1273,8 @@ fn claim_relay_base_in_tx(
     if local_unpublished {
         dohc_engine_collab::author_coverage::reset_in(tx, key, false)
             .map_err(map_collab_hard_error)?;
-        tx.execute(
-            "DELETE FROM ydoc_updates \
-             WHERE workspace_id=?1 AND version_id=?2 AND object_id=?3",
-            params![key.workspace_id, key.version_id, key.object_id],
-        )
-        .map_err(SyncError::persist)?;
-        tx.execute(
-            "DELETE FROM ydoc_snapshots \
-             WHERE workspace_id=?1 AND version_id=?2 AND object_id=?3",
-            params![key.workspace_id, key.version_id, key.object_id],
-        )
-        .map_err(SyncError::persist)?;
+        dohc_engine_collab::durable::delete_lineage_rows_in_tx(tx, key)
+            .map_err(SyncError::persist)?;
         // `seed_source_sha256` clears with the rows it described: the
         // winning base holds content the file does not, and the seed-only
         // settle skip must never survive a lineage replacement on the base
@@ -4516,9 +4506,8 @@ pub(crate) fn retire_complete_ydoc_lineage_in_tx(
         .unwrap_or(0);
     dohc_engine_collab::owner_outbox::retirement::close_retired_in_tx(tx, key, changed_at_ms)
         .map_err(map_owner_retirement_error)?;
+    dohc_engine_collab::durable::delete_lineage_rows_in_tx(tx, key).map_err(SyncError::persist)?;
     for statement in [
-        "DELETE FROM ydoc_updates WHERE workspace_id=?1 AND version_id=?2 AND object_id=?3",
-        "DELETE FROM ydoc_snapshots WHERE workspace_id=?1 AND version_id=?2 AND object_id=?3",
         "DELETE FROM ydoc_deferred_updates \
          WHERE workspace_id=?1 AND version_id=?2 AND object_id=?3",
         "DELETE FROM ydoc_base_relay_candidates \
@@ -6562,16 +6551,8 @@ fn preserve_incomplete_base_in_tx(
     if marker.lineage_claim_status == dohc_engine_collab::LineageClaimStatus::Unclaimed {
         dohc_engine_collab::author_coverage::reset_in(tx, key, false)
             .map_err(map_collab_hard_error)?;
-        tx.execute(
-            "DELETE FROM ydoc_updates WHERE workspace_id=?1 AND version_id=?2 AND object_id=?3",
-            params![key.workspace_id, key.version_id, key.object_id],
-        )
-        .map_err(SyncError::persist)?;
-        tx.execute(
-            "DELETE FROM ydoc_snapshots WHERE workspace_id=?1 AND version_id=?2 AND object_id=?3",
-            params![key.workspace_id, key.version_id, key.object_id],
-        )
-        .map_err(SyncError::persist)?;
+        dohc_engine_collab::durable::delete_lineage_rows_in_tx(tx, key)
+            .map_err(SyncError::persist)?;
         tx.execute("UPDATE ydoc_docs SET head_update_seq=0,head_snapshot_seq=0,settled_update_seq=NULL,seed_source_sha256=NULL \
             WHERE workspace_id=?1 AND version_id=?2 AND object_id=?3",
             params![key.workspace_id,key.version_id,key.object_id]).map_err(SyncError::persist)?;
