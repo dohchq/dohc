@@ -1,8 +1,9 @@
 import { DatabaseSync } from "node:sqlite";
 import { generateDatasetOperations } from "@dohc/security-contract/dataset-operations";
+import { generateDatasetSchema } from "@dohc/security-contract/dataset-schema";
 import type { DatasetDefinition } from "@dohc/security-contract/dataset";
 import { supportsDatasetSort } from "@dohc/security-contract/dataset-sort";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import viewCasesJson from "../../../crates/dohc-engine-domain/tests/fixtures/collection-view-cases.json";
 import { evaluate } from "./guest.ts";
 import { DEFAULT_LIMITS } from "./protocol.ts";
@@ -81,10 +82,11 @@ const definition: DatasetDefinition = {
   ],
 };
 
-function database() {
+function database(schema?: string) {
   const db = new DatabaseSync(":memory:");
   db.exec(
-    `CREATE TABLE views(key INTEGER PRIMARY KEY NOT NULL, ${columns.map((column) => `${column.name} ${column.type === "number" ? "REAL" : "TEXT"}`).join(", ")}, _record_version INTEGER NOT NULL DEFAULT 1);`,
+    schema ??
+      `CREATE TABLE views(key INTEGER PRIMARY KEY NOT NULL, ${columns.map((column) => `${column.name} ${column.type === "number" ? "REAL" : "TEXT"}`).join(", ")}, _record_version INTEGER NOT NULL DEFAULT 1);`,
   );
   const insert = db.prepare(
     `INSERT INTO views(key, ${columns.map((column) => column.name).join(", ")}) VALUES (?, ${columns.map(() => "?").join(", ")})`,
@@ -106,11 +108,15 @@ function database() {
 }
 
 /** Every page of a read, two rows at a time, so each case crosses cursors. */
-async function readPaths(db: DatabaseSync, input: Record<string, unknown>): Promise<Paths> {
+async function readPaths(
+  db: DatabaseSync,
+  input: Record<string, unknown>,
+  persistentConnection = false,
+): Promise<Paths> {
   const paths: Paths = [];
   let after: unknown;
   for (;;) {
-    const result = await evaluate(db, {
+    const request = {
       tables: ["views"],
       source: generateDatasetOperations(definition),
       operation: "read",
@@ -122,7 +128,8 @@ async function readPaths(db: DatabaseSync, input: Record<string, unknown>): Prom
       readOnly: true,
       files: [],
       limits: DEFAULT_LIMITS,
-    });
+    };
+    const result = await evaluate(db, request, { persistentConnection });
     db.setAuthorizer(null);
     const page = JSON.parse(result.resultJson) as {
       rows: Array<{ id: number }>;
@@ -138,6 +145,51 @@ const expected = ({ expectedPaths, data }: Case) => data?.expectedPaths ?? expec
 const applies = ({ data }: Case) => !data || data.expectedPaths !== undefined;
 
 describe("the generated Data read on the shared View cases", () => {
+  it.each(["asc", "desc"])(
+    "seeks past blank dates and fills the same page with dated rows (%s)",
+    async (direction) => {
+      const db = database(generateDatasetSchema(definition));
+      try {
+        // Three blanks put the boundary halfway through the second page.
+        db.exec("UPDATE views SET due='2026-11-01' WHERE key=5; BEGIN");
+        const input = { sort: { fieldId: fieldId("due"), direction } };
+        const prepare = vi.spyOn(db, "prepare");
+        const expected = await readPaths(db, input);
+        expect(prepare.mock.calls.some(([sql]) => sql.includes("UNION ALL"))).toBe(false);
+        prepare.mockClear();
+        expect(await readPaths(db, input, true)).toEqual(expected);
+        const pages = prepare.mock.calls
+          .map(([sql]) => sql)
+          .filter((sql) => sql.includes("UNION ALL"));
+        expect(pages).toHaveLength(1);
+        const plan = db.prepare(`EXPLAIN QUERY PLAN ${pages[0]}`).all();
+        expect(plan.map((row) => row.detail).join("\n")).not.toMatch(/SCAN views|TEMP B-TREE/);
+        prepare.mockClear();
+        await readPaths(db, { ...input, group: { fieldId: fieldId("due"), value: null } }, true);
+        expect(prepare.mock.calls.some(([sql]) => sql.includes("UNION ALL"))).toBe(false);
+      } finally {
+        db.close();
+      }
+    },
+  );
+
+  it.each(["", '("due","key") WHERE "due" IS NULL', '("key","due")'])(
+    "keeps the original cursor without the full date index (%s)",
+    async (keys) => {
+      const db = database();
+      try {
+        if (keys)
+          db.exec(`CREATE INDEX "idx_${fieldId("due").replaceAll("-", "")}" ON "views" ${keys}`);
+        db.exec("BEGIN");
+        const prepare = vi.spyOn(db, "prepare");
+        await readPaths(db, { sort: { fieldId: fieldId("due"), direction: "asc" } }, true);
+        expect(prepare.mock.calls.some(([sql]) => sql.includes('"due" IS NOT NULL OR'))).toBe(true);
+      } finally {
+        db.close();
+      }
+    },
+  );
+
   for (const sorted of cases.sorts.filter(applies))
     it(`sorts: ${sorted.name}`, async () => {
       const db = database();
