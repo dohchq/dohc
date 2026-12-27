@@ -197,6 +197,7 @@ function NewBrowser({
 type Section = (typeof sections)[number]["name"] | "Library" | "Apps";
 type Conversation = { thread: string; message?: string; room?: string };
 type ConversationItem = { conversation: Conversation; title: string; detail: string };
+type RecallQueue = { session: WorkspaceSession; active: number; resume?: () => void };
 type PickerProps = {
   onThread?: (mode: "new-thread" | "link-thread") => void;
   ctx: CanvasContext;
@@ -582,25 +583,44 @@ export function CanvasAdd({
   // this is what it was when its search began.
   const [asOf, setAsOf] = useState({ scope: recallScope });
   if (asOf.scope !== recallScope) setAsOf({ scope: recallScope });
+  const canRecall = !!onOpenConversation && phrase.length <= 512 && /[\p{L}\p{N}]/u.test(phrase);
+  const recalls = useRef<RecallQueue>({ session, active: 0 });
   const recall = useWorkspaceQuery(session, {
-    key: JSON.stringify([phrase, recallScope]),
+    key: JSON.stringify([phrase, recallScope, canRecall]),
     manual: true,
-    load: async () => ({
-      ...(await bridge().workspaceSearch({
-        workspaceId: ctx.workspaceId,
-        query: phrase,
-        surfaces: ["chat", "record"],
-        channelWireIds,
-        excludedRoots,
-        includeNeighbors: false,
-        limit: 50,
-      })),
-      asOf,
-    }),
+    load: async (signal) => {
+      // One slow IPC reply shouldn't block Find. Beyond two, wait here so each
+      // prefix doesn't queue a shared-channel sync. A newer read aborts the waiter.
+      if (recalls.current.session !== session) recalls.current = { session, active: 0 };
+      const queue = recalls.current;
+      if (queue.active === 2) {
+        await new Promise<void>((resolve) => {
+          queue.resume = resolve;
+          signal.addEventListener("abort", () => resolve(), { once: true });
+        });
+        signal.throwIfAborted();
+      }
+      queue.active++;
+      try {
+        const answer = await bridge().workspaceSearch({
+          workspaceId: ctx.workspaceId,
+          query: phrase,
+          surfaces: ["chat", "record"],
+          channelWireIds,
+          excludedRoots,
+          includeNeighbors: false,
+          limit: 50,
+        });
+        return { ...answer, asOf };
+      } finally {
+        queue.active--;
+        queue.resume?.();
+        queue.resume = undefined;
+      }
+    },
   });
   const keptRecall = useLastAnswer(session, phrase, recall);
   const lastRecall = keptRecall?.asOf === asOf ? keptRecall : undefined;
-  const canRecall = !!onOpenConversation && phrase.length <= 512 && /[\p{L}\p{N}]/u.test(phrase);
   const content = useWorkspaceQuery(session, {
     key: phrase,
     manual: true,
