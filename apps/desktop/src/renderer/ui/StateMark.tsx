@@ -281,9 +281,7 @@ export function StateMark(props: {
   const dataState =
     typeof props.state === "string"
       ? props.state
-      : props.state.kind === "unknown"
-        ? "unknown"
-        : saveStatePresentationKey(props.state);
+      : (saveStatePresentationKey(props.state) ?? "unknown");
   if (
     quiet &&
     shownKey !== null &&
@@ -291,12 +289,7 @@ export function StateMark(props: {
       (shownKey === "pending-share" && !pendingShareLasted && !shareHeld))
   ) {
     return (
-      <span
-        data-testid={props.testId}
-        data-state={dataState ?? undefined}
-        title={title}
-        className="sr-only"
-      >
+      <span data-testid={props.testId} data-state={dataState} title={title} className="sr-only">
         {presentation.label}
       </span>
     );
@@ -305,7 +298,7 @@ export function StateMark(props: {
     <span
       ref={chipRef}
       data-testid={props.testId}
-      data-state={dataState ?? undefined}
+      data-state={dataState}
       title={cut ? undefined : title}
       tabIndex={cut || focused ? 0 : undefined}
       // The chip's words are its label, so only the explanation describes it.
