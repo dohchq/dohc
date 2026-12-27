@@ -62,9 +62,7 @@ pub use released_protection::{
 };
 #[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
-pub use released_protection::{
-    on_released_tail_reader, released_tail_commitments_on_this_thread, released_tail_scans,
-};
+pub use released_protection::{on_released_tail_reader, released_tail_scans};
 mod budget;
 pub(crate) mod restore_fence;
 mod retirement;
@@ -1150,11 +1148,6 @@ impl RetiredActivations {
     pub fn unless_retired(&self, activation_id: &str, action: impl FnOnce() -> bool) -> bool {
         let retired = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         !retired.contains(activation_id) && action()
-    }
-    /// Whether an [`unless_retired`](Self::unless_retired) action holds the set now.
-    #[cfg(feature = "test-support")]
-    pub fn fenced(&self) -> bool {
-        matches!(self.0.try_lock(), Err(std::sync::TryLockError::WouldBlock))
     }
 }
 /// A captured lifetime. Replacement invalidates every clone of the old handle.
