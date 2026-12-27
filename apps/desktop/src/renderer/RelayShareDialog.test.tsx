@@ -263,6 +263,7 @@ const bridgeMock = {
   pollRelayShareDiscussionActivity: vi.fn(),
   cancelRelayShareDiscussionActivity: vi.fn(),
   appendRelayShareDiscussion: vi.fn(),
+  revokeRelayShareLink: vi.fn(),
   revokeRelayShareGrant: vi.fn(),
   revokeRelayShare: vi.fn(),
   listSites: vi.fn(),
@@ -974,6 +975,54 @@ codex mcp login dohc-share`);
     expect(screen.queryByText("Loading comments…")).toBeNull();
     expect(screen.getByDisplayValue("Draft")).toBeTruthy();
     expect(bridgeMock.pollRelayShareDiscussionActivity).toHaveBeenCalledTimes(initialPolls + 1);
+  });
+
+  it("keeps comments closed after undoing a link that ended during setup", async () => {
+    const primary = readableLink("a");
+    const other = readableLink("b");
+    const active = { links: [primary, other] };
+    bridgeMock.listRelayShareLinks.mockResolvedValue(active);
+    const ending = controllable<{ outcome: "ended"; undo: typeof UNDO }>();
+    bridgeMock.revokeRelayShareLink.mockReturnValueOnce(ending.promise);
+    const removed = vi.fn();
+    const dialog = (accessContext: AccessContext) => (
+      <RelayShareDialog
+        workspaceId="ws-1"
+        target={PLAN}
+        onClose={() => {}}
+        accessContext={accessContext}
+        shareRemovals={{ removed, failed: vi.fn(), agentDisconnected: vi.fn() }}
+      />
+    );
+    const user = userEvent.setup();
+    const view = render(dialog(CAN_SHARE));
+    const group = await openOwnerComments(user, other.shareId);
+    expect(bridgeMock.pollRelayShareDiscussionActivity).toHaveBeenCalledOnce();
+    await chooseLinkOption(user, group, "End link");
+    await waitFor(() => expect(bridgeMock.revokeRelayShareLink).toHaveBeenCalledOnce());
+
+    view.rerender(
+      dialog(
+        accessContextFor({ ...SYNCED, workspaceSyncConnected: false, workspaceSynced: false }),
+      ),
+    );
+    expect(screen.getByTestId("share-setup")).toBeTruthy();
+    bridgeMock.listRelayShareLinks.mockResolvedValue({
+      links: [primary, { ...other, status: "revoked", revokedAtMs: CREATED_MS + 1 }],
+    });
+    await act(async () => ending.resolve({ outcome: "ended", undo: UNDO }));
+    view.rerender(dialog(CAN_SHARE));
+    expect((await screen.findByTestId("share-link-row-b")).dataset.status).toBe("revoked");
+
+    bridgeMock.listRelayShareLinks.mockResolvedValue(active);
+    await act(async () => removed.mock.calls[0]![0].restored());
+    await waitFor(() =>
+      expect(screen.getByTestId("share-link-row-b").dataset.status).toBe("active"),
+    );
+    const restored = await linkGroup(user, other.shareId);
+    expect(await linkOptions(user, restored)).toContain("Comments");
+    expect(bridgeMock.listRelayShareDiscussion).toHaveBeenCalledOnce();
+    expect(bridgeMock.pollRelayShareDiscussionActivity).toHaveBeenCalledOnce();
   });
 
   it("keeps two live owner discussions isolated through deltas, history, cancellation, and a workspace switch", async () => {

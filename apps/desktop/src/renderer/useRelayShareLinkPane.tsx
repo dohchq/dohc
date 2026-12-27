@@ -854,18 +854,16 @@ export function useRelayShareLinkPane(props: {
     const nextEligible = new Set(eligibleShareIds);
     const previousEligible = eligibleShareIdsRef.current;
     eligibleShareIdsRef.current = nextEligible;
-    // The setup band retires readers but keeps open discussions and drafts.
-    for (const shareId of nextEligible) {
-      if (!previousEligible.has(shareId) && expandedOwnerShareIdsRef.current.has(shareId)) {
-        void refreshOwnerDiscussion(shareId);
-      }
-    }
-    for (const shareId of previousEligible) {
+    // Setup clears eligibility while keeping open discussions and drafts.
+    // A link can end in the meantime, so retire its discussion before Undo.
+    for (const shareId of Object.keys(ownerDiscussionByShareId)) {
       if (!nextEligible.has(shareId)) {
         invalidateDiscussionRequest(shareId);
         expandedOwnerShareIdsRef.current.delete(shareId);
         ownerDiscussionMessagesByShareId.current.delete(shareId);
         stopOwnerActivity(shareId);
+      } else if (!previousEligible.has(shareId) && expandedOwnerShareIdsRef.current.has(shareId)) {
+        void refreshOwnerDiscussion(shareId);
       }
     }
     if (
