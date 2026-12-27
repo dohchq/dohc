@@ -14,7 +14,6 @@ import { UnauthorizedError, type ResolveAccountSession } from "@dohc/workspace-a
 
 import { PERSONAL_WRITE_WORKSPACE_HEADER } from "./collectionWriteRoutes";
 import { DiscussionActivityHub } from "./discussionActivity";
-import { errorResponse, notFound } from "./errors";
 import { pkceS256Challenge } from "./linkSecurity";
 
 import type { PersonalRunningEntry } from "./personalAgents";
@@ -52,6 +51,7 @@ import {
   testStorage,
   type ChatOp,
 } from "./testing";
+import { expectRefused, ok, REDIRECT, VERIFIER } from "./testing/agents";
 import { expectHiddenChatUnseen } from "./testing/chatHistory";
 
 const OWNER = "owner";
@@ -60,8 +60,6 @@ const OTHER = "other-account";
 const WS_A = "workspace-a";
 const WS_B = "workspace-b";
 const OTHER_WS = "workspace-other";
-const REDIRECT = "http://127.0.0.1:43110/callback";
-const VERIFIER = "agent-pkce-verifier-0123456789-abcdefghijklmnopqrstuvwxyz";
 // Both sessions predate any password change made in a test.
 const SESSIONS: Record<string, string> = {
   "owner-session": OWNER,
@@ -194,19 +192,6 @@ async function fixture(): Promise<Fixture> {
 
 function resourceFor(workspaceId: string): string {
   return `${SHARE_WEB_ORIGIN}/mcp/agent/w/${encodeURIComponent(workspaceId)}`;
-}
-
-async function ok(response: Response): Promise<Record<string, unknown>> {
-  expect(response.status, await response.clone().text()).toBe(200);
-  return json(response);
-}
-
-async function expectRefused(response: Response): Promise<void> {
-  const refusal = errorResponse(notFound());
-  expect({ status: response.status, body: await response.text() }).toEqual({
-    status: refusal.status,
-    body: await refusal.text(),
-  });
 }
 
 async function expectCode(response: Response, status: number, code: string): Promise<void> {

@@ -2,18 +2,10 @@ import { describe, expect, it } from "vitest";
 import { RELAY_API_VERSION_HEADER } from "@dohc/workspace-contracts/relay-values";
 import { relayApiVersionRefusal, relayApiVersionsFor } from "./apiVersion";
 
-function headers(version?: string): Headers {
-  return new Headers(version === undefined ? {} : { [RELAY_API_VERSION_HEADER]: version });
-}
-
-function refusalCode(
-  path: string,
-  engineMin: number,
-  version?: string,
-  authorization?: string,
-): string | null {
-  const request = new Request(`http://relay.test${path}`, { headers: headers(version) });
-  if (authorization) request.headers.set("authorization", authorization);
+function refusalCode(path: string, engineMin: number, version?: string): string | null {
+  const request = new Request(`http://relay.test${path}`, {
+    headers: version === undefined ? {} : { [RELAY_API_VERSION_HEADER]: version },
+  });
   return (
     relayApiVersionRefusal(request.headers, relayApiVersionsFor(request, engineMin))?.code ?? null
   );

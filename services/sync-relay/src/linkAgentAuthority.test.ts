@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { afterEach, describe, expect, it } from "vitest";
-import { hashAgentCredential, LinkEgressRateLimiter, pkceS256Challenge } from "./linkSecurity";
+import { hashAgentCredential, LinkEgressRateLimiter } from "./linkSecurity";
 import { linkRefusal, opaqueLinkRefusal } from "./linkRefusal";
 import type { SyncRelayHandler } from "./server";
 import { filterCollectionWriteForShare, type ProposedChange } from "./shareFilter";
@@ -32,6 +32,7 @@ import {
   type HandlerOverrides,
   TEST_BROWSER_SESSION_LIMITS,
 } from "./testing";
+import { connectLinkAgent, ok } from "./testing/agents";
 
 // A connected agent reads and writes its link through the routes share-web's
 // MCP tools call, with `Authorization: DohcAgent <access token>` and the MCP
@@ -40,8 +41,6 @@ import {
 
 const OWNER = "owner";
 const WORKSPACE = "workspace-agent-links";
-const REDIRECT = "http://127.0.0.1:43110/callback";
-const VERIFIER = "agent-pkce-verifier-0123456789-abcdefghijklmnopqrstuvwxyz";
 const PROFILE = "p".repeat(43);
 const SHARED = "# shared\n";
 const HIDDEN = "hidden\n";
@@ -117,11 +116,6 @@ async function fixture(overrides?: HandlerOverrides): Promise<Fixture> {
   return f;
 }
 
-async function ok(response: Response): Promise<Record<string, unknown>> {
-  expect(response.status, await response.clone().text()).toBe(200);
-  return json(response);
-}
-
 async function expectRefused(response: Response): Promise<void> {
   const refusal = opaqueLinkRefusal();
   expect({ status: response.status, body: await response.text() }).toEqual({
@@ -148,67 +142,9 @@ async function createLink(f: Fixture, paths: string[] = ["docs"], access = "view
   };
 }
 
-function internal(f: Pick<Fixture, "h">, path: string, body: unknown): Promise<Response> {
-  return f.h(
-    request(null, `/sync/link/${path}`, {
-      method: "POST",
-      headers: {
-        "content-type": "application/json",
-        "x-dohc-relay-exchange-key": RELAY_EXCHANGE_KEY,
-      },
-      body: JSON.stringify(body),
-    }),
-  );
-}
-
 async function connect(f: Pick<Fixture, "h">, link: Link): Promise<Agent> {
-  const send = (path: string, body: unknown) => internal(f, path, body);
-  const clientId = String(
-    (
-      await ok(
-        await send("agent-clients", {
-          registration: "registered",
-          redirectUris: [REDIRECT],
-          clientName: "Test agent",
-        }),
-      )
-    ).clientId,
-  );
-  const requestId = String(
-    (
-      await ok(
-        await send("agent-authorizations", {
-          clientId,
-          resource: link.resource,
-          redirectUri: REDIRECT,
-          codeChallenge: pkceS256Challenge(VERIFIER),
-          codeChallengeMethod: "S256",
-        }),
-      )
-    ).requestId,
-  );
-  const code = String(
-    (await ok(await send("agent-authorizations/decision", { requestId, decision: "allow" }))).code,
-  );
-  const tokens = await ok(
-    await send("agent-token", {
-      grantType: "authorization_code",
-      clientId,
-      code,
-      redirectUri: REDIRECT,
-      codeVerifier: VERIFIER,
-      resource: link.resource,
-    }),
-  );
-  const accessToken = String(tokens.accessToken);
-  const { connectionId } = await ok(await send("agent-introspect", { accessToken }));
-  return {
-    ...link,
-    clientId,
-    accessToken,
-    refreshToken: String(tokens.refreshToken),
-    connectionId: String(connectionId),
-  };
+  const agent = await connectLinkAgent(f, link.resource, "Test agent");
+  return { ...link, ...agent };
 }
 
 function agentRequest(
