@@ -40,6 +40,11 @@ const READ_CHUNK_BYTES: usize = 64 * 1024;
 static NEXT_SESSION_GENERATION: AtomicU64 = AtomicU64::new(1);
 
 #[cfg(test)]
+use dohc_workspace_engine as engine;
+#[cfg(test)]
+#[path = "../../tests/common/mod.rs"]
+mod common;
+#[cfg(test)]
 #[path = "../../tests/support/live_application.rs"]
 mod live_test_support;
 
@@ -1509,7 +1514,8 @@ mod tests {
         use dohc_engine_collab::Ydoc;
         use dohc_engine_storage::hex_sha256;
         let (scratch, service, owner, workspace, registration, binding) =
-            live_test_support::fixture().await;
+            live_test_support::fixture(EngineService::new, common::service_call_with_busy_retry)
+                .await;
         let fixture = std::env::var_os("DOHC_LIVE_APPLICATION_CLIENT_FIXTURE");
         let pipelined = fixture.is_none();
         let (frames, expected_digest, source_update, expected_ranges, auth) = if let Some(path) =

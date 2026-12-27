@@ -1,4 +1,4 @@
-use super::live_test_support::service_call_with_busy_retry;
+use super::common::service_call_with_busy_retry;
 use super::*;
 
 #[derive(serde::Deserialize)]
