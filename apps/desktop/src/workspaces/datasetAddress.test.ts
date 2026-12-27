@@ -4,6 +4,7 @@ import { collectionFiles } from "../testing/collectionFiles";
 import { sourceCaptureAdapter } from "../testing/sourceCaptureAdapter";
 import {
   addressDatasets,
+  datasetPathOf,
   resolveDatasetAddress,
   invalidateDatasetAddresses,
 } from "./datasetAddress";
@@ -23,6 +24,55 @@ it("shares a listing while letting each caller cancel independently", async () =
   await expect(first).rejects.toBe(controller.signal.reason);
   await expect(second).resolves.toBe(revision.datasetId);
   expect(list).toHaveBeenCalledOnce();
+});
+
+it("only returns a unique path from the current authorized listing", async () => {
+  const sources = new Map([
+    ["data/dataset.json", descriptor],
+    ["copy/dataset.json", descriptor],
+    ["third/dataset.json", descriptor],
+    ["bad/dataset.json", "{}"],
+  ]);
+  const adapter = sourceCaptureAdapter(sources);
+  const lookup = () => datasetPathOf(adapter, "w", revision.datasetId, signal);
+  expect(await lookup()).toBeNull();
+  sources.delete("copy/dataset.json");
+  sources.delete("third/dataset.json");
+  invalidateDatasetAddresses({ workspaceId: "w" });
+  expect(await lookup()).toBe("data/dataset.json");
+  expect(await datasetPathOf(adapter, "w", "missing", signal)).toBeNull();
+  const other = sourceCaptureAdapter(new Map());
+  expect(await datasetPathOf(other, "w", revision.datasetId, signal)).toBeNull();
+  sources.clear();
+  invalidateDatasetAddresses({ workspaceId: "w" });
+  expect(await lookup()).toBeNull();
+});
+
+it("retries a superseded listing and honors each lookup's cancellation", async () => {
+  const adapter = sourceCaptureAdapter(new Map([["data/dataset.json", descriptor]]));
+  const list = vi.spyOn(adapter, "listTextFileMetadata").mockResolvedValueOnce([]);
+  const controller = new AbortController();
+  const canceled = datasetPathOf(adapter, "w", revision.datasetId, controller.signal);
+  const pending = datasetPathOf(adapter, "w", revision.datasetId, signal);
+  controller.abort(new Error("Workspace changed"));
+  invalidateDatasetAddresses({ workspaceId: "w" });
+  await expect(canceled).rejects.toBe(controller.signal.reason);
+  await expect(pending).resolves.toBe("data/dataset.json");
+  expect(list).toHaveBeenCalledTimes(2);
+});
+
+it("keeps the replacement catalog when a superseded read fails", async () => {
+  const adapter = sourceCaptureAdapter(new Map([["data/dataset.json", descriptor]]));
+  const failure = new Error("Listing failed");
+  const list = vi.spyOn(adapter, "listTextFileMetadata").mockRejectedValueOnce(failure);
+  const lookup = () => datasetPathOf(adapter, "w", revision.datasetId, signal);
+  const pending = lookup();
+  invalidateDatasetAddresses({ workspaceId: "w" });
+  const replacement = lookup();
+  await expect(pending).rejects.toBe(failure);
+  expect(await replacement).toBe("data/dataset.json");
+  expect(await lookup()).toBe("data/dataset.json");
+  expect(list).toHaveBeenCalledTimes(2);
 });
 
 it("rejects unknown, invalid, and cross-workspace source captures", async () => {
