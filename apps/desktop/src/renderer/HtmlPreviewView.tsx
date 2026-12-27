@@ -2,7 +2,8 @@ import { Code, Eye } from "lucide-react";
 import { useEffect, useRef, useState, type ComponentProps } from "react";
 import { fileDisplayName } from "@dohc/workspace-contracts/kinds";
 import { matchesShortcut } from "../shortcuts/shortcutRegistry";
-import { hasBlockingModal } from "./modalFocus";
+import { hasBlockingModal, topModalPanel } from "./modalFocus";
+import { focusedElementIn } from "./ui/focusedElement";
 import { SandboxedVisualFrame } from "./SandboxedVisualFrame";
 import { TextEditorView } from "./TextEditorView";
 import { PendingState } from "./ui/PendingState";
@@ -19,6 +20,10 @@ const HTML_MODES: ReadonlyArray<SegmentedOption<HtmlMode>> = [
   { value: "preview", label: "Preview", icon: Eye },
   { value: "source", label: "Source", icon: Code },
 ];
+
+function covered(view: HTMLElement) {
+  return hasBlockingModal() && !topModalPanel()?.contains(view);
+}
 
 // An .html file shows as its page or its source. A file in an app's folder
 // opens on its source. A file someone shared waits for Run preview.
@@ -42,29 +47,43 @@ export function HtmlPreviewView(
   useEffect(() => {
     if (text.scrollLine !== undefined) setChosen("source");
   }, [text.scrollLine]);
-  const toggle = useRef(() => {});
-  toggle.current = () => setChosen(mode === "source" ? "preview" : "source");
+  const view = useRef<HTMLDivElement>(null);
+  // The preview runs in another process. Its shortcut arrives as a menu
+  // command for the whole window, so only the focused frame should respond.
+  useEffect(() => {
+    if (mode !== "preview") return;
+    return window.dohcDesktop?.onMenuCommand?.((command) => {
+      if (command !== "toggle-markdown-source") return;
+      const active = focusedElementIn(view.current);
+      if (
+        active instanceof HTMLIFrameElement &&
+        view.current?.contains(active) &&
+        !covered(view.current)
+      )
+        setChosen("source");
+    });
+  }, [mode]);
   // The first answer decides; a refresh never stops a preview already shown.
   const [decided, setDecided] = useState(false);
   const waiting = !decided && mode === "preview" && chosen === null && appLookup === "pending";
   useEffect(() => {
     if (!waiting) setDecided(true);
   }, [waiting]);
-  // Focus in this view: Ctrl+/ toggles here, before the source editor's own
-  // Ctrl+/ comments out a line. The shell takes it from anywhere else.
+  // Handle the local shortcut before the editor comments out a line.
   return (
     <div
+      ref={view}
       className="contents"
       onKeyDownCapture={(event) => {
         if (
           event.repeat ||
           event.nativeEvent.isComposing ||
           !matchesShortcut(event, "toggle-markdown-source", window.dohcDesktop?.platform) ||
-          hasBlockingModal()
+          covered(event.currentTarget)
         )
           return;
         event.preventDefault();
-        toggle.current();
+        setChosen(mode === "source" ? "preview" : "source");
       }}
     >
       <TextEditorView

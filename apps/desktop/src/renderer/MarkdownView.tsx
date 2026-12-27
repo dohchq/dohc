@@ -41,6 +41,7 @@ import {
 } from "../ipc/errorWords";
 import { sameFrontmatterValue } from "@dohc/ydoc-projection/frontmatter";
 import { frontmatterMapValues, setFrontmatterValue } from "@dohc/ydoc-projection/frontmatter-map";
+import { EmptyState, SecondaryButton } from "./ui/controls";
 import { PendingState } from "./ui/PendingState";
 import { isComposingKey } from "./ui/keys";
 import {
@@ -48,6 +49,7 @@ import {
   useEffect,
   useLayoutEffect,
   useMemo,
+  useReducer,
   useRef,
   useState,
   type ComponentProps,
@@ -105,7 +107,6 @@ import {
 } from "../workspaces/workspaceHeadings";
 import type { SharedLocalDocument } from "./sharedLocalDocument";
 import { LazyMarkdownReadView } from "./markdown/LazyMarkdownReadView";
-import { useAuthoritativeValueRevision } from "./useAuthoritativeValueRevision";
 import { useCollectionFieldMarks } from "./collections/collectionFieldMarks";
 import { dirnameOf } from "./path";
 import {
@@ -506,9 +507,13 @@ export function MarkdownView(props: {
     // Applied once per jump: nonce is the identity of one click.
   }, [scrollTargetNonce]);
   const wysiwygRef = useRef<MarkdownEditorHandle | null>(null);
-  // CodeMirror owns local keystrokes. Advance only when an accepted external
-  // value must replace its document and local undo history.
-  const [sourceValueRevision, bumpSourceValueRevision] = useAuthoritativeValueRevision();
+  // CodeMirror owns local keystrokes. Advance when an accepted external
+  // value replaces the document and clears local undo history, even if the
+  // text is byte-identical and React skips the text update.
+  const [sourceValueRevision, bumpSourceValueRevision] = useReducer(
+    (revision: number) => revision + 1,
+    0,
+  );
   const unmounted = useRef(false);
   useEffect(() => {
     unmounted.current = false;
@@ -1067,15 +1072,17 @@ export function MarkdownView(props: {
   const [sourceProjection, setSourceProjection] = useState<{
     documentKey: string;
     doc: Y.Doc;
-    markdown: string;
+    markdown: string | null;
+    retry?: () => void;
   } | null>(null);
   // Derive currentness during render, before passive-effect cleanup can run.
   // The key is FileInspector's existing workspace/path/version generation;
   // doc identity also covers a same-version engine retry.
-  const sourceMarkdown =
+  const currentProjection =
     sourceProjection?.documentKey === props.documentKey && sourceProjection.doc === displayDoc
-      ? sourceProjection.markdown
+      ? sourceProjection
       : null;
+  const sourceMarkdown = currentProjection?.markdown ?? null;
   const readDocumentRef = useRef<HTMLDivElement | null>(null);
   const localDocPaneRef = useRef<HTMLDivElement | null>(null);
   // The engine branch's scroller. It holds the top-matter (title, properties)
@@ -1149,9 +1156,7 @@ export function MarkdownView(props: {
     for (const move of moves) pane.addEventListener(move, stop, true);
     return stop;
   }, [engineMode, props.documentKey]);
-  const [pendingRenderedHeadingIndex, setPendingRenderedHeadingIndex] = useState<number | null>(
-    null,
-  );
+  const [pendingRenderedHeadingLine, setPendingRenderedHeadingLine] = useState<number | null>(null);
   const headingTargetNonce = props.headingTarget?.nonce;
   function applyHeadingTarget(
     targetMode: "read" | "wysiwyg" | "source" = surfaceMode,
@@ -1194,9 +1199,9 @@ export function MarkdownView(props: {
       return true;
     }
     if (readOnly || unfit || targetMode === "read") {
-      // Read-only documents do not mount Tiptap, so navigate the rendered
-      // heading with the same document-order identity used by the parser.
-      setPendingRenderedHeadingIndex(headings.indexOf(heading));
+      // Quoted headings can render without appearing in the outline. Match
+      // the source line in the body, which omits the file's frontmatter.
+      setPendingRenderedHeadingLine(heading.line - frontmatterLineCount(source));
       return true;
     }
     setMode("wysiwyg");
@@ -1226,11 +1231,11 @@ export function MarkdownView(props: {
     ) {
       // A fresh arm retires whatever the last one was still waiting on — a
       // read-mode replay's MutationObserver, still watching for a heading the
-      // new document may not even have, must not land on an unrelated ordinal
+      // new document may not even have, must not land on an unrelated line
       // as the new doc backfills. Unconditional: a wait carried from an
       // earlier read-mode visit survives a later switch to source and back,
       // so the mode AT arm time does not prove none is pending.
-      setPendingRenderedHeadingIndex(null);
+      setPendingRenderedHeadingLine(null);
       armedHeadingReplayMode.current = mode === "source" ? "source" : "read";
     }
   }, [props.reopenKey]);
@@ -1252,17 +1257,16 @@ export function MarkdownView(props: {
     if (applied) appliedHeadingNonce.current = headingTargetNonce;
   }, [headingTargetNonce]);
   useEffect(() => {
-    if (pendingRenderedHeadingIndex === null || surfaceMode !== "read") return;
+    if (pendingRenderedHeadingLine === null || surfaceMode !== "read") return;
     const container = readDocumentRef.current;
     if (!container) return;
     const applyTarget = () => {
-      const target =
-        container.querySelectorAll<HTMLElement>("h1, h2, h3, h4, h5, h6")[
-          pendingRenderedHeadingIndex
-        ];
+      const target = container.querySelector<HTMLElement>(
+        `[data-heading-line="${pendingRenderedHeadingLine}"]`,
+      );
       if (!target) return false;
       scrollToPlace(target, true);
-      setPendingRenderedHeadingIndex(null);
+      setPendingRenderedHeadingLine(null);
       return true;
     };
     if (applyTarget()) return;
@@ -1274,7 +1278,7 @@ export function MarkdownView(props: {
     });
     observer.observe(container, { childList: true, subtree: true });
     return () => observer.disconnect();
-  }, [surfaceMode, pendingRenderedHeadingIndex]);
+  }, [surfaceMode, pendingRenderedHeadingLine]);
   // The engine editor's line-jump seam. Engine mode renders no editable
   // source editor, so before this every engine-backed search result opened at the
   // top of the document. The jump is retired here, once, for every engine-
@@ -1330,25 +1334,30 @@ export function MarkdownView(props: {
     const doc = displayDoc;
     const documentKey = props.documentKey;
     let cancelled = false;
-    let serialize: ((doc: Y.Doc) => string | Promise<string>) | null = null;
+    let serialize: typeof import("./editor/import-export").yDocToMarkdown | undefined;
     let inFlight = false;
     let trailing = false;
     const recompute = async () => {
-      if (cancelled || !serialize) return;
+      if (cancelled) return;
       if (inFlight) {
         trailing = true;
         return;
       }
       inFlight = true;
       try {
-        const markdown = await serialize(doc);
+        const toMarkdown = (serialize ??= (await loadImportExport()).yDocToMarkdown);
+        if (cancelled) return;
+        // A failed witness proof shows canonical Markdown, as Copy does.
+        const markdown = canPreserveMarkdownSource(doc.getMap("meta").get("dohcMarkdownSource"))
+          ? await projectArtifactSource(doc).catch(() => toMarkdown(doc))
+          : toMarkdown(doc);
         if (cancelled) return;
         setSourceProjection({ documentKey, doc, markdown });
       } catch (error) {
-        if (!cancelled)
-          props.onButtonError?.("dohc could not open the Markdown source.", error, () => {
-            void recompute();
-          });
+        if (cancelled) return;
+        const retry = () => void recompute();
+        setSourceProjection({ documentKey, doc, markdown: null, retry });
+        props.onButtonError?.("dohc could not open the Markdown source.", error, retry);
       } finally {
         inFlight = false;
         if (trailing && !cancelled) {
@@ -1362,15 +1371,7 @@ export function MarkdownView(props: {
       SOURCE_VIEW_UPDATE_DELAY_MS,
       SOURCE_VIEW_UPDATE_MAX_WAIT_MS,
     );
-    void loadImportExport().then((mod) => {
-      // A failed witness proof shows canonical Markdown, as Copy does.
-      serialize = (current) =>
-        canPreserveMarkdownSource(current.getMap("meta").get("dohcMarkdownSource"))
-          ? projectArtifactSource(current).catch(() => mod.yDocToMarkdown(current))
-          : mod.yDocToMarkdown(current);
-      updates.cancel();
-      void recompute();
-    });
+    void recompute();
     // Live: agent edits / co-editors keep flowing into the mirror doc while
     // the source view is up. A co-editor's keystroke burst forwards one delta
     // per keystroke, so wait for a short trailing edge while the maximum wait
@@ -1695,7 +1696,11 @@ export function MarkdownView(props: {
               }
               getText={() => sourceMarkdown}
             />
-            {sourceMarkdown === null ? (
+            {currentProjection?.retry ? (
+              <EmptyState title="dohc could not open the Markdown source.">
+                <SecondaryButton onClick={currentProjection.retry}>Try again</SecondaryButton>
+              </EmptyState>
+            ) : sourceMarkdown === null ? (
               <PendingState layout="panel" label="Loading source…" />
             ) : (
               <PreloadableFallback

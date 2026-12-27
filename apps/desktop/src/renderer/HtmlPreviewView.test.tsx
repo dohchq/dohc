@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { setupFileInspectorTests } from "./FileInspector.environment-fixture";
-import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DohcDesktopBridge, VisualPreviewRequest } from "../ipc/bridgeContract";
@@ -13,7 +13,18 @@ setupFileInspectorTests();
 
 const PAGE = "<!doctype html>\n<svg><circle r='4'/></svg>\n<script>document.title='x'</script>";
 let opened = 0;
+const commands = new Set<Parameters<DohcDesktopBridge["onMenuCommand"]>[0]>();
+const forwardShortcut = () =>
+  act(() => {
+    for (const onCommand of commands) onCommand("toggle-markdown-source");
+  });
 const bridgeMock = {
+  onMenuCommand: (listen: Parameters<DohcDesktopBridge["onMenuCommand"]>[0]) => {
+    commands.add(listen);
+    return () => {
+      commands.delete(listen);
+    };
+  },
   platform: "linux" as const,
   onWorkspaceActivity: vi.fn(() => () => undefined),
   readExternalOpen: vi.fn(async () => ({ readOnlyCopy: false })),
@@ -62,6 +73,41 @@ afterEach(async () => {
 });
 
 describe("an HTML file's Preview and Source", () => {
+  it("handles the forwarded shortcut only for the focused preview in the top file window", async () => {
+    const page = (
+      <div data-dohc-modal="true">
+        <div data-focus-surface="dialog">
+          <FileInspector workspaceId="ws-1" path="orbit.html" />
+        </div>
+      </div>
+    );
+    const view = render(<>{page}</>);
+    const frame = await screen.findByTitle("orbit.html");
+    mode("Preview").focus();
+    forwardShortcut();
+    expect(editorHidden()).toBe(true);
+    view.rerender(
+      <>
+        {page}
+        <div data-dohc-modal="true">
+          <div data-focus-surface="dialog" />
+        </div>
+      </>,
+    );
+    frame.focus();
+    forwardShortcut();
+    expect(editorHidden()).toBe(true);
+    view.rerender(<>{page}</>);
+    frame.focus();
+    forwardShortcut();
+    expect(mode("Source").getAttribute("aria-checked")).toBe("true");
+    expect(editorHidden()).toBe(false);
+    fireEvent.keyDown(mode("Source"), { key: "/", code: "Slash", ctrlKey: true });
+    expect(mode("Preview").getAttribute("aria-checked")).toBe("true");
+    view.unmount();
+    expect(commands.size).toBe(0);
+  });
+
   it("opens a page inside an app's folder on its source without running it", async () => {
     render(<FileInspector workspaceId="ws-1" path="notes-app/details.html" inAppFolder />);
     await waitFor(() => expect(editorHost().querySelector(".cm-content")).not.toBeNull());

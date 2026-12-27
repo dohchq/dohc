@@ -66,19 +66,9 @@ import {
   type SharedLocalDocument,
 } from "./sharedLocalDocument";
 import { documentVersionKey } from "./documentVersionKey";
+import { assetUrl } from "./editor/imageSrc";
 import { contentRevision, NO_REFRESH_CAUSES, type RefreshCauses } from "./refreshCauses";
 import { pathAllows, type PathAllows } from "./shell/pathAllows";
-
-// Builds the privileged URL the dohc-file protocol serves bytes from. The
-// main process resolves <workspaceId> to a real workspace root and enforces
-// path containment, so this URL can't escape the workspace. `refreshKey`
-// rides along as a cache-buster: share-mount pulls (and history refreshes)
-// change bytes without remounting the inspector, and a stable URL would
-// keep the old <img>/<audio> bytes on screen.
-function assetUrl(workspaceId: string, path: string, refreshKey: number): string {
-  const encoded = path.split("/").map(encodeURIComponent).join("/");
-  return `dohc-file://${workspaceId}/${encoded}?v=${refreshKey}`;
-}
 
 function AudioPreview({ url, name }: { url: string; name: string }) {
   const [failed, setFailed] = useState(false);
@@ -272,7 +262,6 @@ function useTextContent(
     content?.loadedWorkspaceId === workspaceId && content.loadedPath === path ? content : null;
   return {
     text: currentContent?.text ?? null,
-    loadedPath: currentContent?.loadedPath ?? null,
     truncated: currentContent?.truncated ?? false,
     notUtf8: currentContent?.notUtf8 ?? false,
     contentHash: currentContent?.contentHash ?? null,
@@ -455,7 +444,6 @@ export const FileInspector = memo(function FileInspector(props: FileInspectorPro
   if (!bound) heldHistory.current = causes.history;
   const {
     text,
-    loadedPath,
     truncated,
     notUtf8: readNotUtf8,
     contentHash,
@@ -508,21 +496,12 @@ export const FileInspector = memo(function FileInspector(props: FileInspectorPro
     // A version switch keeps the previous read visible until the replacement
     // answers. Do not seed the new version's shared buffer with that stale
     // body; the successful replacement read initializes it below instead.
-    if (text === null || loadedPath !== props.path || switchReadPending.current) {
+    if (text === null || switchReadPending.current) {
       return;
     }
     localBuffer.initializeRead(text, contentHash, contentReadTicket);
     markReadInitialized(contentReadTicket);
-  }, [
-    contentHash,
-    contentReadTicket,
-    loadedPath,
-    localBuffer,
-    markReadInitialized,
-    props.path,
-    readSeq,
-    text,
-  ]);
+  }, [contentHash, contentReadTicket, localBuffer, markReadInitialized, props.path, readSeq, text]);
   // The engine open sits here, above every branch that swaps the body out.
   // The loading/error branch below unmounts MarkdownView, and a version switch
   // that removes the file bumps refreshKey and engineVersionKey together, so
@@ -576,7 +555,7 @@ export const FileInspector = memo(function FileInspector(props: FileInspectorPro
     note: `${props.workspaceId}\u0000${props.path}`,
     applies: checksLossyNote && !truncated && !notUtf8,
     waiting: large && !bound,
-    markdown: loadedPath === props.path ? text : null,
+    markdown: text,
     contentHash,
     readSeq,
   });
@@ -805,7 +784,7 @@ export const FileInspector = memo(function FileInspector(props: FileInspectorPro
   // pending on the one path that has none, and the shell replayed it on a
   // later open of that path.
   const { scrollTarget, onScrollConsumed } = props;
-  const textReady = !isText || engineDocBound || (text !== null && loadedPath === props.path);
+  const textReady = !isText || engineDocBound || text !== null;
   // A source editor loads after its text, so it consumes the jump itself once
   // it lands on the line.
   const editorTakesJump = kind === "json" || kind === "text" || kind === "code";
@@ -817,10 +796,7 @@ export const FileInspector = memo(function FileInspector(props: FileInspectorPro
   // A failed read of a note still waiting for its check shows the failure,
   // even over an earlier text: that note opens only once a read checks it.
   const readFailedUnchecked = error && lossyNote === "checking";
-  const reading =
-    isText &&
-    !engineDocBound &&
-    (text === null || loadedPath !== props.path || readFailedUnchecked);
+  const reading = isText && !engineDocBound && (text === null || readFailedUnchecked);
   // A new page waiting on this file hears when no document opens here to
   // take what was typed; MarkdownView answers for one that does.
   const { onEditorReady } = props;
@@ -828,7 +804,8 @@ export const FileInspector = memo(function FileInspector(props: FileInspectorPro
   useEffect(() => {
     if (noDocument) onEditorReady?.(null);
   }, [noDocument, onEditorReady]);
-  const url = assetUrl(props.workspaceId, props.path, refreshKey);
+  // Share pulls and history refreshes can change the bytes without remounting the inspector.
+  const url = `${assetUrl(props.workspaceId, props.path)}?v=${refreshKey}`;
   const truncatedNotice = (
     <>
       {props.onOpenToEdit ? <EditCopyNotice onOpenToEdit={props.onOpenToEdit} /> : null}
@@ -1011,6 +988,22 @@ export const FileInspector = memo(function FileInspector(props: FileInspectorPro
     );
   }
 
+  const textContent = {
+    body: text ?? "",
+    contentHash,
+    contentRequestId,
+    contentReadTicket,
+    latestContentRequestId,
+    refreshAfterConflict,
+    workspaceId: props.workspaceId,
+    path: props.path,
+    truncated,
+    notUtf8,
+    reopenKey: engineVersionKey,
+    switchReadPending: switchReadPending.current,
+    switchUnresyncedRef,
+    localBuffer,
+  };
   switch (kind) {
     case "markdown":
       // MarkdownView renders its ViewActions itself: the edit toggle and save
@@ -1018,17 +1011,8 @@ export const FileInspector = memo(function FileInspector(props: FileInspectorPro
       return (
         <div className="flex min-h-0 flex-1 flex-col bg-bg" data-testid="file-inspector">
           <MarkdownView
-            body={text ?? ""}
-            contentHash={contentHash}
-            contentRequestId={contentRequestId}
-            contentReadTicket={contentReadTicket}
-            latestContentRequestId={latestContentRequestId}
-            refreshAfterConflict={refreshAfterConflict}
-            workspaceId={props.workspaceId}
-            path={props.path}
+            {...textContent}
             documentKey={key}
-            truncated={truncated}
-            notUtf8={notUtf8}
             truncatedNotice={truncatedNotice}
             historyEnabled={host?.historyEnabled ?? false}
             receivedShare={receivedShare}
@@ -1052,9 +1036,6 @@ export const FileInspector = memo(function FileInspector(props: FileInspectorPro
             }
             retryRefusedBusy={!!host?.busyPages.has(props.path)}
             pendingShare={!receivedShare && !!host?.pendingShare.has(props.path)}
-            reopenKey={engineVersionKey}
-            switchReadPending={switchReadPending.current}
-            switchUnresyncedRef={switchUnresyncedRef}
             autoFocus={props.autoFocus}
             onPendingDraftChange={setPendingDraft}
             onButtonError={props.onButtonError}
@@ -1104,7 +1085,6 @@ export const FileInspector = memo(function FileInspector(props: FileInspectorPro
             onSwitchAccount={props.onSwitchAccount}
             onReloadChangedOutside={reloadChangedOutside}
             writesRefusedRef={writesRefusedRef}
-            localBuffer={localBuffer}
             onEditorReady={props.onEditorReady}
           />
         </div>
@@ -1112,29 +1092,16 @@ export const FileInspector = memo(function FileInspector(props: FileInspectorPro
     case "drawing":
       return (
         <DrawingView
-          body={text ?? ""}
-          contentHash={contentHash}
-          contentRequestId={contentRequestId}
-          contentReadTicket={contentReadTicket}
-          latestContentRequestId={latestContentRequestId}
-          refreshAfterConflict={refreshAfterConflict}
-          workspaceId={props.workspaceId}
-          path={props.path}
+          {...textContent}
           readOnly={readOnly}
           receivedShare={receivedShare}
           autoFocus={props.autoFocus}
-          truncated={truncated}
-          notUtf8={notUtf8}
-          reopenKey={engineVersionKey}
-          switchReadPending={switchReadPending.current}
-          switchUnresyncedRef={switchUnresyncedRef}
           onShare={onShareCurrentPath}
           notice={truncatedNotice}
           recoveryNotices={recoveryNotices}
           engine={engine}
           onRetryEngineOpen={retryEngineOpen}
           presenceFactory={props.drawingCollaboration}
-          localBuffer={localBuffer}
           onButtonError={props.onButtonError}
         />
       );
@@ -1146,22 +1113,9 @@ export const FileInspector = memo(function FileInspector(props: FileInspectorPro
           {truncatedNotice}
           {recoveryNotices}
           <CsvView
-            body={text ?? ""}
-            contentHash={contentHash}
-            contentRequestId={contentRequestId}
-            contentReadTicket={contentReadTicket}
-            latestContentRequestId={latestContentRequestId}
-            refreshAfterConflict={refreshAfterConflict}
-            workspaceId={props.workspaceId}
-            path={props.path}
+            {...textContent}
             onOpenPath={props.onOpenPath}
-            truncated={truncated}
-            notUtf8={notUtf8}
             readOnly={readOnly}
-            reopenKey={engineVersionKey}
-            switchReadPending={switchReadPending.current}
-            switchUnresyncedRef={switchUnresyncedRef}
-            localBuffer={localBuffer}
             csvSource={receivedShare ? "received-share" : "workspace-file"}
             onShare={onShareCurrentPath}
             onError={props.onButtonError}
@@ -1180,29 +1134,16 @@ export const FileInspector = memo(function FileInspector(props: FileInspectorPro
           {truncatedNotice}
           {recoveryNotices}
           <TextView
-            body={text ?? ""}
-            contentHash={contentHash}
-            contentRequestId={contentRequestId}
-            contentReadTicket={contentReadTicket}
-            latestContentRequestId={latestContentRequestId}
-            refreshAfterConflict={refreshAfterConflict}
+            {...textContent}
             testId={extensionOf(props.path) === "json" ? "view-json" : "view-text"}
             language={extensionOf(props.path) || "text"}
-            workspaceId={props.workspaceId}
-            path={props.path}
-            truncated={truncated}
-            notUtf8={notUtf8}
             readOnly={readOnly}
-            reopenKey={engineVersionKey}
-            switchReadPending={switchReadPending.current}
-            switchUnresyncedRef={switchUnresyncedRef}
             scrollLine={
               props.scrollTarget?.path === props.path ? props.scrollTarget.line : undefined
             }
             onScrollLineApplied={() => {
               if (scrollTarget?.path === props.path) onScrollConsumed?.(scrollTarget.nonce);
             }}
-            localBuffer={localBuffer}
             onShare={onShareCurrentPath}
             inApp={!!props.inAppFolder}
             appLookup={props.appLookup}

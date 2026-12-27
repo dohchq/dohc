@@ -595,9 +595,13 @@ export function PropertiesPanel(props: PropertiesPanelProps) {
                 onKeyDown={(event) => {
                   if (event.key !== "Enter" || isComposingKey(event)) return;
                   event.preventDefault();
-                  commit(entries);
                   const rowEl = event.currentTarget.closest('[data-testid="property-row"]');
-                  rowEl?.querySelector<HTMLInputElement>('[data-testid="property-value"]')?.focus();
+                  const value = rowEl?.querySelector<HTMLInputElement>(
+                    '[data-testid="property-value"]',
+                  );
+                  // Moving to the value commits on blur. A row with no value field stays here.
+                  if (value) value.focus();
+                  else commit(entries);
                 }}
                 onBlur={() => commit(entries)}
                 className={`${PILL_FIELD} ${reserved || duplicate ? "text-danger" : "text-subtle"}`}
