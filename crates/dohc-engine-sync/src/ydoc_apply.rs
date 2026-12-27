@@ -151,7 +151,8 @@ fn queue_device_update_in_tx(
         Err(error) => {
             let refused = matches!(
                 error,
-                CollabError::OwnerOutboxFrozen
+                CollabError::AuthorCapacity
+                    | CollabError::OwnerOutboxFrozen
                     | CollabError::RestoreFenced
                     | CollabError::InvalidIdentifier { .. }
             );
@@ -162,11 +163,7 @@ fn queue_device_update_in_tx(
             if refused
                 || matches!(
                     mapped,
-                    SyncError::InvalidInput { .. }
-                        | SyncError::CoordinateDiverged
-                        | SyncError::RetryableState {
-                            reason: "ydoc-author-capacity",
-                        }
+                    SyncError::InvalidInput { .. } | SyncError::CoordinateDiverged
                 )
             {
                 tx.execute_batch("ROLLBACK TO live_device_update; RELEASE live_device_update")
@@ -2179,13 +2176,32 @@ fn hold_drained_row(
     // arrives behind it. A row no hosted document records stays queued for
     // the next drain to decide again.
     if held_rows.is_empty() {
-        let hold = crate::HostedHold::ReleasedLineageUnsettled {
-            binding,
-            continuation,
-            binding_stale: false,
-        };
-        if persist_released_hold(store, &hold, faults)? {
-            *released_hold = Some(hold);
+        let persisted = store.write_with(faults, |tx| {
+            // Rewriting the same hold would count as progress on every pass.
+            let recorded =
+                crate::hosted::recorded_hold(tx, &binding.workspace_id, &binding.object_id)?;
+            if matches!(
+                recorded,
+                Some(crate::HostedHold::ReleasedLineageUnsettled {
+                    binding: current,
+                    continuation: mode,
+                    binding_stale: false,
+                }) if current == binding && mode == continuation
+            ) {
+                return Ok(true);
+            }
+            crate::hosted::hold_released_in_tx(tx, &binding, continuation, false)
+        })?;
+        match persisted {
+            TxnOutcome::Committed(true) => {
+                *released_hold = Some(crate::HostedHold::ReleasedLineageUnsettled {
+                    binding,
+                    continuation,
+                    binding_stale: false,
+                })
+            }
+            TxnOutcome::Committed(false) => {}
+            TxnOutcome::Crashed { .. } => return Err(SyncError::FaultCrash),
         }
     }
     held_rows.push(row);
@@ -2804,6 +2820,7 @@ fn drain_deferred_ydoc(
         }
         let (outcome, applied_facts) = match apply_result {
             Ok(applied) => (applied.outcome, applied.record_facts),
+            Err(CollabError::AuthorCapacity) => break,
             Err(CollabError::LeaseHeld) if recovery_leases.is_some() => {
                 return Err(SyncError::LiveDocumentBindingActive);
             }
@@ -2814,9 +2831,6 @@ fn drain_deferred_ydoc(
                         refusals.extend(refuse_deferred_ydoc(store, key, &row, reason, faults)?);
                         continue;
                     }
-                    SyncError::RetryableState {
-                        reason: "ydoc-author-capacity",
-                    } => break,
                     hard => return Err(hard),
                 }
             }
@@ -3134,7 +3148,7 @@ fn project_final_drained_doc(
     recovery_leases: Option<&dyn crate::LeaseProbe>,
 ) -> Result<Option<(FinalDrainProjection, ContentKind)>, SyncError> {
     let persisted;
-    let (doc, kind) = if let Some(doc) = store
+    let (doc, content_kind) = if let Some(doc) = store
         .read_with(|conn| cache.doc_for_consumer(conn, key))
         .map_err(map_collab_hard_error)?
     {
@@ -3154,41 +3168,8 @@ fn project_final_drained_doc(
     if doc.has_pending_dependencies() {
         return Ok(None);
     }
-    let projected = write_final_drained_projection(
-        store,
-        key,
-        payload,
-        doc,
-        kind,
-        drain_origin,
-        drain_seq,
-        projection_coordinates,
-        payload_recorded_at,
-        search_policy,
-        faults,
-        recovery_leases,
-        NoteCheck::for_drain(cache, recovery_leases.is_some()),
-    );
-    Ok(Some((projected, kind)))
-}
-
-#[allow(clippy::too_many_arguments)]
-fn write_final_drained_projection(
-    store: &mut EngineStore,
-    key: &DocKey,
-    payload: &YdocUpdatePayload,
-    doc: &dohc_engine_collab::Ydoc,
-    content_kind: ContentKind,
-    drain_origin: &str,
-    drain_seq: i64,
-    projection_coordinates: &[(String, i64)],
-    payload_recorded_at: i64,
-    search_policy: Option<&SearchPolicySnapshot>,
-    faults: &dyn FaultInjector,
-    recovery_leases: Option<&dyn crate::LeaseProbe>,
-    check: NoteCheck<'_>,
-) -> Result<TxnOutcome<crate::BaseOrigination>, SyncError> {
-    store.write_with(faults, |tx| {
+    let check = NoteCheck::for_drain(cache, recovery_leases.is_some());
+    let projected = store.write_with(faults, |tx| {
         if let Some(leases) = recovery_leases {
             require_recovery_closed(tx, key, leases)?;
         }
@@ -3225,7 +3206,8 @@ fn write_final_drained_projection(
             payload.attribution.as_ref(),
             payload_recorded_at,
         )
-    })
+    });
+    Ok(Some((projected, content_kind)))
 }
 
 /// Permanently dispose one already-ACKed deferred coordinate once the eventual
@@ -3482,12 +3464,12 @@ pub fn current_ydoc_content_matches_in_tx(
     expected_sha256: &str,
 ) -> Result<bool, SyncError> {
     ensure_adopted_owner_binding_unchanged(tx, key, None)?;
-    require_unfenced_lineage(tx, key).map_err(|error| match error {
-        SyncError::InvalidInput {
-            reason: "live document is stopped",
-        } => SyncError::LiveDocumentBindingActive,
-        other => other,
-    })?;
+    dohc_engine_collab::live_update_application::require_restore_open(tx, key).map_err(
+        |error| match error {
+            CollabError::RestoreFenced => SyncError::LiveDocumentBindingActive,
+            other => map_collab_hard_error(other),
+        },
+    )?;
     let complete = match ydoc_lineage_completeness_in_tx(tx, key)? {
         YdocLineageCompleteness::Complete(state) => state,
         YdocLineageCompleteness::DeferredUpdates | YdocLineageCompleteness::PendingDependencies => {
@@ -4091,37 +4073,6 @@ fn bindable(identified: bool, relay_seq: i64) -> Result<(), SyncError> {
         });
     }
     Ok(())
-}
-
-/// Persist `hold` for the document its binding names, unless its row
-/// already records exactly that hold: a hold persisted again would count a
-/// commit, and no pass could ever commit. Answers whether the row records
-/// the hold now.
-fn persist_released_hold(
-    store: &mut EngineStore,
-    hold: &crate::HostedHold,
-    faults: &dyn FaultInjector,
-) -> Result<bool, SyncError> {
-    let crate::HostedHold::ReleasedLineageUnsettled {
-        binding,
-        continuation,
-        binding_stale,
-    } = hold
-    else {
-        return Ok(false);
-    };
-    let persisted = store.write_with(faults, |tx| {
-        if crate::hosted::recorded_hold(tx, &binding.workspace_id, &binding.object_id)?.as_ref()
-            == Some(hold)
-        {
-            return Ok(true);
-        }
-        crate::hosted::hold_released_in_tx(tx, binding, *continuation, *binding_stale)
-    })?;
-    match persisted {
-        TxnOutcome::Committed(stored) => Ok(stored),
-        TxnOutcome::Crashed { .. } => Err(SyncError::FaultCrash),
-    }
 }
 
 /// Why a hosted replica defers nothing its trusted configuration names no
@@ -7061,54 +7012,36 @@ fn drain_off_head_rows(
             }
             apply_archived_rows_in_tx(tx, key, &rest[..taken], search_policy).map(Decided::Applied)
         })?;
-        match decided {
+        let (batch, reasons) = match decided {
             TxnOutcome::Crashed { .. } => return Err(SyncError::FaultCrash),
-            TxnOutcome::Committed(Decided::Absent) => {
-                for (origin_id, origin_seq, ..) in rest {
-                    result.record_facts.extend(read_parked_record_facts(
-                        store,
-                        key,
-                        origin_id,
-                        *origin_seq,
-                    )?);
-                    match parked_refusal(store, key, origin_id, *origin_seq)? {
-                        Some(reason) => result.refused.push(deferred_ydoc_refusal(
-                            key,
-                            origin_id,
-                            *origin_seq,
-                            reason,
-                        )),
-                        None => result.drained.push((origin_id.clone(), *origin_seq)),
-                    }
-                }
-                break;
-            }
             TxnOutcome::Committed(Decided::Held(hold)) => {
                 (result.held, result.hold) = (true, hold);
                 break;
             }
-            TxnOutcome::Committed(Decided::Applied(reasons)) => {
-                next += reasons.len();
-                for ((origin_id, origin_seq, ..), reason) in rest.iter().zip(reasons) {
-                    result.record_facts.extend(read_parked_record_facts(
-                        store,
-                        key,
-                        origin_id,
-                        *origin_seq,
-                    )?);
-                    // A refusal its head apply was owed stands as it was,
-                    // whatever the archive decides.
-                    let parked = parked_refusal(store, key, origin_id, *origin_seq)?;
-                    match parked.or(reason) {
-                        Some(reason) => result.refused.push(deferred_ydoc_refusal(
-                            key,
-                            origin_id,
-                            *origin_seq,
-                            reason,
-                        )),
-                        None => result.drained.push((origin_id.clone(), *origin_seq)),
-                    }
+            // Without an archive, only previously parked refusals apply.
+            TxnOutcome::Committed(Decided::Absent) => (rest, Vec::new()),
+            TxnOutcome::Committed(Decided::Applied(reasons)) => (&rest[..reasons.len()], reasons),
+        };
+        next += batch.len();
+        let mut reasons = reasons.into_iter();
+        for (origin_id, origin_seq, ..) in batch {
+            let reason = reasons.next().flatten();
+            result.record_facts.extend(read_parked_record_facts(
+                store,
+                key,
+                origin_id,
+                *origin_seq,
+            )?);
+            // A refusal its head apply was owed stands as it was,
+            // whatever the archive decides.
+            let parked = parked_refusal(store, key, origin_id, *origin_seq)?;
+            match parked.or(reason) {
+                Some(reason) => {
+                    result
+                        .refused
+                        .push(deferred_ydoc_refusal(key, origin_id, *origin_seq, reason))
                 }
+                None => result.drained.push((origin_id.clone(), *origin_seq)),
             }
         }
     }
