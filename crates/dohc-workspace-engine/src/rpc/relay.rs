@@ -3187,8 +3187,7 @@ mod tests {
         ));
     }
 
-    /// A relay workspace with no capture driver and a fake relay address, for
-    /// RPCs that only touch the local store.
+    /// A workspace with no capture driver and a placeholder or loopback relay.
     struct CursorFixture {
         scratch: dohc_engine_testkit::ScratchDir,
         workspaces: &'static dohc_engine_runtime::WorkspaceSupervisor,
@@ -3240,21 +3239,6 @@ mod tests {
             .await
         }
 
-        fn open_params(
-            scratch: &dohc_engine_testkit::ScratchDir,
-            workspace_id: &str,
-            reconcile_collections: bool,
-            relay: &Value,
-        ) -> Value {
-            json!({
-                "rootDir": scratch.path().to_string_lossy(),
-                "workspaceId": workspace_id,
-                "captureMode": "none",
-                "reconcileCollections": reconcile_collections,
-                "relay": relay,
-            })
-        }
-
         async fn open_at(
             scratch: dohc_engine_testkit::ScratchDir,
             workspaces: &'static dohc_engine_runtime::WorkspaceSupervisor,
@@ -3262,26 +3246,13 @@ mod tests {
             reconcile_collections: bool,
             relay: Value,
         ) -> Self {
-            let params = Self::open_params(&scratch, workspace_id, reconcile_collections, &relay);
-            Self::open_with(
-                scratch,
-                workspaces,
-                workspace_id,
-                reconcile_collections,
-                relay,
-                params,
-            )
-            .await
-        }
-
-        async fn open_with(
-            scratch: dohc_engine_testkit::ScratchDir,
-            workspaces: &'static dohc_engine_runtime::WorkspaceSupervisor,
-            workspace_id: &'static str,
-            reconcile_collections: bool,
-            relay: Value,
-            params: Value,
-        ) -> Self {
+            let params = json!({
+                "rootDir": scratch.path().to_string_lossy(),
+                "workspaceId": workspace_id,
+                "captureMode": "none",
+                "reconcileCollections": reconcile_collections,
+                "relay": relay,
+            });
             let service = Arc::new(EngineService::with_supervisor(workspaces));
             let opened = service
                 .workspace_open(&RequestContext::unbounded(), params)
@@ -3493,19 +3464,23 @@ mod tests {
                 .await
         }
 
-        /// How many relations the workspace's Collections hold.
-        fn edges(&self) -> i64 {
+        fn read_only_engine_db(&self) -> rusqlite::Connection {
             rusqlite::Connection::open_with_flags(
                 self.open.actor.database_path(),
                 rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
             )
             .expect("engine db")
-            .query_row(
-                "SELECT COUNT(*) FROM collection_relation_edges",
-                [],
-                |row| row.get::<_, i64>(0),
-            )
-            .expect("read edges")
+        }
+
+        /// How many relations the workspace's Collections hold.
+        fn edges(&self) -> i64 {
+            self.read_only_engine_db()
+                .query_row(
+                    "SELECT COUNT(*) FROM collection_relation_edges",
+                    [],
+                    |row| row.get::<_, i64>(0),
+                )
+                .expect("read edges")
         }
 
         fn owed(&self) -> bool {
@@ -3644,18 +3619,14 @@ mod tests {
 
         fn stored_cursor(&self) -> Option<String> {
             use rusqlite::OptionalExtension;
-            rusqlite::Connection::open_with_flags(
-                self.open.actor.database_path(),
-                rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-            )
-            .expect("engine db")
-            .query_row(
-                "SELECT cursor FROM sync_relay_cursors WHERE workspace_id=?1",
-                [self.workspace_id],
-                |row| row.get::<_, String>(0),
-            )
-            .optional()
-            .expect("read relay cursor")
+            self.read_only_engine_db()
+                .query_row(
+                    "SELECT cursor FROM sync_relay_cursors WHERE workspace_id=?1",
+                    [self.workspace_id],
+                    |row| row.get::<_, String>(0),
+                )
+                .optional()
+                .expect("read relay cursor")
         }
 
         fn request(
@@ -3794,58 +3765,36 @@ mod tests {
         finish_moving_pull(f, &token).await;
     }
 
-    /// A loopback relay whose first log request waits for `release`. A repair
-    /// test can hold the first lookup after the probe instead. The held request
-    /// sets `started`. While `refuse_claims` is set, every claim is refused.
+    /// A loopback relay that serves blobs and pages of log entries.
     struct PagedRelay {
         base_url: String,
         ops: Arc<std::sync::Mutex<Vec<Value>>>,
-        release: Option<std::sync::mpsc::Sender<()>>,
         stop: Arc<std::sync::atomic::AtomicBool>,
         thread: Option<std::thread::JoinHandle<()>>,
     }
 
     impl PagedRelay {
         fn start(blobs: std::collections::HashMap<String, String>) -> Self {
-            Self::start_with_repair_lookup_hold(blobs, false)
-        }
-
-        fn start_with_repair_lookup_hold(
-            blobs: std::collections::HashMap<String, String>,
-            hold_lookup: bool,
-        ) -> Self {
             let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind relay");
             let base_url = format!("http://{}", listener.local_addr().expect("relay address"));
             let ops = Arc::new(std::sync::Mutex::new(Vec::new()));
-            let started = Arc::new(std::sync::atomic::AtomicBool::new(false));
             let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
-            let (release, released) = std::sync::mpsc::channel();
             let thread = std::thread::spawn({
-                let (ops, started, stop) =
-                    (Arc::clone(&ops), Arc::clone(&started), Arc::clone(&stop));
+                let ops = Arc::clone(&ops);
+                let stop = Arc::clone(&stop);
                 move || {
-                    let mut released = Some(released);
-                    let mut repair_probe = hold_lookup.then_some(false);
                     for stream in listener.incoming() {
                         if stop.load(Ordering::SeqCst) {
                             break;
                         }
                         let Ok(stream) = stream else { continue };
-                        let _ = serve_paged_relay(
-                            stream,
-                            &ops,
-                            &blobs,
-                            &started,
-                            &mut released,
-                            &mut repair_probe,
-                        );
+                        let _ = serve_paged_relay(stream, &ops, &blobs);
                     }
                 }
             });
             PagedRelay {
                 base_url,
                 ops,
-                release: Some(release),
                 stop,
                 thread: Some(thread),
             }
@@ -3857,12 +3806,6 @@ mod tests {
                 "bearerToken": "test-token",
                 "allowInsecureLoopbackForTests": true,
             })
-        }
-
-        fn release(&self) {
-            if let Some(release) = &self.release {
-                release.send(()).expect("the first page waits");
-            }
         }
 
         fn row(workspace_id: &str, origin_seq: i64, op_kind: &str, payload: Value) -> Value {
@@ -3880,7 +3823,6 @@ mod tests {
 
     impl Drop for PagedRelay {
         fn drop(&mut self) {
-            self.release.take();
             self.stop.store(true, Ordering::SeqCst);
             let _ = std::net::TcpStream::connect(self.base_url.trim_start_matches("http://"));
             if let Some(thread) = self.thread.take() {
@@ -3893,9 +3835,6 @@ mod tests {
         mut stream: std::net::TcpStream,
         ops: &std::sync::Mutex<Vec<Value>>,
         blobs: &std::collections::HashMap<String, String>,
-        started: &std::sync::atomic::AtomicBool,
-        released: &mut Option<std::sync::mpsc::Receiver<()>>,
-        repair_probe: &mut Option<bool>,
     ) -> std::io::Result<()> {
         use std::io::{BufRead, Read, Write};
         let mut reader = std::io::BufReader::new(stream.try_clone()?);
@@ -3930,40 +3869,13 @@ mod tests {
         let limit = parameter("limit")
             .and_then(|limit| usize::try_from(limit).ok())
             .unwrap_or(usize::MAX);
-        let body = if method == "POST" && path.ends_with("/log") && repair_probe.is_some() {
-            let request: Value = serde_json::from_slice(&request_body).expect("repair probe");
-            assert_eq!(request["ops"], json!([]));
-            assert_eq!(*repair_probe, Some(false), "the probe is sent once");
-            *repair_probe = Some(true);
-            Some(
-                json!({ "accepted": 0, "inserted": 0, "skipped": 0, "currentMaxOriginSeq": -1 })
-                    .to_string(),
-            )
-        } else if method == "GET" && path.contains("/log/") && repair_probe.is_some() {
-            assert_eq!(
-                *repair_probe,
-                Some(true),
-                "the probe completed before lookup"
-            );
-            if let Some(released) = released.take() {
-                started.store(true, Ordering::SeqCst);
-                let _ = released.recv();
-            }
-            Some(json!({ "status": "absent" }).to_string())
-        } else if method == "POST" && path == "/sync/workspaces" {
+        let body = if method == "POST" && path == "/sync/workspaces" {
             Some(json!({ "ok": true }).to_string())
         } else if path.ends_with("/blobs/have") {
             Some(json!({ "missing": [] }).to_string())
         } else if let Some((_, sha256)) = path.rsplit_once("/blobs/") {
             blobs.get(sha256).cloned()
         } else if method == "GET" && path.ends_with("/log") {
-            if since == 0
-                && repair_probe.is_none()
-                && let Some(released) = released.take()
-            {
-                started.store(true, Ordering::SeqCst);
-                let _ = released.recv();
-            }
             let ops = lock(ops);
             let after: Vec<&Value> = ops
                 .iter()
@@ -3993,14 +3905,9 @@ mod tests {
         stream.flush()
     }
 
-    /// A relay workspace that keeps its Collections itself and owes an
-    /// update. The source record relates to the target, and the Collections
-    /// hold that relation when `reconciled`. Page one of the relay's log
-    /// removes the target and fills a pass; page two writes it at a new path.
-    async fn half_pull_fixture(
-        workspace_id: &'static str,
-        reconciled: bool,
-    ) -> (PagedRelay, CursorFixture) {
+    /// The local collection starts with one relation. Page one deletes its
+    /// target and fills a pass. Page two writes the target at a new path.
+    async fn half_pull_fixture(workspace_id: &'static str) -> (PagedRelay, CursorFixture) {
         let ctx = RequestContext::unbounded();
         let markdown = record(SOURCE, Some(TARGET));
         let target = record(TARGET, None);
@@ -4021,10 +3928,8 @@ mod tests {
         f.pulled("source", "tasks/source.md", &markdown).await;
         f.pulled("target", "tasks/target.md", &target).await;
         f.source_lineage(&markdown).await;
-        if reconciled {
-            f.service.collections_changed(&ctx, &f.open).await;
-        }
-        assert_eq!(f.edges(), i64::from(reconciled));
+        f.service.collections_changed(&ctx, &f.open).await;
+        assert_eq!(f.edges(), 1);
 
         let head = f
             .open
@@ -4038,8 +3943,6 @@ mod tests {
             .await
             .expect("read target")
             .expect("target head");
-        // Page one deletes the target and fills the pass; page two writes the
-        // target at a new path.
         let pass = i64::try_from(dohc_engine_sync::MAX_PULL_OPS).expect("pass size");
         let mut ops = vec![PagedRelay::row(
             workspace_id,
@@ -4090,8 +3993,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn an_rpc_apply_error_keeps_partly_applied_progress_and_collections_owed() {
-        let (relay, f) = half_pull_fixture("partial-apply-error", true).await;
-        relay.release();
+        let (_relay, f) = half_pull_fixture("partial-apply-error").await;
         let fetched = f
             .service
             .sync_fetch_pull(
