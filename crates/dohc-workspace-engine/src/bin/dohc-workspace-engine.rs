@@ -10,7 +10,7 @@ use dohc_engine_protocol::{
     supervisor::{Supervisor, SupervisorConfig},
     transport::{
         BlobEgress, ConnectionHandle, ConnectionOwner, EngineService as ProtocolEngineService,
-        OutputGuard, ProgressMessage, ProgressSink,
+        OutputGuard, ProgressMessage, ProgressSink, ServiceResponse,
     },
     wire::{
         BlobStart, Envelope, ErrorEnvelope, Event, Hello, HelloAck, PROGRESS_CAPABILITY,
@@ -70,6 +70,32 @@ enum OutputItem {
 impl From<Envelope> for OutputItem {
     fn from(envelope: Envelope) -> Self {
         OutputItem::Envelope(envelope)
+    }
+}
+
+impl OutputItem {
+    fn error(id: Option<u64>, error: WireError) -> Self {
+        Envelope::Error(ErrorEnvelope { id, error }).into()
+    }
+
+    fn from_response(reply: ServiceResponse, blobs_negotiated: bool) -> Self {
+        let response = reply.response;
+        match (reply.output_guard, reply.blob_egress) {
+            // A blob is part of the result. Sending just the metadata would
+            // report success to a client that cannot receive the whole answer.
+            (_, Some(_)) if !blobs_negotiated => Self::error(
+                Some(response.id),
+                WireError::new(ErrorCode::InvalidParams, "blob-capability-required"),
+            ),
+            (Some(guard), Some(egress)) => Self::GuardedBlob {
+                response,
+                egress,
+                guard,
+            },
+            (Some(guard), None) => Self::Guarded { response, guard },
+            (None, Some(egress)) => Self::Blob { response, egress },
+            (None, None) => Envelope::Response(response).into(),
+        }
     }
 }
 
@@ -412,7 +438,8 @@ where
                 if let Some(ingress) = &mut ingress {
                     for id in ingress.expire() {
                         lock(&active_requests).remove(&id);
-                        if !send_error(&output_tx, Some(id), ErrorCode::DeadlineExceeded, "live-upload-expired").await {
+                        let error = WireError::new(ErrorCode::DeadlineExceeded, "live-upload-expired");
+                        if !send_error(&output_tx, Some(id), error).await {
                             keep_running = false;
                         }
                     }
@@ -446,16 +473,12 @@ where
                 Ok(Some(frame)) => frame,
                 Ok(None) => break,
                 Err(_) => {
-                    if !send_error(
+                    send_terminal_error(
                         &output_tx,
-                        None,
-                        ErrorCode::MalformedFrame,
-                        "malformed frame",
+                        &writer_gone_tx,
+                        WireError::new(ErrorCode::MalformedFrame, "malformed frame"),
                     )
-                    .await
-                    {
-                        let _ = writer_gone_tx.send(true);
-                    }
+                    .await;
                     keep_running = false;
                     break;
                 }
@@ -498,25 +521,13 @@ where
                         }
                         Ok(Some(UploadCompletion::Refused(id, error))) => {
                             lock(&active_requests).remove(&id);
-                            if output_tx
-                                .send(
-                                    Envelope::Error(ErrorEnvelope {
-                                        id: Some(id),
-                                        error,
-                                    })
-                                    .into(),
-                                )
-                                .await
-                                .is_err()
-                            {
+                            if !send_error(&output_tx, Some(id), error).await {
                                 keep_running = false;
                             }
                         }
                         Ok(None) => {}
                         Err(error) => {
-                            let _ = output_tx
-                                .send(Envelope::Error(ErrorEnvelope { id: None, error }).into())
-                                .await;
+                            send_error(&output_tx, None, error).await;
                             keep_running = false;
                         }
                     }
@@ -526,16 +537,15 @@ where
                     continue;
                 }
                 Frame::BlobChunk { .. } => {
-                    if !send_error(
+                    send_terminal_error(
                         &output_tx,
-                        None,
-                        ErrorCode::InvalidEnvelope,
-                        "blob streams are not supported by this method surface",
+                        &writer_gone_tx,
+                        WireError::new(
+                            ErrorCode::InvalidEnvelope,
+                            "blob streams are not supported by this method surface",
+                        ),
                     )
-                    .await
-                    {
-                        let _ = writer_gone_tx.send(true);
-                    }
+                    .await;
                     keep_running = false;
                     break;
                 }
@@ -543,16 +553,12 @@ where
             let envelope = match decode_control(&payload, &WireLimits::default()) {
                 Ok(envelope) => envelope,
                 Err(_) => {
-                    if !send_error(
+                    send_terminal_error(
                         &output_tx,
-                        None,
-                        ErrorCode::InvalidEnvelope,
-                        "invalid envelope",
+                        &writer_gone_tx,
+                        WireError::new(ErrorCode::InvalidEnvelope, "invalid envelope"),
                     )
-                    .await
-                    {
-                        let _ = writer_gone_tx.send(true);
-                    }
+                    .await;
                     keep_running = false;
                     break;
                 }
@@ -577,13 +583,7 @@ where
                         }
                     }
                     Err(error) => {
-                        if output_tx
-                            .send(Envelope::Error(ErrorEnvelope { id: None, error }).into())
-                            .await
-                            .is_err()
-                        {
-                            let _ = writer_gone_tx.send(true);
-                        }
+                        send_terminal_error(&output_tx, &writer_gone_tx, error).await;
                         keep_running = false;
                     }
                 }
@@ -628,17 +628,7 @@ where
                                     lock(&active_requests).insert(id);
                                 }
                                 Err(error) => {
-                                    if output_tx
-                                        .send(
-                                            Envelope::Error(ErrorEnvelope {
-                                                id: Some(id),
-                                                error,
-                                            })
-                                            .into(),
-                                        )
-                                        .await
-                                        .is_err()
-                                    {
+                                    if !send_error(&output_tx, Some(id), error).await {
                                         keep_running = false;
                                     }
                                 }
@@ -647,15 +637,7 @@ where
                         }
                         Envelope::BlobStart(start) => {
                             if let Err(error) = ingress.start(start.clone()) {
-                                let _ = output_tx
-                                    .send(
-                                        Envelope::Error(ErrorEnvelope {
-                                            id: Some(start.request_id),
-                                            error,
-                                        })
-                                        .into(),
-                                    )
-                                    .await;
+                                send_error(&output_tx, Some(start.request_id), error).await;
                                 keep_running = false;
                                 break 'frames;
                             }
@@ -739,6 +721,24 @@ fn reap_completed(tasks: &mut JoinSet<()>) {
 /// signal is what a `Cancel` stops. A blob has none: its request answered, so
 /// a later `Cancel` must not turn that answer into CANCELLED.
 type ActiveEgress = Arc<Mutex<HashMap<u64, Option<CancelSignal>>>>;
+
+fn register_egress(
+    active: &ActiveEgress,
+    id: u64,
+    reply: &ServiceResponse,
+    blobs_negotiated: bool,
+) {
+    // An unsupported blob becomes a plain error. The writer has no guard
+    // or stream to finish for that id, even if the service supplied a guard.
+    if !blobs_negotiated && reply.blob_egress.is_some() {
+        return;
+    }
+    if let Some(guard) = &reply.output_guard {
+        lock(active).insert(id, Some(guard.cancel_signal()));
+    } else if reply.blob_egress.is_some() {
+        lock(active).insert(id, None);
+    }
+}
 
 #[cfg(test)]
 async fn write_output<W: AsyncWrite + Unpin>(
@@ -1298,15 +1298,14 @@ async fn dispatch_authenticated<
     if *writer_gone.borrow() {
         return false;
     }
-    match envelope {
+    let error = match envelope {
         Envelope::Request(request) => {
             let id = request.id;
             if lock(active_requests).contains(&id) || lock(active_egress).contains_key(&id) {
                 return send_error(
                     output,
                     Some(id),
-                    ErrorCode::InvalidParams,
-                    "duplicate-request-id",
+                    WireError::new(ErrorCode::InvalidParams, "duplicate-request-id"),
                 )
                 .await;
             }
@@ -1346,12 +1345,8 @@ async fn dispatch_authenticated<
                     // The handoff runs before the supervisor drops its cancel
                     // registration. Cancel therefore always reaches either the
                     // request signal, this guard signal, or both.
-                    if let Ok(service_response) = outcome {
-                        if let Some(guard) = &service_response.output_guard {
-                            lock(&completion_egress).insert(id, Some(guard.cancel_signal()));
-                        } else if blobs_negotiated && service_response.blob_egress.is_some() {
-                            lock(&completion_egress).insert(id, None);
-                        }
+                    if let Ok(reply) = outcome {
+                        register_egress(&completion_egress, id, reply, blobs_negotiated);
                     }
                 },
             ) {
@@ -1363,73 +1358,15 @@ async fn dispatch_authenticated<
                     lock(&active_requests).insert(id);
                     request_tasks.spawn(async move {
                         let item = match receiver.await {
-                            Ok(Ok(mut service_response)) => {
-                                if let Some(guard) = service_response.output_guard.take() {
-                                    match service_response.blob_egress.take() {
-                                        Some(egress) if blobs_negotiated => {
-                                            OutputItem::GuardedBlob {
-                                                response: service_response.response,
-                                                egress,
-                                                guard,
-                                            }
-                                        }
-                                        Some(_) => {
-                                            OutputItem::Envelope(Envelope::Error(ErrorEnvelope {
-                                                id: Some(service_response.response.id),
-                                                error: WireError::new(
-                                                    ErrorCode::InvalidParams,
-                                                    "blob-capability-required",
-                                                ),
-                                            }))
-                                        }
-                                        None => OutputItem::Guarded {
-                                            response: service_response.response,
-                                            guard,
-                                        },
-                                    }
-                                } else {
-                                    match service_response.blob_egress.take() {
-                                        Some(egress) => {
-                                            if blobs_negotiated {
-                                                OutputItem::Blob {
-                                                    response: service_response.response,
-                                                    egress,
-                                                }
-                                            } else {
-                                                // An attached blob is part of this
-                                                // successful result. Never turn it
-                                                // into a metadata-only success for
-                                                // a client that cannot receive it.
-                                                OutputItem::Envelope(Envelope::Error(
-                                                    ErrorEnvelope {
-                                                        id: Some(service_response.response.id),
-                                                        error: WireError::new(
-                                                            ErrorCode::InvalidParams,
-                                                            "blob-capability-required",
-                                                        ),
-                                                    },
-                                                ))
-                                            }
-                                        }
-                                        None => OutputItem::Envelope(Envelope::Response(
-                                            service_response.response,
-                                        )),
-                                    }
-                                }
-                            }
-                            Ok(Err(error)) => {
-                                OutputItem::Envelope(Envelope::Error(ErrorEnvelope {
-                                    id: Some(id),
-                                    error,
-                                }))
-                            }
-                            Err(_) => OutputItem::Envelope(Envelope::Error(ErrorEnvelope {
-                                id: Some(id),
-                                error: WireError::new(
+                            Ok(Ok(reply)) => OutputItem::from_response(reply, blobs_negotiated),
+                            Ok(Err(error)) => OutputItem::error(Some(id), error),
+                            Err(_) => OutputItem::error(
+                                Some(id),
+                                WireError::new(
                                     ErrorCode::Internal,
                                     "request supervisor unavailable",
                                 ),
-                            })),
+                            ),
                         };
                         if output.send(item).await.is_err() {
                             lock(&active_egress).remove(&id);
@@ -1439,89 +1376,55 @@ async fn dispatch_authenticated<
                     });
                 }
                 Err(error) => {
-                    if output
-                        .send(
-                            Envelope::Error(ErrorEnvelope {
-                                id: Some(id),
-                                error,
-                            })
-                            .into(),
-                        )
-                        .await
-                        .is_err()
-                    {
+                    if !send_error(output, Some(id), error).await {
                         let _ = writer_gone.send(true);
                         return false;
                     }
                 }
             }
-            true
+            return true;
         }
         Envelope::Cancel(cancel) => {
             let _ = supervisor.cancel(cancel.id);
             if let Some(Some(signal)) = lock(active_egress).get(&cancel.id) {
                 signal.cancel();
             }
-            true
+            return true;
         }
-        Envelope::Hello(_) | Envelope::HelloAck(_) | Envelope::Batch(_) => {
-            if !send_error(
-                output,
-                None,
-                ErrorCode::InvalidEnvelope,
-                "envelope is invalid after handshake",
-            )
-            .await
-            {
-                let _ = writer_gone.send(true);
-            }
-            false
-        }
+        Envelope::Hello(_) | Envelope::HelloAck(_) | Envelope::Batch(_) => WireError::new(
+            ErrorCode::InvalidEnvelope,
+            "envelope is invalid after handshake",
+        ),
         Envelope::BlobStart(_) => {
-            if !send_error(
-                output,
-                None,
-                ErrorCode::InvalidParams,
-                "blob-ingest-unsupported",
-            )
-            .await
-            {
-                let _ = writer_gone.send(true);
-            }
-            false
+            WireError::new(ErrorCode::InvalidParams, "blob-ingest-unsupported")
         }
         Envelope::Response(_) | Envelope::Error(_) | Envelope::Event(_) | Envelope::Progress(_) => {
-            if !send_error(
-                output,
-                None,
+            WireError::new(
                 ErrorCode::InvalidEnvelope,
                 "client sent a server-only envelope",
             )
-            .await
-            {
-                let _ = writer_gone.send(true);
-            }
-            false
         }
+    };
+    send_terminal_error(output, writer_gone, error).await;
+    false
+}
+
+async fn send_terminal_error(
+    output: &tokio::sync::mpsc::Sender<OutputItem>,
+    writer_gone: &tokio::sync::watch::Sender<bool>,
+    error: WireError,
+) {
+    if !send_error(output, None, error).await {
+        let _ = writer_gone.send(true);
     }
 }
 
 async fn send_error(
     output: &tokio::sync::mpsc::Sender<OutputItem>,
     id: Option<u64>,
-    code: ErrorCode,
-    message: &'static str,
+    error: WireError,
 ) -> bool {
-    output
-        .send(
-            Envelope::Error(ErrorEnvelope {
-                id,
-                error: WireError::new(code, message),
-            })
-            .into(),
-        )
-        .await
-        .is_ok()
+    output.send(OutputItem::error(id, error)).await.is_ok()
 }
 
 fn cancel_active_requests<S: ProtocolEngineService + 'static>(
@@ -1584,7 +1487,7 @@ fn constant_time_eq(candidate: &[u8], expected: &[u8]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use dohc_engine_protocol::transport::{RequestContext, ServiceResponse};
+    use dohc_engine_protocol::transport::RequestContext;
     use dohc_engine_protocol::wire::{BlobStart, Request as WireRequest, Response as WireResponse};
     use std::pin::Pin;
     use std::sync::atomic::AtomicUsize;
@@ -1807,7 +1710,7 @@ mod tests {
         drop(reopened);
     }
 
-    #[derive(Debug)]
+    #[derive(Debug, Default)]
     struct TestOutputGuard {
         cancel: CancelSignal,
         retired: CancelSignal,
@@ -2138,6 +2041,45 @@ mod tests {
         }
     }
 
+    fn test_blob(id: u64) -> BlobEgress {
+        BlobEgress {
+            stream_id: id,
+            sha256: dohc_engine_storage::hex_sha256(b"must-not-send"),
+            bytes: b"must-not-send".to_vec(),
+            cancel: CancelSignal::new(),
+            deadline: None,
+            byte_permit: None,
+        }
+    }
+
+    #[test]
+    fn refusing_an_unnegotiated_blob_leaves_the_request_id_free() {
+        let active = ActiveEgress::default();
+        let guard: Arc<dyn OutputGuard> = Arc::new(TestOutputGuard::default());
+        for output_guard in [Some(guard), None] {
+            let reply = ServiceResponse {
+                response: WireResponse {
+                    id: 7,
+                    result: serde_json::Value::Null,
+                },
+                output_guard,
+                blob_egress: Some(test_blob(7)),
+            };
+            register_egress(&active, 7, &reply, false);
+            let OutputItem::Envelope(Envelope::Error(error)) =
+                OutputItem::from_response(reply, false)
+            else {
+                panic!("a client without blobs must receive an error");
+            };
+            assert_eq!(error.id, Some(7));
+            assert_eq!(
+                error.error,
+                WireError::new(ErrorCode::InvalidParams, "blob-capability-required")
+            );
+            assert!(!lock(&active).contains_key(&7));
+        }
+    }
+
     #[tokio::test]
     async fn negotiated_writer_bounds_all_reply_forms_before_blob_egress() {
         let ack = authenticate(
@@ -2157,43 +2099,28 @@ mod tests {
             id,
             result: oversized.clone(),
         };
-        let guard = || {
-            Arc::new(TestOutputGuard {
-                cancel: CancelSignal::new(),
-                retired: CancelSignal::new(),
-                deadline: None,
-                dropped: Arc::new(AtomicBool::new(false)),
-            }) as Arc<dyn OutputGuard>
+        let active = ActiveEgress::default();
+        let reply = |id, output_guard, blob_egress| {
+            let reply = ServiceResponse {
+                response: response(id),
+                output_guard,
+                blob_egress,
+            };
+            register_egress(&active, id, &reply, true);
+            OutputItem::from_response(reply, true)
         };
-        let blob = |id| BlobEgress {
-            stream_id: id,
-            sha256: dohc_engine_storage::hex_sha256(b"must-not-send"),
-            bytes: b"must-not-send".to_vec(),
-            cancel: CancelSignal::new(),
-            deadline: None,
-            byte_permit: None,
-        };
+        let guard = || Some(Arc::new(TestOutputGuard::default()) as Arc<dyn OutputGuard>);
         let (output_tx, mut output_rx) = tokio::sync::mpsc::channel(16);
         let items = [
             OutputItem::Envelope(Envelope::HelloAck(ack)),
-            OutputItem::Envelope(Envelope::Response(response(1))),
+            reply(1, None, None),
             OutputItem::Envelope(Envelope::Error(ErrorEnvelope {
                 id: Some(2),
                 error: WireError::new(ErrorCode::Internal, "\u{0001}".repeat(200_000)),
             })),
-            OutputItem::Guarded {
-                response: response(3),
-                guard: guard(),
-            },
-            OutputItem::Blob {
-                response: response(4),
-                egress: blob(4),
-            },
-            OutputItem::GuardedBlob {
-                response: response(5),
-                egress: blob(5),
-                guard: guard(),
-            },
+            reply(3, guard(), None),
+            reply(4, None, Some(test_blob(4))),
+            reply(5, guard(), Some(test_blob(5))),
             OutputItem::Envelope(Envelope::Event(Event {
                 seq: 1,
                 session_generation: 1,
@@ -2209,11 +2136,13 @@ mod tests {
             output_tx.send(item).await.expect("queue output");
         }
         drop(output_tx);
-        let active = Arc::new(Mutex::new(HashMap::from([
-            (3, Some(CancelSignal::new())),
-            (4, None),
-            (5, Some(CancelSignal::new())),
-        ])));
+        {
+            let tracked = lock(&active);
+            assert_eq!(tracked.len(), 3);
+            assert!(tracked[&3].is_some());
+            assert!(tracked[&4].is_none());
+            assert!(tracked[&5].is_some());
+        }
         let (output, mut input) = tokio::io::duplex(4096);
         let mut transcript = Vec::new();
         let default_limits = WireLimits::default();
