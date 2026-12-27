@@ -43,6 +43,7 @@ import {
   testHandler,
   testStorage,
 } from "./testing";
+import { testReplicas } from "./testing/replicas";
 import { PhoneWriteEngine, seedPhoneChats } from "./testing/phoneWriteEngine";
 
 const cleanup: Array<() => Promise<void>> = [];
@@ -175,16 +176,7 @@ async function serverCopies(storage: SyncRelayStorage, engine: TestEngine) {
         for (const workspaceId of [...open.keys()])
           if (!wanted.has(workspaceId)) open.delete(workspaceId);
       };
-      return {
-        unavailable: false,
-        replica: (id) => open.get(id),
-        reconcile: () => queueMicrotask(pass),
-        deleteWorkspaces: async () => undefined,
-        failedSyncs: () => new Map(),
-        filling: () => false,
-        settled: async () => undefined,
-        close: async () => undefined,
-      };
+      return testReplicas((id) => open.get(id), { reconcile: () => queueMicrotask(pass) });
     },
   });
   cleanup.push(async () => {
@@ -1102,16 +1094,9 @@ describe("an account's chat writes through the server's copy", () => {
           if (opens && !was) hooks.onChanged?.("trip");
           if (was && !opens) closes += 1;
         };
-        return {
-          unavailable: false,
-          replica: (id) => (id === "trip" && open ? copy : undefined),
+        return testReplicas((id) => (id === "trip" && open ? copy : undefined), {
           reconcile: () => queueMicrotask(pass),
-          deleteWorkspaces: async () => undefined,
-          failedSyncs: () => new Map(),
-          filling: () => false,
-          settled: async () => undefined,
-          close: async () => undefined,
-        };
+        });
       },
     });
     cleanup.push(async () => {

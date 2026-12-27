@@ -36,6 +36,7 @@ import type { StorageContext } from "./storage/context";
 import { closeTestStorages, resolveTestActor, tempRoot, testStorage } from "./testing";
 import { startAutomationRelay } from "./testing/automationRelay";
 import { createComputerFixture } from "./testing/relayComputer";
+import { testReplicas } from "./testing/replicas";
 
 const engine = requireEngineBinaryOrSkip();
 const WORKSPACE = "workspace-trip";
@@ -201,16 +202,7 @@ async function relayAndOwner(
       relayOrigin: RELAY_ORIGIN,
       key,
       namespace,
-      startReplicas: async () => ({
-        unavailable: false,
-        replica: (id) => (id === WORKSPACE ? replica : undefined),
-        reconcile: () => undefined,
-        deleteWorkspaces: async () => undefined,
-        failedSyncs: () => new Map(),
-        filling: () => false,
-        settled: async () => undefined,
-        close: async () => undefined,
-      }),
+      startReplicas: async () => testReplicas((id) => (id === WORKSPACE ? replica : undefined)),
     });
     copies = started;
     cleanup.push(() => started.close());
