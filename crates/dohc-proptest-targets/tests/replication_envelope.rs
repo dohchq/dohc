@@ -8,7 +8,6 @@ use dohc_engine_sync::{
 };
 use dohc_engine_testkit::{ScratchDir, open_store};
 use proptest::prelude::*;
-use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// Whether `envelope`'s scalar fields satisfy `ReplicationEnvelope::validate`
 /// -- reimplemented ONLY for the parts of `validate` that are public
@@ -38,7 +37,7 @@ fn arbitrary_string() -> impl Strategy<Value = String> {
     prop_oneof![
         "[a-zA-Z0-9_-]{0,64}",
         control_byte_strings,
-        // Adversarial: right at / just over the 512-byte identifier cap.
+        // Keep long Unicode inputs alongside the exact byte limits tested below.
         prop::collection::vec(any::<char>(), 500..520)
             .prop_map(|chars| chars.into_iter().collect()),
         Just(String::new()),
@@ -90,11 +89,11 @@ fn valid_envelope(payload: serde_json::Value) -> ReplicationEnvelope {
     }
 }
 
-fn secret_fixture(
-    ciphertext: &[u8],
-    iv: &[u8; SECRET_IV_BYTES],
-    tag: &[u8; SECRET_TAG_BYTES],
-) -> (ScratchDir, EngineStore, ReplicationEnvelope) {
+const CIPHERTEXT: &[u8] = b"ciphertext";
+const IV: [u8; SECRET_IV_BYTES] = [1; SECRET_IV_BYTES];
+const TAG: [u8; SECRET_TAG_BYTES] = [2; SECRET_TAG_BYTES];
+
+fn secret_fixture() -> (ScratchDir, EngineStore, ReplicationEnvelope) {
     let (scratch, _, mut engine) = open_store();
     let seeded = engine
         .write_with(&NoFaults, |tx| -> Result<(), StorageError> {
@@ -113,26 +112,22 @@ fn secret_fixture(
         .expect("seed target version");
     assert_eq!(seeded, TxnOutcome::Committed(()));
     let sha = engine
-        .put_binary_blob(ciphertext)
+        .put_binary_blob(CIPHERTEXT)
         .expect("hydrate ciphertext");
     let mut envelope = valid_envelope(serde_json::json!({
         "versionId": "v1",
         "path": "app/.env",
         "metadata": { "origin": "sync" },
-        "ivBase64": STANDARD.encode(iv),
-        "authTagBase64": STANDARD.encode(tag),
+        "ivBase64": STANDARD.encode(IV),
+        "authTagBase64": STANDARD.encode(TAG),
         "ciphertextSha256": sha,
-        "byteLength": ciphertext.len(),
+        "byteLength": CIPHERTEXT.len(),
     }));
     envelope.op_kind = "secret.file.put".to_owned();
     (scratch, engine, envelope)
 }
 
-fn assert_secret_applies(
-    engine: &mut EngineStore,
-    envelope: &ReplicationEnvelope,
-    ciphertext: &[u8],
-) {
+fn assert_secret_applies(engine: &mut EngineStore, envelope: &ReplicationEnvelope) {
     let outcome = apply_secret_envelope(engine, envelope, &NoFaults).expect("valid secret put");
     assert_eq!(outcome, ApplyOutcome::new(ApplyDisposition::Applied(())));
     let tip: (String, String, String, i64) = engine
@@ -147,8 +142,8 @@ fn assert_secret_applies(
         .expect("read applied tip");
     assert_eq!(tip.0, envelope.payload["ivBase64"].as_str().unwrap());
     assert_eq!(tip.1, envelope.payload["authTagBase64"].as_str().unwrap());
-    assert_eq!(tip.2, STANDARD.encode(ciphertext));
-    assert_eq!(tip.3, ciphertext.len() as i64);
+    assert_eq!(tip.2, STANDARD.encode(CIPHERTEXT));
+    assert_eq!(tip.3, CIPHERTEXT.len() as i64);
     assert_eq!(
         apply_secret_envelope(engine, envelope, &NoFaults)
             .unwrap()
@@ -183,20 +178,15 @@ const SECRET_MUTATIONS: [SecretMutation; 9] = [
     SecretMutation::OversizedLength,
 ];
 
-fn assert_secret_mutation_refused(
-    ciphertext: &[u8],
-    iv: &[u8; SECRET_IV_BYTES],
-    tag: &[u8; SECRET_TAG_BYTES],
-    mutation: SecretMutation,
-) {
-    let (_scratch, mut engine, mut envelope) = secret_fixture(ciphertext, iv, tag);
+fn assert_secret_mutation_refused(mutation: SecretMutation) {
+    let (_scratch, mut engine, mut envelope) = secret_fixture();
     let expected_reason = match mutation {
         SecretMutation::IvEncoding => {
             envelope.payload["ivBase64"] = serde_json::json!("!");
             Some("secret iv is invalid")
         }
         SecretMutation::IvLength => {
-            envelope.payload["ivBase64"] = serde_json::json!(STANDARD.encode(&iv[..iv.len() - 1]));
+            envelope.payload["ivBase64"] = serde_json::json!(STANDARD.encode(&IV[..IV.len() - 1]));
             Some("secret ciphertext metadata is invalid")
         }
         SecretMutation::TagEncoding => {
@@ -205,7 +195,7 @@ fn assert_secret_mutation_refused(
         }
         SecretMutation::TagLength => {
             envelope.payload["authTagBase64"] =
-                serde_json::json!(STANDARD.encode(&tag[..tag.len() - 1]));
+                serde_json::json!(STANDARD.encode(&TAG[..TAG.len() - 1]));
             Some("secret ciphertext metadata is invalid")
         }
         SecretMutation::MissingHash => {
@@ -220,7 +210,7 @@ fn assert_secret_mutation_refused(
         SecretMutation::BlobIntegrity => {
             // Keep the valid address and byte count; only stored bytes change.
             let sha = envelope.payload["ciphertextSha256"].as_str().unwrap();
-            let mut corrupted = ciphertext.to_vec();
+            let mut corrupted = CIPHERTEXT.to_vec();
             corrupted[0] ^= 1;
             assert_eq!(
                 engine
@@ -238,7 +228,7 @@ fn assert_secret_mutation_refused(
             None
         }
         SecretMutation::DeclaredLength => {
-            envelope.payload["byteLength"] = serde_json::json!(ciphertext.len() + 1);
+            envelope.payload["byteLength"] = serde_json::json!(CIPHERTEXT.len() + 1);
             Some("secret ciphertext blob does not match declared metadata")
         }
         SecretMutation::NegativeLength => {
@@ -281,16 +271,60 @@ fn assert_secret_mutation_refused(
 
 #[test]
 fn secret_mutations_reach_their_intended_validation() {
-    let (_scratch, mut engine, envelope) =
-        secret_fixture(b"ciphertext", &[1; SECRET_IV_BYTES], &[2; SECRET_TAG_BYTES]);
-    assert_secret_applies(&mut engine, &envelope, b"ciphertext");
+    let (_scratch, mut engine, envelope) = secret_fixture();
+    assert_secret_applies(&mut engine, &envelope);
     for mutation in SECRET_MUTATIONS {
-        assert_secret_mutation_refused(
-            b"ciphertext",
-            &[1; SECRET_IV_BYTES],
-            &[2; SECRET_TAG_BYTES],
-            mutation,
-        );
+        assert_secret_mutation_refused(mutation);
+    }
+}
+
+fn apply_and_count(
+    envelope: &ReplicationEnvelope,
+) -> (Result<ApplyDisposition<()>, SyncError>, usize) {
+    let (_scratch, _, mut engine) = open_store();
+    let mut calls = 0;
+    let result = apply_envelope_with(&mut engine, envelope, &NoFaults, |_, _| {
+        calls += 1;
+        Ok(())
+    });
+    (result.map(|outcome| outcome.primary), calls)
+}
+
+#[track_caller]
+fn assert_boundary(envelope: &ReplicationEnvelope, rejection: Option<&str>) {
+    let (result, calls) = apply_and_count(envelope);
+    if let Some(expected) = rejection {
+        let Err(SyncError::InvalidInput { reason }) = result else {
+            panic!("expected {expected}, got {result:?}");
+        };
+        assert_eq!(reason, expected);
+        assert_eq!(calls, 0);
+    } else {
+        assert_eq!(result.unwrap(), ApplyDisposition::Applied(()));
+        assert_eq!(calls, 1);
+    }
+}
+
+#[test]
+fn identifier_limits_count_utf8_bytes_before_mutation() {
+    for id in ["a".repeat(512), "é".repeat(256)] {
+        for (bytes, suffix) in [(512, ""), (513, "x")] {
+            let value = format!("{id}{suffix}");
+            assert_eq!(value.len(), bytes);
+            let over = bytes > 512;
+            let mut envelope = valid_envelope(serde_json::Value::Null);
+            envelope.workspace_id = value.clone();
+            assert_boundary(
+                &envelope,
+                over.then_some("workspace_id must be non-empty and bounded"),
+            );
+            let mut envelope = valid_envelope(serde_json::Value::Null);
+            envelope.origin_id = value;
+            assert_boundary(
+                &envelope,
+                over.then_some("origin_id must be non-empty and bounded"),
+            );
+        }
     }
 }
 
@@ -311,24 +345,10 @@ fn serialized_payload_boundary_is_enforced_before_mutation() {
             );
             let envelope = valid_envelope(serde_json::json!(text));
             assert_eq!(serde_json::to_vec(&envelope.payload).unwrap().len(), bytes);
-            let (_scratch, _, mut engine) = open_store();
-            let calls = AtomicUsize::new(0);
-            let result = apply_envelope_with(&mut engine, &envelope, &NoFaults, |_, _| {
-                calls.fetch_add(1, Ordering::SeqCst);
-                Ok::<(), SyncError>(())
-            });
-            if bytes <= MAX_PAYLOAD_JSON_BYTES {
-                assert_eq!(result.unwrap().primary, ApplyDisposition::Applied(()));
-                assert_eq!(calls.load(Ordering::SeqCst), 1);
-            } else {
-                assert!(matches!(
-                    result,
-                    Err(SyncError::InvalidInput {
-                        reason: "payload exceeds the relay limit"
-                    })
-                ));
-                assert_eq!(calls.load(Ordering::SeqCst), 0);
-            }
+            assert_boundary(
+                &envelope,
+                (bytes > MAX_PAYLOAD_JSON_BYTES).then_some("payload exceeds the relay limit"),
+            );
         }
     }
 }
@@ -340,12 +360,7 @@ proptest! {
     fn structurally_random_envelopes_fail_closed_before_any_mutation(
         envelope in arbitrary_envelope(),
     ) {
-        let (_scratch, _, mut engine) = open_store();
-        let mutation_ran = AtomicUsize::new(0);
-        let result = apply_envelope_with(&mut engine, &envelope, &NoFaults, |_tx, _envelope| {
-            mutation_ran.fetch_add(1, Ordering::SeqCst);
-            Ok::<(), SyncError>(())
-        });
+        let (result, calls) = apply_and_count(&envelope);
 
         if !looks_structurally_valid(&envelope) {
             prop_assert!(
@@ -353,17 +368,17 @@ proptest! {
                 "a structurally-invalid envelope must be refused: {envelope:?}"
             );
             prop_assert_eq!(
-                mutation_ran.load(Ordering::SeqCst),
+                calls,
                 0,
                 "validate() must reject BEFORE the mutation closure ever runs"
             );
         }
         else if envelope.origin_seq == 0 {
-            prop_assert_eq!(result.unwrap().primary, ApplyDisposition::Applied(()));
-            prop_assert_eq!(mutation_ran.load(Ordering::SeqCst), 1);
+            prop_assert_eq!(result.unwrap(), ApplyDisposition::Applied(()));
+            prop_assert_eq!(calls, 1);
         } else {
             prop_assert!(matches!(result, Err(SyncError::SequenceGap)));
-            prop_assert_eq!(mutation_ran.load(Ordering::SeqCst), 0);
+            prop_assert_eq!(calls, 0);
         }
     }
 }
