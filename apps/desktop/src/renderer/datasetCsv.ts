@@ -95,18 +95,23 @@ function delimitedRows(text: string, delimiter: "," | "\t") {
     columns = 0,
     widest = 0;
   let row: string[] = [],
-    value = "",
+    start = 0,
     quoted = false,
-    closed = false;
-  function cell() {
+    closed = false,
+    escaped = false;
+  function cell(end: number) {
     // Keep counting quoted rows and cells without retaining excess data.
     columns++;
-    if (columns <= CSV_IMPORT_MAX_COLUMNS && lines < CSV_IMPORT_MAX_ROWS + headers) row.push(value);
-    value = "";
+    if (columns <= CSV_IMPORT_MAX_COLUMNS && lines < CSV_IMPORT_MAX_ROWS + headers) {
+      const value = closed ? source.slice(start + 1, end - 1) : source.slice(start, end);
+      row.push(escaped ? value.replaceAll('""', '"') : value);
+    }
+    start = end + 1;
     closed = false;
+    escaped = false;
   }
-  function line() {
-    cell();
+  function line(end: number) {
+    cell(end);
     widest = Math.max(widest, columns);
     columns = 0;
     lines++;
@@ -120,25 +125,27 @@ function delimitedRows(text: string, delimiter: "," | "\t") {
     if (quoted) {
       if (char === '"') {
         if (source[index + 1] === '"') {
-          value += '"';
+          escaped = true;
           index++;
         } else {
           quoted = false;
           closed = true;
         }
-      } else value += char;
-    } else if (char === delimiter) cell();
+      }
+    } else if (char === delimiter) cell(index);
     else if (char === "\r" || char === "\n") {
-      line();
-      if (char === "\r" && source[index + 1] === "\n") index++;
-    } else if (char === '"' && value === "" && !closed) quoted = true;
+      line(index);
+      if (char === "\r" && source[index + 1] === "\n") {
+        index++;
+        start++;
+      }
+    } else if (char === '"' && index === start) quoted = true;
     else if (closed || char === '"')
       throw Error(
         delimiter === ","
           ? "The CSV has a misplaced quote. Fix the file and try again."
           : "Check the quotes in the pasted cells.",
       );
-    else value += char;
   }
   if (quoted)
     throw Error(
@@ -146,7 +153,7 @@ function delimitedRows(text: string, delimiter: "," | "\t") {
         ? "The CSV has an unclosed quote. Fix the file and try again."
         : "Check the quotes in the pasted cells.",
     );
-  if (value || columns || closed) line();
+  if (start < source.length || columns) line(source.length);
   checkLimit(widest, CSV_IMPORT_MAX_COLUMNS, "columns");
   checkLimit(lines - headers, CSV_IMPORT_MAX_ROWS, "rows");
   return rows;
