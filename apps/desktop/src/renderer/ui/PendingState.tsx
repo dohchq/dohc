@@ -15,6 +15,19 @@ export type PendingStateProps = {
   testId?: string;
 } & ({ slow?: never; stalled?: never } | { slow?: string; stalled: string });
 
+export function LoadingBar({ label, testId }: { label: string; testId?: string }) {
+  return (
+    <div
+      data-testid={testId}
+      role="progressbar"
+      aria-label={label}
+      className="dohc-reveal-if-slow pointer-events-none absolute inset-x-0 top-0 z-10 h-0.5 overflow-hidden"
+    >
+      <div className="dohc-progress-slide h-full bg-accent" />
+    </div>
+  );
+}
+
 export function PendingState(props: PendingStateProps) {
   const phase = usePendingPhase(props.stalled !== undefined);
   return <PendingStateAt {...props} phase={phase === "quiet" ? "shown" : phase} />;
