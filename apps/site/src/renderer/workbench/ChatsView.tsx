@@ -4191,7 +4191,6 @@ export function ChatsView(props: {
                   testIdPrefix="chats-feed"
                   actionTestId="chats-feed-like"
                   pickerOnly
-                  hoverToolbar
                   toolbarClassName={HOME_TOOLBAR}
                   messageId={item.message.id}
                   records={itemReactions}

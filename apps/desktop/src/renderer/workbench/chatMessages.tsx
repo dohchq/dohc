@@ -36,22 +36,19 @@ import {
   type ReactNode,
   type RefObject,
 } from "react";
+import { useDismiss } from "../ui/useDismiss";
 import { useToastsAbove } from "./toastClearance";
 import type {
   ChatAttachmentRecord,
   ChatMessageRecord,
   ChatReactionRecord,
 } from "../../ipc/bridgeContract";
-import {
-  chatMentions,
-  scanChatLinks,
-  type MentionCandidate,
-} from "@dohc/workspace-contracts/chat-mentions";
+import { scanChatLinks, type MentionCandidate } from "@dohc/workspace-contracts/chat-mentions";
 import {
   continuesRun as conversationRun,
   type RunMessage,
 } from "@dohc/workspace-contracts/conversation";
-import { fileReferenceKey, resolveFileMentionNavigationTargets } from "./chatFileMentions";
+import { chatChips } from "./chatMarkdownParse";
 import { showMessage } from "./chatsOnScreen";
 import {
   isPersonalAgentId,
@@ -141,75 +138,45 @@ export function MentionText(props: {
   testId?: string;
   onOpenPath?: (path: string, headingAnchor?: string) => void;
 }) {
-  const { files: fileTokens, works } = scanChatLinks(props.body);
-  const fileTargets = resolveFileMentionNavigationTargets(fileTokens, props.attachments ?? []);
-  const mentions = chatMentions(props.body, props.candidates, fileTokens);
   const content: ReactNode[] = [];
+  const { onOpenPath } = props;
   let cursor = 0;
-  let mentionIndex = 0;
-  let fileIndex = 0;
-  let workIndex = 0;
-  while (
-    mentionIndex < mentions.length ||
-    fileIndex < fileTokens.length ||
-    workIndex < works.length
-  ) {
-    const mention = mentions[mentionIndex];
-    const fileToken = fileTokens[fileIndex];
-    const work = works[workIndex];
-    if (
-      work &&
-      (!mention || work.start < mention.start) &&
-      (!fileToken || work.start < fileToken.start)
-    ) {
-      if (work.start > cursor) content.push(props.body.slice(cursor, work.start));
+  for (const chip of chatChips(props.body, props.candidates, props.attachments ?? [])) {
+    if (chip.start > cursor) content.push(props.body.slice(cursor, chip.start));
+    if (chip.kind === "work") {
       content.push(
         <WorkRef
-          key={`work:${work.start}`}
-          reference={work.reference}
-          interactive={props.onOpenPath !== undefined}
+          key={`work:${chip.start}`}
+          reference={chip.reference}
+          interactive={onOpenPath !== undefined}
           testId={props.testId}
         />,
       );
-      cursor = work.end;
-      workIndex += 1;
-      continue;
-    }
-    if (fileToken && (!mention || fileToken.start < mention.start)) {
-      if (fileToken.start > cursor) content.push(props.body.slice(cursor, fileToken.start));
-      const navigationTarget = fileTargets.get(fileReferenceKey(fileToken)) ?? fileToken;
-      const onOpenPath = props.onOpenPath;
+    } else if (chip.kind === "file") {
       content.push(
         <Ref
-          key={`file:${fileToken.start}`}
-          path={fileToken.path}
-          heading={fileToken.headingAnchor}
+          key={`file:${chip.start}`}
+          path={chip.path}
+          heading={chip.heading}
           testId={props.testId ? `${props.testId}-file-mention` : undefined}
           onOpen={
-            onOpenPath
-              ? () => onOpenPath(navigationTarget.path, navigationTarget.headingAnchor)
-              : undefined
+            onOpenPath ? () => onOpenPath(chip.target.path, chip.target.headingAnchor) : undefined
           }
         />,
       );
-      cursor = fileToken.end;
-      fileIndex += 1;
-      continue;
+    } else {
+      content.push(
+        <span
+          key={`mention:${chip.start}`}
+          data-testid={props.testId ? `${props.testId}-mention` : undefined}
+          data-mention-kind={chip.mentionKind}
+          className="rounded bg-accent/15 px-1 font-medium text-accent"
+        >
+          {props.body.slice(chip.start, chip.end)}
+        </span>,
+      );
     }
-    if (!mention) break;
-    if (mention.start > cursor) content.push(props.body.slice(cursor, mention.start));
-    content.push(
-      <span
-        key={`mention:${mention.start}`}
-        data-testid={props.testId ? `${props.testId}-mention` : undefined}
-        data-mention-kind={mention.candidate.kind}
-        className="rounded bg-accent/15 px-1 font-medium text-accent"
-      >
-        {props.body.slice(mention.start, mention.end)}
-      </span>,
-    );
-    cursor = mention.end;
-    mentionIndex += 1;
+    cursor = chip.end;
   }
   if (cursor < props.body.length) content.push(props.body.slice(cursor));
   return <>{content}</>;
@@ -259,7 +226,6 @@ export interface ChatReactionControls {
   // The viewer's own reactor id, so pills can highlight "yours" and toggle.
   viewerAuthorId: string;
   onToggle: (input: { messageId: string; emoji: string; nextState: "added" | "removed" }) => void;
-  emojiChoices?: readonly string[];
   readOnly?: boolean;
 }
 
@@ -292,11 +258,6 @@ export function MessageReactions(props: {
   messageId: string;
   records: readonly ChatReactionRecord[];
   controls: ChatReactionControls;
-  flush?: boolean;
-  // In a message list the add trigger sits with two quick reactions in a
-  // toolbar over the row's top-right corner, shown on hover or focus, so a
-  // run of short lines keeps its rhythm. Pills still flow under the body.
-  hoverToolbar?: boolean;
   toolbarActions?: ReactNode;
   toolbarClassName?: string;
   actionTestId?: string;
@@ -349,7 +310,7 @@ export function MessageReactions(props: {
     ? [
         ...new Set([
           ...(isEmoji ? [customEmoji] : []),
-          ...(!searched ? (props.controls.emojiChoices ?? DEFAULT_REACTION_EMOJIS) : []),
+          ...(!searched ? DEFAULT_REACTION_EMOJIS : []),
           ...EMOJI_DATA.filter(
             (entry) =>
               !searched ||
@@ -369,33 +330,12 @@ export function MessageReactions(props: {
       ]
     : [];
 
-  useEffect(() => {
-    if (!pickerOpen) return;
-    function onPointerDown(event: PointerEvent) {
-      if (
-        !containerRef.current?.contains(event.target as Node) &&
-        !pickerRef.current?.contains(event.target as Node)
-      )
-        setPickerOpen(false);
-    }
-    document.addEventListener("pointerdown", onPointerDown);
-    return () => document.removeEventListener("pointerdown", onPointerDown);
-  }, [pickerOpen]);
-
-  // Dismiss on Escape at the DOCUMENT level (not just on the popup): a keyboard
-  // user can return to the trigger while the popup is open. Return focus to the trigger on close
-  // so the tab order is preserved. Mirrors the outside-pointerdown dismissal.
-  useEffect(() => {
-    if (!pickerOpen) return;
-    function onKeyDown(event: KeyboardEvent) {
-      if (event.key === "Escape") {
-        setPickerOpen(false);
-        triggerRef.current?.focus();
-      }
-    }
-    document.addEventListener("keydown", onKeyDown);
-    return () => document.removeEventListener("keydown", onKeyDown);
-  }, [pickerOpen]);
+  useDismiss({
+    open: pickerOpen,
+    container: containerRef,
+    trigger: triggerRef,
+    onClose: () => setPickerOpen(false),
+  });
 
   useLayoutEffect(() => {
     if (!pickerOpen) return;
@@ -449,8 +389,7 @@ export function MessageReactions(props: {
       index.set(record.emoji, at);
       byEmoji.push({ emoji: record.emoji, records: [], mine: false });
     }
-    const group = byEmoji[at];
-    if (!group) continue;
+    const group = byEmoji[at]!;
     group.records.push(record);
     if (record.authorKind === "human" && record.authorId === props.controls.viewerAuthorId)
       group.mine = true;
@@ -482,11 +421,7 @@ export function MessageReactions(props: {
         setVisibleCount(96);
         setPickerOpen((open) => !open);
       }}
-      className={`${
-        props.hoverToolbar
-          ? `${TOOLBAR_BUTTON} text-muted`
-          : "grid size-8 place-items-center rounded-md border border-transparent text-muted hover:border-line hover:bg-hover hover:text-ink disabled:opacity-50 disabled:cursor-default"
-      }`}
+      className={`${TOOLBAR_BUTTON} text-muted`}
     >
       <SmilePlus size={16} aria-hidden />
     </button>
@@ -497,7 +432,6 @@ export function MessageReactions(props: {
       // toggle <button>s (each Tab-stoppable, aria-pressed reflecting the
       // viewer's state). We deliberately don't claim role="menu"/menuitem*,
       // which would promise arrow-key roving semantics we don't implement.
-      // Escape (document-level) closes and returns focus to the trigger.
       <div
         ref={pickerRef}
         id={pickerId}
@@ -599,9 +533,7 @@ export function MessageReactions(props: {
           }}
         >
           {choices.slice(0, visibleCount).map((emoji) => {
-            const mine = index.has(emoji)
-              ? (byEmoji[index.get(emoji) as number]?.mine ?? false)
-              : false;
+            const mine = byEmoji[index.get(emoji) ?? -1]?.mine ?? false;
             return (
               <button
                 key={emoji}
@@ -653,11 +585,9 @@ export function MessageReactions(props: {
       // local so a pill or quick-pick never also opens the post underneath it.
       onClick={(event) => event.stopPropagation()}
       className={
-        props.hoverToolbar
-          ? props.pickerOnly || byEmoji.length === 0
-            ? "contents"
-            : "mt-1 flex flex-wrap items-center gap-1"
-          : `relative flex flex-wrap items-center gap-1 ${props.flush ? "" : "mt-1"}`
+        props.pickerOnly || byEmoji.length === 0
+          ? "contents"
+          : "mt-1 flex flex-wrap items-center gap-1"
       }
     >
       {!props.pickerOnly &&
@@ -692,53 +622,45 @@ export function MessageReactions(props: {
             </span>
           </button>
         ))}
-      {props.hoverToolbar ? (
-        <RowToolbar
-          testId={`${props.testIdPrefix}-message-toolbar`}
-          className={props.toolbarClassName}
-        >
-          {(props.pickerOnly ? [] : QUICK_REACTION_EMOJIS).map((emoji) => {
-            const mine = byEmoji[index.get(emoji) ?? -1]?.mine ?? false;
-            return (
-              <button
-                key={emoji}
-                type="button"
-                data-testid={`${props.testIdPrefix}-quick-reaction`}
-                data-emoji={emoji}
-                aria-pressed={mine}
-                aria-label={`React with ${emoji}`}
-                title={`React with ${emoji}`}
-                disabled={props.controls.readOnly}
-                onClick={() => toggle(emoji, mine)}
-                className={`${TOOLBAR_BUTTON} text-[13px] leading-none ${mine ? "bg-accent/15" : ""}`}
-              >
-                <span aria-hidden>{emoji}</span>
-              </button>
-            );
-          })}
-          {trigger}
-          {picker}
-          {props.toolbarActions ? (
-            <>
-              <span aria-hidden className="mx-0.5 h-4 w-px shrink-0 bg-line" />
-              {props.toolbarActions}
-            </>
-          ) : null}
-        </RowToolbar>
-      ) : (
-        <>
-          {trigger}
-          {picker}
-        </>
-      )}
+      <RowToolbar
+        testId={`${props.testIdPrefix}-message-toolbar`}
+        className={props.toolbarClassName}
+      >
+        {(props.pickerOnly ? [] : QUICK_REACTION_EMOJIS).map((emoji) => {
+          const mine = byEmoji[index.get(emoji) ?? -1]?.mine ?? false;
+          return (
+            <button
+              key={emoji}
+              type="button"
+              data-testid={`${props.testIdPrefix}-quick-reaction`}
+              data-emoji={emoji}
+              aria-pressed={mine}
+              aria-label={`React with ${emoji}`}
+              title={`React with ${emoji}`}
+              disabled={props.controls.readOnly}
+              onClick={() => toggle(emoji, mine)}
+              className={`${TOOLBAR_BUTTON} text-[13px] leading-none ${mine ? "bg-accent/15" : ""}`}
+            >
+              <span aria-hidden>{emoji}</span>
+            </button>
+          );
+        })}
+        {trigger}
+        {picker}
+        {props.toolbarActions ? (
+          <>
+            <span aria-hidden className="mx-0.5 h-4 w-px shrink-0 bg-line" />
+            {props.toolbarActions}
+          </>
+        ) : null}
+      </RowToolbar>
     </div>
   );
 }
 
 export type ChatDensity = "stream" | "thread" | "narrow";
 
-// A day's line across the pane, with the day's name in the middle. The pinned
-// copy at the top of a scrolled list uses the same classes, so the two match.
+// A day's line across the pane, with the day's name in the middle.
 const DAY_DIVIDER =
   "mb-1.5 mt-2.5 flex items-center gap-3 text-[12px] font-medium text-subtle before:h-px before:flex-1 before:bg-line after:h-px after:flex-1 after:bg-line";
 // The divider's top margin. A divider becomes the pinned copy once it rises
@@ -1311,7 +1233,6 @@ export const ChatMessageList = memo(function ChatMessageList(props: {
                     messageId={message.id}
                     records={reactions}
                     controls={props.reactionControls}
-                    hoverToolbar
                     toolbarClassName={sizes.toolbar}
                     toolbarActions={props.rowActions?.(message)}
                   />

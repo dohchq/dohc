@@ -1,7 +1,56 @@
 // @vitest-environment jsdom
-import { describe, expect, it } from "vitest";
+import { fireEvent, render } from "@testing-library/react";
+import { describe, expect, it, vi } from "vitest";
 import type { ChatMessageRecord } from "../../ipc/bridgeContract";
-import { continuesRun } from "./chatMessages";
+import { continuesRun, MentionText, MessageReactions } from "./chatMessages";
+
+it("lets Escape cancel composition before dismissing the reaction picker", () => {
+  const view = render(
+    <MessageReactions
+      messageId="m"
+      testIdPrefix="chat"
+      records={[]}
+      controls={{ reactions: [], viewerAuthorId: "me", onToggle: vi.fn() }}
+    />,
+  );
+  const trigger = view.getByRole("button", { name: "Add reaction" });
+  vi.spyOn(trigger, "getBoundingClientRect").mockReturnValue(new DOMRect(10, 10, 20, 20));
+  fireEvent.click(trigger);
+  const input = view.getByLabelText("Search emoji or paste any emoji");
+  fireEvent.keyDown(input, { key: "Escape", isComposing: true });
+  expect(trigger.getAttribute("aria-expanded")).toBe("true");
+  fireEvent.keyDown(input, { key: "Escape" });
+  expect(trigger.getAttribute("aria-expanded")).toBe("false");
+  expect(document.activeElement).toBe(trigger);
+  fireEvent.click(trigger);
+  trigger.focus();
+  expect(trigger.getAttribute("aria-expanded")).toBe("true");
+  fireEvent.keyDown(trigger, { key: "Escape" });
+  expect(trigger.getAttribute("aria-expanded")).toBe("false");
+  view.unmount();
+});
+
+it("keeps work, people and file headings in source order in plain chat text", () => {
+  const open = vi.fn();
+  const view = render(
+    <MentionText
+      body={`See @[work:${"A".repeat(43)}] with @sam in @[docs/plan.md#route] today`}
+      candidates={[{ id: "sam", kind: "user", handle: "sam", label: "Sam" }]}
+      testId="body"
+      onOpenPath={open}
+    />,
+  );
+  expect(view.getAllByTestId(/^body-/).map((node) => node.dataset.testid)).toEqual([
+    "body-work-link",
+    "body-mention",
+    "body-file-mention",
+  ]);
+  expect(view.container.textContent).toContain(" with @sam in ");
+  expect(view.container.textContent).toMatch(/#route today$/);
+  fireEvent.click(view.getByTestId("body-file-mention"));
+  expect(open).toHaveBeenCalledWith("docs/plan.md", "route");
+  view.unmount();
+});
 
 describe("continuesRun", () => {
   const relayPerson = { group: "", hue: null, self: false };

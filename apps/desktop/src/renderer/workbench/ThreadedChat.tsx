@@ -147,14 +147,6 @@ export function ThreadedChat(props: {
   const rootRef = useRef<HTMLDivElement | null>(null);
   const streamListRef = useRef<ChatMessageListHandle | null>(null);
   const threadListRef = useRef<ChatMessageListHandle | null>(null);
-  const mounted = useRef(true);
-  useEffect(
-    () => () => {
-      mounted.current = false;
-    },
-    [],
-  );
-
   // Beside a narrow conversation there's no room for a thread, so it
   // takes the conversation's place.
   useEffect(() => {
@@ -242,7 +234,6 @@ export function ThreadedChat(props: {
     if (messageId && threadListRef.current?.scrollToMessage(messageId)) pendingJump.current = null;
   });
 
-  const openThread = useCallback((messageId: string) => showThread(messageId), [showThread]);
   const closeThread = useCallback(() => {
     pendingJump.current = null;
     showThread(null);
@@ -315,12 +306,9 @@ export function ThreadedChat(props: {
     }
     setReplying(true);
     try {
-      if (await sending) {
-        if (mounted.current) sent();
-        else if (storedReply?.get() === replyDraft) storedReply.set("");
-      }
+      if (await sending) sent();
     } finally {
-      if (mounted.current) setReplying(false);
+      setReplying(false);
     }
   }, [answering, onSendReply, openRootId, replyDraft, storedReply, replying]);
 
@@ -394,7 +382,7 @@ export function ThreadedChat(props: {
               testIdPrefix={prefix}
               replies={replies}
               mentionCandidates={mentionCandidates}
-              onOpen={() => openThread(message.id)}
+              onOpen={() => showThread(message.id)}
             />
           ) : null}
           {working && workingRootId === message.id && openRootId !== message.id ? (
@@ -407,7 +395,7 @@ export function ThreadedChat(props: {
       answer,
       mentionCandidates,
       openRootId,
-      openThread,
+      showThread,
       prefix,
       renderMessageFooter,
       runDetails,
@@ -443,7 +431,7 @@ export function ThreadedChat(props: {
           data-testid={`${prefix}-reply-in-thread`}
           aria-label="Reply in thread"
           title="Reply in thread"
-          onClick={() => openThread(message.id)}
+          onClick={() => showThread(message.id)}
           className={TOOLBAR_BUTTON}
         >
           <MessageSquareText size={15} strokeWidth={1.9} aria-hidden />
@@ -461,7 +449,7 @@ export function ThreadedChat(props: {
         {deleteAction?.(message, `${prefix}-delete`)}
       </>
     ),
-    [askAction, deleteAction, moreAction, openThread, prefix],
+    [askAction, deleteAction, moreAction, showThread, prefix],
   );
   const threadActions = useCallback(
     (message: ChatMessageRecord) => (

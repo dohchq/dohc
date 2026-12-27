@@ -1,3 +1,4 @@
+import { useDismiss } from "../ui/useDismiss";
 import { AS_REPORTED, chatWords, reportedProduct } from "@dohc/interface-words/notices";
 import { AgentBadge } from "./AgentBadge";
 import { AutomationBadge } from "./AutomationBadge";
@@ -658,43 +659,12 @@ function RunAskedBy(props: { message: ChatMessageRecord }) {
   );
 }
 
-// A post an agent opened during a run: who asked for the run, then its chip.
-function RunOpening(props: {
-  run: ChatRunRecord;
-  askedBy?: ChatMessageRecord;
-  reported?: ChatReportedAgentRecord;
-}) {
-  return (
-    <>
-      {props.askedBy ? <RunAskedBy message={props.askedBy} /> : null}
-      <RunChip run={props.run} reported={props.reported} />
-    </>
-  );
-}
-
 function RunChip(props: { run: ChatRunRecord; reported?: ChatReportedAgentRecord }) {
   const [open, setOpen] = useState(false);
   const containerRef = useRef<HTMLSpanElement | null>(null);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
 
-  useEffect(() => {
-    if (!open) return;
-    function onPointerDown(event: PointerEvent) {
-      if (!containerRef.current?.contains(event.target as Node)) setOpen(false);
-    }
-    function onKeyDown(event: KeyboardEvent) {
-      if (event.key === "Escape") {
-        setOpen(false);
-        triggerRef.current?.focus();
-      }
-    }
-    document.addEventListener("pointerdown", onPointerDown);
-    document.addEventListener("keydown", onKeyDown);
-    return () => {
-      document.removeEventListener("pointerdown", onPointerDown);
-      document.removeEventListener("keydown", onKeyDown);
-    };
-  }, [open]);
+  useDismiss({ open, container: containerRef, trigger: triggerRef, onClose: () => setOpen(false) });
 
   return (
     <span ref={containerRef} data-chat-escape-local="true" className="relative inline-flex">
@@ -705,7 +675,11 @@ function RunChip(props: { run: ChatRunRecord; reported?: ChatReportedAgentRecord
         aria-label="Run details"
         aria-expanded={open}
         aria-haspopup="dialog"
-        onClick={() => setOpen((current) => !current)}
+        onClick={(event) => {
+          // A pointer click need not focus the button. Keep Escape inside the popover owner.
+          event.currentTarget.focus({ preventScroll: true });
+          setOpen((current) => !current);
+        }}
         className="rounded px-1 text-[12px] text-muted underline decoration-line underline-offset-2 hover:text-ink hover:decoration-ink"
       >
         Details
@@ -1062,6 +1036,8 @@ export const ThreadMessages = memo(function ThreadMessages(props: {
     ? renderDecision(openingMessage, openingDecision, "chats-message")
     : null;
   const openingPoll = (openingDecision?.options?.length ?? 0) > 0;
+  const openingRun = runRecords[openingMessage.id];
+  const openingAskedBy = openingRun && automationAsking(openingRun, messagesById);
   const openingBookmark = bookmarkFor("message", openingMessage.id);
   const openingIsAgent = isAgentAuthor(openingMessage);
   // A live post shows no heading, so a deleted one shows none either; its
@@ -1305,7 +1281,6 @@ export const ThreadMessages = memo(function ThreadMessages(props: {
                 messageId={comment.id}
                 records={reactionsByMessage.get(comment.id) ?? []}
                 controls={reactionControls}
-                hoverToolbar
                 toolbarActions={
                   <>
                     {!threadLocked ? (
@@ -1503,12 +1478,9 @@ export const ThreadMessages = memo(function ThreadMessages(props: {
                   />
                 ) : null}
                 {openingPoll ? null : openingStatus}
-                {runRecords[openingMessage.id] ? (
-                  <RunOpening
-                    run={runRecords[openingMessage.id]}
-                    askedBy={automationAsking(runRecords[openingMessage.id], messagesById)}
-                    reported={openingMessage.authorReported}
-                  />
+                {openingAskedBy ? <RunAskedBy message={openingAskedBy} /> : null}
+                {openingRun ? (
+                  <RunChip run={openingRun} reported={openingMessage.authorReported} />
                 ) : null}
               </div>
             ) : null}
@@ -1520,7 +1492,6 @@ export const ThreadMessages = memo(function ThreadMessages(props: {
                 messageId={openingMessage.id}
                 records={reactionsByMessage.get(openingMessage.id) ?? []}
                 controls={reactionControls}
-                hoverToolbar
                 toolbarActions={
                   <>
                     <CopyMessageLink
