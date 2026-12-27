@@ -292,6 +292,54 @@ describe("local document Collection apps", () => {
     );
   });
 
+  it("reads the first overflowing record but leaves later engine failures for the next page", async () => {
+    const f = await fixture();
+    const paths = Array.from({ length: 9 }, (_, i) => `trip/responses/${i + 1}.md`);
+    const name = "é".repeat(4_075);
+    for (const path of paths) f.engine.files().set(path, `---\nname: ${name}\n---\n`);
+    const read = f.engine.api.readText;
+    let dropped = paths[8];
+    const reads: string[] = [];
+    f.engine.api.readText = async (input) => {
+      if (input.path.endsWith(".md")) reads.push(input.path);
+      if (input.path === dropped) throw new Error("The engine connection closed.");
+      return read(input);
+    };
+    expect(await f.list({ limit: 100 })).toEqual({
+      records: paths.slice(0, 7).map((path) => ({ path, recordId: null, fields: { name } })),
+      nextPath: paths[6],
+    });
+    expect(reads).toEqual(paths.slice(0, 8));
+    await expect(f.list({ limit: 100, afterPath: paths[6]! })).rejects.toBeInstanceOf(
+      LocalAppUnavailableError,
+    );
+    dropped = paths[7];
+    await expect(f.list()).rejects.toBeInstanceOf(LocalAppUnavailableError);
+  });
+
+  it("advances past unreadable rows after an exact fit and resumes at the overflowing record", async () => {
+    const f = await fixture();
+    const files = f.engine.files();
+    const records = Array.from({ length: 8 }, (_, i) => {
+      const path = `trip/responses/${i}.md`;
+      const record = { path, recordId: null, fields: { name: "" } };
+      record.fields.name = "x".repeat(8_192 - Buffer.byteLength(JSON.stringify(record)));
+      files.set(path, `---\nname: ${record.fields.name}\n---\n`);
+      return record;
+    });
+    files.set("trip/responses/a.md", "malformed");
+    files.set("trip/responses/b.md", "---\nnote: hidden\n---\n");
+    files.set("trip/responses/c.md", "x".repeat(16_385));
+    files.set("trip/responses/d.md", "---\nname: Sam\n---\n");
+    const nextPath = "trip/responses/c.md";
+    expect(await f.list({ limit: 10 })).toEqual({ records, nextPath: "trip/responses/b.md" });
+    expect(await f.list()).toEqual({ records, nextPath });
+    expect(await f.list({ limit: 1, afterPath: nextPath })).toEqual({
+      records: [{ path: "trip/responses/d.md", recordId: null, fields: { name: "Sam" } }],
+      nextPath: null,
+    });
+  });
+
   it("refuses reads without approved read fields, foreign actions, and stale authority", async () => {
     const f = await fixture({ readFields: [] });
     await expect(f.list()).rejects.toThrow(/cannot read/);

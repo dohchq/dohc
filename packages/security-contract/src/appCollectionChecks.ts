@@ -162,29 +162,40 @@ export function projectAppCollectionRecord(
     fields: selected,
   };
 }
+/** Add rows in scan order. A false result leaves the overflowing record for the next page. */
+export function createAppCollectionPageBuilder() {
+  const records: AppCollectionPage["records"] = [];
+  let pageBytes = 0,
+    scannedPath: string | null = null;
+  function add(path: string, record: AppCollectionPage["records"][number] | null): boolean {
+    if (!record) {
+      scannedPath = path;
+      return true;
+    }
+    const size = bytes(record);
+    if (size > APP_COLLECTION_PAGE_BYTES) {
+      scannedPath = record.path;
+      return true;
+    }
+    if (pageBytes + size > APP_COLLECTION_PAGE_BYTES) return false;
+    pageBytes += size;
+    records.push(record);
+    scannedPath = record.path;
+    return true;
+  }
+  function finish(hasMore: boolean): AppCollectionPage {
+    return { records, nextPath: hasMore ? scannedPath : null };
+  }
+  return { add, finish };
+}
 /** Consume the already ordered scan window lazily, stopping before the first overflowing record. */
 export function pageAppCollectionRecords(
   rows: Iterable<{ path: string; record: AppCollectionPage["records"][number] | null }>,
   hasMore: boolean,
 ): AppCollectionPage {
-  const records: AppCollectionPage["records"] = [];
-  let pageBytes = 0,
-    scannedPath: string | null = null;
+  const page = createAppCollectionPageBuilder();
   for (const { path, record } of rows) {
-    if (!record) {
-      scannedPath = path;
-      continue;
-    }
-    const size = bytes(record);
-    if (size > APP_COLLECTION_PAGE_BYTES) {
-      scannedPath = record.path;
-      continue;
-    }
-    if (pageBytes + size > APP_COLLECTION_PAGE_BYTES && records.length)
-      return { records, nextPath: scannedPath };
-    pageBytes += size;
-    records.push(record);
-    scannedPath = record.path;
+    if (!page.add(path, record)) return page.finish(true);
   }
-  return { records, nextPath: hasMore ? scannedPath : null };
+  return page.finish(hasMore);
 }
