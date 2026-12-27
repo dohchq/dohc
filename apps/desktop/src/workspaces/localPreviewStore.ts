@@ -3,7 +3,7 @@ import { parseAppPublicationCandidate } from "@dohc/security-contract/app-public
 import { addedAppAccess } from "@dohc/security-contract/app-access";
 import { assertMayApprove, type AppApproval, type AppApprover } from "./appApproval";
 import { APP_PUBLICATION_LIMITS } from "./ownerAppPublication";
-import type { LocalAppKind, LocalAppPrepared, LocalAppRow, LocalAppStore } from "./localAppStore";
+import type { LocalAppKind, LocalAppRow, LocalAppStore } from "./localAppStore";
 
 export const MAIN_ONLY_SCHEMA_CHANGES =
   "Collection schema and rule changes can only be approved on Main. Merge this version into Main first.";
@@ -88,8 +88,6 @@ export function createLocalPreviewStore(
       publicationId,
       authorityRevision: value.authorityRevision,
       appRoot: value.appRoot,
-      kind: value.kind,
-      resourceId: value.resourceId,
       candidate: value.candidate,
       files,
     };
@@ -130,22 +128,7 @@ export function createLocalPreviewStore(
       const value = rows.get(publicationId);
       return value && held(value) ? value : null;
     },
-    activate(
-      input: {
-        kind: LocalAppKind;
-        resourceId: string;
-        publicationId: string;
-        prepared: LocalAppPrepared;
-        by: AppApprover;
-        expectedAuthorityRevision?: number;
-      },
-      signal: AbortSignal,
-      bind: (
-        previous: LocalAppRow | undefined,
-        displaced: LocalAppRow | undefined,
-        commit: () => void,
-      ) => void,
-    ) {
+    activate(input, signal, bind) {
       assertCurrent();
       signal.throwIfAborted();
       const candidate = parseAppPublicationCandidate(
@@ -203,11 +186,7 @@ export function createLocalPreviewStore(
       row(input.publicationId, authorityRevision);
       return { publicationId: input.publicationId, authorityRevision };
     },
-    withdraw(
-      publicationId: string,
-      expected: number,
-      bind: (row: LocalAppRow, commit: () => void) => void,
-    ) {
+    withdraw(publicationId, expected, bind) {
       const value = rows.get(publicationId);
       if (value && !held(value) && value.authorityRevision === expected)
         return { kind: value.kind, publicationId, authorityRevision: expected };
