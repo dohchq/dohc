@@ -24,11 +24,6 @@ type Path = Vec<(String, &'static str)>;
 type Marks = Vec<MarkdownMark>;
 type MarkAttributes = Arc<HashMap<String, Any>>;
 
-#[cfg(test)]
-thread_local! {
-    static MARK_VALUES_COMPARED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-}
-
 pub(super) const LEAVES: [&str; 6] = [
     PARAGRAPH,
     "heading",
@@ -502,8 +497,6 @@ impl Budget<'_> {
             return Ok(false);
         }
         self.bytes(read.bytes)?;
-        #[cfg(test)]
-        MARK_VALUES_COMPARED.with(|count| count.set(count.get() + 1));
         Ok(run.marks == read.marks)
     }
 
