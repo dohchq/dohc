@@ -25,7 +25,7 @@ import { asRecord, validateUserWritePath } from "@dohc/workspace-core";
 import { engineTrim } from "@dohc/workspace-operations/chat-writes";
 import { SHA256_HEX_PATTERN } from "@dohc/security-contract/wire-patterns";
 import { canvasListFolderOf, inCanvasFolder, isCanvasLayoutPath } from "./canvasPaths";
-import { RELAY_ERRORS } from "./errors";
+import type { RelayErrorCode } from "./errors";
 import { pathCollisionKey } from "@dohc/workspace-contracts/path-floor";
 import {
   GENERAL_CHANNEL_WIRE_ID,
@@ -447,19 +447,22 @@ export function takesProposedChanges(selector: ShareSelector): boolean {
   return namesFiles(selector) && selector.versionId === null;
 }
 
+type ValidationFailure<Code extends RelayErrorCode> = {
+  ok: false;
+  code: Code;
+  message: string;
+};
+
 export type GroupSelectorValidation =
   | { ok: true; selector: StoredGroupShareSelector }
-  | {
-      ok: false;
-      code:
-        | typeof RELAY_ERRORS.invalid_chat.code
-        | typeof RELAY_ERRORS.invalid_path.code
-        | typeof RELAY_ERRORS.secret_path.code
-        | typeof RELAY_ERRORS.too_many_paths.code
-        | typeof RELAY_ERRORS.invalid_version.code
-        | typeof RELAY_ERRORS.empty_selector.code;
-      message: string;
-    };
+  | ValidationFailure<
+      | "invalid_chat"
+      | "invalid_path"
+      | "secret_path"
+      | "too_many_paths"
+      | "invalid_version"
+      | "empty_selector"
+    >;
 
 // A group grant names its channel and its folder. Both halves pass their
 // own validator; the folder is one path, live, never a version.
@@ -481,14 +484,14 @@ export function validateGroupShareSelector(
     if (kind === undefined) {
       return {
         ok: false,
-        code: RELAY_ERRORS.invalid_chat.code,
+        code: "invalid_chat",
         message: "The relay has not received this group yet. Try again after it syncs.",
       };
     }
     if (kind !== "channel") {
       return {
         ok: false,
-        code: RELAY_ERRORS.invalid_chat.code,
+        code: "invalid_chat",
         message: "A direct message has no folder to share.",
       };
     }
@@ -498,7 +501,7 @@ export function validateGroupShareSelector(
   if (files.selector.paths.length === 0) {
     return {
       ok: false,
-      code: RELAY_ERRORS.empty_selector.code,
+      code: "empty_selector",
       message: "a group share names its folder",
     };
   }
@@ -510,7 +513,7 @@ export function validateGroupShareSelector(
   ) {
     return {
       ok: false,
-      code: RELAY_ERRORS.invalid_path.code,
+      code: "invalid_path",
       message: "a group shares exactly its folder",
     };
   }
@@ -527,19 +530,11 @@ export function validateGroupShareSelector(
 
 export type ChatChannelSelectorValidation =
   | { ok: true; selector: StoredChatChannelShareSelector }
-  | {
-      ok: false;
-      code: typeof RELAY_ERRORS.invalid_chat.code;
-      message: string;
-    };
+  | ValidationFailure<"invalid_chat">;
 
 export type ChatShareAccessValidation =
   | { ok: true; access: ChatShareAccess }
-  | {
-      ok: false;
-      code: typeof RELAY_ERRORS.invalid_access.code;
-      message: string;
-    };
+  | ValidationFailure<"invalid_access">;
 
 export function validateChatShareAccess(value: unknown): ChatShareAccessValidation {
   const access = value ?? "read-write";
@@ -547,7 +542,7 @@ export function validateChatShareAccess(value: unknown): ChatShareAccessValidati
     ? { ok: true, access }
     : {
         ok: false,
-        code: RELAY_ERRORS.invalid_access.code,
+        code: "invalid_access",
         message: 'access must be "read-write" or "read-only"',
       };
 }
@@ -567,7 +562,7 @@ export function validateChatChannelShareSelector(
   ) {
     return {
       ok: false,
-      code: RELAY_ERRORS.invalid_chat.code,
+      code: "invalid_chat",
       message: "channelWireId must be a non-empty trimmed string",
     };
   }
@@ -581,7 +576,7 @@ export function validateChatChannelShareSelector(
   if (wireId === GENERAL_CHANNEL_WIRE_ID) {
     return {
       ok: false,
-      code: RELAY_ERRORS.invalid_chat.code,
+      code: "invalid_chat",
       message: "the general group is personal to each workspace",
     };
   }
@@ -589,14 +584,14 @@ export function validateChatChannelShareSelector(
   if (resolvedKind === "agent") {
     return {
       ok: false,
-      code: RELAY_ERRORS.invalid_chat.code,
+      code: "invalid_chat",
       message: "agent chats cannot be shared",
     };
   }
   if (resolvedKind === null) {
     return {
       ok: false,
-      code: RELAY_ERRORS.invalid_chat.code,
+      code: "invalid_chat",
       message: "chat is not shareable",
     };
   }
@@ -605,31 +600,20 @@ export function validateChatChannelShareSelector(
 
 export type ShareSelectorValidation =
   | { ok: true; selector: StoredShareSelector }
-  | {
-      ok: false;
-      code:
-        | typeof RELAY_ERRORS.empty_selector.code
-        | typeof RELAY_ERRORS.too_many_paths.code
-        | typeof RELAY_ERRORS.invalid_path.code
-        | typeof RELAY_ERRORS.secret_path.code
-        | typeof RELAY_ERRORS.invalid_version.code;
-      message: string;
-    };
+  | ValidationFailure<
+      "empty_selector" | "too_many_paths" | "invalid_path" | "secret_path" | "invalid_version"
+    >;
 
 export type FileShareAccessValidation =
   | { ok: true; access: ShareAccess }
-  | {
-      ok: false;
-      code: typeof RELAY_ERRORS.invalid_access.code;
-      message: string;
-    };
+  | ValidationFailure<"invalid_access">;
 
 export function validateFileShareAccess(value: unknown): FileShareAccessValidation {
   return isShareAccessValue(value)
     ? { ok: true, access: value }
     : {
         ok: false,
-        code: RELAY_ERRORS.invalid_access.code,
+        code: "invalid_access",
         message: 'access must be "view", "comment", or "edit"',
       };
 }
@@ -647,14 +631,14 @@ export function validateShareSelector(input: {
   if (!Array.isArray(rawPaths)) {
     return {
       ok: false,
-      code: RELAY_ERRORS.invalid_path.code,
+      code: "invalid_path",
       message: "paths must be an array",
     };
   }
   if (rawPaths.length > MAX_SHARE_PATHS) {
     return {
       ok: false,
-      code: RELAY_ERRORS.too_many_paths.code,
+      code: "too_many_paths",
       message: `a share can select at most ${MAX_SHARE_PATHS} paths`,
     };
   }
@@ -663,7 +647,7 @@ export function validateShareSelector(input: {
     if (typeof raw !== "string" || raw.length === 0 || raw.length > MAX_SHARE_PATH_CHARS) {
       return {
         ok: false,
-        code: RELAY_ERRORS.invalid_path.code,
+        code: "invalid_path",
         message: "each path must be a non-empty string",
       };
     }
@@ -671,7 +655,7 @@ export function validateShareSelector(input: {
     if (!validated.ok) {
       return {
         ok: false,
-        code: RELAY_ERRORS.invalid_path.code,
+        code: "invalid_path",
         message: "a selected path is not a valid workspace path",
       };
     }
@@ -679,14 +663,14 @@ export function validateShareSelector(input: {
     if (classification.kind === "secret") {
       return {
         ok: false,
-        code: RELAY_ERRORS.secret_path.code,
+        code: "secret_path",
         message: "secret files cannot be shared",
       };
     }
     if (classification.kind !== "tracked") {
       return {
         ok: false,
-        code: RELAY_ERRORS.invalid_path.code,
+        code: "invalid_path",
         message: "a selected path is not shareable",
       };
     }
@@ -699,7 +683,7 @@ export function validateShareSelector(input: {
     if (!isValidShareVersionId(input.versionId)) {
       return {
         ok: false,
-        code: RELAY_ERRORS.invalid_version.code,
+        code: "invalid_version",
         // The unit is UTF-16 code units, because that is what the rule
         // measures (`String.length`). Saying "characters" misreports an
         // astral id by half, and the recipient's twin refusal
@@ -716,7 +700,7 @@ export function validateShareSelector(input: {
   if (paths.length === 0 && versionId === null) {
     return {
       ok: false,
-      code: RELAY_ERRORS.empty_selector.code,
+      code: "empty_selector",
       message: "a share must select at least one path or a version",
     };
   }

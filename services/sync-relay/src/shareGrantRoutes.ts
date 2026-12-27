@@ -4,7 +4,7 @@ import { normalizeShareLabel } from "@dohc/security-contract/share-labels";
 import { jsonResponse } from "@dohc/service-http";
 import type { PublicEditRelease } from "@dohc/security-contract";
 import type { DiscussionActivityHub } from "./discussionActivity";
-import { badRequest, notFound, passed, RELAY_ERRORS, relayError } from "./errors";
+import { badRequest, notFound, passed, RELAY_ERROR_STATUSES, relayError } from "./errors";
 import type { createLinkResponseStreams } from "./linkResponseStreams";
 import type { LiveRooms } from "./liveRoom";
 import {
@@ -284,14 +284,15 @@ export function createShareGrantRoutes(
   ): Promise<Response> => {
     const projected = await Promise.all(dependents.map(dependentGrantSummary));
     if (!storage.workspaces.isOwnedBy(workspaceId, actorUserId)) throw notFound();
+    const code = "dependents_changed";
     return jsonResponse(
       {
         ok: false,
         error: "active dependent grants changed",
-        code: RELAY_ERRORS.dependents_changed.code,
+        code,
         dependents: projected,
       },
-      RELAY_ERRORS.dependents_changed.status,
+      RELAY_ERROR_STATUSES[code],
     );
   };
 

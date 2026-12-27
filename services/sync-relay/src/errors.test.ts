@@ -1,7 +1,7 @@
 import { EngineRequestError } from "@dohc/workspace-engine-client/daemon";
 import { describe, expect, it, vi } from "vitest";
 import fixture from "../relay-error-codes.json";
-import { errorResponse, RELAY_ERRORS, RELAY_ERROR_STATUSES } from "./errors";
+import { errorResponse, RELAY_ERROR_STATUSES } from "./errors";
 
 describe("relay error codes", () => {
   it("matches the checked-in fixture exactly", () => {
@@ -12,8 +12,6 @@ describe("relay error codes", () => {
 
     expect(exported).toEqual(fixture);
     expect(Object.isFrozen(RELAY_ERROR_STATUSES)).toBe(true);
-    expect(Object.isFrozen(RELAY_ERRORS)).toBe(true);
-    expect(Object.values(RELAY_ERRORS).every(Object.isFrozen)).toBe(true);
   });
 });
 

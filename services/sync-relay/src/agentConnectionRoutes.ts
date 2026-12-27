@@ -14,7 +14,7 @@ import {
 } from "@dohc/security-contract/wire-patterns";
 import { createAccountlessPathProjection } from "./accountlessPathProjection";
 import type { DiscussionActivityHub } from "./discussionActivity";
-import { errorResponse, notFound, relayError, RelayError, RELAY_ERRORS } from "./errors";
+import { errorResponse, notFound, relayError, RelayError, type RelayErrorCode } from "./errors";
 import {
   constantTimeHashEqual,
   hashAgentCredential,
@@ -94,10 +94,10 @@ const PKCE_CHALLENGE_PATTERN = /^[A-Za-z0-9_-]{43}$/u;
 const CONTROL_CHARS = /[\u0000-\u001f\u007f]/u;
 const connectionCursor = cursorCodec<AgentConnectionCursor>({ ms: "ms", id: "id" }, "cursor");
 // Refusals a signed-in person or a waiting agent can act on. Every other refusal is the same bytes.
-const ANSWERED_REFUSALS = new Set<string>([
-  RELAY_ERRORS.link_read_rate_limited.code,
-  RELAY_ERRORS.personal_agent_unavailable.code,
-  RELAY_ERRORS.sign_in_again.code,
+const ANSWERED_REFUSALS = new Set<RelayErrorCode>([
+  "link_read_rate_limited",
+  "personal_agent_unavailable",
+  "sign_in_again",
 ]);
 
 // The same bytes for every refusal, so a probe learns nothing about which check failed.

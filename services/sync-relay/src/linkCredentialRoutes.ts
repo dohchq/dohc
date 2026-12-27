@@ -2,7 +2,7 @@ import { jsonResponse, readBoundedJson, TokenBucketLimiter } from "@dohc/service
 import type { LinkExchangeResult, PublicEditRelease } from "@dohc/security-contract";
 import { LINK_SECRET_PATTERN } from "@dohc/security-contract/wire-patterns";
 import { createAccountlessPathProjection } from "./accountlessPathProjection";
-import { errorResponse, notFound, RELAY_ERRORS, relayError, RelayError } from "./errors";
+import { errorResponse, notFound, relayError, RelayError } from "./errors";
 import {
   constantTimeHashEqual,
   hashLinkBearer,
@@ -216,7 +216,7 @@ export function createLinkCredentialRoutes(
         const exchange = linkExchangeResult(authorized, capabilityToken, capabilityExpiresAtMs);
         return jsonResponse({ ok: true, ...exchange });
       } catch (error) {
-        if (error instanceof RelayError && error.code !== RELAY_ERRORS.link_read_rate_limited.code)
+        if (error instanceof RelayError && error.code !== "link_read_rate_limited")
           return refused();
         throw error;
       }
@@ -339,7 +339,7 @@ export function createLinkCredentialRoutes(
       if (!minted) return refused();
       return jsonResponse({ ok: true, code, expiresAtMs });
     } catch (error) {
-      if (error instanceof RelayError && error.code !== RELAY_ERRORS.link_read_rate_limited.code) {
+      if (error instanceof RelayError && error.code !== "link_read_rate_limited") {
         return refused();
       }
       throw error;

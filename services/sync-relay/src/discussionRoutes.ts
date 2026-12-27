@@ -8,7 +8,7 @@ import {
   badRequest,
   errorResponse,
   notFound,
-  RELAY_ERRORS,
+  RELAY_ERROR_STATUSES,
   isServerBusy,
   relayError,
   RelayError,
@@ -297,25 +297,27 @@ export function createDiscussionRoutes(
           return privateErrorResponse(badRequest("discussion message is invalid"));
         }
         if (result.reason === "paused") {
+          const code = "link_discussion_paused";
           return privateJsonResponse(
             {
               ok: false,
               error: "link discussion writes are paused",
-              code: RELAY_ERRORS.link_discussion_paused.code,
+              code,
               activityRevision: result.activityRevision,
             },
-            RELAY_ERRORS.link_discussion_paused.status,
+            RELAY_ERROR_STATUSES[code],
           );
         }
         if (result.reason === "blocked") {
+          const code = "link_discussion_blocked";
           return privateJsonResponse(
             {
               ok: false,
               error: "link discussion writes are blocked",
-              code: RELAY_ERRORS.link_discussion_blocked.code,
+              code,
               activityRevision: result.activityRevision,
             },
-            RELAY_ERRORS.link_discussion_blocked.status,
+            RELAY_ERROR_STATUSES[code],
           );
         }
         if (result.reason === "lifetime-limit" || result.reason === "share-limit") {
@@ -337,10 +339,7 @@ export function createDiscussionRoutes(
         ),
       );
     } catch (error) {
-      if (
-        error instanceof RelayError &&
-        (error.statusCode === 401 || error.code === RELAY_ERRORS.not_found.code)
-      ) {
+      if (error instanceof RelayError && (error.statusCode === 401 || error.code === "not_found")) {
         return privateRefused();
       }
       return privateErrorResponse(error);
@@ -428,10 +427,7 @@ export function createDiscussionRoutes(
         ),
       );
     } catch (error) {
-      if (
-        error instanceof RelayError &&
-        (error.statusCode === 401 || error.code === RELAY_ERRORS.not_found.code)
-      ) {
+      if (error instanceof RelayError && (error.statusCode === 401 || error.code === "not_found")) {
         return privateRefused();
       }
       return privateErrorResponse(error);

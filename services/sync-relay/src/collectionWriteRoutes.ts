@@ -8,7 +8,7 @@ import {
   notFound,
   relayError,
   RelayError,
-  RELAY_ERRORS,
+  RELAY_ERROR_STATUSES,
 } from "./errors";
 import type { LinkAuthorityResolver, PersonalAuthority } from "./linkAuthority";
 import { hashLinkProfileSecret } from "./linkSecurity";
@@ -175,15 +175,16 @@ function answer(
     const { path, currentBlobSha256: current } = error;
     // The writer can't read a file kept in parts, so it isn't named to them.
     const named = current !== null && !storage.largeFiles.holds(workspaceId, current);
+    const code = "stale";
     return jsonResponse(
       {
         ok: false,
         error: error.message,
-        code: RELAY_ERRORS.stale.code,
+        code,
         path,
         currentBlobSha256: named ? served(path, current) : null,
       },
-      RELAY_ERRORS.stale.status,
+      RELAY_ERROR_STATUSES[code],
       headers,
     );
   }
