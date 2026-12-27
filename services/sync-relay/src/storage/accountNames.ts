@@ -143,7 +143,17 @@ export function recordAccountName(
   nowMs = Date.now(),
   generation?: number,
 ): void {
-  recordAccountNames(storage, [[userId, name]], nowMs, generation);
+  if (accountIsFenced(storage, userId) || isStaleGeneration(storage.db, userId, generation)) return;
+  const normalized = normalizeShareDiscussionDisplayName(name);
+  const desired = normalized.ok ? normalized.value : null;
+  if (accountName(storage, userId) === desired) {
+    if (generation !== undefined) noteAppliedGeneration(storage.db, userId, generation);
+    return;
+  }
+  storage.tx(
+    () => applyAccountNameInTransaction(storage, userId, name, nowMs, generation),
+    NO_LIVE_AUTHORITY,
+  );
 }
 
 /** Keeps changed account names in one transaction, clearing rows whose authoritative lookup returned an unusable name. */
