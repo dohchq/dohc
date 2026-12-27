@@ -8,6 +8,7 @@ import {
   timingSafeEqual,
   type BinaryLike,
 } from "node:crypto";
+import { BASE64URL_32_BYTES_SOURCE } from "@dohc/security-contract/wire-patterns";
 import { authorizeLinkShareAction } from "./shareAuthorization";
 import { isLiveEditShareSelector, type PathShareSelector } from "./shareFilter";
 import type { PublicEditRelease } from "@dohc/security-contract";
@@ -54,6 +55,12 @@ export const LINK_GRANT_EGRESS_REFILL_BYTES_PER_SECOND =
 export const LINK_GRANT_EGRESS_MAX_GRANTS = 10_000;
 
 type TimingSafeComparator = (left: Uint8Array, right: Uint8Array) => boolean;
+
+const LINK_CAPABILITY = new RegExp(`^LinkCapability (${BASE64URL_32_BYTES_SOURCE})$`, "u");
+
+export function linkCapabilityToken(request: Request): string | undefined {
+  return LINK_CAPABILITY.exec(request.headers.get("authorization") ?? "")?.[1];
+}
 
 export function mintLinkBearer(random: typeof randomBytes = randomBytes): string {
   return random(LINK_BEARER_BYTES).toString("base64url");

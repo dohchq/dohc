@@ -1,8 +1,8 @@
 import type { TokenBucketLimiter } from "@dohc/service-http";
 import type { PublicEditRelease } from "@dohc/security-contract";
 import type { ResolveActor } from "@dohc/workspace-auth/session";
-import { AGENT_URI_CHAR_LIMIT } from "@dohc/security-contract/wire-patterns";
-import { invalidLinkCapability, isServerBusy, relayError } from "./errors";
+import { AGENT_URI_CHAR_LIMIT, LINK_SECRET_PATTERN } from "@dohc/security-contract/wire-patterns";
+import { isServerBusy, notFound, relayError } from "./errors";
 import {
   hashAgentCredential,
   servableFiles,
@@ -117,7 +117,6 @@ export interface LinkAuthorityResolver {
 
 const AGENT_SCHEME = /^DohcAgent (.+)$/u;
 export const OWNER_SCHEME = /^DohcOwner ([A-Za-z0-9_.:-]{1,256})$/u;
-const AGENT_TOKEN = /^[A-Za-z0-9_-]{43}$/u;
 const CONTROL_CHARS = /[\u0000-\u001f\u007f]/u;
 
 /** Whether the request names the agent scheme, so a route can skip a holder's checks. */
@@ -138,7 +137,7 @@ export function agentAccessCheck(
 ): AgentAccessCheck | null {
   if (
     typeof token !== "string" ||
-    !AGENT_TOKEN.test(token) ||
+    !LINK_SECRET_PATTERN.test(token) ||
     typeof resource !== "string" ||
     resource.length === 0 ||
     resource.length > AGENT_URI_CHAR_LIMIT ||
@@ -202,7 +201,7 @@ export function createLinkAuthorityResolver(input: {
     expected?: { shareId: string; grantId: string; generation: number },
   ): LinkAuthority => {
     const connection = storage.authenticateAgentAuthority(check, nowMs());
-    if (!connection) throw invalidLinkCapability();
+    if (!connection) throw notFound();
     const authorized = authorizeLinkShareAction({
       storage,
       grantId: connection.grantId,
@@ -218,7 +217,7 @@ export function createLinkAuthorityResolver(input: {
           expected.grantId !== connection.grantId ||
           expected.generation !== connection.generation))
     ) {
-      throw invalidLinkCapability();
+      throw notFound();
     }
     return {
       shareId: connection.shareId,
@@ -240,14 +239,14 @@ export function createLinkAuthorityResolver(input: {
       request.headers.has("x-dohc-link-profile-secret") ||
       request.headers.has("cookie")
     ) {
-      throw invalidLinkCapability();
+      throw notFound();
     }
     const check = agentAccessCheck(
       AGENT_SCHEME.exec(request.headers.get("authorization") ?? "")?.[1],
       request.headers.get("x-dohc-agent-resource"),
       linkKey,
     );
-    if (!check) throw invalidLinkCapability();
+    if (!check) throw notFound();
     return check;
   };
 
@@ -259,9 +258,9 @@ export function createLinkAuthorityResolver(input: {
       !storage.workspaces.isOwnedBy(workspaceId, userId) ||
       storage.workspaces.intake(workspaceId)
     )
-      throw invalidLinkCapability();
+      throw notFound();
     const files = fileSideOf({ kind: "workspace", reach: storage.ownerReach(workspaceId) });
-    if (!files) throw invalidLinkCapability();
+    if (!files) throw notFound();
     const key = `owner:${workspaceId}`;
     return {
       shareId: key,
@@ -289,7 +288,7 @@ export function createLinkAuthorityResolver(input: {
       request.headers.has("x-dohc-link-profile-secret") ||
       request.headers.has("x-dohc-agent-resource")
     ) {
-      throw invalidLinkCapability();
+      throw notFound();
     }
     let actor;
     try {
@@ -299,9 +298,9 @@ export function createLinkAuthorityResolver(input: {
       );
     } catch (error) {
       if (isServerBusy(error)) throw error;
-      throw invalidLinkCapability();
+      throw notFound();
     }
-    if (actor.workspaceId !== ownedWorkspaceId) throw invalidLinkCapability();
+    if (actor.workspaceId !== ownedWorkspaceId) throw notFound();
     return owner(actor.userId, ownedWorkspaceId);
   };
 
@@ -321,7 +320,7 @@ export function createLinkAuthorityResolver(input: {
   const resolve = (request: Request): LinkAuthority => {
     if (!isAgentRequest(request)) {
       // A holder never names an agent's address.
-      if (request.headers.has("x-dohc-agent-resource")) throw invalidLinkCapability();
+      if (request.headers.has("x-dohc-agent-resource")) throw notFound();
       const { capabilityToken, capability } = input.requireLinkCapability(request);
       return holder(capabilityToken, capability);
     }
@@ -335,11 +334,11 @@ export function createLinkAuthorityResolver(input: {
     connectionId?: string,
   ): Promise<PersonalAuthority> => {
     const owner = storage.personalCredentialOwner({ kind: "access", hash: check.accessTokenHash });
-    if (owner === null) throw invalidLinkCapability();
+    if (owner === null) throw notFound();
     const fenceEpoch = await input.personalAgents.readFence(owner);
     const connection = storage.authenticatePersonalAuthority(check, fenceEpoch, nowMs());
     if (!connection || (connectionId !== undefined && connection.connectionId !== connectionId))
-      throw invalidLinkCapability();
+      throw notFound();
     return {
       kind: "personal",
       agentId: connection.agentId,
@@ -370,7 +369,7 @@ export function createLinkAuthorityResolver(input: {
       );
     },
     async personal(request) {
-      if (!isAgentRequest(request)) throw invalidLinkCapability();
+      if (!isAgentRequest(request)) throw notFound();
       return personal(agentCheck(request));
     },
     freshPersonal(authority) {
