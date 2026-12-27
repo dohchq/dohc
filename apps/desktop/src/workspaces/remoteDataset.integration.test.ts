@@ -156,7 +156,7 @@ it("manages the authoritative relay Collection through the desktop owner adapter
       schemaSql,
       operationSource,
     });
-    const candidate = await data.prepareMigrationCandidate!({
+    const candidate = await data.prepareMigrationCandidate({
       workspaceId: "w",
       revision: renamed,
       schemaSql,
@@ -167,13 +167,13 @@ it("manages the authoritative relay Collection through the desktop owner adapter
     expect(candidate.preview.firstPage.changes).toEqual([]);
     expect((await data.describe(id(1))).revision).toBe(1);
     expect(
-      await data.migrationPreviewPage!({
+      await data.migrationPreviewPage({
         workspaceId: "w",
         datasetId: id(1),
         candidateId: candidate.candidateId,
       }),
     ).toEqual(candidate.preview.firstPage);
-    const migrated = await data.approveMigrationCandidate!({
+    const migrated = await data.approveMigrationCandidate({
       workspaceId: "w",
       datasetId: id(1),
       candidateId: candidate.candidateId,
@@ -182,7 +182,7 @@ it("manages the authoritative relay Collection through the desktop owner adapter
     expect(migrated.revision).toEqual(renamed);
     expect((await data.describe(id(1))).name).toBe("Guests");
     await expect(
-      data.prepareMigrationCandidate!({
+      data.prepareMigrationCandidate({
         workspaceId: "w",
         revision: renamed,
         schemaSql,

@@ -37,7 +37,11 @@ import {
 import type { DatasetCursor } from "@dohc/app-backend-runtime/journal";
 import type { RecoveryImportReceipt } from "@dohc/app-backend-runtime/recovery-install";
 import { isAppBackendRuntimeError } from "@dohc/app-backend-runtime";
-import type { LocalDatasetBatch, LocalDatasetInvocation } from "./localDatasetHost";
+import type {
+  LocalDatasetBatch,
+  LocalDatasetHost,
+  LocalDatasetInvocation,
+} from "./localDatasetHost";
 import type { CloudCredentials } from "./cloudCredentialStore";
 import { sameCursor } from "../datasetCursor";
 import { credentialScopedOperation } from "./credentialScopedOperation";
@@ -81,16 +85,16 @@ export interface DatasetRules {
   operationSource: string;
 }
 export interface OwnerDatasetData {
-  prepareMigrationCandidate?(
+  prepareMigrationCandidate(
     input: Parameters<RuntimeDatasetHost["prepareMigration"]>[1],
   ): Promise<DatasetMigrationCandidate>;
-  approveMigrationCandidate?(
+  approveMigrationCandidate(
     input: Parameters<RuntimeDatasetHost["approveMigration"]>[1],
   ): ReturnType<RuntimeDatasetHost["approveMigration"]>;
-  migrationPreviewPage?(
+  migrationPreviewPage(
     input: Parameters<RuntimeDatasetHost["migrationPreviewPage"]>[1],
   ): Promise<DatasetMigrationPreviewPage>;
-  discardMigrationCandidate?(
+  discardMigrationCandidate(
     input: Parameters<RuntimeDatasetHost["discardMigration"]>[1],
   ): Promise<void>;
   inspect?(
@@ -101,7 +105,7 @@ export interface OwnerDatasetData {
     copy?: import("@dohc/cli/dataset").DatasetCopyStatus;
     place?: DatasetPlace;
   }>;
-  historyRevision?(input: {
+  historyRevision(input: {
     datasetId: string;
     revisionSha256: string;
   }): Promise<DatasetHistoryRevision>;
@@ -120,36 +124,36 @@ export interface OwnerDatasetData {
     includeArchived?: boolean;
   }): Promise<{ datasets: DatasetDescription[]; nextCursor: string | null }>;
   describe(datasetId: string, input?: { includeArchived?: boolean }): Promise<DatasetDescription>;
-  lifecycle?(input: {
+  lifecycle(input: {
     datasetId: string;
     after?: string;
     limit?: number;
   }): Promise<DatasetLifecyclePage>;
-  deletionStatus?(input: { datasetId: string }): Promise<{ deleted: boolean }>;
-  deletePreview?(input: {
+  deletionStatus(input: { datasetId: string }): Promise<{ deleted: boolean }>;
+  deletePreview(input: {
     datasetId: string;
     after?: string;
     limit?: number;
   }): Promise<DatasetDeletePreview>;
-  deleteDataset?(input: {
+  deleteDataset(input: {
     datasetId: string;
     expected: DatasetCursor;
     reviewToken: string;
     acknowledge: true;
   }): Promise<DatasetDeleted>;
-  archive?(input: { datasetId: string }): Promise<DatasetLifecycleState>;
-  restore?(input: { datasetId: string }): Promise<DatasetLifecycleState>;
-  pendingAttempts?(input: {
+  archive(input: { datasetId: string }): Promise<DatasetLifecycleState>;
+  restore(input: { datasetId: string }): Promise<DatasetLifecycleState>;
+  pendingAttempts(input: {
     datasetId: string;
     after?: number;
     limit?: number;
   }): Promise<DatasetPendingAttemptsPage>;
-  reconcileAttempt?(input: {
+  reconcileAttempt(input: {
     datasetId: string;
     reference: string;
     acknowledge: true;
   }): Promise<{ cleared: true }>;
-  cancelAttempt?(input: {
+  cancelAttempt(input: {
     datasetId: string;
     reference: string;
     acknowledge: true;
@@ -178,7 +182,7 @@ export interface OwnerDatasetData {
     input: LocalDatasetInvocation & { after?: DatasetCursor } & FromWindow,
   ): Promise<DatasetInvocationResult & { catchUp?: DatasetCatchUp; place?: DatasetPlace }>;
   /** Runs one write on many records. Each row answers its own outcome, in order. */
-  invokeMany?(
+  invokeMany(
     input: LocalDatasetBatch & FromWindow,
   ): Promise<{ rows: DatasetRowOutcome[]; place?: DatasetPlace }>;
   upload(
@@ -201,7 +205,7 @@ export interface OwnerDatasetData {
     limit?: number;
     signal?: AbortSignal;
   }): Promise<PersistentSqlResult & { copy?: import("@dohc/cli/dataset").DatasetCopyStatus }>;
-  trace?(input: {
+  trace(input: {
     datasetId: string;
     limit?: number;
   }): Promise<{ entries: DatasetTraceEntry[]; limit: number }>;
@@ -1034,38 +1038,13 @@ export interface DatasetAuthorityRoute {
   remote(origin: string, datasetId: string): Promise<OwnerDatasetData>;
 }
 
+type DatasetAuthority =
+  | OwnerDatasetData
+  | Pick<LocalDatasetHost, keyof LocalDatasetHost & keyof OwnerDatasetData>;
+
 /** Routes every operation for a transferred dataset to its target origin. Fenced transfers never fall back locally. */
 export function createDatasetAuthorityRouter(
-  local:
-    | OwnerDatasetData
-    | Pick<
-        import("./localDatasetHost").LocalDatasetHost,
-        | "list"
-        | "describe"
-        | "approvedArtifacts"
-        | "approvedRules"
-        | "prepareMigrationCandidate"
-        | "approveMigrationCandidate"
-        | "discardMigrationCandidate"
-        | "migrationPreviewPage"
-        | "invoke"
-        | "invokeMany"
-        | "upload"
-        | "file"
-        | "history"
-        | "historyRevision"
-        | "lifecycle"
-        | "archive"
-        | "restore"
-        | "deletePreview"
-        | "deleteDataset"
-        | "deletionStatus"
-        | "pendingAttempts"
-        | "reconcileAttempt"
-        | "cancelAttempt"
-        | "querySql"
-        | "trace"
-      >,
+  local: DatasetAuthority,
   route: DatasetAuthorityRoute,
 ): OwnerDatasetData {
   const target = async (datasetId: string) => {
@@ -1095,7 +1074,6 @@ export function createDatasetAuthorityRouter(
         after = row.datasetId;
         if (
           authority !== local &&
-          authority.deletionStatus &&
           (await authority.deletionStatus({ datasetId: row.datasetId })).deleted
         )
           continue;
@@ -1141,7 +1119,6 @@ export function onServer(data: OwnerDatasetData, host: string): OwnerDatasetData
         });
       return send(input as Input);
     };
-  const { invokeMany } = data;
   return {
     ...data,
     inspect: async (datasetId, options) => ({
@@ -1152,7 +1129,7 @@ export function onServer(data: OwnerDatasetData, host: string): OwnerDatasetData
     }),
     invoke: refusing((input) => data.invoke(input)),
     upload: refusing((input) => data.upload(input)),
-    ...(invokeMany && { invokeMany: refusing((input) => invokeMany.call(data, input)) }),
+    invokeMany: refusing((input) => data.invokeMany(input)),
   };
 }
 
@@ -1170,114 +1147,47 @@ export const failedBeforeServer = (error: unknown) => error instanceof Error && 
 
 /** Sends each Collection's work to the data `target` gives for it, and the list to `list`. */
 export function routeEachDataset(
-  target: (datasetId: string) => Promise<Parameters<typeof createDatasetAuthorityRouter>[0]>,
+  target: (datasetId: string) => Promise<DatasetAuthority>,
   list: OwnerDatasetData["list"],
 ): OwnerDatasetData {
   return {
     list,
     describe: async (datasetId, options) => (await target(datasetId)).describe(datasetId, options),
-    deletionStatus: async (value) => {
-      const authority = await target(value.datasetId);
-      if (!authority.deletionStatus)
-        throw new Error("Collection deletion status is unavailable. Update dohc and try again.");
-      return authority.deletionStatus(value);
-    },
-    deletePreview: async (value) => {
-      const authority = await target(value.datasetId);
-      if (!authority.deletePreview)
-        throw new Error("Collection deletion is unavailable. Update dohc and try again.");
-      return authority.deletePreview(value);
-    },
-    deleteDataset: async (value) => {
-      const authority = await target(value.datasetId);
-      if (!authority.deleteDataset)
-        throw new Error("Collection deletion is unavailable. Update dohc and try again.");
-      return authority.deleteDataset(value);
-    },
-    lifecycle: async (value) => {
-      const authority = await target(value.datasetId);
-      if (!authority.lifecycle) throw new Error("Collection archive controls are unavailable.");
-      return authority.lifecycle(value);
-    },
-    archive: async (value) => {
-      const authority = await target(value.datasetId);
-      if (!authority.archive) throw new Error("Collection archive controls are unavailable.");
-      return authority.archive(value);
-    },
-    restore: async (value) => {
-      const authority = await target(value.datasetId);
-      if (!authority.restore) throw new Error("Collection restore controls are unavailable.");
-      return authority.restore(value);
-    },
-    pendingAttempts: async (value) => {
-      const authority = await target(value.datasetId);
-      if (!authority.pendingAttempts) throw new Error("Pending submission review is unavailable.");
-      return authority.pendingAttempts(value);
-    },
-    reconcileAttempt: async (value) => {
-      const authority = await target(value.datasetId);
-      if (!authority.reconcileAttempt) throw new Error("Pending submission review is unavailable.");
-      return authority.reconcileAttempt(value);
-    },
-    cancelAttempt: async (value) => {
-      const authority = await target(value.datasetId);
-      if (!authority.cancelAttempt)
-        throw new Error("Pending submission cancellation is unavailable.");
-      return authority.cancelAttempt(value);
-    },
+    deletionStatus: async (value) => (await target(value.datasetId)).deletionStatus(value),
+    deletePreview: async (value) => (await target(value.datasetId)).deletePreview(value),
+    deleteDataset: async (value) => (await target(value.datasetId)).deleteDataset(value),
+    lifecycle: async (value) => (await target(value.datasetId)).lifecycle(value),
+    archive: async (value) => (await target(value.datasetId)).archive(value),
+    restore: async (value) => (await target(value.datasetId)).restore(value),
+    pendingAttempts: async (value) => (await target(value.datasetId)).pendingAttempts(value),
+    reconcileAttempt: async (value) => (await target(value.datasetId)).reconcileAttempt(value),
+    cancelAttempt: async (value) => (await target(value.datasetId)).cancelAttempt(value),
     inspect: async (datasetId, options) => {
       const authority = await target(datasetId);
       return "inspect" in authority && authority.inspect
         ? authority.inspect(datasetId, options)
         : { dataset: await authority.describe(datasetId, options) };
     },
-    historyRevision: async (value) => {
-      const authority = await target(value.datasetId);
-      if (!authority.historyRevision)
-        throw new Error("Saved Collection rules are unavailable. Update the host and try again.");
-      return authority.historyRevision(value);
-    },
+    historyRevision: async (value) => (await target(value.datasetId)).historyRevision(value),
     history: async (value) => (await target(value.datasetId)).history(value),
     approvedArtifacts: async (datasetId) => (await target(datasetId)).approvedArtifacts(datasetId),
     approvedRules: async (datasetId, options) =>
       (await target(datasetId)).approvedRules(datasetId, options),
-    prepareMigrationCandidate: async (value) => {
-      const authority = await target(value.revision.datasetId);
-      if (!authority.prepareMigrationCandidate)
-        throw new Error("Collection rule changes are unavailable on this host.");
-      return authority.prepareMigrationCandidate(value);
-    },
-    approveMigrationCandidate: async (value) => {
-      const authority = await target(value.datasetId);
-      if (!authority.approveMigrationCandidate)
-        throw new Error("Collection rule changes are unavailable on this host.");
-      return authority.approveMigrationCandidate(value);
-    },
-    migrationPreviewPage: async (value) => {
-      const authority = await target(value.datasetId);
-      if (!authority.migrationPreviewPage)
-        throw new Error("Collection rule changes are unavailable on this host.");
-      return authority.migrationPreviewPage(value);
-    },
-    discardMigrationCandidate: async (value) => {
-      const authority = await target(value.datasetId);
-      if (!authority.discardMigrationCandidate)
-        throw new Error("Collection rule changes are unavailable on this host.");
-      return authority.discardMigrationCandidate(value);
-    },
+    prepareMigrationCandidate: async (value) =>
+      (await target(value.revision.datasetId)).prepareMigrationCandidate(value),
+    approveMigrationCandidate: async (value) =>
+      (await target(value.datasetId)).approveMigrationCandidate(value),
+    migrationPreviewPage: async (value) =>
+      (await target(value.datasetId)).migrationPreviewPage(value),
+    discardMigrationCandidate: async (value) =>
+      (await target(value.datasetId)).discardMigrationCandidate(value),
     invoke: async (value) => (await target(value.datasetId)).invoke(value),
-    invokeMany: async (value) => {
-      const authority = await target(value.datasetId);
-      if (!authority.invokeMany)
-        throw new Error("Changing many records at once is unavailable for this Collection.");
-      return authority.invokeMany(value);
-    },
+    invokeMany: async (value) => (await target(value.datasetId)).invokeMany(value),
     upload: async (value) => (await target(value.datasetId)).upload(value),
     file: async (value) => (await target(value.datasetId)).file(value),
     permissions: async (value) => {
       const authority = await target(value.datasetId);
-      if (!("permissions" in authority) || !authority.permissions)
-        throw new Error("Collection permissions are unavailable.");
+      if (!authority.permissions) throw new Error("Collection permissions are unavailable.");
       return authority.permissions(value);
     },
     setGrant: async (value) => {
@@ -1296,11 +1206,6 @@ export function routeEachDataset(
         );
       return authority.querySql(value);
     },
-    trace: async (value) => {
-      const authority = await target(value.datasetId);
-      if (!authority.trace)
-        throw new Error("Operation traces are unavailable for this Collection.");
-      return authority.trace(value);
-    },
+    trace: async (value) => (await target(value.datasetId)).trace(value),
   };
 }
