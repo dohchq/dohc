@@ -14,6 +14,7 @@ use crate::rpc::live_session::close_for_fence;
 use crate::rpc::live_session::settle_for_fence;
 use crate::rpc::reads::SINGLE_ROW_HARD_CAP_BYTES;
 use crate::rpc::reads::byte_budget_cut_serialized;
+use crate::rpc::reads::listing_cut;
 use crate::rpc::request::OperationCancellation;
 use crate::rpc::request::now_ms;
 use crate::rpc::request::parse;
@@ -1309,9 +1310,7 @@ impl EngineService {
         {
             versions.drain(..=position);
         }
-        // Versions are few in practice, but the frame limit does not care
-        // about practice: same measured budget + honest truncated flag as
-        // every other list family.
+        // Return a continuation cursor when the byte budget cuts the page.
         let row_values: Vec<Value> = versions
             .iter()
             .map(|version| {
@@ -1326,13 +1325,7 @@ impl EngineService {
                 })
             })
             .collect();
-        let included = byte_budget_cut_serialized(&row_values, MOMENTS_PAGE_BYTE_BUDGET);
-        if included == 0 && !row_values.is_empty() {
-            return Err(WireError::new(
-                ErrorCode::Internal,
-                "a listing row exceeds the response frame budget",
-            ));
-        }
+        let included = listing_cut(&row_values)?;
         let truncated = included < row_values.len();
         let next_after_version_id = truncated
             .then(|| versions[..included].last().map(|v| v.version_id.clone()))
