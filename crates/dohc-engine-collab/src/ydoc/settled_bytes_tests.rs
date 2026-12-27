@@ -2,7 +2,6 @@
 //! taken before the settled-text rule moved behind one function, so a change
 //! here changes what an existing file settles to.
 use super::*;
-use base64::Engine as _;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 

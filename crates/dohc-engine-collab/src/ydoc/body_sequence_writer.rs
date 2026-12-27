@@ -573,7 +573,6 @@ impl Weight {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use base64::Engine as _;
 
     const WRITTEN_NOTES: &str = include_str!(
         "../../../../packages/ydoc-projection/src/fixtures/body-sequence-written.json"

@@ -1,6 +1,5 @@
 use super::body_sequence::tests::{same_document, shown};
 use super::*;
-use base64::Engine as _;
 
 const FOLDS: &str =
     include_str!("../../../../packages/ydoc-projection/src/fixtures/body-sequence-folds.json");
