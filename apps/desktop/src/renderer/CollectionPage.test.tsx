@@ -85,8 +85,7 @@ vi.mock("./collab/useEngineDoc", () => ({
     return typeof current === "function" ? current(input) : current;
   },
 }));
-// The record's file check runs in a worker and has its own tests
-// (recordFieldWrites.test.tsx); here every record is clear.
+// The record's file check runs in a worker. Here every record is clear.
 vi.mock("./collections/recordSourceCheck", () => ({
   useRecordSourceCheck: () => ({ state: "clear", contentHash: "c".repeat(64) }),
 }));
@@ -487,6 +486,17 @@ describe("CollectionPage", () => {
       "Automations",
       "Customize…",
     ]);
+    fireEvent.click(screen.getByRole("menuitem", { name: "Customize…" }));
+    const close = within(screen.getByTestId("collection-customize")).getByRole("button", {
+      name: "Close",
+    });
+    expect(document.activeElement).toBe(close);
+    fireEvent.click(close);
+    await waitFor(() =>
+      expect(document.activeElement).toBe(
+        screen.getByRole("button", { name: "Collection actions" }),
+      ),
+    );
     expect(bridge.listAutomationButtons).not.toHaveBeenCalled();
     expect(bridge.writeWorkspaceText).not.toHaveBeenCalled();
   });

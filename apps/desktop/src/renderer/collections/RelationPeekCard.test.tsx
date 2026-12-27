@@ -5,8 +5,9 @@ import type { CollectionRecord, CollectionSchema } from "@dohc/workspace-contrac
 import { bridge } from "../bridge";
 import { advanceReopenKey } from "../documentVersionKey";
 import { WorkspaceSessionProvider } from "../workspace/workspaceSession";
-import { FIND_RECORD_PAGE } from "./findCollectionRecord";
-import { clearRelationPeekCacheForTests, invalidateRelationPeekCache } from "./relationPeekCache";
+import { deferred } from "../../testing/deferred";
+import type { WorkspaceActivityEvent } from "../../ipc/bridgeContract";
+import { clearRelationPeekCacheForTests } from "./relationPeekCache";
 import { RelationPeekCard } from "./RelationPeekCard";
 
 vi.mock("../bridge", () => ({ bridge: vi.fn() }));
@@ -28,7 +29,7 @@ const SCHEMA: CollectionSchema = {
   views: [],
 };
 
-function makeRecord(index: number): CollectionRecord {
+function makeRecord(index: number, title = `Project ${index}`): CollectionRecord {
   const id = `rec_${index}`;
   return {
     id,
@@ -37,7 +38,7 @@ function makeRecord(index: number): CollectionRecord {
     values: [
       {
         field: "title",
-        value: `Project ${index}`,
+        value: title,
         validation: { status: "valid" },
         resolvedRelations: [],
       },
@@ -46,109 +47,80 @@ function makeRecord(index: number): CollectionRecord {
   };
 }
 
-function makePaginatedMock(total: number) {
-  const records = Array.from({ length: total }, (_, index) => makeRecord(index));
-  const queryCollectionRecords = vi.fn(
-    async (params: {
-      collectionPath: string;
-      cursor?: { sortValues: unknown[]; recordPath: string; recordId: string };
-      limit?: number;
-    }) => {
-      const start = params.cursor
-        ? records.findIndex((entry) => entry.id === params.cursor!.recordId) + 1
-        : 0;
-      const limit = params.limit ?? FIND_RECORD_PAGE;
-      const slice = records.slice(start, start + limit);
-      const last = slice.at(-1);
-      const hasMore = start + slice.length < total;
-      return {
-        records: slice,
-        totalCount: total,
-        nextCursor:
-          hasMore && last ? { sortValues: [], recordPath: last.path, recordId: last.id } : null,
-      };
-    },
-  );
-  const getCollection = vi.fn(async () => ({
-    path: "Projects",
-    objectId: "col-projects",
-    status: "valid",
-    reasons: [],
-    recordCount: total,
-    schema: SCHEMA,
-  }));
-  const readWorkspaceText = vi.fn(async ({ relativePath }: { relativePath: string }) => ({
-    text: `---\ntitle: Excerpt\n---\n\nBody for ${relativePath}.`,
-    truncated: false,
-  }));
-  return { records, queryCollectionRecords, getCollection, readWorkspaceText };
-}
-
-function renderChip(props: {
-  workspaceId?: string;
-  recordId: string;
-  label?: string;
-  includeExcerpt?: boolean;
-}) {
-  const workspaceId = props.workspaceId ?? "ws-1";
+function peek(workspaceId: string) {
   const target = {
     field: { name: "Project", type: "relation" as const, collection: "Projects", many: false },
     collectionPath: "Projects",
-    recordId: props.recordId,
-    label: props.label ?? props.recordId,
+    recordId: "rec_2",
+    label: "Project 2",
     missing: false,
   };
-  return render(
+  return (
     <WorkspaceSessionProvider workspaceId={workspaceId}>
       <RelationPeekCard
         workspaceId={workspaceId}
         target={target}
-        includeExcerpt={props.includeExcerpt ?? false}
+        includeExcerpt={false}
         renderChip={(aria) => (
           <button type="button" aria-describedby={aria["aria-describedby"]}>
             {target.label}
           </button>
         )}
       />
-    </WorkspaceSessionProvider>,
+    </WorkspaceSessionProvider>
   );
 }
 
-describe("RelationPeekCard caching, invalidation, and error handling", () => {
-  it("never refills the cache from a paused scan invalidated mid-flight and invalidates on version/workspace switch", async () => {
-    let releasePage!: () => void;
-    const mock = makePaginatedMock(10);
-    let pauseFirst = true;
-    const queryCollectionRecords = vi.fn(
-      async (params: { collectionPath: string; offset?: number; limit?: number }) => {
-        if (pauseFirst) {
-          pauseFirst = false;
-          await new Promise<void>((resolve) => {
-            releasePage = resolve;
-          });
-        }
-        return mock.queryCollectionRecords(params);
-      },
-    );
+describe("RelationPeekCard cache", () => {
+  it("ignores stale scans and refreshes on file, version or workspace changes", async () => {
+    const first = deferred();
+    let activity!: (event: WorkspaceActivityEvent) => void;
+    const records = Array.from({ length: 10 }, (_, index) => makeRecord(index));
+    const page = { records, totalCount: records.length, nextCursor: null };
+    const queryCollectionRecords = vi
+      .fn(async () => page)
+      .mockImplementationOnce(async () => {
+        await first.promise;
+        return { records: [makeRecord(2, "Old project")], totalCount: 1, nextCursor: null };
+      });
     vi.mocked(bridge).mockReturnValue({
-      ...mock,
+      getCollection: async () => ({
+        path: "Projects",
+        objectId: "col-projects",
+        status: "valid",
+        reasons: [],
+        recordCount: records.length,
+        schema: SCHEMA,
+      }),
       queryCollectionRecords,
-      onWorkspaceActivity: vi.fn(() => () => {}),
+      onWorkspaceActivity: (listener: typeof activity) => {
+        activity = listener;
+        return () => {};
+      },
     } as unknown as ReturnType<typeof bridge>);
 
-    const view = renderChip({ recordId: "rec_2", label: "Project 2" });
+    const view = render(peek("ws-1"));
     const chip = view.getByRole("button", { name: "Project 2" });
     fireEvent.focus(chip);
-    await waitFor(() => expect(releasePage).toBeDefined());
+    await waitFor(() => expect(queryCollectionRecords).toHaveBeenCalledOnce());
 
-    // Invalidate while the first scan is paused; the newer generation starts and the stale reply cannot refill.
+    // The file changes while the first scan is paused.
     act(() => {
-      invalidateRelationPeekCache("ws-1", "Projects");
+      activity({ workspaceId: "ws-1", paths: ["Projects/item-2.md"] });
     });
-    releasePage();
+    await waitFor(() => expect(queryCollectionRecords).toHaveBeenCalledTimes(2));
+    await act(async () => first.resolve());
     await waitFor(() =>
       expect(view.getByTestId("relation-peek-card").textContent).toContain("Project 2"),
     );
+
+    // Reopening uses the new result even after the old scan finishes.
+    fireEvent.blur(chip);
+    fireEvent.focus(chip);
+    await waitFor(() =>
+      expect(view.getByTestId("relation-peek-card").textContent).toContain("Project 2"),
+    );
+    expect(queryCollectionRecords).toHaveBeenCalledTimes(2);
 
     // Advancing the workspace reopen/version epoch clears cached entries.
     fireEvent.blur(chip);
@@ -162,26 +134,7 @@ describe("RelationPeekCard caching, invalidation, and error handling", () => {
     // Switching workspaces isolates cache sessions completely.
     fireEvent.blur(chip);
     queryCollectionRecords.mockClear();
-    view.rerender(
-      <WorkspaceSessionProvider workspaceId="ws-2">
-        <RelationPeekCard
-          workspaceId="ws-2"
-          target={{
-            field: { name: "Project", type: "relation", collection: "Projects", many: false },
-            collectionPath: "Projects",
-            recordId: "rec_2",
-            label: "Project 2",
-            missing: false,
-          }}
-          includeExcerpt={false}
-          renderChip={(aria) => (
-            <button type="button" aria-describedby={aria["aria-describedby"]}>
-              Project 2
-            </button>
-          )}
-        />
-      </WorkspaceSessionProvider>,
-    );
+    view.rerender(peek("ws-2"));
     fireEvent.focus(view.getByRole("button", { name: "Project 2" }));
     await waitFor(() => expect(queryCollectionRecords).toHaveBeenCalledTimes(1));
   });
