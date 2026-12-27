@@ -1039,7 +1039,6 @@ fn read<'a, T: ReadTxn>(
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
-    use base64::Engine as _;
 
     const NOTES: &str =
         include_str!("../../../../packages/ydoc-projection/src/fixtures/body-sequence.json");

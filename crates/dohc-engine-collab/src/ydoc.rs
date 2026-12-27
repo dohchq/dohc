@@ -32,6 +32,7 @@ use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
+use base64::{engine::general_purpose::STANDARD, Engine as _};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use yrs::encoding::write::Write as _;
@@ -6932,13 +6933,10 @@ fn projection_any_to_json(
             Ok(json!(value.as_ref()))
         }
         Any::Buffer(value) => {
-            let encoded_len = value
-                .len()
-                .div_ceil(3)
-                .checked_mul(4)
+            let encoded_len = base64::encoded_len(value.len(), true)
                 .ok_or_else(|| projection_too_large(usize::MAX))?;
             *source_bytes = checked_projection_len(*source_bytes, encoded_len)?;
-            Ok(json!({ "__bytes__": base64_encode(value.as_ref()) }))
+            Ok(json!({ "__bytes__": STANDARD.encode(value.as_ref()) }))
         }
         Any::Array(values) => {
             let mut items = Vec::new();
@@ -7004,7 +7002,7 @@ pub(crate) fn any_to_json(any: &Any) -> Value {
         }
         Any::BigInt(i) => json!(i),
         Any::String(s) => json!(s.as_ref()),
-        Any::Buffer(b) => json!({ "__bytes__": base64_encode(b.as_ref()) }),
+        Any::Buffer(b) => json!({ "__bytes__": STANDARD.encode(b.as_ref()) }),
         Any::Array(items) => Value::Array(items.iter().map(any_to_json).collect()),
         Any::Map(map) => {
             let mut sorted = BTreeMap::new();
@@ -7036,31 +7034,6 @@ fn json_to_any(value: &Value) -> Any {
                 .collect::<HashMap<String, Any>>(),
         ),
     }
-}
-
-/// Minimal standard-base64 for the rare `Any::Buffer` case in canonical content.
-/// (dohc content has no binary Any values today; kept for completeness/parity.)
-fn base64_encode(bytes: &[u8]) -> String {
-    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
-    for chunk in bytes.chunks(3) {
-        let b0 = chunk[0] as usize;
-        let b1 = chunk.get(1).copied().unwrap_or(0) as usize;
-        let b2 = chunk.get(2).copied().unwrap_or(0) as usize;
-        out.push(ALPHABET[b0 >> 2] as char);
-        out.push(ALPHABET[((b0 & 0x03) << 4) | (b1 >> 4)] as char);
-        out.push(if chunk.len() > 1 {
-            ALPHABET[((b1 & 0x0f) << 2) | (b2 >> 6)] as char
-        } else {
-            '='
-        });
-        out.push(if chunk.len() > 2 {
-            ALPHABET[b2 & 0x3f] as char
-        } else {
-            '='
-        });
-    }
-    out
 }
 
 type ProjectionResult<T> = Result<T, CollabError>;
@@ -10940,6 +10913,25 @@ mod projection_tests {
                 max_nodes: MAX_PROJECTION_NODES,
                 ..
             })
+        ));
+    }
+
+    #[test]
+    fn projected_buffers_charge_the_padded_base64_length() {
+        let value = Any::Buffer(vec![0xfb, 0xff].into());
+        let expected = json!({ "__bytes__": "+/8=" });
+        assert_eq!(any_to_json(&value), expected);
+        let mut nodes = MAX_PROJECTION_NODES;
+        let mut bytes = MAX_PROJECTION_BYTES - 4;
+        assert_eq!(
+            projection_any_to_json(&value, 0, &mut nodes, &mut bytes).unwrap(),
+            expected
+        );
+        assert_eq!(bytes, MAX_PROJECTION_BYTES);
+        let mut bytes = MAX_PROJECTION_BYTES - 3;
+        assert!(matches!(
+            projection_any_to_json(&value, 0, &mut nodes, &mut bytes),
+            Err(CollabError::ProjectionTooLarge { actual, .. }) if actual == MAX_PROJECTION_BYTES + 1
         ));
     }
 
