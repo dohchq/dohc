@@ -860,12 +860,7 @@ describe("local apps in a workspace whose Collections another computer keeps", (
               list: vi.fn(() => []),
               history: vi.fn(() => []),
               readHistory: vi.fn(() => ({
-                row: {
-                  publicationId: historyId,
-                  appRoot: "app",
-                  sourceRevision: hash,
-                  savedAtMs: 1_700_000_000_000,
-                },
+                appRoot: "app",
                 prepared: {
                   candidate: {
                     ...candidate,

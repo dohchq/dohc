@@ -363,6 +363,28 @@ describe("local document Collection apps", () => {
     }
   }, 60_000);
 
+  it("removes archived bundle files when their app version becomes active again", async () => {
+    const f = await fixture();
+    const { publicationId } = f.published;
+    const archivedFiles = () =>
+      f.inspect((db) =>
+        db
+          .prepare("SELECT path FROM local_app_history_artifacts WHERE publication_id=?")
+          .all(publicationId),
+      );
+    await f.host.apps.activate(await f.unconnectedApp(), signal(), { window: true });
+    expect(archivedFiles().length).toBeGreaterThan(0);
+    const stored = f.host.apps.readHistory(publicationId)!;
+    const restored = await f.host.apps.activate(
+      stored.prepared,
+      signal(),
+      { window: true },
+      stored.rootRevision,
+    );
+    expect(restored.publicationId).toBe(publicationId);
+    expect(archivedFiles()).toEqual([]);
+  });
+
   it("validates creates against the pinned schema and approved fields", async () => {
     const f = await fixture();
     for (const [index, fields] of [

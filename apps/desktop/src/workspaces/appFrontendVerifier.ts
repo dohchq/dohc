@@ -55,7 +55,6 @@ import {
   type LocalAppAction,
   type LocalAppLaunchBackend,
 } from "./localAppLaunch";
-import type { LocalAppKind } from "./localAppStore";
 import { DatasetAddressUnavailableError } from "./datasetAddress";
 import { selectDatasetCapability } from "./localDatasetApps";
 import { PREVIEW_READ_ONLY } from "./localPreviewStore";
@@ -91,8 +90,6 @@ export interface VerifyLocalAppFrontendDeps {
     publicationId: string;
     authorityRevision: number;
     appRoot: string;
-    kind: LocalAppKind;
-    resourceId: string;
     candidate: AppPublicationCandidate;
     files: ClosedAppBuild["files"];
   }>;

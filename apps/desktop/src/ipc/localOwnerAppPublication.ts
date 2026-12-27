@@ -798,9 +798,7 @@ export function createLocalOwnerAppPublicationHandler<
           "To restore an earlier app version, ask your agent to switch to Main, or run dohc version switch main.",
         );
     }
-    const appRoot = storedHistory
-      ? storedHistory.row.appRoot
-      : (input as { appRoot: string }).appRoot;
+    const appRoot = storedHistory ? storedHistory.appRoot : (input as { appRoot: string }).appRoot;
     if (!storedHistory && (!isShareablePath(appRoot) || isSharedWithMePath(appRoot)))
       throw new Error("Choose an app in your workspace.");
     const versionId = storedHistory
