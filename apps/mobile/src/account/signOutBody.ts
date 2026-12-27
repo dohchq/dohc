@@ -1,0 +1,43 @@
+import { accountWords } from "@dohc/interface-words/account";
+import { countUnsent, type UnsentCaptures } from "../home/unsentCapture";
+import type { SignIn } from "../server/account";
+import type { Outbox } from "../server/outbox";
+
+type Count = { count(signIn: SignIn): Promise<number> };
+
+export async function signOutBody(
+  signIn: SignIn,
+  stores: {
+    sketchDrafts: Count;
+    drafts: Count;
+    pageDrafts: Count;
+    keptChanges: Count;
+    keptShares: { count(): Promise<number | null> } | null;
+    tappedReplies: { unplaced(): boolean };
+    outbox: Pick<Outbox, "signOutCounts">;
+    captureQueue: { signOutCount(): number | null };
+    unsentCaptures: UnsentCaptures;
+  },
+) {
+  const { tappedReplies, outbox, keptShares } = stores;
+  const [sketches, pages, listChanges, shares] = await Promise.all([
+    stores.sketchDrafts.count(signIn).catch(() => null),
+    stores.pageDrafts.count(signIn).catch(() => null),
+    stores.keptChanges.count(signIn).catch(() => null),
+    keptShares ? keptShares.count() : 0,
+  ]);
+  // A reply tapped during a slow folder read can already be in its draft by now.
+  // Check both sides of the draft read for replies still waiting to get there.
+  const unplaced = tappedReplies.unplaced();
+  const unsent = await stores.drafts.count(signIn).catch(() => null);
+  const counts = unplaced || tappedReplies.unplaced() ? null : outbox.signOutCounts();
+  const captures = stores.captureQueue.signOutCount();
+  return accountWords.signOutBody(
+    counts && unsent !== null ? { ...counts, unsent: counts.unsent + unsent } : null,
+    captures === null ? null : captures + countUnsent(stores.unsentCaptures, signIn),
+    sketches,
+    pages,
+    listChanges,
+    shares,
+  );
+}

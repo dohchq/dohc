@@ -539,31 +539,54 @@ describe("keptShares", () => {
     expect(shared.marker()).not.toBe(before);
   });
 
-  it("deletes a damaged store and its files at Sign out only once the person agreed", async () => {
-    const disk = keptDisk();
-    const shared = shareFolder();
-    const phone = launch(disk, shared, signedIn("ana"));
-    await settle(phone.shares);
-    shared.share("anas-file");
-    disk.crash();
-    writeFileSync(disk.path, "not a database, but long enough to be read as one".repeat(100));
-    const next = launch(disk, shared, signedIn("ana"));
-    const outbox = createOutbox({ store: next.store, deleting: around(next.shares) });
-    outbox.follow(next.account);
-    await vi.waitFor(() => expect(outbox.state().status).toBe("damaged"));
-    const destroy = vi.spyOn(next.store, "destroy");
-    const leave = vi.fn(async () => undefined);
-    await expect(outbox.signOut(leave)).rejects.toThrow();
-    expect(destroy).not.toHaveBeenCalled();
-    expect(leave).not.toHaveBeenCalled();
-    expect(shared.files.size).toBe(1);
-    await vi.waitFor(() => expect(outbox.state().status).toBe("damaged"));
-    outbox.agreeToDestroy();
-    await outbox.signOut(leave);
-    expect(destroy).toHaveBeenCalledTimes(1);
-    expect(leave).toHaveBeenCalledWith(null);
-    expect(shared.files.size).toBe(0);
-  });
+  it.each(["success", "failed purge", "failed revoke"])(
+    "deletes a damaged store and its files at Sign out only after consent (%s)",
+    async (outcome) => {
+      const disk = keptDisk();
+      const shared = shareFolder();
+      const phone = launch(disk, shared, signedIn("ana"));
+      await settle(phone.shares);
+      shared.share("anas-file");
+      disk.crash();
+      writeFileSync(disk.path, "not a database, but long enough to be read as one".repeat(100));
+      const next = launch(disk, shared, signedIn("ben"));
+      const outbox = createOutbox({ store: next.store, deleting: around(next.shares) });
+      outbox.follow(next.account);
+      await vi.waitFor(() => expect(outbox.state().status).toBe("damaged"));
+      const destroy = vi.spyOn(next.store, "destroy");
+      const leave = vi.fn(async () => undefined);
+      await expect(outbox.signOut(leave)).rejects.toThrow();
+      expect(destroy).not.toHaveBeenCalled();
+      expect(leave).not.toHaveBeenCalled();
+      expect(shared.files.size).toBe(1);
+      await vi.waitFor(() => expect(outbox.state().status).toBe("damaged"));
+      outbox.agreeToDestroy();
+      if (outcome === "failed purge") {
+        shared.failRemoves("before");
+        await expect(outbox.signOut(leave)).rejects.toThrow();
+        expect(destroy).toHaveBeenCalledTimes(1);
+        expect(leave).not.toHaveBeenCalled();
+        expect(shared.files.size).toBe(1);
+        await vi.waitFor(() => expect(outbox.state().status).toBe("ready"));
+
+        // The replacement is healthy, but the delete still covers every account's work in memory.
+        shared.failRemoves(null);
+      }
+
+      if (outcome === "failed revoke") {
+        leave.mockRejectedValueOnce(new Error("Could not revoke the session."));
+        await expect(outbox.signOut(leave)).rejects.toThrow("Could not revoke the session.");
+      } else {
+        await outbox.signOut(leave);
+      }
+      expect(destroy).toHaveBeenCalledTimes(1);
+      expect(leave).toHaveBeenCalledWith(null);
+      expect(shared.files.size).toBe(0);
+
+      await outbox.signOut(leave);
+      expect(leave).toHaveBeenLastCalledWith([{ origin: ORIGIN, userId: "ben" }]);
+    },
+  );
 
   it("ends a share as last asked, while a Discard of its capture is still under way", async () => {
     for (const later of [true, false]) {

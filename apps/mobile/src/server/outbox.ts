@@ -448,6 +448,8 @@ export function createOutbox(options: {
   let agreed = false;
   /** The file found damaged is still there. A delete queued behind the one that took it must spare its replacement. */
   let corrupt = false;
+  /** A damaged file went whole, but Sign out still owes every account its in-memory cleanup if purging shares fails. */
+  let clearAllOnLeave = false;
   let recovery: Promise<void> | null = null;
 
   let queue: Promise<unknown> = Promise.resolve();
@@ -1333,6 +1335,7 @@ export function createOutbox(options: {
           // The WAL's older frames still hold the deleted text, so Sign out fails until the checkpoint empties it.
           await store.checkpoint();
         }
+        if (damaged) clearAllOnLeave = true;
         await options.deleting?.after();
       }).then(
         async () => {
@@ -1340,8 +1343,11 @@ export function createOutbox(options: {
           owed = damaged
             ? []
             : owed.filter((left) => !accounts.some((account) => sameAccount(left, account)));
+          const deleted = clearAllOnLeave ? null : accounts.filter((account) => account !== null);
+          // leave clears memory synchronously, even if revoking the session then fails.
+          clearAllOnLeave = false;
           try {
-            await leave(damaged ? null : accounts.filter((account) => account !== null));
+            await leave(deleted);
           } finally {
             if (epoch === at) {
               held = owed.length > 0;

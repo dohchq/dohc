@@ -1,5 +1,7 @@
 import { expect, it, onTestFinished, vi } from "vitest";
+import { signOutBody } from "../account/signOutBody";
 import { createDraftStore } from "../conversation/drafts";
+import { createUnsentCaptures } from "../home/unsentCapture";
 import { createAccount } from "../server/account";
 import { createOutbox } from "../server/outbox";
 import { pendingSignOuts, readGeneration, saveRegistration } from "../server/pushRegistration";
@@ -206,4 +208,31 @@ it("says a reply isn't in a draft yet until the drafts count it", async () => {
   f.disk.failCommits = null;
   await vi.waitFor(() => expect(f.kept()).toEqual({ t1: "Tuesday" }));
   expect(await counted()).toEqual([false, 1]);
+});
+
+it("warns about a reply that reached its draft while Sign out counted shared files", async () => {
+  const f = await launch();
+  const signIn = f.signedIn()!;
+  await f.drafts.load(signIn);
+  let finish!: (count: number) => void;
+  const files = new Promise<number>((resolve) => (finish = resolve));
+  const empty = { count: async () => 0 };
+  const warning = signOutBody(signIn, {
+    sketchDrafts: empty,
+    pageDrafts: empty,
+    keptChanges: empty,
+    keptShares: { count: () => files },
+    drafts: f.drafts,
+    tappedReplies: f.tapped,
+    outbox: f.outbox,
+    captureQueue: { signOutCount: () => 0 },
+    unsentCaptures: createUnsentCaptures(),
+  });
+  // The draft read can finish before the folder answers.
+  expect(await f.drafts.count(signIn)).toBe(0);
+  f.tapped.hold(alert("r1", "t1", "Tuesday"));
+  await vi.waitFor(() => expect(f.tapped.words("r1", signIn)).toBe("Tuesday"));
+  expect(f.tapped.unplaced()).toBe(false);
+  finish(0);
+  expect(await warning).toContain("1 message hasn't been sent");
 });
