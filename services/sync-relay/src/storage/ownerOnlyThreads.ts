@@ -1,6 +1,6 @@
-import { pushChatResolver } from "../chatMessageInterest";
 import { validateCurrentShareGrant } from "../shareAuthorization";
 import * as shares from "../shareFilter";
+import { chatShareResolver } from "./chatShareResolver";
 import type { StorageContext } from "./context";
 import { readCurrentShareGrant } from "./currentShareGrant";
 
@@ -39,7 +39,7 @@ export function ownerOnlyThreads(
     if (share?.ok && files?.versionId === null && shares.pathVisibleThroughShare(files, path))
       asked.set(key, share.effectiveSelector);
   }
-  const read = pushChatResolver(storage, workspaceId);
+  const read = chatShareResolver(storage, workspaceId);
   const threads = asked.size ? storage.db.prepare(THREADS).all(workspaceId, objectId, path) : [];
   const selectors = [...asked.values()];
   return threads.flatMap(({ id }) => {

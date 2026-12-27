@@ -14,9 +14,9 @@ import {
   filterOpForShare,
   pathVisibleThroughShare,
   targetVersionId,
-  type ChatShareThreadResolver,
 } from "../shareFilter";
 import { LINK_CHAT_ORIGIN_PREFIX, SHARE_MEMBER_ORIGIN_PREFIX } from "../relayLogInputs";
+import { chatShareResolver } from "./chatShareResolver";
 import type { StorageContext } from "./context";
 import { objectCurrentPath } from "./objectIndex";
 
@@ -69,18 +69,6 @@ export type WorkReferenceRead =
 const unavailable = { status: "unavailable" } as const;
 const validReference = (reference: string) => /^[A-Za-z0-9_-]{43}$/.test(reference);
 const targetJson = (target: WorkTarget) => stableJsonStringify(target);
-
-function chat(storage: StorageContext, workspaceId: string): ChatShareThreadResolver {
-  return {
-    channelKind: (id) => storage.findChannelCreateKind(workspaceId, id),
-    threadChannelWireId: (id) => storage.findThreadCreateChannelWireId(workspaceId, id),
-    threadFileBinding: (id) => storage.findThreadCreateFileBinding(workspaceId, id),
-    objectCurrentPath: (id) => storage.objectCurrentPath(workspaceId, id),
-    objectIdAtPath: (path) => storage.objectIdAtPath(workspaceId, path),
-    messageDeleted: (threadId, messageId) =>
-      storage.messageDeleted(workspaceId, threadId, messageId),
-  };
-}
 
 export type DatasetReferenceAccess = ReadonlyMap<string, () => boolean>;
 
@@ -397,7 +385,7 @@ function readable(
         authorId: "reference",
         createdAtMs: 0,
       }),
-      chat(storage, workspaceId),
+      chatShareResolver(storage, workspaceId),
     ).allowed;
   }
   // A chat reads only through a share of that chat.
@@ -416,7 +404,7 @@ function readable(
           slug: "",
           createdAtMs: 0,
         }),
-        chat(storage, workspaceId),
+        chatShareResolver(storage, workspaceId),
         "chat",
       ).allowed
     );
@@ -784,7 +772,6 @@ export async function listWorkReferences(
     identityKey?: string | Uint8Array;
   },
 ): Promise<{ references: WorkReferenceMapping[]; nextAfter: string; hasMore: boolean }> {
-  const observed: Parameters<typeof indexReceivedWorkTargets>[1][number][] = [];
   const owner =
     input.reader.kind === "user" &&
     storage.workspaces.isOwnedBy(input.workspaceId, input.reader.userId);
@@ -840,32 +827,7 @@ export async function listWorkReferences(
     }
   }
   if (!/^\d+$/.test(after) || !Number.isSafeInteger(Number(after))) throw notFound();
-  let scanAfter = Number(after),
-    scanned = 0,
-    exhausted = false;
-  const proofs = new Map<string, () => boolean>();
-  const admitted: { seq: number; mapping: WorkReferenceMapping }[] = [];
-  const mappingAt = (
-    row: { reference: unknown; target_json: unknown; created_at_ms: unknown },
-    datasetAccess: DatasetReferenceAccess,
-  ): WorkReferenceMapping | null => {
-    const target = decodeWorkTarget(JSON.parse(String(row.target_json)));
-    if (owner)
-      return { reference: String(row.reference), target, createdAtMs: Number(row.created_at_ms) };
-    const resolved = resolveIn(
-      storage,
-      { ...input, reference: String(row.reference) },
-      observed,
-      datasetAccess,
-    );
-    return resolved.status === "found"
-      ? {
-          reference: resolved.reference,
-          target: resolved.target,
-          createdAtMs: resolved.createdAtMs,
-        }
-      : null;
-  };
+  let scanAfter = Number(after);
   const checkAuthority = () => {
     if (authorize() !== shareVersion) throw new StaleReferenceCollection();
   };
@@ -887,6 +849,30 @@ export async function listWorkReferences(
       return { references, nextAfter, hasMore };
     });
   }
+  let scanned = 0;
+  let exhausted = false;
+  const observed: Parameters<typeof indexReceivedWorkTargets>[1][number][] = [];
+  const proofs = new Map<string, () => boolean>();
+  const admitted: { seq: number; mapping: WorkReferenceMapping }[] = [];
+  const mappingAt = (
+    row: Record<string, unknown>,
+    datasetAccess: DatasetReferenceAccess,
+  ): WorkReferenceMapping | null => {
+    decodeWorkTarget(JSON.parse(String(row.target_json)));
+    const resolved = resolveIn(
+      storage,
+      { ...input, reference: String(row.reference) },
+      observed,
+      datasetAccess,
+    );
+    return resolved.status === "found"
+      ? {
+          reference: resolved.reference,
+          target: resolved.target,
+          createdAtMs: resolved.createdAtMs,
+        }
+      : null;
+  };
   while (admitted.length <= WORK_REFERENCE_BATCH && scanned < WORK_REFERENCE_SCAN_LIMIT) {
     const limit = Math.min(WORK_REFERENCE_BATCH, WORK_REFERENCE_SCAN_LIMIT - scanned);
     const rows = storage.readLiveAuthority(() => {
@@ -901,19 +887,17 @@ export async function listWorkReferences(
       exhausted = true;
       break;
     }
-    const datasetAccess = owner
-      ? proofs
-      : await prepareDatasetAccess(
-          storage,
-          input.workspaceId,
-          input.reader,
-          rows.map((row) => decodeWorkTarget(JSON.parse(String(row.target_json)))),
-        );
+    const datasetAccess = await prepareDatasetAccess(
+      storage,
+      input.workspaceId,
+      input.reader,
+      rows.map((row) => decodeWorkTarget(JSON.parse(String(row.target_json)))),
+    );
     storage.readLiveAuthority(() => {
       checkAuthority();
       for (const row of rows) {
         scanAfter = Number(row.seq);
-        const mapping = mappingAt(row as Parameters<typeof mappingAt>[0], datasetAccess);
+        const mapping = mappingAt(row, datasetAccess);
         if (mapping) {
           const proof = datasetAccess.get(String(row.target_json));
           if (proof) proofs.set(String(row.target_json), proof);
@@ -935,22 +919,19 @@ export async function listWorkReferences(
           `SELECT reference,target_json,created_at_ms FROM sync_relay_work_references WHERE reference=?`,
         )
         .get(row.mapping.reference);
-      const mapping = stored && mappingAt(stored as Parameters<typeof mappingAt>[0], proofs);
+      const mapping = stored && mappingAt(stored, proofs);
       return mapping ? [{ seq: row.seq, mapping }] : [];
     });
     const visible = authorized.slice(0, WORK_REFERENCE_BATCH);
     const lookahead = authorized.length > WORK_REFERENCE_BATCH;
     const hasMore = lookahead || (!exhausted && scanned === WORK_REFERENCE_SCAN_LIMIT);
     const position = String(lookahead ? visible.at(-1)!.seq : scanAfter);
-    let nextAfter = position;
-    if (!owner) {
-      const plaintext = position.padStart(16, "0") + shareVersion;
-      const nonce = randomBytes(12);
-      const cipher = createCipheriv("aes-256-gcm", key!, nonce);
-      cipher.setAAD(Buffer.from(identity));
-      const bytes = Buffer.concat([cipher.update(plaintext, "utf8"), cipher.final()]);
-      nextAfter = Buffer.concat([nonce, cipher.getAuthTag(), bytes]).toString("base64url");
-    }
+    const plaintext = position.padStart(16, "0") + shareVersion;
+    const nonce = randomBytes(12);
+    const cipher = createCipheriv("aes-256-gcm", key!, nonce);
+    cipher.setAAD(Buffer.from(identity));
+    const bytes = Buffer.concat([cipher.update(plaintext, "utf8"), cipher.final()]);
+    const nextAfter = Buffer.concat([nonce, cipher.getAuthTag(), bytes]).toString("base64url");
     return { references: visible.map((row) => row.mapping), nextAfter, hasMore };
   });
   indexReceivedWorkTargets(storage, observed);
