@@ -309,27 +309,28 @@ it.skipIf(engine.missing)(
     const serverAdapter = new VersionedLiveAdapter(copy.client, copy.workspace, {
       workspaceId: WORKSPACE,
     });
-    await vi.waitFor(
-      async () => {
-        const files = await serverAdapter.listTextFileMetadata({
-          workspaceId: WORKSPACE,
-          versionId: main.id as string,
-        });
-        const added = files.filter(
-          (file) =>
-            file.path.startsWith("Tasks/") &&
-            !["Tasks/collection.yaml", "Tasks/automations.yaml"].includes(file.path),
-        );
-        expect(added).toHaveLength(1);
-        const read = await serverAdapter.readTextFile({
-          workspaceId: WORKSPACE,
-          versionId: main.id as string,
-          path: added[0]!.path,
-        });
-        expect(read?.text).toContain("Status: Swept");
-      },
-      { timeout: DEADLINE_MS, interval: 200 },
-    );
+    async function expectSweptRecord(adapter: VersionedLiveAdapter) {
+      const files = await adapter.listTextFileMetadata({
+        workspaceId: WORKSPACE,
+        versionId: main.id as string,
+      });
+      const added = files.filter(
+        (file) =>
+          file.path.startsWith("Tasks/") &&
+          !["Tasks/collection.yaml", "Tasks/automations.yaml"].includes(file.path),
+      );
+      expect(added).toHaveLength(1);
+      const read = await adapter.readTextFile({
+        workspaceId: WORKSPACE,
+        versionId: main.id as string,
+        path: added[0]!.path,
+      });
+      expect(read?.text).toContain("Status: Swept");
+    }
+    await vi.waitFor(() => expectSweptRecord(serverAdapter), {
+      timeout: DEADLINE_MS,
+      interval: 200,
+    });
 
     // No owner daemon existed while the schedule ran. Reopen it only after the server wrote the record.
     const returned = await computer({
@@ -344,22 +345,7 @@ it.skipIf(engine.missing)(
     await vi.waitFor(
       async () => {
         await returned.sync();
-        const files = await adapter.listTextFileMetadata({
-          workspaceId: WORKSPACE,
-          versionId: main.id as string,
-        });
-        const added = files.filter(
-          (file) =>
-            file.path.startsWith("Tasks/") &&
-            !["Tasks/collection.yaml", "Tasks/automations.yaml"].includes(file.path),
-        );
-        expect(added).toHaveLength(1);
-        const read = await adapter.readTextFile({
-          workspaceId: WORKSPACE,
-          versionId: main.id as string,
-          path: added[0]!.path,
-        });
-        expect(read?.text).toContain("Status: Swept");
+        await expectSweptRecord(adapter);
       },
       { timeout: DEADLINE_MS, interval: 200 },
     );
