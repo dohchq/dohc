@@ -188,11 +188,9 @@ pub(crate) struct ConflictResolveV1 {
 pub(crate) struct ValidatedConflictResolveV1 {
     pub payload: ConflictResolveV1,
     pub shadows: Vec<Value>,
-    pub shadow_sha256s: Vec<String>,
     pub text_blob_sha256s: Vec<String>,
     pub binary_blob_sha256s: Vec<String>,
     pub ydoc_blob_sha256s: Vec<String>,
-    pub encoded_payload_bytes: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -374,7 +372,6 @@ pub(crate) fn validate_conflict_resolve_v1(
     validate_bindings(&payload)?;
 
     let mut shadows = Vec::with_capacity(payload.effects.len());
-    let mut shadow_sha256s = Vec::with_capacity(payload.effects.len());
     for (effect_index, effect) in payload.effects.iter().enumerate() {
         let shadow = effect_shadow(&payload, effect, effect_index)?;
         let canonical = crate::relay::canonical_json_bytes(&shadow)?;
@@ -390,18 +387,15 @@ pub(crate) fn validate_conflict_resolve_v1(
             ));
         }
         shadows.push(shadow);
-        shadow_sha256s.push(observed);
     }
 
     let (text_blob_sha256s, binary_blob_sha256s, ydoc_blob_sha256s) = blob_roots(&payload);
     Ok(ValidatedConflictResolveV1 {
         payload,
         shadows,
-        shadow_sha256s,
         text_blob_sha256s,
         binary_blob_sha256s,
         ydoc_blob_sha256s,
-        encoded_payload_bytes,
     })
 }
 
@@ -636,16 +630,16 @@ fn parse_head(value: &Value, path_count: usize) -> Result<HeadV1, SyncError> {
     }
 }
 
-fn optional_bounded_text(
-    value: &Value,
-    constraint: &'static str,
-    limit: usize,
-) -> Result<Option<String>, SyncError> {
+fn optional_bounded_text(value: &Value) -> Result<Option<String>, SyncError> {
     if value.is_null() {
         return Ok(None);
     }
     let value = string(value)?;
-    ensure_limit(constraint, limit, value.len())?;
+    ensure_limit(
+        "MAX_METADATA_FIELD_BYTES",
+        dohc_engine_domain::MAX_METADATA_FIELD_BYTES,
+        value.len(),
+    )?;
     Ok(Some(value.to_owned()))
 }
 
@@ -664,16 +658,8 @@ fn parse_metadata(value: &Value) -> Result<MetadataV1, SyncError> {
     }
     Ok(MetadataV1 {
         origin: origin.to_owned(),
-        summary: optional_bounded_text(
-            field(record, "summary")?,
-            "MAX_METADATA_FIELD_BYTES",
-            dohc_engine_domain::MAX_METADATA_FIELD_BYTES,
-        )?,
-        correlation_id: optional_bounded_text(
-            field(record, "correlationId")?,
-            "MAX_METADATA_FIELD_BYTES",
-            dohc_engine_domain::MAX_METADATA_FIELD_BYTES,
-        )?,
+        summary: optional_bounded_text(field(record, "summary")?)?,
+        correlation_id: optional_bounded_text(field(record, "correlationId")?)?,
     })
 }
 
@@ -2203,9 +2189,7 @@ pub(crate) fn verify_imported_conflict_effect_in_tx(
     }
     let expected = crate::relay::canonical_json_bytes(&parent.shadows[owner.effect_index])?;
     let observed = crate::relay::canonical_json_bytes(&envelope.payload)?;
-    if expected != observed
-        || dohc_engine_storage::hex_sha256(&observed) != parent.shadow_sha256s[owner.effect_index]
-    {
+    if expected != observed {
         return Err(SyncError::CoordinateDiverged);
     }
     if parent_disposition == "refused" {
@@ -2753,14 +2737,7 @@ fn materialization_change(
         version_id: payload.target_version_id.clone(),
         path: payload.paths[head.path_ref].clone(),
         operation,
-        content_kind: content_kind_name(head),
-    }
-}
-
-fn content_kind_name(head: &PresentHeadV1) -> &'static str {
-    match head.content_kind {
-        HeadContentKindV1::Text => "text",
-        HeadContentKindV1::Binary => "binary",
+        content_kind: head.content_kind.as_str(),
     }
 }
 
@@ -2784,7 +2761,7 @@ fn record_kept_version_in_tx(
             payload.target_version_id,
             kept.object_id,
             payload.paths[kept.path_ref],
-            content_kind_name(kept),
+            kept.content_kind.as_str(),
             text_sha,
             binary_sha,
             kept.updated_at_ms,
@@ -4660,11 +4637,7 @@ fn archive_conflicting_successor(
             current.object_id,
             successor.lineage_claim_id,
             transition.predecessor_claim_id,
-            match successor.content_kind {
-                SuccessorContentKindV1::Plaintext => "plaintext",
-                SuccessorContentKindV1::Richdoc => "richdoc",
-                SuccessorContentKindV1::Scene => "scene",
-            },
+            base.content_kind.as_str(),
             payload.paths[payload.result.path_ref()],
             successor.epoch_tag,
             successor.update_blob_sha256,
@@ -7626,8 +7599,11 @@ mod tests {
         assert_eq!(validated.shadows[0]["beforeMetadata"], Value::Null);
         assert_eq!(validated.shadows[1]["conflictEffectIndex"], 1);
         assert_eq!(validated.shadows[1]["beforeMetadata"], Value::Null);
+        let digest = |shadow: &Value| {
+            dohc_engine_storage::hex_sha256(&crate::relay::canonical_json_bytes(shadow).unwrap())
+        };
         assert_eq!(
-            validated.shadow_sha256s,
+            validated.shadows.iter().map(digest).collect::<Vec<_>>(),
             [
                 "6565626bd98b1ba635e6261f86f333829436bcb19b8953632aedc23f93862da6",
                 "a640c8eb7e29218c60ae210ab4fc66a792ae1b89582cb019a0e2177139398e2b",
