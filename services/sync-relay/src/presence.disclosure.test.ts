@@ -1,14 +1,16 @@
-import { createHash } from "node:crypto";
 import { afterEach, expect, it } from "vitest";
 import { PresenceHub } from "./presence";
 import {
+  chatChannelCreate,
   claimWorkspace,
   closeTestStorages,
   json,
   jsonBody,
   request,
+  sha256,
   testHandler,
   testStorage,
+  type ChatOp,
 } from "./testing";
 afterEach(closeTestStorages);
 async function fixture() {
@@ -61,7 +63,36 @@ async function fixture() {
       ),
     );
   };
-  return { storage, presence, names, h, post, share, pub, poll };
+  const append = (seq: number, { opKind, payload }: ChatOp) => {
+    storage.appendLogBatch({
+      workspaceId: "w",
+      originId: "owner-origin",
+      ops: [
+        { originSeq: seq, opKind, recordedAtMs: seq + 1, payloadJson: JSON.stringify(payload) },
+      ],
+    });
+  };
+  const save = (seq: number, path: string, from?: string) => {
+    const hash = sha256("");
+    storage.putBlob({ workspaceId: "w", sha256: hash, content: new Uint8Array(), createdAtMs: 1 });
+    append(seq, {
+      opKind: "moment.append",
+      payload: {
+        objectId: "object",
+        versionId: "main",
+        momentId: "m" + seq,
+        recordedAtMs: seq + 1,
+        operation: from ? "rename" : "write",
+        path,
+        ...(from && { payloadBeforePath: from, payloadBeforeBlobSha256: hash }),
+        payloadAfterPath: path,
+        payloadAfterBlobSha256: hash,
+        payloadAfterContentKind: "text",
+        payloadAfterByteLength: 0,
+      },
+    });
+  };
+  return { storage, presence, names, h, post, share, pub, poll, append, save };
 }
 it("projects document peers per viewer on publish and poll without cross-share identity", async () => {
   const f = await fixture();
@@ -131,58 +162,10 @@ it("rejects identity fields inside awareness, including nested ones", async () =
   expect(f.presence.stats().entries).toBe(0);
 });
 
-async function append(
-  f: Awaited<ReturnType<typeof fixture>>,
-  seq: number,
-  opKind: string,
-  payload: unknown,
-) {
-  f.storage.appendLogBatch({
-    workspaceId: "w",
-    originId: "owner-origin",
-    ops: [
-      {
-        originSeq: seq,
-        opKind,
-        recordedAtMs: seq + 1,
-        payloadJson: JSON.stringify(payload),
-      },
-    ],
-  });
-}
-async function moment(
-  f: Awaited<ReturnType<typeof fixture>>,
-  seq: number,
-  path: string,
-  versionId = "main",
-  objectId = "object",
-  from?: string,
-) {
-  const sha256 = createHash("sha256").update("").digest("hex");
-  f.storage.putBlob({
-    workspaceId: "w",
-    sha256,
-    content: new Uint8Array(),
-    createdAtMs: 1,
-  });
-  await append(f, seq, "moment.append", {
-    objectId,
-    versionId,
-    momentId: "m" + seq,
-    recordedAtMs: seq + 1,
-    operation: from ? "rename" : "write",
-    path,
-    ...(from && { payloadBeforePath: from, payloadBeforeBlobSha256: sha256 }),
-    payloadAfterPath: path,
-    payloadAfterBlobSha256: sha256,
-    payloadAfterContentKind: "text",
-    payloadAfterByteLength: 0,
-  });
-}
 it("resolves object topics from the relay log and refuses unknown objects, wrong workspaces/versions and files that left", async () => {
   const f = await fixture();
   const a = await f.share("alice");
-  await moment(f, 0, "notes/a.md");
+  f.save(0, "notes/a.md");
   for (const prefix of ["scene:", "doc:"]) {
     await f.pub("alice", a, prefix + JSON.stringify(["w", "main", "object"]));
     for (const coordinates of [
@@ -206,7 +189,7 @@ it("resolves object topics from the relay log and refuses unknown objects, wrong
     [1, "notes/.env", 200],
     [2, "private/a.md", 404],
   ] as const) {
-    await moment(f, seq, path, "main", "object", "notes/a.md");
+    f.save(seq, path, "notes/a.md");
     const topic = encodeURIComponent('scene:["w","main","object"]');
     const r = await f.post("alice", `/sync/shares/${a}/presence?topic=${topic}`, { clientId: "x" });
     expect(r.status, path).toBe(status);
@@ -239,25 +222,21 @@ it("never substitutes an email for an account label", async () => {
 
 it("does not let a Group folder grant presence in another channel with a colliding wire id", async () => {
   const f = await fixture();
-  await append(f, 0, "chat.channel.create", {
-    channelId: "group",
-    wireId: "group-wire",
-    slug: "notes",
-    name: "Notes",
-    kind: "channel",
-    type: "both",
-    purpose: "",
-    folderPath: "notes",
-    createdAtMs: 1,
-  });
-  await append(f, 1, "chat.channel.create", {
-    channelId: "private",
-    wireId: "notes/a.md",
-    slug: "private",
-    name: "Private",
-    kind: "channel",
-    createdAtMs: 1,
-  });
+  f.append(
+    0,
+    chatChannelCreate("group-wire", {
+      channelId: "group",
+      slug: "notes",
+      name: "Notes",
+      type: "both",
+      purpose: "",
+      folderPath: "notes",
+    }),
+  );
+  f.append(
+    1,
+    chatChannelCreate("notes/a.md", { channelId: "private", slug: "private", name: "Private" }),
+  );
   const share = await f.post("owner", "/sync/w/shares", {
     channelWireId: "group-wire",
     paths: ["notes"],
@@ -276,7 +255,7 @@ it("invalidates shared peer admission when the share is revoked during awaited l
   const f = await fixture();
   const b = await f.share("bob");
   const topic = 'doc:["w","main","object"]';
-  await moment(f, 0, "notes/a.md");
+  f.save(0, "notes/a.md");
   await f.pub("bob", b, topic, { yc: 7, update: awareness(7, {}) });
   let release!: (label: string) => void;
   let started!: () => void;
