@@ -301,6 +301,16 @@ pub(super) fn parse<T: for<'de> Deserialize<'de>>(value: Value) -> Result<T, Wir
         .map_err(|_| WireError::new(ErrorCode::InvalidParams, "invalid parameters"))
 }
 
+pub(super) fn encode(value: impl serde::Serialize) -> Result<Value, WireError> {
+    serde_json::to_value(value).map_err(|_| WireError::new(ErrorCode::Internal, "encode"))
+}
+
+// Document sessions and held changes have a distinct wire error message.
+pub(super) fn encode_document_response(value: impl serde::Serialize) -> Result<Value, WireError> {
+    serde_json::to_value(value)
+        .map_err(|_| WireError::new(ErrorCode::Internal, "response encode failed"))
+}
+
 pub(crate) fn now_ms() -> Result<i64, WireError> {
     let duration = SystemTime::now()
         .duration_since(UNIX_EPOCH)

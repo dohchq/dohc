@@ -2,7 +2,7 @@ use crate::EngineService;
 use crate::capture_driver::policy_excludes;
 use crate::lock;
 use crate::rpc::error::initial_capture_updating;
-use crate::rpc::request::{OperationCancellation, now_ms, parse};
+use crate::rpc::request::{OperationCancellation, encode, now_ms, parse};
 use dohc_engine_domain::DomainError;
 use dohc_engine_domain::work_references::WorkTargetInput;
 use dohc_engine_files::bounds::outgrows_history;
@@ -132,7 +132,7 @@ impl EngineService {
         };
         let made =
             Self::read_under_ctx(&cancellation, "workReferences.make", async { made }).await?;
-        serde_json::to_value(made).map_err(|_| WireError::new(ErrorCode::Internal, "encode"))
+        encode(made)
     }
 
     pub(super) async fn work_references_resolve(
@@ -154,7 +154,7 @@ impl EngineService {
             ),
         )
         .await?;
-        serde_json::to_value(resolution).map_err(|_| WireError::new(ErrorCode::Internal, "encode"))
+        encode(resolution)
     }
 }
 
