@@ -528,7 +528,6 @@ async fn measured_pass(
             &format!("unrelated-{sample_name}"),
             object,
             path,
-            None,
             "Elsewhere.\n",
         );
     }

@@ -1747,19 +1747,11 @@ async fn import_envelope(
 ) {
     let digest = store.put_binary_blob(update).unwrap();
     let op = dohc_engine_sync::ReplicationEnvelope {
-        settlement_admission: None,
-        admitted_author_snapshot: None,
-        workspace_id: "workspace".into(),
-        origin_id: origin.into(),
-        origin_seq: 0,
         relay_seq: Some(relay_seq),
-        op_kind: "ydoc.update".into(),
-        payload: serde_json::json!({
-            "versionId":"main", "objectId":"object", "path":"notes/plan.md", "contentKind":"richdoc",
-            "updateBlobSha256":digest, "lineageClaimId":lineage, "isBaseState":base
-        }),
         recorded_at_ms: 10 + relay_seq,
+        ..ydoc_row(origin, update, lineage, WINDOW_PATH, base)
     };
+    assert_eq!(op.payload["updateBlobSha256"], digest);
     let mut cache = witness_cache(root).await;
     let applied = loop {
         match settled_apply(store, &mut cache, &op) {
@@ -2635,7 +2627,7 @@ impl Desktop {
 }
 
 struct HostedFeed {
-    scope: std::sync::Mutex<dohc_engine_sync::HostedScope>,
+    scope: dohc_engine_sync::HostedScope,
     rows: std::sync::Mutex<Vec<dohc_engine_sync::ReplicationEnvelope>>,
     blobs: std::sync::Mutex<std::collections::BTreeMap<String, Vec<u8>>>,
     placed: Vec<dohc_engine_sync::ReplicationEnvelope>,
@@ -2645,24 +2637,20 @@ struct HostedFeed {
 impl HostedFeed {
     fn new(documents: &[(&str, &str)]) -> Self {
         Self {
-            scope: std::sync::Mutex::new(Self::scope("scope", documents)),
+            scope: dohc_engine_sync::HostedScope {
+                token: "scope".into(),
+                documents: documents
+                    .iter()
+                    .map(|(object_id, path)| dohc_engine_sync::HostedScopeDocument {
+                        object_id: (*object_id).into(),
+                        path: (*path).into(),
+                    })
+                    .collect(),
+            },
             rows: Default::default(),
             blobs: Default::default(),
             placed: Vec::new(),
             first: 10,
-        }
-    }
-
-    fn scope(token: &str, documents: &[(&str, &str)]) -> dohc_engine_sync::HostedScope {
-        dohc_engine_sync::HostedScope {
-            token: token.into(),
-            documents: documents
-                .iter()
-                .map(|(object_id, path)| dohc_engine_sync::HostedScopeDocument {
-                    object_id: (*object_id).into(),
-                    path: (*path).into(),
-                })
-                .collect(),
         }
     }
 
@@ -2684,17 +2672,7 @@ impl HostedFeed {
         path: &str,
         text: &str,
     ) -> dohc_engine_sync::ReplicationEnvelope {
-        self.write(object_id, path, None, text)
-    }
-
-    fn write(
-        &self,
-        object_id: &str,
-        path: &str,
-        before: Option<&str>,
-        text: &str,
-    ) -> dohc_engine_sync::ReplicationEnvelope {
-        self.write_as("neighbour", object_id, path, before, text)
+        self.write_as("neighbour", object_id, path, text)
     }
 
     fn write_as(
@@ -2702,7 +2680,6 @@ impl HostedFeed {
         origin: &str,
         object_id: &str,
         path: &str,
-        before: Option<&str>,
         text: &str,
     ) -> dohc_engine_sync::ReplicationEnvelope {
         let origin_seq = self
@@ -2713,34 +2690,13 @@ impl HostedFeed {
             .filter(|op| op.origin_id == origin)
             .count() as i64;
         let sha = hex_sha256(text.as_bytes());
-        let mut payload = serde_json::json!({
+        let payload = serde_json::json!({
             "momentId": format!("moment-{origin}-{origin_seq}"), "versionId": "main",
             "objectId": object_id, "objectCreatedAtMs": 1, "path": path, "recordedAtMs": 2_000,
             "operation": "write", "payloadBeforeBlobSha256": null, "payloadBeforePath": null,
             "payloadAfterBlobSha256": sha, "payloadAfterPath": path,
             "metadata": {"origin": "sync"}, "beforePresent": "absent"
         });
-        if let Some(before) = before {
-            let before_sha = hex_sha256(before.as_bytes());
-            let fields = payload.as_object_mut().unwrap();
-            for (name, value) in [
-                ("payloadBeforeBlobSha256", serde_json::json!(before_sha)),
-                ("payloadBeforePath", serde_json::json!(path)),
-                ("beforePresent", serde_json::json!("present")),
-                ("beforeObjectId", serde_json::json!(object_id)),
-                ("beforeVersionId", serde_json::json!("main")),
-                ("beforePath", serde_json::json!(path)),
-                ("beforeBlobSha256", serde_json::json!(before_sha)),
-                ("beforeContentKind", serde_json::json!("text")),
-                ("beforeUpdatedAtMs", serde_json::json!(2_000)),
-                (
-                    "beforeLatestMomentId",
-                    serde_json::json!(format!("moment-{origin}-{}", origin_seq - 1)),
-                ),
-            ] {
-                fields.insert(name.into(), value);
-            }
-        }
         self.serve(
             dohc_engine_sync::ReplicationEnvelope {
                 settlement_admission: None,
@@ -2771,7 +2727,7 @@ impl dohc_engine_sync::RelayTransport for HostedFeed {
         &self,
         req: dohc_engine_sync::HostedPullRequest,
     ) -> Result<dohc_engine_sync::HostedPullResponse, dohc_engine_sync::RelayError> {
-        let scope = self.scope.lock().unwrap().clone();
+        let scope = self.scope.clone();
         let current = req.scope_token.as_deref() == Some(scope.token.as_str());
         let ops: Vec<_> = self
             .rows
@@ -2849,24 +2805,19 @@ impl dohc_engine_sync::RelayTransport for HostedFeed {
     }
 }
 
-/// One hosted pass of the host over `client`'s feed, in the relay namespace
-/// its owner activations ran in, run to its end as the actor's relay
-/// coordinator runs it: each released-tail validation it waits for completes
-/// on the worker, and the pass goes on from where it stopped.
+/// Run a hosted pass in the caller's relay namespace. As in the actor's relay
+/// coordinator, wait for each released-tail validation on the worker and
+/// resume the pass where it stopped.
 fn hosted_pass(
     store: &mut EngineStore,
     client: &dohc_engine_sync::RelaySyncClient<HostedFeed>,
     cache: &mut dohc_engine_collab::WriterDocCache,
+    namespace: &str,
+    leases: &dyn dohc_engine_sync::LeaseProbe,
 ) -> dohc_engine_sync::HostedPassOutcome {
     loop {
-        match client.pull_hosted_workspace(
-            store,
-            cache,
-            "workspace",
-            "relay",
-            &NoFaults,
-            &dohc_engine_sync::NoLiveLeases,
-        ) {
+        match client.pull_hosted_workspace(store, cache, "workspace", namespace, &NoFaults, leases)
+        {
             Err(dohc_engine_sync::RelayError::ValidationPending(pending)) => {
                 pending.validate().wait().unwrap();
             }
@@ -2944,7 +2895,13 @@ async fn a_safe_desktop_append_applies_in_the_released_window_and_the_successor_
     let append = feed.serve(append, bytes);
     let client = dohc_engine_sync::RelaySyncClient::new(feed);
     let mut cache = w.cache();
-    let pass = hosted_pass(&mut w.store, &client, &mut cache);
+    let pass = hosted_pass(
+        &mut w.store,
+        &client,
+        &mut cache,
+        "relay",
+        &dohc_engine_sync::NoLiveLeases,
+    );
     assert_eq!(pass.applied, 1, "{:?}", pass.pending_cursor);
     assert!(journaled(&w.store, &append));
     let text = w.text();
@@ -2957,7 +2914,13 @@ async fn a_safe_desktop_append_applies_in_the_released_window_and_the_successor_
         .await;
     let native = w.native();
     client.transport().serve(fold, bytes);
-    hosted_pass(&mut w.store, &client, &mut cache);
+    hosted_pass(
+        &mut w.store,
+        &client,
+        &mut cache,
+        "relay",
+        &dohc_engine_sync::NoLiveLeases,
+    );
     assert_eq!(w.native(), native);
     let cached = w
         .store
@@ -2991,19 +2954,7 @@ async fn a_safe_desktop_append_applies_in_the_released_window_and_the_successor_
         applied.primary
     );
     assert!(w.text().contains("After the held fold") && w.text().contains(RETAINED));
-    let committed = client
-        .commit_hosted_cursor(
-            &mut w.store,
-            "workspace",
-            pass.pending_cursor.as_ref().unwrap(),
-            &ReleasedTails::uncached(),
-            &NoFaults,
-        )
-        .unwrap();
-    assert!(matches!(
-        committed,
-        dohc_engine_storage::TxnOutcome::Committed(_)
-    ));
+    pass_commit(&mut w.store, &client, &pass);
     w.actor
         .materialize_replay_pending(w.root.path().to_owned(), "workspace".into(), 50)
         .await
@@ -3078,28 +3029,6 @@ impl dohc_engine_sync::LeaseProbe for WindowLive {
     }
 }
 
-fn live_hosted_pass(
-    store: &mut EngineStore,
-    client: &dohc_engine_sync::RelaySyncClient<HostedFeed>,
-) -> dohc_engine_sync::HostedPassOutcome {
-    let mut cache = dohc_engine_collab::WriterDocCache::new();
-    loop {
-        match client.pull_hosted_workspace(
-            store,
-            &mut cache,
-            "workspace",
-            "relay",
-            &NoFaults,
-            &WindowLive,
-        ) {
-            Err(dohc_engine_sync::RelayError::ValidationPending(pending)) => {
-                pending.validate().wait().unwrap();
-            }
-            pass => return pass.unwrap(),
-        }
-    }
-}
-
 fn settled_drain(w: &mut RetainedWindow) -> dohc_engine_sync::YdocDrainResult {
     let mut cache = w.cache();
     let store = &mut w.store;
@@ -3151,7 +3080,13 @@ async fn held_for_a_queued_fold() -> (
     let feed = HostedFeed::new(&[("object", WINDOW_PATH)]);
     feed.serve(fold, fold_bytes);
     let client = dohc_engine_sync::RelaySyncClient::new(feed);
-    let live = live_hosted_pass(&mut w.store, &client);
+    let live = hosted_pass(
+        &mut w.store,
+        &client,
+        &mut dohc_engine_collab::WriterDocCache::new(),
+        "relay",
+        &WindowLive,
+    );
     assert!(pass_commit(&mut w.store, &client, &live).committed);
     let hold = settled_drain(&mut w)
         .released_hold
@@ -3170,17 +3105,13 @@ fn inspected_window(store: &EngineStore) -> dohc_engine_sync::HeldDocumentInspec
         .expect("the window document is held")
 }
 
-/// Queue, past the store's checks, an owner edit only the released lineage's
-/// outbox holds: a pending entry beside the retained delivery's, whose bytes
-/// add `text` to the head, with `stored` under its digest. Answers its
-/// contribution.
-fn outbox_only(w: &mut RetainedWindow, text: &str) -> RetainedContribution {
+/// Queue an unattributed edit only the released lineage's outbox holds.
+fn outbox_only(w: &mut RetainedWindow, text: &str) {
     let writer = Ydoc::wire();
     writer.apply(&w.native()).unwrap();
     let update = writer.richdoc_append_paragraph(text);
-    let digest = hex_sha256(&update);
-    w.store.put_binary_blob(&update).unwrap();
-    write_unchecked(
+    let digest = w.store.put_binary_blob(&update).unwrap();
+    let inserted = write_unchecked(
         w,
         &format!(
             "CREATE TEMP TABLE drafted AS SELECT * FROM owner_ydoc_outbox_entries WHERE delivery_id='{}';
@@ -3193,27 +3124,10 @@ fn outbox_only(w: &mut RetainedWindow, text: &str) -> RetainedContribution {
             update.len()
         ),
     );
-    let (outbox_id, sequence): (String, i64) = w
-        .store
-        .read_with(|conn| {
-            conn.query_row(
-                "SELECT outbox_id,sequence FROM owner_ydoc_outbox_entries WHERE delivery_id='outbox-only'",
-                [],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )
-        })
-        .unwrap();
-    RetainedContribution::Outbox {
-        outbox_id,
-        sequence,
-        delivery_id: "outbox-only".into(),
-        update_digest: digest,
-        // The draft declares no one, as the unattributed edit it copies.
-        authors: RetainedAuthors::credited(None, None).unwrap(),
-    }
+    assert_eq!(inserted, 1, "one draft was inserted");
 }
 
-fn rebound(w: &mut RetainedWindow) -> Box<ReleasedLineageBinding> {
+fn rebound(w: &mut RetainedWindow) {
     let Some(dohc_engine_sync::HostedHold::ReleasedLineageUnsettled {
         binding,
         binding_stale: false,
@@ -3226,7 +3140,6 @@ fn rebound(w: &mut RetainedWindow) -> Box<ReleasedLineageBinding> {
         inspected_window(&w.store).document.binding_digest,
         binding.digest()
     );
-    binding
 }
 
 fn seed_head(store: &mut EngineStore, object_id: &str, path: &str, text: &str) {
@@ -3251,12 +3164,17 @@ fn seed_head(store: &mut EngineStore, object_id: &str, path: &str, text: &str) {
         .unwrap();
 }
 
-fn write_unchecked(w: &RetainedWindow, sql: &str) {
+fn write_unchecked(w: &RetainedWindow, sql: &str) -> u64 {
     let raw = rusqlite::Connection::open(engine_db_path(&w.root).unwrap()).unwrap();
+    raw.busy_timeout(std::time::Duration::from_millis(u64::from(
+        dohc_engine_storage::ENGINE_SQLITE_BUSY_TIMEOUT_MS,
+    )))
+    .unwrap();
     raw.execute_batch(&format!(
         "PRAGMA foreign_keys=OFF; PRAGMA ignore_check_constraints=ON; {sql}"
     ))
     .unwrap();
+    raw.changes()
 }
 
 const APPLIED_EXACTLY: &str = "INSERT INTO live_device_update_applications (relay_database_namespace,
@@ -3402,6 +3320,8 @@ async fn held_pass() -> HeldPass {
         &mut w.store,
         &client,
         &mut dohc_engine_collab::WriterDocCache::new(),
+        "relay",
+        &dohc_engine_sync::NoLiveLeases,
     );
     assert!(stopped_before(&pass, &fold), "{:?}", pass.pending_cursor);
     (w, desktop, client, pass)
@@ -3567,11 +3487,7 @@ async fn a_desktop_delete_rename_or_binary_write_never_retires_what_a_released_c
     ] {
         let case = format!("{change:?}, {retained:?}");
         let mut w = retained_window(retained).await;
-        execute(
-            &mut w.store,
-            "INSERT INTO hosted_documents(workspace_id,object_id,path,state,scope_generation)
-            VALUES ('workspace','neighbour','notes/neighbour.md','ready',1)",
-        );
+        add_neighbour(&mut w.store);
         let desktop = desktop_of(&w.base, &w.lineage, &[]).await;
         let updates = desktop.updates_journaled();
         let (op, bytes) = desktop.change(change).await;
@@ -3598,6 +3514,8 @@ async fn a_desktop_delete_rename_or_binary_write_never_retires_what_a_released_c
             &mut w.store,
             &client,
             &mut dohc_engine_collab::WriterDocCache::new(),
+            "relay",
+            &dohc_engine_sync::NoLiveLeases,
         );
         unchanged(&w, "the pass");
         assert_eq!(pass.applied, 1, "{case}: the neighbour");
@@ -3608,19 +3526,7 @@ async fn a_desktop_delete_rename_or_binary_write_never_retires_what_a_released_c
             "{case}: {:?}",
             pass.pending_cursor
         );
-        let committed = client
-            .commit_hosted_cursor(
-                &mut w.store,
-                "workspace",
-                pass.pending_cursor.as_ref().unwrap(),
-                &ReleasedTails::uncached(),
-                &NoFaults,
-            )
-            .unwrap();
-        assert!(
-            matches!(committed, dohc_engine_storage::TxnOutcome::Committed(_)),
-            "{case}"
-        );
+        pass_commit(&mut w.store, &client, &pass);
         w.store.put_binary_blob(&bytes).unwrap();
         let held = settled_apply(
             &mut w.store,
@@ -3682,36 +3588,37 @@ fn hosted_status(store: &EngineStore, object_id: &str) -> dohc_engine_sync::Host
 
 fn host_write(
     store: &EngineStore,
-    path: &str,
-    text: &str,
-) -> (dohc_engine_sync::ReplicationEnvelope, Vec<u8>) {
+    binding: &dohc_engine_collab::LiveObjectBinding,
+    origin: &str,
+    moment: &str,
+    after_sha: &str,
+) -> dohc_engine_sync::ReplicationEnvelope {
     let (sha, latest, updated): (String, String, i64) = store
         .read_with(|conn| {
             conn.query_row(
-                "SELECT blob_sha256,latest_moment_id,updated_at_ms FROM snapshots WHERE object_id='object'",
-                [],
+                "SELECT blob_sha256,latest_moment_id,updated_at_ms FROM snapshots WHERE object_id=?1",
+                [&binding.object_id],
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )
         })
         .unwrap();
-    let op = dohc_engine_sync::ReplicationEnvelope {
+    dohc_engine_sync::ReplicationEnvelope {
         settlement_admission: None,
         admitted_author_snapshot: None,
         workspace_id: "workspace".into(),
-        origin_id: "writer".into(),
+        origin_id: origin.into(),
         origin_seq: 0,
         relay_seq: None,
         op_kind: "moment.append".into(),
         payload: serde_json::json!({
-            "momentId": "host-write", "versionId": "main", "objectId": "object",
-            "path": path, "recordedAtMs": 2_000, "operation": "write",
-            "payloadBeforeBlobSha256": sha, "payloadBeforePath": WINDOW_PATH,
-            "payloadAfterBlobSha256": hex_sha256(text.as_bytes()), "payloadAfterPath": path,
-            "metadata": {"origin": "sync"}, "beforePresent": "present", "beforeObjectId": "object",
-            "beforeVersionId": "main", "beforePath": WINDOW_PATH, "beforeBlobSha256": sha,
+            "momentId": moment, "versionId": "main", "objectId": binding.object_id,
+            "path": binding.current_path, "recordedAtMs": 2_000, "operation": "write",
+            "payloadBeforeBlobSha256": sha, "payloadBeforePath": binding.current_path,
+            "payloadAfterBlobSha256": after_sha, "payloadAfterPath": binding.current_path,
+            "metadata": {"origin": "sync"}, "beforePresent": "present", "beforeObjectId": binding.object_id,
+            "beforeVersionId": "main", "beforePath": binding.current_path, "beforeBlobSha256": sha,
             "beforeContentKind": "text", "beforeUpdatedAtMs": updated, "beforeLatestMomentId": latest
         }),
         recorded_at_ms: 2_000,
-    };
-    (op, text.as_bytes().to_vec())
+    }
 }
