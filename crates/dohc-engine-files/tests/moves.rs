@@ -4,9 +4,9 @@ use common::Scratch;
 use dohc_engine_files::{
     CancellationToken, CaptureError, CaptureOp, CaptureSink, IngestOutcome, IngestReason,
     MAX_CAPTURE_BINARY_BYTES, MAX_CAPTURE_SECRET_BYTES, ManifestEntry, MoveOutcome, MovePair,
-    ReconcileController, ReconcilePlan, ReconcileRun, RespelledRetire, Respelling, RetireOutcome,
-    ScanBounds, ScanGeneration, ScanIoFaultInjector, ScanIoOperation, ScanManifest, Scanner,
-    apply_then_ack, move_apart,
+    ReconcileController, ReconcilePlan, RespelledRetire, Respelling, RetireOutcome, ScanBounds,
+    ScanGeneration, ScanIoFaultInjector, ScanIoOperation, ScanManifest, Scanner, apply_then_ack,
+    move_apart,
 };
 use dohc_engine_storage::NoFaults;
 use std::collections::BTreeSet;
@@ -43,18 +43,15 @@ impl Workspace {
     }
 
     fn plan(&mut self) -> ReconcilePlan {
-        match self
-            .controller
-            .reconcile(
-                &self.scanner,
-                self.scratch.path(),
-                &CancellationToken::new(),
-            )
-            .expect("reconcile")
-        {
-            ReconcileRun::Completed(plan) => *plan,
-            other => panic!("expected a plan, got {other:?}"),
-        }
+        common::completed_plan(
+            self.controller
+                .reconcile(
+                    &self.scanner,
+                    self.scratch.path(),
+                    &CancellationToken::new(),
+                )
+                .expect("reconcile"),
+        )
     }
 
     fn apply(&mut self, plan: &ReconcilePlan, sink: &mut Sink) {

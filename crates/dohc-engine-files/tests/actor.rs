@@ -1,39 +1,8 @@
-//! FilesActor traces: scan/reconcile
-//! round-trip through the async command loop while the blocking scan/hash work
-//! stays on the dedicated worker thread; the injected watcher-overflow signal
-//! driving a dirty-generation reconcile; a deadline that trips cleanly; and
-//! deterministic close/Drop tearing down the hash pool.
+//! An overflow while a capture plan is in flight keeps the actor dirty.
 
-use crate::common;
-
-use common::Scratch;
-use dohc_engine_files::{
-    CancellationToken, CaptureError, CaptureSink, FilesActor, IngestOutcome, IngestReason,
-    ReconcileRun, RetireOutcome, ScanBounds, apply_reconcile_plan,
-};
+use crate::common::{AcceptAll, Scratch, completed_plan};
+use dohc_engine_files::{CancellationToken, FilesActor, ScanBounds, apply_reconcile_plan};
 use dohc_engine_storage::NoFaults;
-
-struct AcceptAll;
-
-impl CaptureSink for AcceptAll {
-    fn ingest(
-        &mut self,
-        _path: &str,
-        size: u64,
-        sha256: &str,
-        _media_type: &str,
-        _reason: IngestReason,
-    ) -> Result<IngestOutcome, CaptureError> {
-        Ok(IngestOutcome::Captured {
-            size,
-            sha256: sha256.to_owned(),
-        })
-    }
-
-    fn retire(&mut self, _path: &str) -> Result<RetireOutcome, CaptureError> {
-        Ok(RetireOutcome::Retired)
-    }
-}
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn overflow_between_prepare_and_ack_is_not_cleared_by_the_older_receipt() {
@@ -47,10 +16,7 @@ async fn overflow_between_prepare_and_ack_is_not_cleared_by_the_older_receipt() 
         .reconcile(CancellationToken::new())
         .await
         .expect("prepare");
-    let plan = match run {
-        ReconcileRun::Completed(plan) => *plan,
-        other => panic!("expected plan, got {other:?}"),
-    };
+    let plan = completed_plan(run);
     let result = apply_reconcile_plan(&plan, &mut AcceptAll, &NoFaults);
 
     handle.notify_overflow();
