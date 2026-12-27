@@ -859,7 +859,6 @@ impl EngineService {
                 Box::pin(self.conflicts_resolve(
                     &ctx,
                     request.id,
-                    request.deadline_ms,
                     request.workspace,
                     request.params,
                     request.idempotency_key,

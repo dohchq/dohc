@@ -48,12 +48,8 @@ pub(super) fn json_string_encoded_len(text: &str) -> usize {
     })
 }
 
-/// The encoded size of the response envelope that will carry this result —
-/// what the control frame actually holds. The mirror of
-/// `resolve_request_encoded_bytes`, and measured the same way: through the
-/// encoder the transport itself uses, with the result slot filled by an empty
-/// object and its two bytes taken back. Nothing is reserved and nothing is
-/// estimated, so a result one byte inside the frame still crosses.
+/// Measure the encoded response without cloning the result. Replace the
+/// empty result object's two bytes with the size of the actual result.
 pub(super) fn response_encoded_bytes(id: u64, result: &Value) -> usize {
     let envelope =
         dohc_engine_protocol::wire::Envelope::Response(dohc_engine_protocol::wire::Response {
@@ -156,18 +152,12 @@ impl BlobEgressBudget {
     }
 }
 
-/// The most one serialized row may occupy: safely under the 1 MiB frame
-/// limit with envelope headroom.
+/// Leave envelope headroom even at the minimum negotiated frame of 1 MiB.
 pub(super) const SINGLE_ROW_HARD_CAP_BYTES: usize = 700 * 1024;
 
-/// What one whole RESPONSE is bounded by: the control frame that has to carry
-/// it. A per-row or per-body cap cannot stand in for this — a response serves
-/// more than its largest part (`conflicts.list` appends the continuation after
-/// its rows; `conflicts.resolve` answers a conflict, a write and a delete),
-/// and the daemon's writer treats an over-frame answer as fatal rather than
-/// answering it.
-// Authored blob requests need a larger transport frame; response pagination
-// and blob egress retain their existing in-band budget.
+/// Budget for the entire encoded response, including continuations and
+/// any write and delete records. The default control frame is larger to
+/// accommodate authored blob requests.
 pub(super) const RESPONSE_FRAME_BYTES: usize = 8 * 1024 * 1024;
 
 #[derive(Deserialize)]

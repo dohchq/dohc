@@ -3,8 +3,10 @@ use crate::common;
 use common::*;
 use dohc_engine_protocol::{
     error::ErrorCode,
+    frame::FRAME_HEADER_LEN,
+    limits::WireLimits,
     transport::{EngineTransport, InProcessTransport, RequestContext},
-    wire::WorkspaceHandle,
+    wire::{Envelope, WorkspaceHandle, decode_control, encode_control},
 };
 use dohc_engine_testkit::ScratchDir;
 use dohc_workspace_engine::EngineService;
@@ -205,6 +207,67 @@ async fn conflict_list_and_resolve_are_isolated_by_workspace() {
     assert_eq!(
         workspace_a_conflicts.result["conflicts"][0]["status"],
         "open"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn combined_resolution_can_exceed_the_response_budget_on_the_wire() {
+    let (_scratch, transport, handle, workspace_id) = fixture("combined").await;
+    let mut payload = conflict_payload(&workspace_id, 0, "incoming");
+    // A non-sync conflict with no live file at this path.
+    payload["conflict"]["metadata"]["origin"] = json!("api");
+    payload["conflict"]["base"]["snapshot"] = Value::Null;
+    payload["conflict"]["current"]["snapshot"] = Value::Null;
+    transport
+        .call(
+            RequestContext::unbounded(),
+            request(10, "conflicts.open", Some(handle.clone()), payload),
+        )
+        .await
+        .expect("open conflict for combined resolution");
+
+    // Escaping doubles the body before the envelope adds its own fields.
+    let text = "\"".repeat(4 * 1024 * 1024);
+    let resolve = keyed_request(
+        11,
+        "conflicts.resolve",
+        Some(handle),
+        "combined-resolve",
+        json!({ "local": {
+            "conflictId": "conflict-000",
+            "resolution": "apply-merged",
+            "mergedText": text,
+            "objectId": "resolved-object",
+            "writeMomentId": "merged-write",
+            "deleteMomentId": "merged-delete",
+            "metadataOrigin": "api",
+            "nowMs": 30,
+        }}),
+    );
+    let limits = WireLimits::default();
+    let frame = encode_control(&Envelope::Request(resolve), &limits).expect("encode resolve");
+    let payload = &frame[FRAME_HEADER_LEN..];
+    assert!(payload.len() > 8 * 1024 * 1024);
+    let Envelope::Request(resolve) = decode_control(payload, &limits).expect("decode resolve")
+    else {
+        panic!("expected a resolve request");
+    };
+    drop(frame);
+
+    let resolved = transport
+        .call(RequestContext::unbounded(), resolve)
+        .await
+        .expect("resolve combined text within the control frame");
+    let conflict = &resolved.result["conflict"];
+    assert_eq!(conflict["status"], "resolved");
+    assert_eq!(conflict["chosenFrom"], "merged");
+    assert_eq!(conflict["resolution"], "applied-merged");
+    let snapshot = &resolved.result["write"]["snapshot"];
+    assert_eq!(snapshot["text"], Value::Null);
+    assert_eq!(snapshot["byteLength"], text.len());
+    assert_eq!(
+        snapshot["blobSha256"],
+        dohc_engine_storage::hex_sha256(text.as_bytes())
     );
 }
 

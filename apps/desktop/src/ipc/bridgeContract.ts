@@ -3556,19 +3556,11 @@ export type PresenceResult = z.infer<typeof PresenceResult>;
 // `compareVersionFilesPage` hydrates each differing path by `readTextBlob`,
 // and `listTextConflicts` hydrates through `versionedText.readBlob` each side
 // the engine withheld from a row past 8 MiB minus envelope headroom
-// (`conflicts_list`, crates/dohc-workspace-engine/src/lib.rs).
+// (`conflicts_list`, crates/dohc-workspace-engine/src/rpc/conflicts.rs).
 //
-// Do not add a second hand-copied constant. The one place the client mirrors
-// the frame cap is `engineTextLimits.ts`, where `CONFLICT_ROW_HARD_CAP_BYTES`
-// is derived from the frame constant the drift guard covers.
-//
-// The combined resolution (`keep-combined` below) is the one request use, and
-// its contract is not this one: the engine bounds a combined resolution by the
-// control frame that carries the whole request, measured in JSON-encoded bytes
-// (`crates/dohc-workspace-engine/src/lib.rs`, `resolve_request_encoded_bytes`).
-// Escaping counts: a newline-heavy body is twice its raw size on the wire, and
-// this character bound cannot see that. This bound only keeps an unbounded
-// string off the wire; the engine decides what applies.
+// For a combined resolution the engine client also checks the whole encoded
+// request against the negotiated frame size. JSON escaping can double the
+// size of a newline-heavy body on the wire.
 const VERSION_TEXT = engineStoredText("version text");
 
 export const WorkspaceVersionRecord = z.object({

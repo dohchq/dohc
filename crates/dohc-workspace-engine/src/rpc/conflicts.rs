@@ -45,41 +45,6 @@ use serde_json::Value;
 use serde_json::json;
 use std::sync::Arc;
 
-/// The encoded size of the request envelope that carried these params — what
-/// the control frame actually held.
-///
-/// Every field is the caller'S OWN: this request's id, deadline, workspace
-/// handle, idempotency key and params, re-encoded by the same encoder the
-/// transport uses. Nothing is reserved and nothing is substituted. A
-/// worst-case stand-in for a field the daemon can read (this one used
-/// `u64::MAX` and `u32::MAX` for the id and deadline) inflates the total by
-/// about thirty bytes, which rejects requests that did cross the frame and
-/// reports a size that never existed — a limit must name what happened.
-fn resolve_request_encoded_bytes(
-    id: u64,
-    deadline_ms: Option<u32>,
-    handle: Option<&WorkspaceHandle>,
-    idempotency_key: Option<&str>,
-    params: &Value,
-) -> usize {
-    let envelope =
-        dohc_engine_protocol::wire::Envelope::Request(dohc_engine_protocol::wire::Request {
-            id,
-            method: "conflicts.resolve".to_owned(),
-            workspace: handle.cloned(),
-            deadline_ms,
-            idempotency_key: idempotency_key.map(str::to_owned),
-            progress: false,
-            params: json!({}),
-        });
-    let envelope_bytes = serde_json::to_vec(&envelope).map_or(usize::MAX, |bytes| bytes.len());
-    let params_bytes = serde_json::to_vec(params).map_or(usize::MAX, |bytes| bytes.len());
-    // `- 2` drops the empty object measured in the params slot.
-    envelope_bytes
-        .saturating_sub(2)
-        .saturating_add(params_bytes)
-}
-
 /// What a resolve answer spends on everything the REQUEST supplies, each
 /// string counted at the number of places the answer serves it.
 ///
@@ -104,32 +69,13 @@ const CONFLICTS_PAGE_BYTE_BUDGET: usize = 256 * 1024;
 const CONFLICTS_RESPONSE_ROW_LIMIT: usize =
     dohc_engine_domain::TEXT_CONFLICT_QUERY_LIMIT as usize - 1;
 
-/// The most one serialized conflict row may carry in band: the negotiated
-/// 8 MiB control frame, retaining explicit envelope and continuation
-/// headroom. A row past it is degraded, not refused — `conflicts_list`
-/// withholds its over-cap side bodies, and the caller hydrates them through
-/// `versionedText.readBlob`.
+/// Reserve 64 KiB of the response budget for the envelope and continuation.
+/// Larger rows omit side bodies for callers to fetch via `versionedText.readBlob`.
 const CONFLICT_ROW_HARD_CAP_BYTES: usize = RESPONSE_FRAME_BYTES - 64 * 1024;
-
-/// What a hand-combined resolution is bounded by: the control frame that has
-/// to carry the whole REQUEST. Not the body alone, and not a fixed headroom
-/// beside it — the same request also carries two 16 KiB metadata fields, a
-/// path, four identifiers and an idempotency key, each of which can double
-/// under escaping. Every conflict a caller can list can still be combined and
-/// applied; what a body gets is whatever the rest of its request leaves.
-///
-/// MEASURED ON THE ENCODED REQUEST (`resolve_request_encoded_bytes`). The
-/// frame carries encoded bytes and `check_string` bounds decoded ones, so
-/// escaping is invisible to every other limit on this path: 4,194,304
-/// newlines are 4 MiB raw and 8 MiB encoded.
-const RESOLVE_REQUEST_FRAME_BYTES: usize = 8 * 1024 * 1024;
 
 /// What a fully withheld resolve answer spends on JSON keys, punctuation and
 /// every fixed-width field beside them — 64-hex digests, i64 counters, enum
 /// strings, the `inbandLimitBytes` numbers each withheld body leaves behind.
-/// `a_fully_withheld_resolve_answer_fits_its_scaffolding_allowance` measures
-/// the real figure against this, which is why it is public: a test carrying
-/// its own copy of the number would pass whatever this held.
 pub const RESOLVE_ANSWER_SCAFFOLDING_BYTES: usize = 64 * 1024;
 
 /// The one part of a resolve answer that no request supplies and no conflict
@@ -363,19 +309,8 @@ fn parse_resolution(raw: &str) -> Result<ConflictResolution, WireError> {
 /// The answer to one local resolution, each body withheld past the in-band
 /// cap, or every body withheld when `withhold_all` is set.
 ///
-/// One rule bounds this whole answer, because no part of it may grow with a
-/// body. The answer carries five text bodies — three sides, the settled
-/// snapshot, and the moment's before and after — and one control frame has to
-/// hold all of them. Withholding each past 128 KiB caps the answer at five
-/// residuals plus metadata, about 640 KiB inside an 8 MiB frame. Withhold
-/// only some of them and a conflict whose row approaches
-/// `CONFLICT_ROW_HARD_CAP_BYTES` still overruns the frame — and the daemon's
-/// writer treats an oversized answer as a fatal transport error after the
-/// resolution has committed.
-///
-/// The conflict listing shares the withholding, not the trigger: it carries
-/// bodies in band up to `CONFLICT_ROW_HARD_CAP_BYTES` per row, and degrades
-/// only a row past that (`conflicts_list`).
+/// Cap each side, snapshot and moment body individually. When their sum
+/// with metadata exceeds the response budget, withhold all bodies together.
 fn resolve_answer_json(
     result: &ResolveTextConflictResult,
     placed: bool,
@@ -428,13 +363,9 @@ fn conflict_json(conflict: &TextConflict, body: TextBody) -> Value {
         "sourceVersionId": conflict.source_version_id,
         "createdAtMs": conflict.created_at_ms,
         "updatedAtMs": conflict.updated_at_ms,
-        "status": format!("{:?}", conflict.status).to_lowercase(),
-        "chosenFrom": format!("{:?}", conflict.chosen_from).to_lowercase(),
-        "resolution": conflict.resolution.map(|value| match value {
-            ConflictResolution::KeptCurrent => "kept-current",
-            ConflictResolution::AppliedIncoming => "applied-incoming",
-            ConflictResolution::AppliedMerged => "applied-merged",
-        }),
+        "status": conflict.status.as_str(),
+        "chosenFrom": conflict.chosen_from.as_str(),
+        "resolution": conflict.resolution.map(ConflictResolution::as_str),
         "metadata": {
             "origin": conflict.metadata.origin,
             "summary": conflict.metadata.summary,
@@ -471,10 +402,7 @@ fn listed_conflict_json(listed: &ListedTextConflict, body: TextBody) -> Value {
 fn conflict_state_json(state: &ConflictFileState, body: TextBody) -> Value {
     json!({
         "path": state.path,
-        "contentKind": match state.content_kind {
-            ConflictContentKind::Text => "text",
-            ConflictContentKind::Binary => "binary",
-        },
+        "contentKind": state.content_kind.as_str(),
         "snapshot": state.snapshot.as_ref().map(|snapshot| snapshot_json(snapshot, body)),
         "binarySha256": state.binary_sha256,
         "binaryByteLength": state.binary_byte_length,
@@ -597,13 +525,8 @@ impl EngineService {
             CONFLICT_ROW_HARD_CAP_BYTES,
         );
         if included == 0 && !conflicts.is_empty() {
-            // The last line of defense, not dead code: withholding nulls only
-            // the side bodies, so this fires for a row still over the cap on
-            // what remains — which is why every string that survives
-            // withholding is bounded before persistence, at the shared path
-            // both open routes funnel through
-            // (`insert_text_conflict_if_absent`). A named refusal beats an
-            // over-frame response the daemon's writer treats as fatal.
+            // Only side bodies can be withheld. The shared conflict insert
+            // path bounds the remaining strings before persistence.
             let observed = rows
                 .first()
                 .and_then(|row| serde_json::to_string(row).ok())
@@ -631,12 +554,8 @@ impl EngineService {
             })
         };
         let mut page = page_json(&rows[..included]);
-        // The cap above bounds a ROW; the frame carries the PAGE. The
-        // continuation is appended after the cut — a second copy of one row's
-        // id — and a body admitted in band can leave no room for it, so a row
-        // and a cursor that are each admissible still cross together. Measure
-        // the encoded response, and past the frame withhold every body on
-        // every row: the sum is what crossed, so the remedy is the sum.
+        // The continuation repeats the last id outside the row. Measure the
+        // entire page and drop all bodies if it exceeds the response budget.
         //
         // The withheld page fits. A fully withheld row costs its non-withheld
         // strings plus scaffolding — `CONFLICT_METADATA_BUDGET_BYTES` plus
@@ -654,14 +573,11 @@ impl EngineService {
             page = page_json(&withheld);
             let observed = response_encoded_bytes(id, &page);
             if observed > RESPONSE_FRAME_BYTES {
-                // The last line of defense for the page, in the shape the row
-                // guard above already has: a named refusal beats an over-frame
-                // response the daemon's writer treats as fatal.
                 return Err(WireError::new(
                     ErrorCode::LimitExceeded,
                     format!(
                         "conflict-page-exceeds-wire-limit: a conflicts.list response is capped \
-                         at the negotiated control frame of {RESPONSE_FRAME_BYTES} encoded \
+                         at {RESPONSE_FRAME_BYTES} encoded \
                          bytes; observed {observed} encoded bytes after withholding every body"
                     ),
                 ));
@@ -722,18 +638,10 @@ impl EngineService {
         &self,
         ctx: &RequestContext,
         id: u64,
-        deadline_ms: Option<u32>,
         handle: Option<WorkspaceHandle>,
         params: Value,
         request_id: Option<String>,
     ) -> Result<Value, WireError> {
-        let encoded_request = resolve_request_encoded_bytes(
-            id,
-            deadline_ms,
-            handle.as_ref(),
-            request_id.as_deref(),
-            &params,
-        );
         let params: ConflictResolveParams = parse(params)?;
         let open = self.open(handle.as_ref())?;
         let cancellation = OperationCancellation::new(ctx);
@@ -788,13 +696,10 @@ impl EngineService {
             local.metadata_correlation_id.as_deref(),
         )?;
         let metadata_origin = validated_origin(Some(&local.metadata_origin))?;
-        // The answer is built after the mutation commits. Withholding (below)
-        // takes out every body, never the strings beside them, so an answer
-        // whose withheld form still passes the frame cannot be sent, and a
-        // transport limit becomes a lost acknowledgement. So the answer is
-        // bounded before anything is written: reserve what this request's own
-        // fields will spend, and the resolve transaction refuses inside
-        // itself, without writing, if the conflict cannot fit in what remains.
+        // Reserve space for the withheld answer before committing. If a
+        // response exceeds the negotiated frame, the daemon sends
+        // `response-wire-limit-exceeded` and keeps the connection open,
+        // but the caller loses the acknowledgement of the committed write.
         //
         // The reservation is an upper bound, not an estimate. Every string a
         // withheld answer serves is one of three things:
@@ -809,9 +714,8 @@ impl EngineService {
         // current side on path, object and latest moment, so (1) already
         // counts those identifiers.
         //
-        // Healthy work cannot reach the limit. The heaviest legitimate
-        // resolve, in `a_worst_legitimate_resolve_is_admitted`, measures
-        // 655,980 encoded bytes against a budget of about 8.13 MB.
+        // A large legitimate resolve measured 655,980 encoded bytes against
+        // a budget of about 8.13 MB.
         let conflict_answer_budget_bytes = RESPONSE_FRAME_BYTES
             .saturating_sub(resolve_answer_beside_conflict_bytes(&local))
             .saturating_sub(RESOLVE_ANSWER_STRUCTURAL_BYTES);
@@ -822,19 +726,6 @@ impl EngineService {
                 let text = local.merged_text.ok_or_else(|| {
                     WireError::new(ErrorCode::InvalidParams, "missing merged text")
                 })?;
-                if encoded_request > RESOLVE_REQUEST_FRAME_BYTES {
-                    return Err(WireError::new(
-                        ErrorCode::InvalidParams,
-                        format!(
-                            "merged-text-exceeds-wire-limit: one control frame carries a \
-                             resolve request of at most {RESOLVE_REQUEST_FRAME_BYTES} encoded \
-                             bytes, observed {encoded_request} encoded bytes for this request \
-                             ({} raw bytes of combined body, {} encoded)",
-                            text.len(),
-                            json_string_encoded_len(&text)
-                        ),
-                    ));
-                }
                 ResolveConflictKind::ApplyMerged { text }
             }
             _ => {
@@ -881,23 +772,9 @@ impl EngineService {
         }
         self.collections_changed(ctx, &open).await;
         let mut answer = resolve_answer_json(&result, placed, false);
-        // One frame carries the whole answer, and this one reports a mutation
-        // that already committed: an over-frame answer loses the caller's
-        // acknowledgement for work the workspace kept. Each body is withheld
-        // past the in-band cap above; nothing bounds their sum beside a
-        // conflict whose own metadata may reach
-        // `CONFLICT_METADATA_BUDGET_BYTES`. Measure the encoded answer, and
-        // past the frame withhold every body it carries — each keeps its
-        // digest and `inbandLimitBytes`, so the caller hydrates through
-        // `versionedText.readBlob`.
-        //
-        // This is the belt, not the guarantee. The guarantee is the budget
-        // reserved above and enforced inside the resolve transaction, which
-        // refuses — without writing — an answer whose withheld form cannot
-        // fit. What this pass adds is the shrinking that keeps a fitting
-        // answer inside the frame once the bodies are counted. Refusing here
-        // is not an option: the resolution has committed, and a refusal would
-        // report a mutation that happened as one that did not.
+        // The transaction reserved room for the withheld answer. If the
+        // bodies push it over budget, keep their digests for hydration
+        // through `versionedText.readBlob`.
         if response_encoded_bytes(id, &answer) > RESPONSE_FRAME_BYTES {
             answer = resolve_answer_json(&result, placed, true);
         }
@@ -973,7 +850,6 @@ mod tests {
                 .conflicts_resolve(
                     &ctx,
                     1,
-                    None,
                     Some(handle.clone()),
                     json!({ "envelope": envelope }),
                     None,

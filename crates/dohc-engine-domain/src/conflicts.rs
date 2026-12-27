@@ -43,7 +43,7 @@ pub const CONFLICT_ROW_CONSTRAINT: &str = "CONFLICT_METADATA_BUDGET_BYTES";
 /// The bound derives from the wire contract. It is a transport bound, not a
 /// limit chosen to reject otherwise-valid work, so AGENTS.md's measurement
 /// rule does not govern it. `conflicts.list` admits a row of at most
-/// `CONFLICT_ROW_HARD_CAP_BYTES` (the negotiated 8 MiB control frame less
+/// `CONFLICT_ROW_HARD_CAP_BYTES` (the 8 MiB response budget less
 /// 64 KiB of envelope headroom = 8,323,072 bytes). The listing can shrink a
 /// row only by withholding side bodies, so a row is listable exactly when its
 /// non-withheld strings plus the row's JSON scaffolding fit that cap. The
@@ -93,8 +93,7 @@ pub fn non_withheld_encoded_bytes(conflict: &TextConflict) -> usize {
     // Counted twice, for the same reason the side metadata below is: the
     // response serves it twice. `conflicts.list` emits the id inside its row
     // and again as `nextAfterConflictId`, the continuation the cursor hands
-    // back. Counting one copy would let a ~4.2 MiB id pass here and then put
-    // the page over the frame, which the daemon's writer treats as fatal.
+    // back. Counting only one copy could put the page over budget.
     let mut total = 2 * json_encoded_len(&conflict.conflict_id)
         + json_encoded_len(&conflict.workspace_id)
         + json_encoded_len(&conflict.path)
@@ -141,7 +140,7 @@ pub enum ConflictContentKind {
 }
 
 impl ConflictContentKind {
-    fn as_str(self) -> &'static str {
+    pub fn as_str(self) -> &'static str {
         match self {
             ConflictContentKind::Text => "text",
             ConflictContentKind::Binary => "binary",
@@ -272,7 +271,7 @@ pub enum ConflictStatus {
 }
 
 impl ConflictStatus {
-    fn as_str(self) -> &'static str {
+    pub fn as_str(self) -> &'static str {
         match self {
             ConflictStatus::Open => "open",
             ConflictStatus::Resolved => "resolved",
@@ -298,7 +297,7 @@ pub enum ConflictChoice {
 }
 
 impl ConflictChoice {
-    fn as_str(self) -> &'static str {
+    pub fn as_str(self) -> &'static str {
         match self {
             ConflictChoice::Current => "current",
             ConflictChoice::Incoming => "incoming",
@@ -326,7 +325,7 @@ pub enum ConflictResolution {
 }
 
 impl ConflictResolution {
-    fn as_str(self) -> &'static str {
+    pub fn as_str(self) -> &'static str {
         match self {
             ConflictResolution::KeptCurrent => "kept-current",
             ConflictResolution::AppliedIncoming => "applied-incoming",

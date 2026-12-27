@@ -16,11 +16,9 @@
 /// a hex SHA-256 — is 71. This bound sits about seven times past that widest
 /// healthy identifier.
 ///
-/// It exists because identifiers are ECHOED. A `versionedText.write` answer
-/// serves the caller's object id three times and its moment id twice, and
-/// reserves no response bytes for either, so an unbounded id turned a
-/// request that fits its 8 MiB control frame into a response that cannot —
-/// after the write had committed.
+/// A `versionedText.write` answer echoes the object id three times and the
+/// moment id twice. Without a bound, a request could fit the negotiated
+/// frame but lose its acknowledgement after the write committed.
 pub const MAX_IDENTIFIER_BYTES: usize = 512;
 
 /// Maximum accepted live metadata header, shared by native replay and migration preflight.
