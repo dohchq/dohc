@@ -30,11 +30,34 @@ function joinSitePath(root: string, relativePath: string): string {
   return root === "." ? relativePath : `${root}/${relativePath}`;
 }
 
-function isUnder(root: string, path: string): boolean {
-  // `shared-with-me` is a real local folder, not hidden metadata; shared sites
-  // under it should be detected and previewed like any other local website.
-  if (root === ".") return !path.startsWith(".dohc/");
-  return path === root || path.startsWith(`${root}/`);
+// Match the default string order of the source paths' .sort(), even though
+// the catalog itself is ordered by locale.
+function lowerBound(paths: readonly string[], target: string): number {
+  let low = 0;
+  let high = paths.length;
+  while (low < high) {
+    const mid = Math.floor((low + high) / 2);
+    if (paths[mid]! < target) low = mid + 1;
+    else high = mid;
+  }
+  return low;
+}
+
+function siteSourceFiles(root: string, sortedPaths: readonly string[]): string[] {
+  // Workspace sites include mounted shares and exclude only internal metadata.
+  if (root === ".") return sortedPaths.filter((path) => !path.startsWith(".dohc/"));
+
+  // Exact matches and descendants can be separated by siblings like "app-old"
+  // between "app" and "app/". Seek each range independently.
+  const files: string[] = [];
+  for (let i = lowerBound(sortedPaths, root); sortedPaths[i] === root; i++) {
+    files.push(root);
+  }
+  const prefix = `${root}/`;
+  for (let i = lowerBound(sortedPaths, prefix); sortedPaths[i]?.startsWith(prefix); i++) {
+    files.push(sortedPaths[i]!);
+  }
+  return files;
 }
 
 /**
@@ -153,7 +176,7 @@ async function mapWorkspaceSite(
   },
 ): Promise<SitePackageInfo> {
   const root = normalizeRoot(site.root);
-  const sourceFiles = sortedFilePaths.filter((path) => isUnder(root, path));
+  const sourceFiles = siteSourceFiles(root, sortedFilePaths);
   const entryPath = entryPathFor(root, site.entry);
   const shareMountRoot = shareMountRootForSite(root);
   const packagePath = packagePathFor(root, sourceFiles);
@@ -421,7 +444,7 @@ export async function listSiteRoots(
       root,
       title: site.title,
       entryPath: entryPathFor(root, site.entry),
-      sourceFiles: paths.filter((path) => isUnder(root, path)),
+      sourceFiles: siteSourceFiles(root, paths),
     };
   });
 }

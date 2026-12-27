@@ -2,7 +2,11 @@ import { mkdir, rm, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createTestScratch } from "./testTemp";
-import { listSitePackages as listKnownSitePackages, type SitePackageInfo } from "./sitePackage";
+import {
+  listSitePackages as listKnownSitePackages,
+  listSiteRoots,
+  type SitePackageInfo,
+} from "./sitePackage";
 import { listFiles } from "./workspaceFiles";
 import { createOwnedSiteCatalog } from "./ownedSiteCatalog";
 import { createOwnedWorkspaceReadPort } from "./ownedWorkspaceReadPort";
@@ -23,6 +27,46 @@ afterEach(async () => {
 });
 
 describe("listSitePackages", () => {
+  it("matches a full source scan for workspace, nested, sibling and mounted sites", async () => {
+    const paths = [
+      "app/nested/index.html",
+      "app-old/index.html",
+      "app",
+      "app/a.js",
+      ".dohc/private.json",
+      "app.css",
+      "index.html",
+      "app/Z.js",
+      "app0/index.html",
+      "app/index.html",
+      "app",
+      "app/a.js",
+      "shared-with-me/alex/工具/index.html",
+      "app/nested/assets/é.png",
+      "app/dist/index.html",
+    ];
+    const listing = { files: paths.map((path) => ({ path, kind: "file" as const })) };
+    const expected = [".", "app", "app-old", "app/nested", "app0", "shared-with-me/alex/工具"]
+      .sort((a, b) => a.localeCompare(b))
+      .map((root) => ({
+        root,
+        sourceFiles: paths
+          .filter((path) =>
+            root === "."
+              ? !path.startsWith(".dohc/")
+              : path === root || path.startsWith(`${root}/`),
+          )
+          .sort(),
+      }));
+
+    for (const sites of [
+      await listKnownSitePackages(root, listing),
+      await listSiteRoots(root, listing),
+    ]) {
+      expect(sites.map(({ root, sourceFiles }) => ({ root, sourceFiles }))).toEqual(expected);
+    }
+  });
+
   it("keeps the app listing readable when one package has too many script warnings", async () => {
     await mkdir(join(root, "demo"));
     const scripts = Object.fromEntries(
