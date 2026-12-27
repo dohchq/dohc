@@ -22,7 +22,7 @@ function fixture() {
   let generation = 1;
   const credentials = {
     serverUrl: "https://account",
-    relayUrl: "https://relay",
+    relayUrl: "https://relay/sync",
     token: "token",
     userId: "owner",
     email: "owner@example.test",
@@ -121,7 +121,8 @@ it("refuses a wrong server, another dataset receipt, and credentials changed in 
     ...receipt,
     sourceCursor: { ...sourceCursor, datasetId: id(9) },
   });
-  await expect(f.target.status(id(2))).rejects.toThrow(/another transfer/);
+  await expect(f.target.importRecovery(f.transfer)).rejects.toThrow(/another transfer/);
+  expect(f.relay.mock.calls.map((call) => call[2].method)).toEqual(["GET"]);
   f.relay.mockImplementationOnce(async () => {
     f.switchCredentials();
     return receipt;

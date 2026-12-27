@@ -3,7 +3,7 @@ import { openRemoteDatasetRecoveryExport } from "./remoteDatasetRecoveryExport";
 
 const credentials = {
   serverUrl: "https://account",
-  relayUrl: "https://relay",
+  relayUrl: "https://relay/sync",
   token: "token",
   userId: "owner",
   email: "owner@example.test",
@@ -41,7 +41,6 @@ const options = () => {
       currentCredentialGeneration: () => 1,
       signal: controller.signal,
       assertCurrent() {},
-      maxBytes: 1024,
       relayResponse,
     },
   };
@@ -70,7 +69,7 @@ it.each([
     new Response(bytes, {
       headers: {
         "content-type": "application/octet-stream",
-        "x-dohc-dataset-export-bytes": "2048",
+        "x-dohc-dataset-export-bytes": String(1026 * 1024 * 1024 + 1),
         "x-dohc-dataset-manifest-sha256": sha,
       },
     }),

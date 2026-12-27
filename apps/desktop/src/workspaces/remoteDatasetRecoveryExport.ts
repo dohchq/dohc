@@ -1,6 +1,8 @@
 import type { CloudCredentials } from "./cloudCredentialStore";
 import { credentialScopedOperation } from "./credentialScopedOperation";
+import { datasetOrigin } from "./datasetOrigin";
 
+const MAX_EXPORT_BYTES = 1024 * 1024 * 1024 + 2 * 1024 * 1024;
 const MAX_CHUNK_BYTES = 1024 * 1024 + 5;
 
 /** A single-use authenticated download. The caller must dispose it if the save dialog is cancelled. */
@@ -13,7 +15,6 @@ export async function openRemoteDatasetRecoveryExport(input: {
   currentCredentialGeneration(): number;
   signal: AbortSignal;
   assertCurrent(): void;
-  maxBytes: number;
   relayResponse(credentials: CloudCredentials, path: string, init: RequestInit): Promise<Response>;
 }): Promise<{ stream: AsyncIterable<Uint8Array>; maxBytes: number; dispose(): Promise<void> }> {
   if (
@@ -23,23 +24,11 @@ export async function openRemoteDatasetRecoveryExport(input: {
     )
   )
     throw Error("Choose a Collection to export.");
-  if (!Number.isSafeInteger(input.maxBytes) || input.maxBytes < 1)
-    throw Error("The recovery export has an invalid size limit.");
-  const origin = new URL(input.origin),
+  const reconnect = "Reconnect to this Collection's sharing server before exporting it.";
+  const origin = datasetOrigin(input.origin, reconnect),
     configured = input.credentials.relayUrl ? new URL(input.credentials.relayUrl) : null;
-  if (
-    !["https:", "http:"].includes(origin.protocol) ||
-    origin.username ||
-    origin.password ||
-    origin.pathname !== "/" ||
-    origin.search ||
-    origin.hash ||
-    !configured ||
-    configured.origin !== origin.origin ||
-    configured.username ||
-    configured.password
-  )
-    throw Error("Reconnect to this Collection's sharing server before exporting it.");
+  if (!configured || configured.origin !== origin || configured.username || configured.password)
+    throw Error(reconnect);
   const session = credentialScopedOperation({
     capturedGeneration: input.credentialGeneration,
     currentGeneration: input.currentCredentialGeneration,
@@ -82,7 +71,7 @@ export async function openRemoteDatasetRecoveryExport(input: {
       maxBytes = declared && /^[1-9][0-9]*$/.test(declared) ? Number(declared) : NaN;
     if (
       !Number.isSafeInteger(maxBytes) ||
-      maxBytes > input.maxBytes ||
+      maxBytes > MAX_EXPORT_BYTES ||
       !/^[a-f0-9]{64}$/.test(response.headers.get("x-dohc-dataset-manifest-sha256") ?? "")
     )
       throw Error("The recovery export has an invalid size or integrity header.");
