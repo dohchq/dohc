@@ -463,12 +463,6 @@ function onRelay(
           const migrationSql = buildIntakeMigrationSql(prepared.projection.schemaSql, currentTable);
           let candidateId: string | undefined;
           try {
-            if (
-              !data.prepareMigrationCandidate ||
-              !data.approveMigrationCandidate ||
-              !data.discardMigrationCandidate
-            )
-              throw new Error("This server does not support updating published form fields.");
             const candidate = await data.prepareMigrationCandidate({
               workspaceId: deploymentId,
               revision: prepared.projection.revision,
@@ -492,7 +486,7 @@ function onRelay(
             host.intakes.save(mergedDelivery(latestRecord()));
             break;
           } catch (error) {
-            if (candidateId && data.discardMigrationCandidate) {
+            if (candidateId) {
               await data
                 .discardMigrationCandidate({
                   workspaceId: deploymentId,

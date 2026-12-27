@@ -28,6 +28,7 @@ function fixture() {
   } as unknown as OwnerDatasetData;
   const remote = {
     list: vi.fn(),
+    deletionStatus: vi.fn(async () => ({ deleted: false })),
     invoke: vi.fn(async () => ({ result: "shared", revision: 5, replayed: false })),
     describe: vi.fn(async () => ({ datasetId: remoteId, name: "Shared" })),
     approvedArtifacts: vi.fn(),
@@ -65,6 +66,17 @@ it("refuses unconfirmed transfers without contacting either writable authority",
   expect(f.local.invoke).not.toHaveBeenCalled();
   expect(f.remote.invoke).not.toHaveBeenCalled();
   expect(f.connect).not.toHaveBeenCalled();
+});
+
+it("leaves out a transferred Collection deleted on its server", async () => {
+  const f = fixture();
+  vi.mocked(f.remote.deletionStatus).mockResolvedValue({ deleted: true });
+  expect(await f.data.list({})).toEqual({
+    datasets: [{ datasetId: localId, name: "Local" }],
+    nextCursor: null,
+  });
+  expect(f.remote.deletionStatus).toHaveBeenCalledWith({ datasetId: remoteId });
+  expect(f.remote.describe).not.toHaveBeenCalled();
 });
 
 it("does not read a stale local copy when shared authority is offline", async () => {

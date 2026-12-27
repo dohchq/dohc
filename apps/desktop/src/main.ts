@@ -12804,10 +12804,8 @@ function registerIpcHandlers(): AgentDoors {
     const data = await datasetDependencies.dataForWorkspace(workspace, signal);
     return {
       current: async (datasetId: string) => data.approvedArtifacts(datasetId),
-      saved: async (datasetId: string, revisionSha256: string) => {
-        if (!data.historyRevision) throw new Error("Collection history is unavailable.");
-        return data.historyRevision({ datasetId, revisionSha256 });
-      },
+      saved: async (datasetId: string, revisionSha256: string) =>
+        data.historyRevision({ datasetId, revisionSha256 }),
     };
   };
   const waits = (workspaceId: string, appRoot: string, asks: AppWaits | null) =>
@@ -12836,23 +12834,13 @@ function registerIpcHandlers(): AgentDoors {
       const data = await datasetDependencies.dataForWorkspace(workspace, signal, { staging: true });
       return {
         approvedArtifacts: (datasetId) => Promise.resolve(data.approvedArtifacts(datasetId)),
-        prepareMigrationCandidate: (input) => {
-          if (!data.prepareMigrationCandidate)
-            throw new Error("Collection rule changes are unavailable on this host.");
-          return data.prepareMigrationCandidate(input);
-        },
+        prepareMigrationCandidate: (input) => data.prepareMigrationCandidate(input),
         approveMigrationCandidate: async (input) => {
-          if (!data.approveMigrationCandidate)
-            throw new Error("Collection rule changes are unavailable on this host.");
           const approved = await data.approveMigrationCandidate(input);
           notifyCollectionRulesChanged(workspace.workspaceId, input.datasetId);
           return approved;
         },
-        discardMigrationCandidate: (input) => {
-          if (!data.discardMigrationCandidate)
-            throw new Error("Collection rule changes are unavailable on this host.");
-          return data.discardMigrationCandidate(input);
-        },
+        discardMigrationCandidate: (input) => data.discardMigrationCandidate(input),
       };
     },
     launchLocalDataset: async (workspace, publicationId, signal) =>

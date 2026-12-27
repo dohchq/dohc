@@ -53,8 +53,6 @@ export async function discardStagedServerMigration(
   };
   const signal = AbortSignal.any([operation.signal, AbortSignal.timeout(RELAY_FETCH_TIMEOUT_MS)]);
   const data = server.data(signal, assertCurrent);
-  if (!data.discardMigrationCandidate)
-    throw new Error("Collection rule changes are unavailable on this host.");
   await data.discardMigrationCandidate({ workspaceId, datasetId, candidateId });
 }
 

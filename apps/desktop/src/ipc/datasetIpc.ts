@@ -912,10 +912,8 @@ export function createDatasetHandler<
                         limit: 100,
                       })
                   : undefined,
-              historyRevision:
-                "historyRevision" in data && data.historyRevision
-                  ? async (revisionSha256) => data.historyRevision!({ datasetId, revisionSha256 })
-                  : undefined,
+              historyRevision: async (revisionSha256) =>
+                data.historyRevision({ datasetId, revisionSha256 }),
               lookupLocalApps,
               judgeLocalForms: (ids, target, sources) =>
                 judgeLocalForms(datasetId, ids, target, sources),
@@ -1029,11 +1027,9 @@ export function createDatasetHandler<
             },
             approvedArtifacts: (datasetId: string) => data.approvedArtifacts(datasetId),
             prepareMigrationCandidate: async (
-              value: Parameters<NonNullable<OwnerDatasetData["prepareMigrationCandidate"]>>[0],
+              value: Parameters<OwnerDatasetData["prepareMigrationCandidate"]>[0],
             ) => {
               migrationAuthority.assertCurrent();
-              if (!data.prepareMigrationCandidate)
-                throw new Error("Collection rule changes are unavailable on this host.");
               const candidate = await data.prepareMigrationCandidate(value);
               // The host keeps one review per Collection, so this one replaced any
               // earlier one. A refusal above can leave the earlier review alive. Only
@@ -1048,19 +1044,15 @@ export function createDatasetHandler<
               return candidate;
             },
             approveMigrationCandidate: (
-              value: Parameters<NonNullable<OwnerDatasetData["approveMigrationCandidate"]>>[0],
+              value: Parameters<OwnerDatasetData["approveMigrationCandidate"]>[0],
             ) => {
               migrationAuthority.assertCurrent();
-              if (!data.approveMigrationCandidate)
-                throw new Error("Collection rule changes are unavailable on this host.");
               return data.approveMigrationCandidate({ ...value, approvalAgent });
             },
             discardMigrationCandidate: (
-              value: Parameters<NonNullable<OwnerDatasetData["discardMigrationCandidate"]>>[0],
+              value: Parameters<OwnerDatasetData["discardMigrationCandidate"]>[0],
             ) => {
               migrationAuthority.assertCurrent();
-              if (!data.discardMigrationCandidate)
-                throw new Error("Collection rule changes are unavailable on this host.");
               return data.discardMigrationCandidate(value);
             },
           };
@@ -1087,7 +1079,7 @@ export function createDatasetHandler<
               signal: operation.signal,
             };
             if (input.action === "migrationPreviewPage") {
-              if (pending.review.expiresAtMs <= Date.now() || !data.migrationPreviewPage)
+              if (pending.review.expiresAtMs <= Date.now())
                 throw new Error("This Collection review expired. Prepare the change again.");
               const page = await data.migrationPreviewPage({
                 ...candidate,
@@ -1278,8 +1270,6 @@ export function createDatasetHandler<
             });
           };
           if (input.action === "deletePreview") {
-            if (!data.deletePreview)
-              throw new Error("Collection deletion is unavailable. Update dohc and try again.");
             const result = DatasetDeletePreview.parse(await data.deletePreview(input));
             current();
             if (
@@ -1295,8 +1285,6 @@ export function createDatasetHandler<
               input.expected.datasetId !== input.datasetId
             )
               throw new Error("This deletion belongs to another Collection.");
-            if (!data.deleteDataset)
-              throw new Error("Collection deletion is unavailable. Update dohc and try again.");
             // Its records go with it, and so does the wait for a person.
             if (dependencies.approvals)
               assertRulesOpenToCommands(
@@ -1311,45 +1299,33 @@ export function createDatasetHandler<
             return { kind: "deleted" as const, ...result };
           }
           if (input.action === "lifecycle") {
-            if (!data.lifecycle) throw new Error("Collection archive controls are unavailable.");
             const result = await data.lifecycle(input);
             current();
             return { kind: "lifecycle" as const, ...result };
           }
           if (input.action === "archive" || input.action === "restore") {
-            const action = data[input.action];
-            if (!action) throw new Error("Collection archive controls are unavailable.");
-            const result = await action(input);
+            const result = await data[input.action](input);
             current();
             if (input.action === "restore")
               dependencies.collectionRulesChanged?.(input.workspaceId, input.datasetId);
             return { kind: "lifecycle-updated" as const, ...result };
           }
           if (input.action === "pendingAttempts") {
-            if (!data.pendingAttempts) throw new Error("Pending submission review is unavailable.");
             const result = await data.pendingAttempts(input);
             current();
             return { kind: "pending-attempts" as const, ...result };
           }
           if (input.action === "reconcileAttempt") {
-            if (!data.reconcileAttempt)
-              throw new Error("Pending submission review is unavailable.");
             const result = await data.reconcileAttempt(input);
             current();
             return { kind: "attempt-reconciled" as const, ...result };
           }
           if (input.action === "cancelAttempt") {
-            if (!data.cancelAttempt)
-              throw new Error("Pending submission cancellation is unavailable.");
             const result = await data.cancelAttempt(input);
             current();
             return { kind: "attempt-cancelled" as const, ...result };
           }
           if (input.action === "historyRevision") {
-            if (!data.historyRevision)
-              throw new Error(
-                "Saved Collection rules are unavailable. Update the host and try again.",
-              );
             const result = DatasetHistoryRevision.parse(await data.historyRevision(input));
             current();
             if (
@@ -1390,10 +1366,6 @@ export function createDatasetHandler<
               if ((await privateHost(input.datasetId, operation.signal)) !== receipt.field.host)
                 throw unavailable();
             }
-            if (!data.historyRevision)
-              throw new Error(
-                "Saved Collection rules are unavailable. Update the host and try again.",
-              );
             await requireMain();
             const approved = await data.approvedArtifacts(input.datasetId);
             current();
@@ -2104,8 +2076,6 @@ export function createDatasetHandler<
             }
           }
           if (input.action === "invokeMany") {
-            if (!data.invokeMany)
-              throw new Error("Changing many records at once is unavailable for this Collection.");
             assertTheirs();
             const batch = await data.invokeMany({
               ...input,
