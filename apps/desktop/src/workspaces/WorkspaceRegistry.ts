@@ -45,11 +45,7 @@ export function stateDir(): string {
 let cachedStore: ReturnType<typeof createRegistryStore> | null = null;
 
 function store() {
-  if (!cachedStore) {
-    const base = testHome() ?? app.getPath("userData");
-    cachedStore = createRegistryStore(join(base, "dohc-workspaces.json"));
-  }
-  return cachedStore;
+  return (cachedStore ??= createRegistryStore(join(stateDir(), "dohc-workspaces.json")));
 }
 
 export function listWorkspaces(): RegistryEntry[] {

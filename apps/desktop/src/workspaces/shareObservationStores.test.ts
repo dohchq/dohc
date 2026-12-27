@@ -78,9 +78,13 @@ describe("per-workspace roster storage", () => {
   });
 
   it("partitions by owner and relay, survives re-rooting, and deletes the roster on removal", () => {
-    const registry = createRegistryStore(join(directory, "workspaces.json"));
+    const registryPath = join(directory, "workspaces.json");
+    const registry = createRegistryStore(registryPath);
     registry.register(workspace);
     registry.setShareRoster("w", listing, false, 123);
+    registry.markOpened("w", 456);
+    expect(registry.find("w")?.shareRoster?.listedAtMs).toBe(123);
+    expect(readFileSync(registryPath, "utf8")).not.toContain('"shareRoster"');
     const files = createShareRosterStore(join(directory, "share-rosters"));
     expect(files.file({ ...workspace, rootPath: "/copy" })).toBe(files.file(workspace));
     expect(files.read({ ...workspace, rootPath: "/copy" })?.listedAtMs).toBe(123);

@@ -166,7 +166,6 @@ export function createReceivedShareStore(directory: string) {
     return saved;
   }
   return {
-    file,
     read,
     save(scope: ReceivedScope, inventory: ReceivedInventory, listedAtMs: number): void {
       const previous = read(scope);

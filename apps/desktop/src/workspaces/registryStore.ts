@@ -1,6 +1,7 @@
-import { closeSync, fsyncSync, mkdirSync, openSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { atomicReplaceFileSync } from "../atomicReplaceFile";
+import { isDeepStrictEqual } from "node:util";
+import { atomicReplaceFileSync, flushDirectorySync } from "../atomicReplaceFile";
 import type { WorkspaceSyncPause } from "@dohc/workspace-contracts/workspace-sync";
 import type { RelayAutomationHost } from "@dohc/workspace-contracts/relay";
 import { createShareRosterStore } from "./shareRosterStore";
@@ -88,15 +89,6 @@ export interface ShareSkippedOps {
 // this, the record keeps no identity and the next batch reads as news.
 export const MAX_TRACKED_BATCH_COORDINATES = 64;
 
-function sameBatch(
-  left: readonly string[] | undefined,
-  right: readonly string[] | undefined,
-): boolean {
-  if (left === undefined || right === undefined) return false;
-  if (left.length !== right.length) return false;
-  return left.every((key, index) => key === right[index]);
-}
-
 export const MAX_RETAINED_SKIPPED_OPS = 20;
 
 // Coordinates one share's skip record remembers having counted. Far above the
@@ -158,13 +150,11 @@ export function mergeShareSkippedOps(
   // A batch of ops the record could not place is news unless it is the batch
   // it just saw — that is the retry, and a retry must not resurrect an
   // acknowledged warning.
-  const batch =
-    uncounted.length > 0 && uncounted.length <= MAX_TRACKED_BATCH_COORDINATES
-      ? [...uncounted].sort()
-      : undefined;
-  const lastUncountedBatch = uncounted.length > 0 ? batch : existing?.lastUncountedBatch;
-  if (uncounted.length > 0 && !sameBatch(batch, existing?.lastUncountedBatch)) {
-    added = true;
+  let lastUncountedBatch = existing?.lastUncountedBatch;
+  if (uncounted.length > 0) {
+    const batch = uncounted.length <= MAX_TRACKED_BATCH_COORDINATES ? uncounted.sort() : undefined;
+    if (batch === undefined || !isDeepStrictEqual(batch, lastUncountedBatch)) added = true;
+    lastUncountedBatch = batch;
   }
   // Only a write that recorded something moves the generation: a refetched
   // page that changes nothing must not resurrect an acknowledged warning.
@@ -365,27 +355,10 @@ export interface RegistryEntry extends CreatedWorkspace {
   // The grants the owner gave on this workspace, as the relay last listed
   // them. Absent until the first listing. See automations/shareRoster.ts.
   // Hydrated in memory from stateDir/share-rosters.
-  // registryStore.test.ts checks that registry writes omit the roster.
   shareRoster?: ShareRoster;
   // The computer that runs this synced workspace's schedules, as the relay
   // last said; null when it recorded none. See automations/automationHost.ts.
   automationHost?: RelayAutomationHost | null;
-}
-
-function fsyncAndClose(fd: number): void {
-  let syncFailed = false;
-  try {
-    fsyncSync(fd);
-  } catch (error) {
-    syncFailed = true;
-    throw error;
-  } finally {
-    try {
-      closeSync(fd);
-    } catch (closeError) {
-      if (!syncFailed) throw closeError;
-    }
-  }
 }
 
 interface RegistryFile {
@@ -495,23 +468,15 @@ export function createRegistryStore(
   function write(registry: RegistryFile): void {
     const directory = dirname(registryFile);
     mkdirSync(directory, { recursive: true });
-    // The replacement flushes the complete temp file first. On POSIX, flush
-    // the directory entry too before publishing the new cache value.
-    // Node/libuv cannot fsync directory handles on Windows, where it returns
-    // EPERM, so the flushed file plus atomic rename is the strongest Node API.
-    let replaced = false;
+    atomicReplaceFileSync(registryFile, (tmp) =>
+      writeFileSync(tmp, `${JSON.stringify(registry, null, 2)}\n`),
+    );
     try {
-      atomicReplaceFileSync(registryFile, (tmp) =>
-        writeFileSync(tmp, `${JSON.stringify(registry, null, 2)}\n`),
-      );
-      replaced = true;
-      if (process.platform !== "win32") {
-        fsyncAndClose(openSync(directory, "r"));
-      }
+      flushDirectorySync(directory);
     } catch (error) {
       // A failed directory sync happens after replacement. Drop the old cache
       // so the next read observes the file that rename made visible.
-      if (replaced) cache = null;
+      cache = null;
       throw error;
     }
     cache = registry;
@@ -538,8 +503,6 @@ export function createRegistryStore(
   }
 
   return {
-    registryFile,
-
     list(): RegistryEntry[] {
       return read().workspaces;
     },
