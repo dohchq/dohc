@@ -151,15 +151,6 @@ struct ChatMessagesListParams {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct ChatAttachmentsListForThreadParams {
-    thread_id: String,
-    page_limit: Option<i64>,
-    #[serde(default, deserialize_with = "deserialize_optional_non_null")]
-    cursor: Option<String>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct ChatAttachmentsListFileMentionsParams {
     #[serde(default, deserialize_with = "deserialize_optional_non_null")]
     subject: Option<Value>,
@@ -466,7 +457,7 @@ impl EngineService {
         handle: Option<WorkspaceHandle>,
         params: Value,
     ) -> Result<Value, WireError> {
-        let params: ChatAttachmentsListForThreadParams = parse(params)?;
+        let params: ChatThreadPageParams = parse(params)?;
         let open = self.open(handle.as_ref())?;
         let workspace_id = open.workspace_id.clone();
         let page_limit = chat_page_limit(params.page_limit)?;
