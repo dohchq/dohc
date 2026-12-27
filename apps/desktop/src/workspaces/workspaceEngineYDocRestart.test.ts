@@ -822,14 +822,8 @@ for (const order of ["settle failure first", "drop first"] as const) {
     );
     const engineDoc = new Y.Doc();
     engineDoc.getText("plainText").insert(0, "recorded");
-    let recorded!: () => void;
-    const wordRecorded = new Promise<void>((resolve) => {
-      recorded = resolve;
-    });
-    let settledOnClaim!: (content: string) => void;
-    const claimSettled = new Promise<string>((resolve) => {
-      settledOnClaim = resolve;
-    });
+    const { promise: wordRecorded, resolve: recorded } = Promise.withResolvers<void>();
+    const { promise: claimSettled, resolve: settledOnClaim } = Promise.withResolvers<string>();
     let lostOptions: EngineYdocProviderSessionOptions | undefined;
     let claimedOpens = 0;
     const openProvider = async (
@@ -1093,6 +1087,12 @@ it("a settle whose materialization was blocked reports an error, never Saved", a
   await capture.stop();
 });
 
+function transportDeath() {
+  return Object.assign(new Error("The engine client is closed: transport closed."), {
+    code: "transport-error",
+  });
+}
+
 // A hard `taskkill /F` on the daemon takes the whole transport
 // with it: the generation's applyLocalUpdate fails and the replacement open
 // fails, until the supervisor relaunches. This harness reproduces that window,
@@ -1131,10 +1131,6 @@ async function daemonDeathCapture(prefix: string, workspaceId: string) {
   // The daemon's request ledger: a key refuses bytes it was not first used
   // with, and outlives any one generation.
   const keyLedger = new Map<string, string>();
-  const transportDeath = () =>
-    Object.assign(new Error("The engine client is closed: transport closed."), {
-      code: "transport-error",
-    });
   const daemonClient = loopbackClient(workspaceId, loopback, () => {
     if (!state.daemonAlive) throw transportDeath();
   });
@@ -1298,11 +1294,44 @@ async function daemonDeathCapture(prefix: string, workspaceId: string) {
   };
 }
 
+type DaemonFixture = Awaited<ReturnType<typeof daemonDeathCapture>>;
+
+function captureOn(
+  fixture: DaemonFixture,
+  options: Omit<
+    WorkspaceEngineCaptureOptions,
+    "workspaceId" | "rootPath" | "attachmentId" | "rustEngineSessions"
+  > = {},
+) {
+  return createWorkspaceEngineCapture({
+    workspaceId: fixture.workspaceId,
+    rootPath: fixture.rootPath,
+    rustEngineSessions: fixture.sessions,
+    openRustYDocProviderSession: fixture.openProvider,
+    onError: () => undefined,
+    ...options,
+  });
+}
+
+async function openRenderer(
+  capture: WorkspaceEngineCapture,
+  renderer: Y.Doc,
+  input: Partial<Parameters<WorkspaceEngineCapture["openYDocSession"]>[0]> = {},
+) {
+  const session = await capture.openYDocSession({
+    path: "note.md",
+    onRemoteUpdate: () => undefined,
+    ...input,
+  });
+  Y.applyUpdate(renderer, session.initialUpdate);
+  return session;
+}
+
 // The session alone, opened the way the capture opens it, with no capture
 // around it. The test owns the quit signal, and the capture's callbacks only
 // record. Cleanup closes the session and ends quit, as a capture's stop would.
 async function openSessionAlone(
-  fixture: Awaited<ReturnType<typeof daemonDeathCapture>>,
+  fixture: DaemonFixture,
   input: Partial<RestartSafeYDocSessionInput> = {},
   deps: Partial<RestartSafeYDocSessionDeps> = {},
 ) {
@@ -1359,25 +1388,14 @@ function typeInto(
 }
 
 it("keeps every keystroke typed while the daemon is dead and replays them into the replacement", async () => {
-  const { rootPath, sessions, openProvider, state, generations } = await daemonDeathCapture(
-    "dohc-ydoc-daemon-death-",
-    "ydoc-daemon-death",
-  );
+  const fixture = await daemonDeathCapture("dohc-ydoc-daemon-death-", "ydoc-daemon-death");
+  const { state, generations } = fixture;
   const outcomes: boolean[] = [];
-  const capture = createWorkspaceEngineCapture({
-    workspaceId: "ydoc-daemon-death",
-    rootPath,
-    rustEngineSessions: sessions,
-    openRustYDocProviderSession: openProvider,
+  const capture = captureOn(fixture, {
     onCaptureOutcome: (failure) => outcomes.push(failure === null),
-    onError: () => undefined,
-  });
-  const session = await capture.openYDocSession({
-    path: "note.md",
-    onRemoteUpdate: () => undefined,
   });
   const rendererDoc = new Y.Doc();
-  Y.applyUpdate(rendererDoc, session.initialUpdate);
+  const session = await openRenderer(capture, rendererDoc);
 
   typeInto(rendererDoc, session, "alive ");
   await session.settleNow();
@@ -1416,14 +1434,11 @@ it("keeps every keystroke typed while the daemon is dead and replays them into t
 // settle that lacks it, showing "Saved" over unsaved typing.
 async function typingIntoDeadSession(workspaceId: string) {
   const fixture = await daemonDeathCapture(`dohc-${workspaceId}-`, workspaceId);
-  const { rootPath, sessions, openProvider, state, killDaemon } = fixture;
+  const { openProvider, state, killDaemon } = fixture;
   const errors: string[] = [];
   const updateKey = (update: Uint8Array): string => Buffer.from(update).toString("base64");
   let held = new Set<string>();
-  const capture = createWorkspaceEngineCapture({
-    workspaceId,
-    rootPath,
-    rustEngineSessions: sessions,
+  const capture = captureOn(fixture, {
     // An armed settle saves the document after its pause, as the real
     // provider's does.
     openRustYDocProviderSession: async (options) => {
@@ -1443,12 +1458,8 @@ async function typingIntoDeadSession(workspaceId: string) {
     },
     onError: (context) => errors.push(context),
   });
-  const session = await capture.openYDocSession({
-    path: "note.md",
-    onRemoteUpdate: () => undefined,
-  });
   const rendererDoc = new Y.Doc();
-  Y.applyUpdate(rendererDoc, session.initialUpdate);
+  const session = await openRenderer(capture, rendererDoc);
   const announced: string[] = [];
   const announcedEarly: string[] = [];
   const type = (text: string): void => {
@@ -1614,7 +1625,6 @@ it.each(["insert", "delete"] as const)(
     expect(fixture.state.journalKeys.filter((key) => key === "third-commit")).toHaveLength(1);
     expect(notices).not.toHaveBeenCalled();
     mirror.destroy();
-    await session.close({ settle: false });
   },
 );
 
@@ -1646,7 +1656,6 @@ it("retires an unanswered deletion whose clocks are durable but whose delete set
   expect(notices).toHaveBeenCalledTimes(1);
   expect(notices.mock.calls[0]?.[1]).toContain("No answer after three attempts.");
   mirror.destroy();
-  await session.close({ settle: false });
 });
 
 it.each(["definitive", "frozen", "uncertain", "uncertain-after-busy"])(
@@ -1714,7 +1723,6 @@ it.each(["definitive", "frozen", "uncertain", "uncertain-after-busy"])(
     expect(paused).toEqual([kind === "frozen"]);
     expect(fixture.state.journalKeys).toContain("other-client");
     mirror.destroy();
-    await session.close({ settle: false });
   },
 );
 
@@ -1737,7 +1745,6 @@ it("names the pending queue limit and releases its byte budget after draining", 
   });
   expect((await session.settleNow())?.content).toBe("later");
   expect(notices).toHaveLength(1);
-  await session.close({ settle: false });
 });
 
 it("sends a keyed write again under its key after its daemon died, so the key still refuses changed content", async () => {
@@ -1762,7 +1769,6 @@ it("sends a keyed write again under its key after its daemon died, so the key st
   });
   expect(state.journalKeys).toEqual(["claim/1/0", "claim/1/1"]);
   expect((await session.settleNow())?.content).toBe("FIRST NEXT");
-  await session.close({ settle: false });
 });
 
 async function keyedFaultSession(prefix: string) {
@@ -1785,7 +1791,6 @@ it("says a keyed write may have been recorded when its retry's answer is lost wi
   expect(state.journalKeys).toEqual(["claim/1/0"]);
   expect(state.dropWhenUnrecorded[0]).toBe(true);
   expect(state.dropWhenUnrecorded.slice(1)).not.toContain(true);
-  await session.close({ settle: false });
 });
 
 it("says a keyed write the engine recorded none of was not recorded, and never replays it", async () => {
@@ -1804,28 +1809,17 @@ it("says a keyed write the engine recorded none of was not recorded, and never r
   expect((await session.settleNow())?.content).toBe("KEYED");
   expect(state.journalKeys).toEqual(["claim/1/1"]);
   expect(state.dropWhenUnrecorded).toEqual([true, true]);
-  await session.close({ settle: false });
 });
 
 it("a workspace close fails while the daemon is still down, and reopens nothing", async () => {
   const reported: string[] = [];
-  const { rootPath, sessions, openProvider, state } = await daemonDeathCapture(
-    "dohc-ydoc-death-still-down-",
-    "ydoc-death-still-down",
-  );
-  const capture = createWorkspaceEngineCapture({
-    workspaceId: "ydoc-death-still-down",
-    rootPath,
-    rustEngineSessions: sessions,
-    openRustYDocProviderSession: openProvider,
+  const fixture = await daemonDeathCapture("dohc-ydoc-death-still-down-", "ydoc-death-still-down");
+  const { state } = fixture;
+  const capture = captureOn(fixture, {
     onError: (context) => reported.push(context),
   });
-  const session = await capture.openYDocSession({
-    path: "note.md",
-    onRemoteUpdate: () => undefined,
-  });
   const rendererDoc = new Y.Doc();
-  Y.applyUpdate(rendererDoc, session.initialUpdate);
+  const session = await openRenderer(capture, rendererDoc);
   typeInto(rendererDoc, session, "alive ");
   await session.settleNow();
   state.daemonAlive = false;
@@ -1844,24 +1838,14 @@ it("a workspace close fails while the daemon is still down, and reopens nothing"
 });
 
 it("merges a daemon-side edit made during the outage into the canonical doc once", async () => {
-  const { rootPath, sessions, openProvider, state, applyDaemonSideEdit } = await daemonDeathCapture(
-    "dohc-ydoc-death-merge-",
-    "ydoc-death-merge",
-  );
+  const fixture = await daemonDeathCapture("dohc-ydoc-death-merge-", "ydoc-death-merge");
+  const { state, applyDaemonSideEdit } = fixture;
   const remoteUpdates: Uint8Array[] = [];
-  const capture = createWorkspaceEngineCapture({
-    workspaceId: "ydoc-death-merge",
-    rootPath,
-    rustEngineSessions: sessions,
-    openRustYDocProviderSession: openProvider,
-    onError: () => undefined,
-  });
-  const session = await capture.openYDocSession({
-    path: "note.md",
+  const capture = captureOn(fixture);
+  const rendererDoc = new Y.Doc();
+  const session = await openRenderer(capture, rendererDoc, {
     onRemoteUpdate: (update) => remoteUpdates.push(update),
   });
-  const rendererDoc = new Y.Doc();
-  Y.applyUpdate(rendererDoc, session.initialUpdate);
 
   typeInto(rendererDoc, session, "alive ");
   await session.settleNow();
@@ -1886,23 +1870,11 @@ it("merges a daemon-side edit made during the outage into the canonical doc once
 });
 
 it("does not duplicate the document when the reopen finds no durable lineage", async () => {
-  const { rootPath, sessions, openProvider, state, loseDurableLineage } = await daemonDeathCapture(
-    "dohc-ydoc-death-absent-",
-    "ydoc-death-absent",
-  );
-  const capture = createWorkspaceEngineCapture({
-    workspaceId: "ydoc-death-absent",
-    rootPath,
-    rustEngineSessions: sessions,
-    openRustYDocProviderSession: openProvider,
-    onError: () => undefined,
-  });
-  const session = await capture.openYDocSession({
-    path: "note.md",
-    onRemoteUpdate: () => undefined,
-  });
+  const fixture = await daemonDeathCapture("dohc-ydoc-death-absent-", "ydoc-death-absent");
+  const { state, loseDurableLineage } = fixture;
+  const capture = captureOn(fixture);
   const rendererDoc = new Y.Doc();
-  Y.applyUpdate(rendererDoc, session.initialUpdate);
+  const session = await openRenderer(capture, rendererDoc);
 
   typeInto(rendererDoc, session, "Anchor paragraph. ");
   await session.settleNow();
@@ -1955,7 +1927,6 @@ it("does not adopt an absent lineage as the winner of an acknowledged claim", as
   expect(session.doc.getText("plainText").toString()).toBe("Saved pending");
   expect(fixture.state.recoveryBases).toHaveLength(0);
   mirror.destroy();
-  await session.close({ settle: false });
 });
 
 // `will-quit` races the whole shutdown chain against one 3s
@@ -1976,23 +1947,11 @@ it("does not adopt an absent lineage as the winner of an acknowledged claim", as
 const BOUNDED_CLOSE_BACKOFF_MS = [100];
 
 it("a settling close of a DEAD session against a down daemon takes one bounded backoff, not the ladder", async () => {
-  const { rootPath, sessions, openProvider, state, backoff } = await daemonDeathCapture(
-    "dohc-ydoc-death-budget-",
-    "ydoc-death-budget",
-  );
-  const capture = createWorkspaceEngineCapture({
-    workspaceId: "ydoc-death-budget",
-    rootPath,
-    rustEngineSessions: sessions,
-    openRustYDocProviderSession: openProvider,
-    onError: () => undefined,
-  });
-  const session = await capture.openYDocSession({
-    path: "note.md",
-    onRemoteUpdate: () => undefined,
-  });
+  const fixture = await daemonDeathCapture("dohc-ydoc-death-budget-", "ydoc-death-budget");
+  const { state, backoff } = fixture;
+  const capture = captureOn(fixture);
   const rendererDoc = new Y.Doc();
-  Y.applyUpdate(rendererDoc, session.initialUpdate);
+  const session = await openRenderer(capture, rendererDoc);
   typeInto(rendererDoc, session, "alive ");
   await session.settleNow();
 
@@ -2928,10 +2887,8 @@ it("a delete delivered while the capture chain is busy still suppresses a retry 
   // (once it is visible) should stop it.
   state.locked = false;
 
-  let releaseOpen!: () => void;
-  state.openGate = new Promise<void>((resolve) => {
-    releaseOpen = resolve;
-  });
+  const { promise: openGate, resolve: releaseOpen } = Promise.withResolvers<void>();
+  state.openGate = openGate;
   const attemptsBeforePark = state.openAttempts;
   const parked = capture.openYDocSession({
     path: "other.md",
@@ -3108,10 +3065,8 @@ it("a failed move holds its window across the rollback, not just up to it", asyn
   // Hold the capture chain, queue the source open, then queue rollback behind
   // it. If the finisher closes the window before enqueueing rollback, this
   // open lands against the mid-move engine identity.
-  let releaseOpen!: () => void;
-  state.openGate = new Promise<void>((resolve) => {
-    releaseOpen = resolve;
-  });
+  const { promise: openGate, resolve: releaseOpen } = Promise.withResolvers<void>();
+  state.openGate = openGate;
   const attemptsBeforePark = state.openAttempts;
   const parked = capture.openYDocSession({
     path: "other.md",
@@ -3554,30 +3509,20 @@ it("a release the daemon refuses terminally still keeps the write ladder alive",
 }, 60_000);
 
 it("checkpoints outage typing before quit and flushes edits queued behind reconnect without daemon calls", async () => {
-  const { rootPath, sessions, openProvider, state } = await daemonDeathCapture(
-    "outage-checkpoint-",
-    "outage-checkpoint",
-  );
+  const fixture = await daemonDeathCapture("outage-checkpoint-", "outage-checkpoint");
+  const { rootPath, openProvider, state } = fixture;
   const directory = join(rootPath, "recovery");
   const writes = vi.fn((checkpoint) => writeTypingCheckpoint(directory, checkpoint));
-  const capture = createWorkspaceEngineCapture({
-    workspaceId: "outage-checkpoint",
-    rootPath,
-    rustEngineSessions: sessions,
+  const capture = captureOn(fixture, {
     openRustYDocProviderSession: async (options) => ({
       ...(await openProvider(options)),
       objectId: "object",
       versionId: "main",
     }),
-    onError: () => undefined,
     writeTypingCheckpoint: writes,
   });
-  const session = await capture.openYDocSession({
-    path: "note.md",
-    onRemoteUpdate: () => undefined,
-  });
   const renderer = new Y.Doc();
-  Y.applyUpdate(renderer, session.initialUpdate);
+  const session = await openRenderer(capture, renderer);
   typeInto(renderer, session, "base ");
   await session.settleNow();
   state.daemonAlive = false;
@@ -3602,24 +3547,13 @@ it("checkpoints outage typing before quit and flushes edits queued behind reconn
 });
 
 it("finishes a renderer close at quit that started before the outage, and takes no typing meanwhile", async () => {
-  const { rootPath, sessions, openProvider, state } = await daemonDeathCapture(
-    "outage-late-close-",
-    "outage-late-close",
-  );
+  const fixture = await daemonDeathCapture("outage-late-close-", "outage-late-close");
+  const { rootPath, openProvider, state } = fixture;
   const directory = join(rootPath, "recovery");
-  let closeStarted!: () => void;
-  const started = new Promise<void>((resolve) => {
-    closeStarted = resolve;
-  });
-  let releaseClose!: () => void;
-  const closeGate = new Promise<void>((resolve) => {
-    releaseClose = resolve;
-  });
+  const { promise: started, resolve: closeStarted } = Promise.withResolvers<void>();
+  const { promise: closeGate, resolve: releaseClose } = Promise.withResolvers<void>();
   let notifyDeath!: (error: unknown) => void;
-  const capture = createWorkspaceEngineCapture({
-    workspaceId: "outage-late-close",
-    rootPath,
-    rustEngineSessions: sessions,
+  const capture = captureOn(fixture, {
     openRustYDocProviderSession: async (options) => {
       notifyDeath = options.onSessionError!;
       const provider = await openProvider(options);
@@ -3634,15 +3568,10 @@ it("finishes a renderer close at quit that started before the outage, and takes 
         },
       };
     },
-    onError: () => undefined,
     writeTypingCheckpoint: (checkpoint) => writeTypingCheckpoint(directory, checkpoint),
   });
-  const session = await capture.openYDocSession({
-    path: "note.md",
-    onRemoteUpdate: () => undefined,
-  });
   const renderer = new Y.Doc();
-  Y.applyUpdate(renderer, session.initialUpdate);
+  const session = await openRenderer(capture, renderer);
   typeInto(renderer, session, "base ");
   await session.settleNow();
   const closing = session.close();
@@ -3650,11 +3579,7 @@ it("finishes a renderer close at quit that started before the outage, and takes 
   state.daemonAlive = false;
   // The window sets refused typing aside itself.
   expect(() => typeInto(renderer, session, "OUTAGE_LATE_CLOSE")).toThrow(YDocSessionClosedError);
-  notifyDeath(
-    Object.assign(new Error("The engine client is closed: transport closed."), {
-      code: "transport-error",
-    }),
-  );
+  notifyDeath(transportDeath());
   capture.beginShutdown();
   await closing;
   releaseClose();
@@ -3665,23 +3590,17 @@ it("finishes a renderer close at quit that started before the outage, and takes 
 
 it("retires already admitted typing without losing later outage edits", async () => {
   const workspaceId = "outage-admitted-retirement";
-  const { rootPath, sessions, openProvider, state } = await daemonDeathCapture(
-    "outage-admitted-retirement-",
-    workspaceId,
-  );
+  const fixture = await daemonDeathCapture("outage-admitted-retirement-", workspaceId);
+  const { rootPath, openProvider, state } = fixture;
   const directory = join(rootPath, "recovery");
   let notifyDeath!: (error: unknown) => void;
   // The checkpoint calls main gives the capture.
   const checkpoints = workspaceDraftStore(directory, workspaceId, () => {});
-  const capture = createWorkspaceEngineCapture({
-    workspaceId,
-    rootPath,
-    rustEngineSessions: sessions,
+  const capture = captureOn(fixture, {
     openRustYDocProviderSession: async (options) => {
       notifyDeath = options.onSessionError!;
       return { ...(await openProvider(options)), objectId: "object", versionId: "main" };
     },
-    onError: () => undefined,
     writeTypingCheckpoint: checkpoints.writeTypingCheckpoint,
     retireTypingCheckpoint: checkpoints.retireTypingCheckpoint,
   });
@@ -3691,20 +3610,12 @@ it("retires already admitted typing without losing later outage edits", async ()
     await capture.stop();
     renderer.destroy();
   });
-  const session = await capture.openYDocSession({
-    path: "note.md",
-    onRemoteUpdate: () => undefined,
-  });
-  Y.applyUpdate(renderer, session.initialUpdate);
+  const session = await openRenderer(capture, renderer);
   typeInto(renderer, session, "admitted ");
   await session.settleNow();
   const admittedCount = state.durableUpdates.length;
   state.daemonAlive = false;
-  notifyDeath(
-    Object.assign(new Error("The engine client is closed: transport closed."), {
-      code: "transport-error",
-    }),
-  );
+  notifyDeath(transportDeath());
   await flushTypingCheckpoints(workspaceId);
   expect(state.durableUpdates).toHaveLength(admittedCount);
   expect(await readTypingCheckpoints(directory, workspaceId)).toEqual([]);
@@ -3723,36 +3634,28 @@ it("retires already admitted typing without losing later outage edits", async ()
 
 it("keeps drawing changes made while the engine is gone in a checkpoint", async () => {
   const workspaceId = "scene-outage-checkpoint";
-  const { rootPath, sessions, openProvider, state } = await daemonDeathCapture(
-    "scene-outage-checkpoint-",
-    workspaceId,
-  );
+  const fixture = await daemonDeathCapture("scene-outage-checkpoint-", workspaceId);
+  const { rootPath, openProvider, state } = fixture;
   const directory = join(rootPath, "recovery");
-  const capture = createWorkspaceEngineCapture({
-    workspaceId,
-    rootPath,
-    rustEngineSessions: sessions,
+  const capture = captureOn(fixture, {
     openRustYDocProviderSession: async (options) => ({
       ...(await openProvider(options)),
       contentKind: "scene" as const,
       objectId: "scene",
       versionId: "main",
     }),
-    onError: () => {},
     writeTypingCheckpoint: (checkpoint) => writeTypingCheckpoint(directory, checkpoint),
     writeTypingCheckpointSync: (checkpoint) => writeTypingCheckpointSync(directory, checkpoint),
   });
-  const session = await capture.openYDocSession({
-    path: "drawing.excalidraw",
-    contentKind: "scene",
-    onRemoteUpdate: () => {},
-  });
   const renderer = new Y.Doc();
-  Y.applyUpdate(renderer, session.initialUpdate);
   onTestFinished(async () => {
     state.daemonAlive = true;
     await capture.stop();
     renderer.destroy();
+  });
+  const session = await openRenderer(capture, renderer, {
+    path: "drawing.excalidraw",
+    contentKind: "scene",
   });
   state.daemonAlive = false;
   const draw = (id: string) => {
@@ -3787,32 +3690,20 @@ it("keeps drawing changes made while the engine is gone in a checkpoint", async 
 
 it("retires the final synchronous checkpoint after an aborted OS session end", async () => {
   const workspaceId = "outage-aborted-os-end";
-  const { rootPath, sessions, openProvider, state } = await daemonDeathCapture(
-    "outage-aborted-os-end-",
-    workspaceId,
-  );
+  const fixture = await daemonDeathCapture("outage-aborted-os-end-", workspaceId);
+  const { rootPath, openProvider, state } = fixture;
   const directory = join(rootPath, "recovery");
   let notifyDeath!: (error: unknown) => void;
-  let entered!: () => void;
-  const writing = new Promise<void>((r) => {
-    entered = r;
-  });
-  let release!: () => void;
-  const gate = new Promise<void>((r) => {
-    release = r;
-  });
+  const { promise: writing, resolve: entered } = Promise.withResolvers<void>();
+  const { promise: gate, resolve: release } = Promise.withResolvers<void>();
   let held = false;
   // The checkpoint calls main gives the capture.
   const checkpoints = workspaceDraftStore(directory, workspaceId, () => {});
-  const capture = createWorkspaceEngineCapture({
-    workspaceId,
-    rootPath,
-    rustEngineSessions: sessions,
+  const capture = captureOn(fixture, {
     openRustYDocProviderSession: async (options) => {
       notifyDeath = options.onSessionError!;
       return { ...(await openProvider(options)), objectId: "object", versionId: "main" };
     },
-    onError: () => {},
     writeTypingCheckpoint: async (checkpoint) => {
       const write = writeTypingCheckpoint(directory, checkpoint);
       if (held) {
@@ -3832,14 +3723,9 @@ it("retires the final synchronous checkpoint after an aborted OS session end", a
     await capture.stop();
     renderer.destroy();
   });
-  const session = await capture.openYDocSession({ path: "note.md", onRemoteUpdate: () => {} });
-  Y.applyUpdate(renderer, session.initialUpdate);
+  const session = await openRenderer(capture, renderer);
   state.daemonAlive = false;
-  notifyDeath(
-    Object.assign(Error("The engine client is closed: transport closed."), {
-      code: "transport-error",
-    }),
-  );
+  notifyDeath(transportDeath());
   await flushTypingCheckpoints(workspaceId);
   typeInto(renderer, session, "BEFORE_END ");
   held = true;
@@ -3864,10 +3750,8 @@ it("retires the final synchronous checkpoint after an aborted OS session end", a
 
 it("combines queued checkpoint flushes and waits for the newest disk write", async () => {
   const workspaceId = "outage-queued-flush";
-  const { rootPath, sessions, openProvider, state } = await daemonDeathCapture(
-    "outage-queued-flush-",
-    workspaceId,
-  );
+  const fixture = await daemonDeathCapture("outage-queued-flush-", workspaceId);
+  const { rootPath, openProvider, state } = fixture;
   const directory = join(rootPath, "recovery");
   let notifyDeath!: (error: unknown) => void;
   const first = Promise.withResolvers<void>();
@@ -3877,15 +3761,11 @@ it("combines queued checkpoint flushes and waits for the newest disk write", asy
   const olderEntered = Promise.withResolvers<"older">();
   const newerEntered = Promise.withResolvers<"newer">();
   let writes = 0;
-  const capture = createWorkspaceEngineCapture({
-    workspaceId,
-    rootPath,
-    rustEngineSessions: sessions,
+  const capture = captureOn(fixture, {
     openRustYDocProviderSession: async (options) => {
       notifyDeath = options.onSessionError!;
       return { ...(await openProvider(options)), objectId: "object", versionId: "main" };
     },
-    onError: () => {},
     writeTypingCheckpoint: async (checkpoint) => {
       writes += 1;
       if (writes === 1) {
@@ -3913,14 +3793,9 @@ it("combines queued checkpoint flushes and waits for the newest disk write", asy
     await capture.stop();
     renderer.destroy();
   });
-  const session = await capture.openYDocSession({ path: "note.md", onRemoteUpdate: () => {} });
-  Y.applyUpdate(renderer, session.initialUpdate);
+  const session = await openRenderer(capture, renderer);
   state.daemonAlive = false;
-  notifyDeath(
-    Object.assign(Error("The engine client is closed: transport closed."), {
-      code: "transport-error",
-    }),
-  );
+  notifyDeath(transportDeath());
   typeInto(renderer, session, "INITIAL ");
   const firstFlush = flushTypingCheckpoints(workspaceId);
   await firstEntered.promise;
@@ -3947,25 +3822,19 @@ it("combines queued checkpoint flushes and waits for the newest disk write", asy
 
 it("retires the checkpoint actually stored by A when newer B fails", async () => {
   const workspaceId = "outage-newer-write-failed";
-  const { rootPath, sessions, openProvider, state } = await daemonDeathCapture(
-    "outage-newer-write-failed-",
-    workspaceId,
-  );
+  const fixture = await daemonDeathCapture("outage-newer-write-failed-", workspaceId);
+  const { rootPath, openProvider, state } = fixture;
   const directory = join(rootPath, "recovery");
   let notifyDeath!: (error: unknown) => void;
   const gate = Promise.withResolvers<void>();
   const entered = Promise.withResolvers<void>();
   // The checkpoint calls main gives the capture.
   const checkpoints = workspaceDraftStore(directory, workspaceId, () => {});
-  const capture = createWorkspaceEngineCapture({
-    workspaceId,
-    rootPath,
-    rustEngineSessions: sessions,
+  const capture = captureOn(fixture, {
     openRustYDocProviderSession: async (options) => {
       notifyDeath = options.onSessionError!;
       return { ...(await openProvider(options)), objectId: "object", versionId: "main" };
     },
-    onError: () => {},
     writeTypingCheckpoint: async (checkpoint) => {
       if (checkpoint.text.includes("FAILED_B")) throw Error("disk full");
       if (checkpoint.text.includes("STORED_A")) {
@@ -3983,14 +3852,9 @@ it("retires the checkpoint actually stored by A when newer B fails", async () =>
     await capture.stop();
     renderer.destroy();
   });
-  const session = await capture.openYDocSession({ path: "note.md", onRemoteUpdate: () => {} });
-  Y.applyUpdate(renderer, session.initialUpdate);
+  const session = await openRenderer(capture, renderer);
   state.daemonAlive = false;
-  notifyDeath(
-    Object.assign(Error("The engine client is closed: transport closed."), {
-      code: "transport-error",
-    }),
-  );
+  notifyDeath(transportDeath());
   await flushTypingCheckpoints(workspaceId);
   typeInto(renderer, session, "STORED_A ");
   const first = flushTypingCheckpoints(workspaceId);
