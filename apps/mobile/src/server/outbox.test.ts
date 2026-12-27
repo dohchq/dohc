@@ -886,6 +886,99 @@ describe("signing out with the account's token store", () => {
     return run;
   }
 
+  it("can send from another server after a relaunch with an unreachable sign-out", async () => {
+    const disk = keptDisk();
+    const tokens = memoryStore(SIGNED_IN);
+    // A previous build saved the sign-out before it could reach the old server.
+    await pendingSignOuts(disk.launch()).begin(SIGNED_IN);
+    const old = testServer();
+    old.on("GET", "/sync/account/sessions", "offline");
+    const next = testServer("https://new.example.com");
+    const run = launchReal(
+      disk,
+      {
+        ...old,
+        fetch: (url, init) => (url.startsWith(next.origin) ? next : old).fetch(url, init),
+      },
+      tokens.store,
+    );
+    await run.account.restore();
+    await vi.waitFor(() => expect(run.account.state()).toMatchObject({ pendingSignOut: "failed" }));
+    expect(run.outbox.holding()).toBe(false);
+    expect(tokens.current()).toEqual(SIGNED_IN);
+    await run.account.forgetPendingSignOut(run.account.state());
+    expect(tokens.current()).toBeNull();
+    expect(await pendingSignOuts(disk.launch()).isPending(SIGNED_IN)).toBe(false);
+    next.on("POST", "/api/auth/device/code", {
+      status: 200,
+      body: { device_code: "d", user_code: "CODE1234", expires_in: 600, interval: 3 },
+    });
+    next.on("POST", "/api/auth/device/token", { status: 200, body: { access_token: "tok-2" } });
+    next.on("GET", "/api/auth/get-session", {
+      status: 200,
+      body: { user: { id: "u-2", email: "sam@example.com" } },
+    });
+    next.on("POST", path("post"), held);
+    expect(await run.account.signIn(next.origin, vi.fn())).toBe("signed-in");
+    await ready(run.outbox);
+    await run.outbox.enqueue({ workspaceId: "ws-1", write: post("From the new account") });
+    await vi.waitFor(() => expect(requests(next, "post")).toHaveLength(1));
+    expect(old.paths()).toEqual(["GET /sync/account/sessions"]);
+    expect(next.calls.at(-1)?.headers.authorization).toBe("Bearer tok-2");
+    run.stop();
+  });
+
+  it("keeps a pending sign-out after agreeing to replace a damaged store while offline", async () => {
+    const disk = keptDisk();
+    const server = testServer();
+    server.on("GET", "/sync/account/sessions", "offline");
+    const tokens = memoryStore(SIGNED_IN);
+    const kept = disk.launch();
+    const first = launchReal(disk, server, tokens.store, kept);
+    await first.account.restore();
+    await ready(first.outbox);
+    await expect(first.account.signOut()).rejects.toThrow();
+    // Discover damage on Retry, after the original cleanup. Only the confirmed retry can replace the file.
+    await kept.destroy();
+    writeFileSync(disk.path, "not a database ".repeat(400));
+    await expect(first.account.signOut()).rejects.toThrow();
+    await vi.waitFor(() => expect(first.outbox.state().status).toBe("damaged"));
+    first.outbox.agreeToDestroy();
+    await expect(first.account.signOut()).rejects.toThrow();
+    first.stop();
+    disk.crash();
+    const next = launchReal(disk, server, tokens.store);
+    await next.account.restore();
+    expect(next.account.state().status).toBe("signed-out");
+    await vi.waitFor(() =>
+      expect(next.account.state()).toMatchObject({ pendingSignOut: "failed" }),
+    );
+    next.stop();
+  });
+
+  it("releases the outbox when signing out offline and forgets the old sign-in across launches", async () => {
+    const disk = keptDisk();
+    const server = testServer();
+    const tokens = memoryStore(SIGNED_IN);
+    const first = await signedInWithRecord(disk, server, tokens.store);
+    server.on("GET", "/sync/account/sessions", "offline");
+    await expect(first.account.signOut()).rejects.toThrow();
+    expect(first.outbox.holding()).toBe(false);
+    expect(disk.rows()).toEqual([]);
+    await first.account.forgetPendingSignOut(first.account.state());
+    first.stop();
+    const reopened = launchReal(disk, server, tokens.store);
+    await reopened.account.restore();
+    expect(reopened.account.state()).toMatchObject({
+      status: "signed-out",
+      pendingSignOut: null,
+      origin: null,
+    });
+    await ready(reopened.outbox);
+    expect(reopened.outbox.state().records).toEqual([]);
+    reopened.stop();
+  });
+
   it("deletes the account's rows in one commit, then the token", async () => {
     const disk = keptDisk();
     const server = testServer();

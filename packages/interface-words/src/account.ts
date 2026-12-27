@@ -129,6 +129,14 @@ export const accountWords = {
   /** On Connect: Sign out waits for the server to end this phone's session, and with Try again once it couldn't. */
   signingOut: "Signing out…",
   signOutUnfinished: (server: string) => `dohc could not finish signing out of ${server}.`,
+  forgetOnPhone: "Forget on this phone",
+  forgetOnPhoneTitle: (server: string) => `Forget your sign-in to ${server}?`,
+  forgetOnPhoneBody: (ios: boolean) =>
+    "You can connect to another server, but this phone won’t retry signing out. " +
+    (ios
+      ? "The old session may stay active and alerts may still arrive. "
+      : "The old session may stay active. ") +
+    "To end it, open Signed-in devices on another device signed in to that account and remove this phone.",
   signOutNotStarted: "dohc could not start signing out, so this phone is still signed in.",
   savedUnreadable: "dohc could not read what it saved on this phone.",
   /** Under it, when the saved sign-in stays unreadable. */

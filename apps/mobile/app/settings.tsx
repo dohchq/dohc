@@ -114,6 +114,7 @@ function SettingsScreen() {
       pageDrafts.count(signIn).catch(() => null),
       keptChanges.count(signIn).catch(() => null),
     ]);
+    if (!signIn.isCurrent()) return;
     const counts = unplaced || tappedReplies.unplaced() ? null : outbox.signOutCounts();
     const captures = captureQueue.signOutCount();
     // A damaged file goes whole, with what every account left in it.
@@ -135,6 +136,7 @@ function SettingsScreen() {
         destructive: true,
       })
     ) {
+      if (!signIn.isCurrent()) return;
       if (damaged) outbox.agreeToDestroy();
       leave();
     }
