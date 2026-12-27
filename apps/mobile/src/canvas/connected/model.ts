@@ -122,37 +122,58 @@ function markers(files: readonly WorkspaceFile[]) {
   });
 }
 
+function indexGroups(groups: readonly ChatGroup[]) {
+  // A missing wire can mean unfinished creation. A repeated wire, even the same object twice, cannot.
+  const byWire = new Map<string, ChatGroup | null>();
+  const byId = new Map<string, ChatGroup | null>();
+  for (const group of groups) {
+    const { channelWireId, id } = group;
+    if (channelWireId !== undefined)
+      byWire.set(channelWireId, byWire.has(channelWireId) ? null : group);
+    const other = byId.get(id);
+    byId.set(id, other === undefined || other === group ? group : null);
+  }
+  // Only recovery of an unfinished creation needs to check every Group's folder.
+  let folders: Set<string | undefined> | undefined;
+  function hasFolder(folder: string) {
+    folders ??= new Set(groups.map((group) => group.fileFolder));
+    return folders.has(folder);
+  }
+  return { byWire, byId, hasFolder };
+}
+
+function unconfirmed(id: string, problem: ReadProblem | null): Unready {
+  return problem ? { id, status: "error", problem } : { id, status: "loading" };
+}
+
 function bind(
   { id, objectId }: ReturnType<typeof markers>[number],
-  value: Marker | null,
-  problem: ReadProblem | null,
-  groups: readonly ChatGroup[],
+  value: Marker,
+  groups: () => ReturnType<typeof indexGroups>,
 ): ConnectedCanvas | DeletedCanvas {
-  if (!value) return problem ? { id, status: "error", problem } : { id, status: "loading" };
   if (value.status !== "ready") return { id, status: value.status };
   const { layout } = value;
   if (layout.deleted) return { id, status: "deleted", title: layout.title };
   const { roomId, title, autoTitle } = layout;
-  const matches = groups.filter((group) => group.channelWireId === roomId);
+  if (!roomId) return { id, status: "room-unavailable", title };
+  const { byWire, byId, hasFolder } = groups();
+  const group = byWire.get(roomId);
   // A phone may have closed between creating the layout and its Room. Only
   // the relay can confirm that this is the original file and creation.
   if (
+    group === undefined &&
     roomId === createdRoomId(id) &&
-    !matches.length &&
-    !groups.some((g) => g.fileFolder === canvasFolder(id)) &&
+    !hasFolder(canvasFolder(id)) &&
     autoTitle !== "generated" &&
     CreateCanvas.safeParse({ requestId: id, title, autoTitle }).success
   )
     return { id, status: "unfinished", title, autoTitle };
-  const group = matches[0];
   if (
-    !roomId ||
-    matches.length !== 1 ||
     !group ||
     group.kind !== "group" ||
     group.type !== "chat" ||
     group.archived ||
-    groups.some((other) => other !== group && other.id === group.id)
+    byId.get(group.id) !== group
   )
     return { id, status: "room-unavailable", title };
   // fileFolder is the channel folder only when the owner's attachment scope covers it.
@@ -185,28 +206,31 @@ export function connectedCanvases(
     const files = data.state(views.files),
       chats = data.state(views.chats);
     const problem = files.problem ?? chats.problem ?? data.feed().problem;
-    const groups = fresh(chats);
-    const ready = !problem && fresh(files) && groups;
+    const ready = !problem && fresh(files) && fresh(chats);
     const rows: ConnectedCanvas[] = [];
     const drawn: DrawnCanvas[] = [];
     const deleted: DeletedCanvas[] = [];
-    if (files.value && chats.value)
+    const groups = chats.value;
+    if (files.value && groups) {
+      let index: ReturnType<typeof indexGroups>;
+      const lookup = () => (index ??= indexGroups(groups));
       for (const entry of listed()) {
         const state = data.state(entry.view);
         // The same checks, on what the phone last read. A Room or file that a confirmed listing lost fails them at once.
-        const last = bind(entry, state.value, null, chats.value);
-        if (last.status === "ready")
+        const last = state.value && bind(entry, state.value, lookup);
+        if (last?.status === "ready")
           drawn.push({ id: last.id, status: "ready", layout: last.layout });
         if (!ready) continue;
-        const row = bind(entry, fresh(state), state.problem, groups);
+        const row = last && fresh(state) ? last : unconfirmed(entry.id, state.problem);
         if (row.status === "deleted") deleted.push(row);
         else {
           rows.push(row);
           // One last known as deleted stays hidden while it is checked. If that fails, it shows why.
-          if (last.status !== "ready" && (last.status !== "deleted" || row.status === "error"))
+          if (last?.status !== "ready" && (last?.status !== "deleted" || row.status === "error"))
             drawn.push(row as Unready);
         }
       }
+    }
     const next: Inventory = {
       status: problem ? "error" : ready ? "ready" : "loading",
       workspaceId: data.workspaceId,

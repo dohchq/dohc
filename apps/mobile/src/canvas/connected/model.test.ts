@@ -238,6 +238,32 @@ it("keeps repeated placements and binds only the exact wire, folder and chat Gro
 
 const drawing = [{ id, status: "ready", layout }];
 
+it("rejects repeated wires and conflicting local IDs until the next unambiguous listing", async () => {
+  const { open, server } = fixture();
+  const { data, model, rows, close } = open();
+  await expect.poll(() => rows()[0]?.status).toBe("ready");
+  server.on("POST", prefix + "groupsFull", chats(group, group));
+  await data.refresh(views.chats);
+  // The store can reuse the original Group for both occurrences.
+  const repeated = data.state(views.chats).value!;
+  expect(repeated).toHaveLength(2);
+  expect(repeated[0]).toBe(repeated[1]);
+  expect(rows()[0]?.status).toBe("room-unavailable");
+  const conflict = { ...group, channelWireId: undefined, fileFolder: null };
+  for (const answer of [chats(group, conflict), chats(conflict, group)]) {
+    server.on("POST", prefix + "groupsFull", answer);
+    await data.refresh(views.chats);
+    expect(rows()[0]?.status).toBe("room-unavailable");
+    expect(model.snapshot().drawn).toEqual(rows());
+  }
+  server.on("POST", prefix + "groupsFull", chats(group));
+  await data.refresh(views.chats);
+  expect(rows()[0]?.status).toBe("ready");
+  expect(model.snapshot().drawn).toEqual(drawing);
+  close();
+  data.stop();
+});
+
 /** A phone with the canvas saved, launched again from the same disk. */
 async function relaunched(prepare?: (f: ReturnType<typeof fixture>) => void) {
   const disk = keptDisk().cache;
@@ -677,7 +703,14 @@ it("offers to finish a phone canvas only when its Room is absent, then reuses it
   await expect.poll(rows).toEqual([unfinished]);
   expect(rows()).toBe(rows());
   expect(server.calls.some((c) => c.path === prefix + "createCanvas")).toBe(false);
-  for (const other of [chats({ ...room, archived: true }), chats(group), chats(room, room)]) {
+  const locked = { ...room, fileFolder: null };
+  for (const other of [
+    chats({ ...room, archived: true }),
+    chats(group),
+    chats({ ...group, channelWireId: undefined, archived: true }),
+    chats(room, room),
+    chats(locked, locked),
+  ]) {
     server.on("POST", prefix + "groupsFull", other);
     await model.refresh();
     expect(rows()).toEqual([{ id, status: "room-unavailable", title: "Canvas" }]);
