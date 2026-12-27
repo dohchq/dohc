@@ -54,7 +54,8 @@ pub struct LiveSettlementAudit {
     empty: bool,
 }
 
-fn is_ydoc_settlement_moment_id(moment_id: &str) -> bool {
+/// Recognize the ID format used by local and applied Y.Doc settlements.
+pub fn is_ydoc_settlement_moment_id(moment_id: &str) -> bool {
     moment_id
         .strip_prefix("moment-ydoc-apply-")
         .or_else(|| moment_id.strip_prefix("moment-ydoc-"))

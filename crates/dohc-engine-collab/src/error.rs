@@ -1,7 +1,5 @@
-//! The collab layer's typed error taxonomy. Every fallible boundary returns a
-//! `CollabError`; no `unwrap`/`expect`/`panic` in non-test code. `.code()`
-//! yields a stable machine-readable string for test assertions and the future
-//! protocol surface, mirroring `StorageError::code`.
+//! Typed collaboration errors. The RPC layer includes the stable string from
+//! [CollabError::code] in wire errors.
 
 use dohc_engine_storage::StorageError;
 

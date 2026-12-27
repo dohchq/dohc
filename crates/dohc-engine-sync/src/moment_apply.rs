@@ -1,6 +1,6 @@
 use crate::NoteCheck;
 use dohc_engine_collab::DocKey;
-use dohc_engine_collab::live_update_application::ReleasedTails;
+use dohc_engine_collab::live_update_application::{ReleasedTails, is_ydoc_settlement_moment_id};
 use dohc_engine_domain::MAX_CAPTURE_BINARY_FILE_BYTES;
 use dohc_engine_domain::collections::{COLLECTION_SCHEMA_FILENAME, is_collection_markdown_path};
 use dohc_engine_files::media::{is_text_media_type, media_type_for_path};
@@ -2679,15 +2679,6 @@ pub(crate) fn is_bound_owner(conn: &rusqlite::Connection, key: &DocKey) -> bool 
         dohc_engine_collab::owner_outbox::draft::descriptor_for_key_in(conn, key),
         Ok(Some(_))
     )
-}
-
-fn is_ydoc_settlement_moment_id(moment_id: &str) -> bool {
-    moment_id
-        .strip_prefix("moment-ydoc-apply-")
-        .or_else(|| moment_id.strip_prefix("moment-ydoc-"))
-        .is_some_and(|digest| {
-            digest.len() == 64 && digest.bytes().all(|byte| byte.is_ascii_hexdigit())
-        })
 }
 
 pub(crate) fn is_active_version(
