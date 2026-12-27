@@ -15,6 +15,7 @@ import {
   engineStoreRefusalSentence,
 } from "../../ipc/bridgeConstants";
 import type {
+  CloudSessionChangedEvent,
   DesktopUserSettingsResult,
   EngineStoreRefusal,
   ListWorkspaceFilesResult,
@@ -378,6 +379,21 @@ export function CanvasRuntimeHost(props: {
 
   const [sourcesChanging, setSourcesChanging] = useState(false);
   const [listSession, setListSession] = useState({ ready: true, revision: 0 });
+  // The same account can renew its session without losing an open review.
+  // A different account must start without the previous proposals, even if
+  // the replacement list is slow or fails.
+  const proposalAccount = useRef<string | null | undefined>(undefined);
+  const [proposalRevision, resetProposals] = useReducer((n: number) => n + 1, 0);
+  const onSessionChange = useEffectEvent(({ phase, sessionKey }: CloudSessionChangedEvent) => {
+    const previous =
+      proposalAccount.current === undefined ? cloudStatus?.sessionKey : proposalAccount.current;
+    proposalAccount.current = sessionKey;
+    if (previous !== sessionKey) {
+      resetProposals();
+      closeDialog("proposalReview");
+    }
+    setListSession(({ revision }) => ({ ready: phase === "ready", revision: revision + 1 }));
+  });
   useEffect(() => {
     if (!statusReady) return;
     const coalescer = createActivityCoalescer(() => {
@@ -400,8 +416,8 @@ export function CanvasRuntimeHost(props: {
       }
       coalescer.schedule();
     });
-    const stopCloud = bridge().onCloudSessionChanged(({ phase }) => {
-      setListSession(({ revision }) => ({ ready: phase === "ready", revision: revision + 1 }));
+    const stopCloud = bridge().onCloudSessionChanged((event) => {
+      onSessionChange(event);
       coalescer.schedule();
     });
     return () => {
@@ -439,12 +455,12 @@ export function CanvasRuntimeHost(props: {
   ]);
 
   const proposalsQuery = useWorkspaceQuery(session, {
-    key: `share-proposals:${workspaceId}`,
+    key: `share-proposals:${workspaceId}:${proposalRevision}`,
     manual: true,
     load: () => bridge().listShareProposals({ workspaceId }),
   });
   const proposals = proposalsQuery.value?.proposals ?? NO_PROPOSALS;
-  const reloadProposals = proposalsQuery.retry;
+  const reloadProposals = listSession.ready ? proposalsQuery.retry : undefined;
   const shareChangeNotices = useMemo(
     () =>
       ready && !workspaceStopped
@@ -972,7 +988,7 @@ export function CanvasRuntimeHost(props: {
     if (!ready || workspaceStopped) return;
     const pull = () => {
       if (mountCount > 0) void notices.shareMounts.refreshShareMounts();
-      void reloadProposals();
+      void reloadProposals?.();
     };
     pull();
     const timer = setInterval(pull, SHARE_RELAY_POLL_MS);
@@ -1961,7 +1977,7 @@ export function CanvasRuntimeHost(props: {
           workspaceId={workspaceId}
           proposalId={dialog.proposalReview}
           onSettled={() => {
-            void reloadProposals();
+            void reloadProposals?.();
             onWorkspaceStateChanged();
           }}
           onClose={() => closeDialog("proposalReview")}

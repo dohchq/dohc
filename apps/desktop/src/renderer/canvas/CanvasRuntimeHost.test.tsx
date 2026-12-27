@@ -2056,24 +2056,63 @@ describe("CanvasRuntimeHost", () => {
     ]);
   });
 
+  const proposal = {
+    proposalId: "proposal-1",
+    shareId: "share-1",
+    proposedByEmail: "ana@example.test",
+    createdAtMs: 1,
+    ops: 1,
+  };
+
+  function proposalSessions(
+    listShareProposals: () => Promise<{ proposals: (typeof proposal)[] }>,
+    readShareProposalChanges?: () => Promise<unknown>,
+  ) {
+    const listeners = new Set<(event: object) => void>();
+    setupBridge({
+      listShareProposals,
+      readShareProposalChanges,
+      cloudStatus: vi.fn(async () => ({ connected: true, settled: true, sessionKey: "first" })),
+      onCloudSessionChanged: (listener: (event: object) => void) => {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      },
+    });
+    renderHost();
+    return (phase: "ready" | "changing", sessionKey: string | null) =>
+      act(() =>
+        listeners.forEach((listener) =>
+          listener({ phase, sessionKey, settled: phase === "ready" }),
+        ),
+      );
+  }
+
+  it("drops old proposal notices on sign-out even if the next list fails", async () => {
+    const replacement = Promise.withResolvers<{ proposals: (typeof proposal)[] }>();
+    const listShareProposals = vi
+      .fn(() => replacement.promise)
+      .mockResolvedValueOnce({ proposals: [proposal] });
+    const change = proposalSessions(listShareProposals);
+    fireEvent.click(await screen.findByTestId("notice-center-toggle"));
+    const title = "Changes from ana@example.test";
+    await screen.findByText(title);
+    change("changing", null);
+    expect(screen.queryByText(title)).toBeNull();
+    expect(listShareProposals).toHaveBeenCalledTimes(1);
+    change("ready", null);
+    await waitFor(() => expect(listShareProposals).toHaveBeenCalledTimes(2));
+    expect(screen.queryByText(title)).toBeNull();
+    await act(async () => replacement.reject(new Error("No proposals available")));
+    expect(screen.queryByText(title)).toBeNull();
+  });
+
   it("opens a sender's proposed changes from Notices before opening Sharing", async () => {
-    const listShareProposals = vi.fn(async () => ({
-      proposals: [
-        {
-          proposalId: "proposal-1",
-          shareId: "share-1",
-          proposedByEmail: "ana@example.test",
-          createdAtMs: 1,
-          ops: 1,
-        },
-      ],
-    }));
+    const listShareProposals = vi.fn(async () => ({ proposals: [proposal] }));
     const readShareProposalChanges = vi.fn(async () => ({
       proposedByEmail: "ana@example.test",
       files: [],
     }));
-    setupBridge({ listShareProposals, readShareProposalChanges });
-    renderHost();
+    const change = proposalSessions(listShareProposals, readShareProposalChanges);
     await waitFor(() => expect(listShareProposals).toHaveBeenCalledOnce());
     fireEvent.click(await screen.findByTestId("notice-center-toggle"));
     const center = within(await screen.findByTestId("notice-center"));
@@ -2086,6 +2125,11 @@ describe("CanvasRuntimeHost", () => {
         proposalId: "proposal-1",
       }),
     );
+    change("changing", "first");
+    change("ready", "first");
+    expect(screen.getByTestId("proposal-review-dialog")).toBeTruthy();
+    change("changing", "second");
+    expect(screen.queryByTestId("proposal-review-dialog")).toBeNull();
   });
 
   it("checks saved list edits after a retry cancels pending workspace activity", async () => {
