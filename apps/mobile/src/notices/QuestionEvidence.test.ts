@@ -57,6 +57,7 @@ const booking = {
   recordId: 0,
 };
 const ok = (result: object): Answer => ({ status: 200, body: { ok: true, result } });
+const linked = (target: object | null) => ok({ ok: true, references: { [tea]: target } });
 const targets = ok({
   ok: true,
   references: {
@@ -224,6 +225,78 @@ it("reads only the chosen reference and its exact typed row in the question's wo
   expect(screen.textContent).not.toContain("Dinner.pdf");
   await show(2);
   expect(server.calls).toHaveLength(4);
+});
+
+it.each([
+  { to: { kind: "file", path: "Bookings/Tea.md" }, label: "Bookings/Tea.md" },
+  { to: { kind: "documentCollection", path: "Trip/Bookings" }, label: "Trip/Bookings" },
+  { to: { kind: "thread", threadId: "plans", messageId: "idea" }, label: "Thread" },
+  { to: { kind: "chat" }, label: "Chat" },
+])(
+  "shows $label through the question's chat read when canvas filters it out",
+  async ({ to, label }) => {
+    const { server, screen, tap } = await mount();
+    server.on("POST", work, linked(null), linked(to));
+    await tap("Link 1");
+    expect(screen.textContent).toContain(label);
+    expect(server.calls.map(({ path, body }) => [path, body])).toEqual([
+      [work, { references: [tea], canvas: true }],
+      [work, { references: [tea] }],
+    ]);
+  },
+);
+
+it.each([linked(null), { status: 403 }])(
+  "drops a chat target when access ends (%#)",
+  async (lost) => {
+    const { server, screen, tap, show } = await mount();
+    server.on(
+      "POST",
+      work,
+      linked(null),
+      linked({ kind: "file", path: "Bookings/Tea.md" }),
+      linked(null),
+      lost,
+    );
+    await tap("Link 1");
+    expect(screen.textContent).toContain("Bookings/Tea.md");
+    await show(2);
+    expect(screen.textContent).toContain("Unavailable");
+    expect(screen.textContent).not.toContain("Bookings/Tea.md");
+    expect(server.calls).toHaveLength(4);
+  },
+);
+
+it("never substitutes the chat link's containing table for a missing record", async () => {
+  const { server, screen, tap, show } = await mount();
+  server.on("POST", rows, page(record));
+  await tap("Link 1");
+  expect(screen.textContent).toContain("Camellia");
+  server.on(
+    "POST",
+    work,
+    linked(null),
+    linked({ kind: "collection", datasetId: "travel", tableId: "bookings" }),
+  );
+  await show(2);
+  expect(screen.textContent).toContain("Unavailable");
+  expect(screen.textContent).not.toContain("Camellia");
+  expect(server.calls.map(({ path }) => path)).toEqual([work, table, rows, work, work]);
+});
+
+it("aborts the chat lookup on refresh and stops at a denied canvas read", async () => {
+  const { server, screen, tap, show } = await mount();
+  const late = deferred<Answer>();
+  server.on("POST", work, linked(null), () => late.promise, { status: 403 });
+  await tap("Link 1");
+  const chat = server.calls.at(-1)!;
+  expect(chat.body).toEqual({ references: [tea] });
+  await show(2);
+  expect(chat.signal.aborted).toBe(true);
+  await act(async () => late.resolve(linked({ kind: "file", path: "Bookings/Tea.md" })));
+  expect(screen.textContent).toContain("Unavailable");
+  expect(screen.textContent).not.toContain("Bookings/Tea.md");
+  expect(server.calls).toHaveLength(3);
 });
 
 it.each([page(), page({ ...record, id: "0" }), { status: 403 }])(

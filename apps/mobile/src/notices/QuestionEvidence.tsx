@@ -57,8 +57,16 @@ async function readEvidence(
     signal,
     "canvas",
   );
-  const to = references[reference];
-  if (!current() || !to) return null;
+  let to = references[reference];
+  if (!current() || to === undefined) return null;
+  if (to === null) {
+    // Canvas omits document records (files), Markdown collections and conversations.
+    // Chat can map a missing record to its table, so only accept those omitted kinds.
+    const chat = await readWorkReferences(client, workspaceId, [reference], signal);
+    to = chat.references[reference];
+    if (!current() || !to || !["file", "documentCollection", "thread", "chat"].includes(to.kind))
+      return null;
+  }
   switch (to.kind) {
     case "record": {
       let record: RecordPreview | null = null;
