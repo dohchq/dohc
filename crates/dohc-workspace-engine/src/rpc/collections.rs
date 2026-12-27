@@ -6,7 +6,6 @@ use dohc_engine_domain::CollectionFilter;
 use dohc_engine_domain::CollectionPendingAdoptionCursor;
 use dohc_engine_domain::CollectionQuery;
 use dohc_engine_domain::CollectionQueryCursor;
-use dohc_engine_domain::CollectionQueryResult;
 use dohc_engine_domain::CollectionSort;
 use dohc_engine_domain::DEFAULT_COLLECTION_QUERY_LIMIT;
 use dohc_engine_domain::MAX_COLLECTION_FIELD_VALUE_DEPTH;
@@ -41,16 +40,6 @@ fn is_collection_marker_spelling(marker: &str) -> bool {
 
 fn unescape_collection_marker_key(marker: &str) -> Option<&str> {
     (marker.starts_with("$$") && is_collection_marker_spelling(marker)).then(|| &marker[1..])
-}
-
-fn canonical_collection_decimal(decimal: &str) -> bool {
-    decimal == "0"
-        || decimal.strip_prefix('-').is_some_and(|digits| {
-            !digits.is_empty()
-                && !digits.starts_with('0')
-                && digits.bytes().all(|byte| byte.is_ascii_digit())
-        })
-        || (!decimal.starts_with('0') && decimal.bytes().all(|byte| byte.is_ascii_digit()))
 }
 
 fn encode_collection_wire_numbers(value: &mut Value) {
@@ -96,6 +85,32 @@ fn encode_collection_wire_numbers(value: &mut Value) {
     }
 }
 
+fn decode_collection_integer(decimal: &str) -> Option<Value> {
+    let number = decimal.parse::<i128>().ok()?;
+    if number.unsigned_abs() <= u128::from(dohc_engine_protocol::MAX_WIRE_INTEGER)
+        || number.to_string() != decimal
+    {
+        return None;
+    }
+    if number < 0 {
+        i64::try_from(number).ok().map(Value::from)
+    } else {
+        u64::try_from(number).ok().map(Value::from)
+    }
+}
+
+fn decode_collection_float(decimal: &str) -> Option<Value> {
+    let number = decimal.parse::<f64>().ok()?;
+    if !number.is_finite()
+        || number.fract() != 0.0
+        || number.abs() <= dohc_engine_protocol::MAX_WIRE_INTEGER as f64
+        || format!("{number:.0}") != decimal
+    {
+        return None;
+    }
+    serde_json::Number::from_f64(number).map(Value::Number)
+}
+
 fn decode_collection_wire_numbers(value: &mut Value) -> Result<(), WireError> {
     match value {
         Value::Array(values) => {
@@ -118,62 +133,24 @@ fn decode_collection_wire_numbers(value: &mut Value) -> Result<(), WireError> {
                 decode_collection_wire_numbers(&mut child)?;
                 object.insert(unescaped, child);
             } else if object.len() == 1 && object.contains_key(COLLECTION_INTEGER_MARKER) {
-                let decimal = object
+                *value = object
                     .get(COLLECTION_INTEGER_MARKER)
                     .and_then(Value::as_str)
+                    .and_then(decode_collection_integer)
                     .ok_or_else(|| {
                         WireError::new(
                             ErrorCode::InvalidParams,
                             "collection-integer-marker-invalid",
                         )
                     })?;
-                let canonical = canonical_collection_decimal(decimal);
-                let number = if canonical && decimal.starts_with('-') {
-                    decimal
-                        .parse::<i64>()
-                        .ok()
-                        .filter(|number| {
-                            number.unsigned_abs() > dohc_engine_protocol::MAX_WIRE_INTEGER
-                        })
-                        .map(Value::from)
-                } else if canonical {
-                    decimal
-                        .parse::<u64>()
-                        .ok()
-                        .filter(|number| *number > dohc_engine_protocol::MAX_WIRE_INTEGER)
-                        .map(Value::from)
-                } else {
-                    None
-                }
-                .ok_or_else(|| {
-                    WireError::new(
-                        ErrorCode::InvalidParams,
-                        "collection-integer-marker-invalid",
-                    )
-                })?;
-                *value = number;
             } else if object.len() == 1 && object.contains_key(COLLECTION_FLOAT_MARKER) {
-                let decimal = object
+                *value = object
                     .get(COLLECTION_FLOAT_MARKER)
                     .and_then(Value::as_str)
+                    .and_then(decode_collection_float)
                     .ok_or_else(|| {
                         WireError::new(ErrorCode::InvalidParams, "collection-float-marker-invalid")
                     })?;
-                let number = canonical_collection_decimal(decimal)
-                    .then(|| decimal.parse::<f64>().ok())
-                    .flatten()
-                    .filter(|number| {
-                        number.is_finite()
-                            && number.fract() == 0.0
-                            && number.abs() > dohc_engine_protocol::MAX_WIRE_INTEGER as f64
-                            && format!("{number:.0}") == decimal
-                    })
-                    .and_then(serde_json::Number::from_f64)
-                    .map(Value::Number)
-                    .ok_or_else(|| {
-                        WireError::new(ErrorCode::InvalidParams, "collection-float-marker-invalid")
-                    })?;
-                *value = number;
             } else {
                 for value in object.values_mut() {
                     decode_collection_wire_numbers(value)?;
@@ -224,29 +201,6 @@ fn elide_overdepth_collection_values(value: &mut Value) {
 }
 
 fn collection_response_value(response: impl Serialize) -> Result<Value, WireError> {
-    let mut response = serde_json::to_value(response)
-        .map_err(|_| WireError::new(ErrorCode::Internal, "state-corrupt"))?;
-    elide_overdepth_collection_values(&mut response);
-    encode_collection_wire_numbers(&mut response);
-    Ok(response)
-}
-
-fn collection_query_response_value(
-    mut response: CollectionQueryResult,
-) -> Result<Value, WireError> {
-    if let Some(cursor) = response.next_cursor.as_mut() {
-        for sort_value in &mut cursor.sort_values {
-            if sort_value.present
-                && collection_value_exceeds_depth(
-                    &sort_value.value,
-                    MAX_COLLECTION_FIELD_VALUE_DEPTH,
-                )
-            {
-                sort_value.present = false;
-                sort_value.value = Value::Null;
-            }
-        }
-    }
     let mut response = serde_json::to_value(response)
         .map_err(|_| WireError::new(ErrorCode::Internal, "state-corrupt"))?;
     elide_overdepth_collection_values(&mut response);
@@ -345,16 +299,6 @@ fn in_band_collection_response(response: Value, cap: usize) -> Result<Value, Wir
         ));
     }
     Ok(response)
-}
-
-fn collection_response_json(
-    response: impl Serialize,
-    ctx: &RequestContext,
-) -> Result<Value, WireError> {
-    in_band_collection_response(
-        collection_response_value(response)?,
-        collection_in_band_cap(ctx),
-    )
 }
 
 #[derive(Deserialize)]
@@ -520,7 +464,8 @@ impl EngineService {
             ),
         )
         .await?;
-        collection_response_json(page, ctx)
+        let response = collection_response_value(page)?;
+        in_band_collection_response(response, collection_in_band_cap(ctx))
     }
 
     pub(super) async fn collections_get(
@@ -611,7 +556,7 @@ impl EngineService {
             &cancellation,
             request_id,
             "collections.query",
-            collection_query_response_value(result)?,
+            collection_response_value(result)?,
         )
         .await
     }
@@ -665,13 +610,42 @@ mod tests {
     use serde_json::Value;
     use serde_json::json;
 
+    #[test]
+    fn collection_number_markers_only_accept_canonical_decimals() {
+        for original in [
+            json!(i64::MIN),
+            json!(u64::MAX),
+            json!(9_007_199_254_740_992.0),
+        ] {
+            let mut value = original.clone();
+            encode_collection_wire_numbers(&mut value);
+            assert!(value.is_object());
+            decode_collection_wire_numbers(&mut value).expect("decode encoded number");
+            assert_eq!(value, original);
+        }
+        for (marker, decimal) in [
+            (COLLECTION_INTEGER_MARKER, "+9007199254740992"),
+            (COLLECTION_INTEGER_MARKER, "-09007199254740992"),
+            (COLLECTION_INTEGER_MARKER, "9007199254740991"),
+            (COLLECTION_INTEGER_MARKER, "18446744073709551616"),
+            (COLLECTION_INTEGER_MARKER, "-9223372036854775809"),
+            (COLLECTION_FLOAT_MARKER, "9007199254740992.0"),
+            (COLLECTION_FLOAT_MARKER, "9007199254740992e0"),
+            (COLLECTION_FLOAT_MARKER, "9007199254740993"),
+        ] {
+            let error =
+                decode_collection_wire_numbers(&mut json!({(marker): decimal})).expect_err(decimal);
+            assert_eq!(error.code, ErrorCode::InvalidParams, "{marker} {decimal}");
+        }
+    }
+
     #[tokio::test]
     async fn collection_blob_limit_accepts_exact_bytes_and_refuses_oversized_valid_records() {
         use dohc_engine_domain::{
             CollectionFieldValue, CollectionIndexedValue, CollectionIndexedValueValidation,
-            CollectionRecord, CollectionSchemaStatus, CollectionSummary, FieldDefinition,
-            FieldValueValidation, MAX_TEXT_BYTES, RECORD_ID_RANDOM_BASE32_LENGTH, is_record_id,
-            validate_field_value,
+            CollectionQueryResult, CollectionRecord, CollectionSchemaStatus, CollectionSummary,
+            FieldDefinition, FieldValueValidation, MAX_TEXT_BYTES, RECORD_ID_RANDOM_BASE32_LENGTH,
+            is_record_id, validate_field_value,
         };
 
         const RECORDS: usize = 8;
@@ -680,7 +654,7 @@ mod tests {
             name: "notes".into(),
         };
         let limit = dohc_engine_storage::MAX_BLOB_BYTES;
-        for (encoded_bytes, blobs) in [(limit, true), (limit + 1, true)] {
+        for encoded_bytes in [limit, limit + 1] {
             let mut query = CollectionQueryResult {
                 collection: CollectionSummary {
                     path: "tasks".into(),
@@ -733,18 +707,14 @@ mod tests {
                 };
                 record.values[0].value = Value::String(text);
             }
-            let response = collection_query_response_value(query).expect("collection projection");
+            let response = collection_response_value(query).expect("collection projection");
             assert_eq!(
                 serde_json::to_vec(&response)
                     .expect("serialized query")
                     .len(),
                 encoded_bytes,
             );
-            let ctx = if blobs {
-                RequestContext::unbounded().with_capability("blobs")
-            } else {
-                RequestContext::unbounded()
-            };
+            let ctx = RequestContext::unbounded().with_capability("blobs");
             let cancellation = OperationCancellation::new(&ctx);
             let output = service
                 .collection_response_with_blob(
@@ -755,10 +725,9 @@ mod tests {
                     response,
                 )
                 .await;
-            if encoded_bytes > limit || !blobs {
-                let refusal =
-                    output.expect_err("collection requires blob support and must fit the limit");
-                assert_eq!(refusal.code, ErrorCode::LimitExceeded, "blobs={blobs}");
+            if encoded_bytes > limit {
+                let refusal = output.expect_err("oversized collection blob");
+                assert_eq!(refusal.code, ErrorCode::LimitExceeded);
                 assert_eq!(refusal.message, "collection-response-exceeds-wire-limit");
                 continue;
             }
