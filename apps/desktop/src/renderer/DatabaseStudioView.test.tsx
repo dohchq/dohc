@@ -96,6 +96,28 @@ afterEach(() => {
 });
 
 describe("DatabaseStudioView", () => {
+  it("sorts text and previews naturally, keeping ties in source order and NULL last", async () => {
+    const user = userEvent.setup();
+    const snapshot = structuredClone(baseSnapshot);
+    snapshot.tables[0]!.rows = [
+      { id: "a", amount: -2, category: "Task 10" },
+      { id: "b", amount: 3, category: null },
+      { id: "c", amount: null, category: { preview: "Task 2" } },
+      { id: "d", amount: -10, category: "task 2" },
+    ];
+    bridgeMock.readWorkspaceDatabase.mockResolvedValueOnce(snapshot);
+    renderStudio();
+    const ids = () => screen.getAllByTestId(/^db-cell-id-/).map((cell) => cell.textContent);
+    const category = await screen.findByTestId("db-sort-category");
+    await user.click(category);
+    expect(ids()).toEqual(["c", "d", "a", "b"]);
+    await user.click(category);
+    expect(ids()).toEqual(["a", "c", "d", "b"]);
+
+    await user.click(screen.getByTestId("db-sort-amount"));
+    expect(ids()).toEqual(["d", "a", "b", "c"]);
+  });
+
   it("does not use a possibly lossy decoded text key to select a row", async () => {
     const user = userEvent.setup();
     const snapshot = structuredClone(baseSnapshot);

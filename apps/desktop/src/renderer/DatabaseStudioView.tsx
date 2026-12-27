@@ -154,16 +154,15 @@ function columnDetails(column: Column): string {
     .join(" · ");
 }
 
+const cellCollator = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
+
 function compareCells(a: unknown, b: unknown, numeric: boolean): number {
   if (numeric) {
     const left = Number(a);
     const right = Number(b);
     if (Number.isFinite(left) && Number.isFinite(right)) return left - right;
   }
-  return cellText(a).localeCompare(cellText(b), undefined, {
-    numeric: true,
-    sensitivity: "base",
-  });
+  return cellCollator.compare(cellText(a), cellText(b));
 }
 
 function mergeEditPage(snapshot: Snapshot, result: DatabaseEditResult): Snapshot {
