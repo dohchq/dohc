@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { deferred } from "../testing/deferred";
 import { RoomUncheckedError, type LinkedRoom } from "./linkedRoom";
 import { createLinkedRoomSync, type LinkedRoomRelay } from "./linkedRoomPosts";
 import {
@@ -74,6 +75,17 @@ function sync(answers: Array<LinkedRoom | null | Error> = [ROOM]) {
     deliveryChanges: sync.deliveryChanges,
   };
   return { room, sync, resolve, client, changed, reach };
+}
+
+async function queueDuringPush(linkedRoom = ROOM) {
+  const { room, client } = sync([linkedRoom]);
+  const pending = deferred<PushSharedChannelResult>();
+  client.pushSharedChannel.mockReturnValueOnce(pending.promise);
+  room.queued("view", "m1");
+  const first = room.send("view");
+  await vi.waitFor(() => expect(client.pushSharedChannel).toHaveBeenCalledTimes(1));
+  room.queued("view", "m2");
+  return { room, client, first, finish: pending.resolve };
 }
 
 // The engine's answer for a push that failed part way, naming where each post stands.
@@ -382,22 +394,9 @@ describe("a received canvas's Room on this device", () => {
   });
 
   it("labels a post written during a withheld push by the push that names it", async () => {
-    const { room, client } = sync([{ ...ROOM, access: "read-only" }]);
-    let finish!: () => void;
-    client.pushSharedChannel.mockImplementationOnce(
-      () =>
-        new Promise(
-          (done) =>
-            (finish = () =>
-              // The engine set both aside, and names the one it was asked about.
-              done({ pushed: 0, posts: [{ messageId: "m1", state: "withheld" }] })),
-        ),
-    );
-    room.queued("view", "m1");
-    const first = room.send("view");
-    await vi.waitFor(() => expect(client.pushSharedChannel).toHaveBeenCalledTimes(1));
-    room.queued("view", "m2");
-    finish();
+    const { room, client, first, finish } = await queueDuringPush({ ...ROOM, access: "read-only" });
+    // The engine set both aside, and names the one it was asked about.
+    finish({ pushed: 0, posts: [{ messageId: "m1", state: "withheld" }] });
     await first;
     expect(room.delivery("view", "m1")).toBe("withheld");
     expect(room.delivery("view", "m2")).toBe("waiting");
@@ -411,24 +410,12 @@ describe("a received canvas's Room on this device", () => {
   });
 
   it("sends one at a time for a view, and settles only the posts each send carried", async () => {
-    const { room, client } = sync();
-    let finish!: () => void;
-    client.pushSharedChannel.mockImplementationOnce(
-      () =>
-        new Promise(
-          (done) =>
-            (finish = () => done({ pushed: 1, posts: [{ messageId: "m1", state: "sent" }] })),
-        ),
-    );
-    room.queued("view", "m1");
-    const first = room.send("view");
-    await vi.waitFor(() => expect(client.pushSharedChannel).toHaveBeenCalledTimes(1));
-    room.queued("view", "m2");
+    const { room, client, first, finish } = await queueDuringPush();
     const second = room.send("view");
     // Every step the second send could take without the first finishing.
     await new Promise((settled) => setTimeout(settled, 0));
     expect(client.pushSharedChannel).toHaveBeenCalledTimes(1);
-    finish();
+    finish({ pushed: 1, posts: [{ messageId: "m1", state: "sent" }] });
     await Promise.all([first, second]);
     expect(client.pushSharedChannel).toHaveBeenCalledTimes(2);
     expect(room.delivery("view", "m1")).toBeUndefined();
@@ -454,21 +441,9 @@ describe("a received canvas's Room on this device", () => {
   });
 
   it("keeps a post written while a send runs waiting for the next one", async () => {
-    const { room, client } = sync();
-    let finish!: () => void;
-    client.pushSharedChannel.mockImplementationOnce(
-      () =>
-        new Promise(
-          (done) =>
-            (finish = () => done({ pushed: 1, posts: [{ messageId: "m1", state: "sent" }] })),
-        ),
-    );
-    room.queued("view", "m1");
-    const sending = room.send("view");
-    await vi.waitFor(() => expect(client.pushSharedChannel).toHaveBeenCalled());
-    room.queued("view", "m2");
-    finish();
-    await sending;
+    const { room, first, finish } = await queueDuringPush();
+    finish({ pushed: 1, posts: [{ messageId: "m1", state: "sent" }] });
+    await first;
     expect(room.delivery("view", "m1")).toBeUndefined();
     expect(room.delivery("view", "m2")).toBe("waiting");
   });
