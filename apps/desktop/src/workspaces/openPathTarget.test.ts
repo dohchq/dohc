@@ -9,19 +9,14 @@ const home = "/Users/sam";
 const notes = { workspaceId: "ws-notes", rootPath: "/Users/sam/dohc/notes" };
 const nested = { workspaceId: "ws-trip", rootPath: "/Users/sam/dohc/notes/trip" };
 
-// A case-insensitive disk, as macOS formats by default: realPath answers in
-// the on-disk case, and `aliases` are links to another path.
-function disk(
-  entries: Record<string, "file" | "folder">,
-  manifests: string[] = [],
-  aliases: Record<string, string> = {},
-): OpenPathFileSystem {
+// On a case-insensitive macOS disk, realPath returns the stored spelling.
+function disk(entries: Record<string, "file" | "folder">): OpenPathFileSystem {
   const canonical = new Map(Object.keys(entries).map((path) => [path.toLowerCase(), path]));
   const inodes = new Map(Object.keys(entries).map((path, index) => [path, BigInt(index + 1)]));
   return {
-    realPath: (path) => canonical.get((aliases[path] ?? path).toLowerCase()) ?? null,
+    realPath: (path) => canonical.get(path.toLowerCase()) ?? null,
     kindOf: (path) => entries[path] ?? null,
-    hasManifest: (folder) => manifests.includes(folder),
+    hasManifest: () => false,
     folderIdentity: (path) =>
       entries[path] === "folder" ? { dev: 1n, ino: inodes.get(path) ?? 0n } : null,
     // realPath answers with stored names, so routing never lists a folder.
@@ -35,17 +30,12 @@ const base = {
   "/Users/sam/dohc/notes/trip": "folder",
 } as const;
 
-function resolve(
-  path: string,
-  entries: Record<string, "file" | "folder">,
-  manifests: string[] = [],
-  aliases: Record<string, string> = {},
-) {
+function resolve(path: string, entries: Record<string, "file" | "folder">) {
   return resolveOpenPathTarget(path, {
     workspaces: [notes, nested],
     home,
     platform: "darwin",
-    fs: disk({ ...base, ...entries }, manifests, aliases),
+    fs: disk({ ...base, ...entries }),
   });
 }
 
