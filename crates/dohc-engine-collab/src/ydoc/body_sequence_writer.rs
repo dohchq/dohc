@@ -211,10 +211,6 @@ impl NewBody {
     }
 }
 
-pub(super) fn same_family(kind: &str, other: &str) -> bool {
-    family(kind) == family(other)
-}
-
 /// The first of the kinds a container of this kind can become.
 pub(super) fn family(kind: &str) -> &str {
     KINDS_A_CONTAINER_CAN_BECOME
@@ -330,7 +326,9 @@ fn in_a_shared_type(value: &Any) -> Stored {
         Any::Map(values) => {
             let longest = values
                 .keys()
-                .map(|key| key.len() + usize::from(escaped(key)))
+                .map(|key| {
+                    key.len() + usize::from(super::is_frontmatter_shared_bigint_spelling(key))
+                })
                 .max()
                 .unwrap_or(0);
             let mut stored = Stored {
@@ -344,10 +342,6 @@ fn in_a_shared_type(value: &Any) -> Stored {
         }
         _ => Stored::default(),
     }
-}
-
-fn escaped(key: &str) -> bool {
-    key.starts_with('$') && key.trim_start_matches('$') == "dohcBigInt"
 }
 
 fn sorted_keys(keys: usize, longest: usize) -> usize {

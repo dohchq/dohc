@@ -1052,7 +1052,8 @@ impl Ids {
             let (mut at, mut to) = (0, 0);
             while let (Some(&frame), Some(&wanted)) = (had.get(at), given.get(to)) {
                 let kind = (before.frames[frame].kind, target.frames[wanted].kind);
-                let family = body_sequence_writer::same_family(kind.0, kind.1);
+                let family =
+                    body_sequence_writer::family(kind.0) == body_sequence_writer::family(kind.1);
                 let (added, removed) = (given.len() - to, had.len() - at);
                 match kept[wanted] {
                     Some(_) if family => {}
@@ -1210,15 +1211,12 @@ impl Fold {
             element.insert_attribute(txn, name, value);
         }
         sequence.apply_delta(txn, self.formats);
-        let promote = |txn: &mut yrs::TransactionMut, (offset, attributes): (u32, Stored)| {
+        for (offset, attributes) in self.given {
             let element =
                 sequence.insert_embed(txn, offset, yrs::XmlElementPrelim::empty(BOUNDARY));
             for (name, value) in attributes {
                 element.insert_attribute(txn, name, value);
             }
-        };
-        for given in self.given {
-            promote(txn, given);
         }
         sequence.apply_delta(txn, self.middle);
         sequence.apply_delta(txn, self.placed);
