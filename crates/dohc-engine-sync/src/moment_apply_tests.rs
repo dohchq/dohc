@@ -111,7 +111,7 @@ fn held_settlement_recovery(case: RecoveryBinding) {
     hydrate_texts(&mut store, &[&text]);
     let id = format!("moment-ydoc-{}", "b".repeat(64));
     retain_restore_audit(&store, &observed.binding, "relay", &id, &text, 1);
-    let settlement = restore_settlement("host", &id, &initial_text, &initial_moment, &text);
+    let settlement = restore_settlement("host", 0, &id, &initial_text, &initial_moment, &text);
     let count = |store: &EngineStore| {
         store
             .read_with(|conn| remote_changes_applied_in(conn, "ws"))
@@ -394,6 +394,7 @@ fn drain_window() -> RestoreOwner {
         retain_restore_audit(&owner.store, &next, "relay", &id, text, 1);
         let settlement = restore_settlement(
             origin,
+            0,
             &id,
             &owner.initial_text,
             &owner.initial_moment,
@@ -679,6 +680,7 @@ fn retain_restore_audit(
 
 fn restore_settlement(
     origin: &str,
+    seq: i64,
     id: &str,
     initial_text: &str,
     initial_moment: &str,
@@ -686,7 +688,7 @@ fn restore_settlement(
 ) -> ReplicationEnvelope {
     envelope(
         origin,
-        0,
+        seq,
         "ws",
         present_text_payload(
             id,

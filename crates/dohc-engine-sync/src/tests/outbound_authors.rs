@@ -39,10 +39,6 @@ fn solo_typing_credits_deltas_but_not_full_state_bases() {
     );
 }
 
-fn queue_legacy_moment(engine: &mut EngineStore, authors: serde_json::Value) -> serde_json::Value {
-    queue_legacy_moment_as(engine, "record-moment", authors)
-}
-
 fn write_record_moment(engine: &mut EngineStore, moment_id: &str, authors: &serde_json::Value) {
     seed_identity(engine);
     VersionedTextStore::new(engine)
@@ -200,8 +196,9 @@ fn a_fresh_journal_publishes_unproved_shared_credit_as_unavailable() {
 #[test]
 fn a_crashed_queued_author_repair_sends_nothing_and_recovers_on_retry() {
     let (_scratch, path, mut engine) = open_store();
-    let legacy = queue_legacy_moment(
+    let legacy = queue_legacy_moment_as(
         &mut engine,
+        "record-moment",
         json!([{"kind":"human","humanId":"person","humanName":"Person"}]),
     );
     let client = RelaySyncClient::new(FakeRelay::default());
