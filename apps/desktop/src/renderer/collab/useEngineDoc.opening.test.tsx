@@ -2,20 +2,18 @@
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import * as Y from "yjs";
-import type { WorkspaceActivityEvent } from "../../ipc/bridgeContract";
+import type { OpenEngineYDocSessionResult, WorkspaceActivityEvent } from "../../ipc/bridgeContract";
+import { deferred } from "../../testing/deferred";
 import { disposeEngineDocLeasesForTests } from "./engineDocLease";
 import { useEngineDoc } from "./useEngineDoc";
 
 // What every render pass reported, in order. The effect that issues an open
 // runs after the pass that scheduled it, so only a render log can see what
 // that pass told the caller — the settled DOM cannot.
-type RenderedState = { opening: boolean; available: boolean; hasDoc: boolean };
-let rendered: RenderedState[] = [];
-let renderedHolds: boolean[] = [];
+let renderedWithDoc: boolean[] = [];
 
 beforeEach(() => {
-  rendered = [];
-  renderedHolds = [];
+  renderedWithDoc = [];
 });
 
 afterEach(async () => {
@@ -24,24 +22,13 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
-function Harness(props: {
-  path: string;
-  workspaceId?: string;
-  enabled?: boolean;
-  reopenKey?: number;
-}) {
+function Harness(props: { path: string; workspaceId?: string }) {
   const engine = useEngineDoc({
     workspaceId: props.workspaceId ?? "ws-1",
     path: props.path,
-    enabled: props.enabled ?? true,
-    ...(props.reopenKey === undefined ? {} : { reopenKey: props.reopenKey }),
+    enabled: true,
   });
-  rendered.push({
-    opening: engine.opening,
-    available: engine.available,
-    hasDoc: engine.doc !== null,
-  });
-  renderedHolds.push(engine.engineMayHoldDocument || engine.openRefusalDetail !== undefined);
+  renderedWithDoc.push(engine.doc !== null);
   return (
     <div>
       <span data-testid="opening">{String(engine.opening)}</span>
@@ -56,31 +43,9 @@ function Harness(props: {
 }
 
 function deferredBridge() {
-  const doc = new Y.Doc();
-  doc.getText("plainText").insert(0, "seed");
-  let settle: ((result: { available: boolean }) => void) | null = null;
-  let fail: ((error: Error) => void) | null = null;
+  const open = deferred<OpenEngineYDocSessionResult>();
   const api = {
-    openEngineYDocSession: vi.fn(
-      () =>
-        new Promise<{
-          available: boolean;
-          initialUpdate?: Uint8Array;
-          lineageGeneration?: number;
-        }>((resolve, reject) => {
-          settle = (result) =>
-            resolve(
-              result.available
-                ? {
-                    available: true,
-                    initialUpdate: Y.encodeStateAsUpdate(doc),
-                    lineageGeneration: 1,
-                  }
-                : { available: false },
-            );
-          fail = reject;
-        }),
-    ),
+    openEngineYDocSession: vi.fn(() => open.promise),
     applyEngineYDocUpdate: vi.fn(async () => ({ accepted: true as const })),
     onEngineYDocRemoteUpdate: () => () => undefined,
     onEngineYDocOwnerHandoff: () => () => undefined,
@@ -91,9 +56,16 @@ function deferredBridge() {
   };
   return {
     api,
-    bind: () => settle?.({ available: true }),
-    refuse: () => settle?.({ available: false }),
-    throwOpen: () => fail?.(new Error("daemon gone")),
+    bind() {
+      const doc = new Y.Doc();
+      doc.getText("plainText").insert(0, "seed");
+      open.resolve({
+        available: true,
+        initialUpdate: Y.encodeStateAsUpdate(doc),
+        lineageGeneration: 1,
+      });
+      doc.destroy();
+    },
   };
 }
 
@@ -111,12 +83,12 @@ it("does not bind a late open from the previous workspace", async () => {
   await waitFor(() => expect(first.api.openEngineYDocSession).toHaveBeenCalledOnce());
   view.rerender(<Harness path="note.md" workspaceId="ws-2" />);
   await waitFor(() => expect(second.api.openEngineYDocSession).toHaveBeenCalledOnce());
-  rendered = [];
+  renderedWithDoc = [];
   first.bind();
   await waitFor(() => expect(second.api.closeEngineYDocSession).toHaveBeenCalledOnce());
   expect(screen.getByTestId("opening").textContent).toBe("true");
   expect(screen.getByTestId("available").textContent).toBe("false");
-  expect(rendered.every((state) => !state.hasDoc)).toBe(true);
+  expect(renderedWithDoc).not.toContain(true);
   second.bind();
   await waitFor(() => expect(screen.getByTestId("available").textContent).toBe("true"));
 });
@@ -141,6 +113,34 @@ it("keeps a note the engine refused to open out of the writable fallback, with t
   expect(screen.getByTestId("available").textContent).toBe("false");
 });
 
+it.each([
+  ["capture-held", { captureHeld: true, outsideWriteWaiting: true }],
+  ["outside-write-waiting", { outsideWriteWaiting: true, notInVersion: true }],
+  ["not-in-version", { notInVersion: true }],
+  [
+    "shared-waiting",
+    { sharedWaiting: { state: "offline", message: "Offline" }, liveHostUnavailable: true },
+  ],
+  ["live-host-unavailable", { liveHostUnavailable: true }],
+  ["document-unavailable", { documentUnavailable: true }],
+  ["artifact-assets-invalid", { artifactAssetsInvalid: true }],
+  ["engine-may-hold-document", { engineMayHoldDocument: true }],
+  ["removal-in-progress", { removalInProgress: { operation: "move", message: "Moving" } }],
+  ["none", {}],
+] satisfies [string, Partial<OpenEngineYDocSessionResult>][])(
+  "reports %s when the engine does not open a document",
+  async (reason, flags) => {
+    vi.stubGlobal("dohcDesktop", {
+      ...deferredBridge().api,
+      openEngineYDocSession: async () => ({ available: false, ...flags }),
+    });
+    render(<Harness path="notes/a.md" />);
+    await waitFor(() => expect(screen.getByTestId("opening").textContent).toBe("false"));
+    expect(screen.getByTestId("read-only-reason").textContent).toBe(reason);
+    expect(screen.getByTestId("engine-may-edit").textContent).toBe(String(reason === "none"));
+  },
+);
+
 it("takes no edits while the open has not answered, and names no reason yet", async () => {
   const bridge = deferredBridge();
   vi.stubGlobal("dohcDesktop", bridge.api);
@@ -157,7 +157,10 @@ it("opens a page waiting for its live host again when a save to another file sha
   const paths = ["notes/other.md"];
   const bridge = deferredBridge();
   const listeners = new Set<(event: WorkspaceActivityEvent) => void>();
-  const open = vi.fn(async () => ({ available: false, liveHostUnavailable: true }));
+  const open = vi.fn<() => Promise<OpenEngineYDocSessionResult>>(async () => ({
+    available: false,
+    liveHostUnavailable: true,
+  }));
   vi.stubGlobal("dohcDesktop", {
     ...bridge.api,
     openEngineYDocSession: open,
@@ -174,7 +177,7 @@ it("opens a page waiting for its live host again when a save to another file sha
   await waitFor(() => expect(screen.getByTestId("live-host-unavailable").textContent).toBe("true"));
   expect(open).toHaveBeenCalledOnce();
 
-  open.mockImplementation(bridge.api.openEngineYDocSession as never);
+  open.mockImplementation(bridge.api.openEngineYDocSession);
   statusChanged();
   await waitFor(() => expect(open).toHaveBeenCalledTimes(2));
   bridge.bind();

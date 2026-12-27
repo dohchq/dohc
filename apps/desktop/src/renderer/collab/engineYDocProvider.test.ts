@@ -61,27 +61,7 @@ it.each([false, true])(
 function mockTransport(
   seedContentLines: string[] = ["Start."],
   applyGate: Promise<void> = Promise.resolve(),
-): {
-  transport: EngineYDocTransport;
-  shipped: Uint8Array[];
-  shippedSequences: number[];
-  staged: () => number;
-  shippedGenerations: number[];
-  pushRemote: (update: Uint8Array, lineageGeneration?: number, head?: EngineYDocHead) => void;
-  replaceLineage: (input: {
-    update: Uint8Array;
-    recoveredPaths: string[];
-    artifactAssets: readonly import("@dohc/workspace-engine-client").ArtifactAssetDescriptor[];
-    head?: EngineYDocHead;
-    lineageGeneration: number;
-  }) => Promise<void>;
-  releaseReplacement: () => void;
-  bufferDuringReplacement: (update: Uint8Array, head?: EngineYDocHead) => void;
-  acknowledgedGenerations: number[];
-  closed: () => boolean;
-  events: string[];
-  mainDoc: Y.Doc;
-} {
+) {
   const mainDoc = new Y.Doc();
   mainDoc.transact(() => {
     mainDoc.getMap("meta").set("schemaVersion", BODY_SEQUENCE_SCHEMA_VERSION);
@@ -92,18 +72,9 @@ function mockTransport(
   const events: string[] = [];
   let staged = 0;
   const shippedGenerations: number[] = [];
-  let remoteListener:
-    | ((update: Uint8Array, lineageGeneration: number, head?: EngineYDocHead) => void)
-    | null = null;
-  let replacementListener:
-    | ((input: {
-        update: Uint8Array;
-        recoveredPaths: string[];
-        artifactAssets: readonly import("@dohc/workspace-engine-client").ArtifactAssetDescriptor[];
-        head?: EngineYDocHead;
-        lineageGeneration: number;
-      }) => void | Promise<void>)
-    | null = null;
+  type ReplacementListener = Parameters<EngineYDocTransport["onLineageReplacement"]>[0];
+  let remoteListener: Parameters<EngineYDocTransport["onRemoteUpdate"]>[0] | null = null;
+  let replacementListener: ReplacementListener | null = null;
   let releaseReplacement!: () => void;
   const replacementReleased = new Promise<void>((resolve) => {
     releaseReplacement = resolve;
@@ -163,13 +134,13 @@ function mockTransport(
     shippedSequences,
     staged: () => staged,
     shippedGenerations,
-    pushRemote: (update, lineageGeneration = 1, head) =>
+    pushRemote: (update: Uint8Array, lineageGeneration = 1, head?: EngineYDocHead) =>
       remoteListener?.(update, lineageGeneration, head),
-    replaceLineage: async (input) => {
+    replaceLineage: async (input: Parameters<ReplacementListener>[0]) => {
       await replacementListener?.(input);
     },
     releaseReplacement,
-    bufferDuringReplacement: (update, head) =>
+    bufferDuringReplacement: (update: Uint8Array, head?: EngineYDocHead) =>
       bufferedReplacementUpdates.push({ update, ...(head ? { head } : {}) }),
     acknowledgedGenerations,
     closed: () => closed,
@@ -240,46 +211,22 @@ function bodyText(doc: Y.Doc): string {
 
 describe("engine Y.Doc provider — renderer bridge", () => {
   it("retries a rejected batch before later dependent updates and converges exactly", async () => {
-    const mainDoc = new Y.Doc();
+    const { mainDoc, transport, staged } = mockTransport([]);
     mainDoc.getText("plainText").insert(0, "seed");
     const attempts: number[] = [];
     const records: Array<{ update: Uint8Array; id: string }> = [];
     const accepted: number[] = [];
-    let staged = 0;
     let rejectFirstAttempt = true;
-    const transport: EngineYDocTransport = {
-      async open() {
-        return {
-          available: true,
-          initialUpdate: Y.encodeStateAsUpdate(mainDoc),
-          lineageGeneration: 1,
-        };
-      },
-      stageLocalUpdate() {
-        staged += 1;
-        return staged;
-      },
-      async applyLocalUpdate(update, sequence, _generation, requestId) {
-        records.push({ update: new Uint8Array(update), id: requestId });
-        attempts.push(sequence);
-        if (rejectFirstAttempt) {
-          rejectFirstAttempt = false;
-          update.fill(0);
-          throw new Error("IPC request rejected");
-        }
-        Y.applyUpdate(mainDoc, update);
-        accepted.push(sequence);
-      },
-      onRemoteUpdate() {
-        return () => undefined;
-      },
-      onLineageReplacement() {
-        return () => undefined;
-      },
-      async acknowledgeLineageReplacement() {
-        return [];
-      },
-      async close() {},
+    transport.applyLocalUpdate = async (update, sequence, _generation, requestId) => {
+      records.push({ update: new Uint8Array(update), id: requestId });
+      attempts.push(sequence);
+      if (rejectFirstAttempt) {
+        rejectFirstAttempt = false;
+        update.fill(0);
+        throw new Error("IPC request rejected");
+      }
+      Y.applyUpdate(mainDoc, update);
+      accepted.push(sequence);
     };
     const batches = manualBatchScheduler();
     const binding = await bindEngineYDoc(transport, batches.scheduler);
@@ -295,7 +242,7 @@ describe("engine Y.Doc provider — renderer bridge", () => {
     // This delta advances the same Yjs client clock and depends on the batch
     // that just failed. It is staged while that batch is awaiting retry.
     mirror.getText("plainText").insert(14, "-two");
-    expect(staged).toBe(3);
+    expect(staged()).toBe(3);
 
     await batches.runNext();
     expect(attempts).toEqual([2, 2]);
@@ -332,7 +279,8 @@ describe("engine Y.Doc provider — renderer bridge", () => {
     let recoveredText = "";
     let refused: unknown;
     const binding = await bindEngineYDoc(fixture.transport, scheduler.scheduler, {
-      onDeliveryFailure(snapshot, error) {
+      onDeliveryFailure(error, source) {
+        const snapshot = Y.encodeStateAsUpdate(source);
         const recovered = new Y.Doc();
         Y.applyUpdate(recovered, snapshot);
         recoveredText = recovered.getText("plainText").toString();

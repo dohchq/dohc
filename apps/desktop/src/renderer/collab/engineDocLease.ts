@@ -206,28 +206,7 @@ function makeTransport(
       if (result.available && result.lineageGeneration !== undefined) {
         lineageGeneration = result.lineageGeneration;
       }
-      return {
-        available: result.available,
-        headSha256: result.headSha256,
-        ...(result.initialUpdate ? { initialUpdate: result.initialUpdate } : {}),
-        ...(result.objectId ? { objectId: result.objectId } : {}),
-        ...(result.versionId ? { versionId: result.versionId } : {}),
-        ...(result.artifactAssets ? { artifactAssets: result.artifactAssets } : {}),
-        ...(result.keptEditsPath ? { keptEditsPath: result.keptEditsPath } : {}),
-        ...(result.available && result.lineageGeneration !== undefined
-          ? { lineageGeneration: result.lineageGeneration }
-          : {}),
-        ...(result.notInVersion ? { notInVersion: true } : {}),
-        ...(result.liveHostUnavailable ? { liveHostUnavailable: true } : {}),
-        ...(result.sharedWaiting ? { sharedWaiting: result.sharedWaiting } : {}),
-        ...(result.documentUnavailable ? { documentUnavailable: true } : {}),
-        ...(result.captureHeld ? { captureHeld: true } : {}),
-        ...(result.outsideWriteWaiting ? { outsideWriteWaiting: true } : {}),
-        ...(result.engineMayHoldDocument ? { engineMayHoldDocument: true } : {}),
-        ...(result.engineRefusedOpen ? { engineRefusedOpen: result.engineRefusedOpen } : {}),
-        ...(result.artifactAssetsInvalid ? { artifactAssetsInvalid: true } : {}),
-        ...(result.removalInProgress ? { removalInProgress: result.removalInProgress } : {}),
-      };
+      return result;
     },
     readArtifactAsset(descriptor) {
       return bridge().readEngineYDocArtifactAsset({ sessionId, descriptor });
@@ -284,13 +263,7 @@ function makeTransport(
       return bridge().onEngineYDocLineageReplacement((event) => {
         if (event.sessionId !== sessionId) return;
         if (event.lineageGeneration <= lineageGeneration) return;
-        void listener({
-          update: event.update,
-          recoveredPaths: event.recoveredPaths,
-          artifactAssets: event.artifactAssets,
-          ...(event.head ? { head: event.head } : {}),
-          lineageGeneration: event.lineageGeneration,
-        });
+        void listener(event);
       });
     },
     async acknowledgeLineageReplacement(nextLineageGeneration) {
@@ -1098,7 +1071,7 @@ function createEngineDocSession(input: EngineDocInput, requestKey: string): Engi
 
   // The provider's one failure hook: an oversized update, or a refusal main
   // returned as data. Routed to the capture that owns the user-facing state.
-  const captureDeliveryFailure = (_snapshot: Uint8Array, error: unknown, source: Y.Doc): void => {
+  const captureDeliveryFailure = (error: unknown, source: Y.Doc): void => {
     if (error instanceof EngineYDocDeliveryRefusedError && error.reason === "lineage-transition") {
       // The replacement protocol preserves the retired mirror itself
       // (onDocumentReplacing persists it before main installs the winner).
@@ -1522,36 +1495,32 @@ function createEngineDocSession(input: EngineDocInput, requestKey: string): Engi
           // captureDeletion/refreshRecoveryDraft keeps a genuinely cold start
           // (import still in flight) correct regardless.
           if (documentKind === "richdoc") void loadProjectionModule();
-          if (!bound.available || !bound.doc) {
-            // Resolved: not engine-backed. The caller may offer the plain
-            // local editor again — that is what `opening` was holding back.
-            // Except when the path is not in this version, where offering it
-            // would write the phantom the engine just refused, and
-            // when the engine may still hold the document, where a plain
-            // autosave would race the session it still binds.
-            if (bound.captureHeld) {
+          if (!bound.available) {
+            // Only an open without a specific reason permits the writable local editor.
+            const { unavailable } = bound;
+            if (unavailable.captureHeld) {
               setOutcome({ kind: "capture-held" });
-            } else if (bound.outsideWriteWaiting) {
+            } else if (unavailable.outsideWriteWaiting) {
               setOutcome({ kind: "outside-write-waiting" });
-            } else if (bound.notInVersion) {
+            } else if (unavailable.notInVersion) {
               setOutcome({ kind: "not-in-version" });
-            } else if (bound.sharedWaiting) {
-              setOutcome({ kind: "shared-waiting", waiting: bound.sharedWaiting });
-            } else if (bound.liveHostUnavailable) {
+            } else if (unavailable.sharedWaiting) {
+              setOutcome({ kind: "shared-waiting", waiting: unavailable.sharedWaiting });
+            } else if (unavailable.liveHostUnavailable) {
               setOutcome({ kind: "live-host-unavailable" });
-            } else if (bound.documentUnavailable) {
+            } else if (unavailable.documentUnavailable) {
               setOutcome({ kind: "document-unavailable" });
-            } else if (bound.artifactAssetsInvalid) {
+            } else if (unavailable.artifactAssetsInvalid) {
               setOutcome({ kind: "artifact-assets-invalid" });
-            } else if (bound.engineMayHoldDocument) {
+            } else if (unavailable.engineMayHoldDocument) {
               setOutcome({ kind: "engine-may-hold-document" });
-            } else if (bound.engineRefusedOpen) {
-              setOutcome({ kind: "engine-refused-open", ...bound.engineRefusedOpen });
-            } else if (bound.removalInProgress) {
+            } else if (unavailable.engineRefusedOpen) {
+              setOutcome({ kind: "engine-refused-open", ...unavailable.engineRefusedOpen });
+            } else if (unavailable.removalInProgress) {
               writesRefused.current = true;
               setOutcome({
                 kind: "removal-in-progress",
-                removal: bound.removalInProgress,
+                removal: unavailable.removalInProgress,
               });
             } else {
               setOutcome({ kind: "unavailable" });
