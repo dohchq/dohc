@@ -122,6 +122,26 @@ test("@canvas-examples the invitation reserves an open seat beside the host's pl
   });
 });
 
+test("@canvas-examples changing a route keeps both bookings and can be undone", async () => {
+  await tryExample("wayfarer", "app", async (desktop) => {
+    const trip = await openApp(desktop, "wayfarer/app");
+    const firstDay = 'nav[aria-label="Trip days"] button:first-child';
+    await expect.poll(() => trip.text(firstDay)).toContain("Higashiyama");
+    await trip.click(firstDay);
+    const departure = () => trip.text(".timeline .visit:first-child time");
+    await expect.poll(departure).toBe("09:00");
+    await trip.click(".tools .rain + button");
+    await expect.poll(() => trip.text(".comparison")).toContain("15 min late");
+    await trip.click(".replan");
+    await expect.poll(() => trip.text(".comparison")).toContain("2 booked times kept");
+    await trip.click(".compare-actions .primary");
+    await expect.poll(() => trip.text(".undo:enabled")).toContain("Undo");
+    await expect.poll(departure).toBe("10:00");
+    await trip.click(".undo");
+    await expect.poll(departure).toBe("09:00");
+  });
+});
+
 test("@canvas-examples a private follow-up stays off the ballot when a plan changes", async () => {
   await tryExample("shortlist", "host", async (desktop) => {
     const { page } = desktop;
