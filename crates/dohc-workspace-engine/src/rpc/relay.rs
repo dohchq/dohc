@@ -172,16 +172,7 @@ struct ClaimParams {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct AdoptJoinIdentityParams {
-    workspace_id: String,
-    replication_epoch: String,
-    stream_identity: String,
-}
-
-/// The coordinate the hosted feed's bootstrap names.
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct HostedReplicaParams {
+struct ReplicaCoordinateParams {
     workspace_id: String,
     replication_epoch: String,
     stream_identity: String,
@@ -1149,29 +1140,21 @@ fn share_reach(reach: ReachParams) -> Result<dohc_engine_sync::ShareReach, WireE
     })
 }
 
-fn recovered_origin_id() -> Result<String, WireError> {
-    sync_identifier("origin")
-}
-
 pub(super) fn sync_identifier(prefix: &'static str) -> Result<String, WireError> {
     let mut entropy = [0_u8; 16];
     getrandom::fill(&mut entropy)
         .map_err(|_| WireError::new(ErrorCode::Internal, "sync-identity-generation-failed"))?;
-    Ok(sync_identifier_from_entropy(prefix, entropy))
-}
-
-fn sync_identifier_from_entropy(prefix: &str, mut entropy: [u8; 16]) -> String {
     entropy[6] = (entropy[6] & 0x0f) | 0x40;
     entropy[8] = (entropy[8] & 0x3f) | 0x80;
     let hex = dohc_engine_storage::hex(&entropy);
-    format!(
+    Ok(format!(
         "{prefix}_{}-{}-{}-{}-{}",
         &hex[0..8],
         &hex[8..12],
         &hex[12..16],
         &hex[16..20],
         &hex[20..32]
-    )
+    ))
 }
 
 /// A pull counted in `OpenWorkspace::pulls_in_flight`, uncounted on drop.
@@ -2352,7 +2335,7 @@ impl EngineService {
         handle: Option<WorkspaceHandle>,
         params: Value,
     ) -> Result<Value, WireError> {
-        let params: AdoptJoinIdentityParams = parse(params)?;
+        let params: ReplicaCoordinateParams = parse(params)?;
         let (open, configuration) = self.relay_open(handle.as_ref(), &params.workspace_id)?;
         let outcome = self
             .relay_execute(
@@ -2361,7 +2344,7 @@ impl EngineService {
                 configuration,
                 RelayOperation::AdoptJoinIdentity {
                     workspace_id: open.workspace_id.clone(),
-                    new_origin_id: recovered_origin_id()?,
+                    new_origin_id: sync_identifier("origin")?,
                     replication_epoch: params.replication_epoch,
                     stream_identity: params.stream_identity,
                     created_at_ms: now_ms()?,
@@ -2390,7 +2373,7 @@ impl EngineService {
         handle: Option<WorkspaceHandle>,
         params: Value,
     ) -> Result<Value, WireError> {
-        let params: HostedReplicaParams = parse(params)?;
+        let params: ReplicaCoordinateParams = parse(params)?;
         let (open, configuration) = self.relay_open(handle.as_ref(), &params.workspace_id)?;
         let outcome = self
             .relay_execute(
@@ -2526,7 +2509,7 @@ impl EngineService {
         let (open, configuration) = self.relay_open(handle.as_ref(), &params.workspace_id)?;
         let recover = RelayOperation::RecoverOrigin {
             workspace_id: open.workspace_id.clone(),
-            new_origin_id: recovered_origin_id()?,
+            new_origin_id: sync_identifier("origin")?,
         };
         let outcome = self
             .wake_after_abandoned_pull(
