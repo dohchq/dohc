@@ -5873,18 +5873,37 @@ fn load_collection_records(
     let placeholders = std::iter::repeat_n("?", record_ids.len())
         .collect::<Vec<_>>()
         .join(",");
+    // A single record can stop at the first match. For a page, build membership
+    // sets once instead of scanning conflicts for every joined field. CASE treats
+    // a miss against nullable object IDs as false.
+    let (materialize, conflicted) = if record_ids.len() == 1 {
+        (
+            "",
+            "EXISTS(SELECT 1 FROM open_conflicts \
+                    WHERE path=r.file_path OR current_object_id=r.object_id \
+                       OR incoming_object_id=r.object_id)",
+        )
+    } else {
+        (
+            "MATERIALIZED",
+            "CASE WHEN r.file_path IN (SELECT path FROM open_conflicts) \
+                    OR r.object_id IN (SELECT current_object_id FROM open_conflicts \
+                                       UNION ALL SELECT incoming_object_id FROM open_conflicts) \
+                  THEN 1 ELSE 0 END",
+        )
+    };
     let sql = format!(
-        "SELECT r.record_id,r.file_path,\
-                EXISTS(SELECT 1 FROM conflicts c WHERE c.workspace_id=r.workspace_id \
-                  AND c.target_version_id=r.version_id AND c.status='open' \
-                  AND (c.current_object_id=r.object_id OR c.incoming_object_id=r.object_id \
-                       OR c.path=r.file_path)),f.field_name,f.value_json,\
+        "WITH open_conflicts AS {materialize} (\
+             SELECT current_object_id,incoming_object_id,path FROM conflicts \
+             WHERE workspace_id=?1 AND target_version_id=?2 AND status='open'\
+         ) \
+         SELECT r.record_id,r.file_path,{conflicted},f.field_name,f.value_json,\
                 f.validation_status,f.validation_reason_json \
          FROM collection_records r INDEXED BY {COLLECTION_RECORDS_BY_ID_INDEX} \
          LEFT JOIN collection_record_fields f \
            ON f.workspace_id=r.workspace_id AND f.version_id=r.version_id \
           AND f.record_id=r.record_id \
-         WHERE r.workspace_id=? AND r.version_id=? AND r.collection_path=? \
+         WHERE r.workspace_id=?1 AND r.version_id=?2 AND r.collection_path=?3 \
            AND r.record_id IS NOT NULL AND r.record_id IN ({placeholders}) \
          ORDER BY r.file_path,r.record_id,f.field_name"
     );
