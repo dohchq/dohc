@@ -1,6 +1,7 @@
 import type { ExcalidrawImperativeAPI } from "@excalidraw/excalidraw/types";
 import { describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
+import { deferred } from "../../testing/deferred";
 import { bindDocPresence } from "./docPresence";
 import { bindExcalidrawPresence } from "./excalidrawPresence";
 import type { PresencePeer, PresenceSnapshot, PresenceTransport } from "./presenceChannel";
@@ -71,11 +72,13 @@ describe("Excalidraw presence", () => {
   it("shows a collaborator on the first update after rejoining the same drawing", async () => {
     const relay = sharedRelay();
     const { api, updateScene } = fakeApi();
+    const transport = relay.make();
+    const delayed = deferred();
     const localDoc = new Y.Doc();
     const remoteDoc = new Y.Doc();
     const local = bindExcalidrawPresence({
       doc: localDoc,
-      transport: relay.make(),
+      transport,
       topic: "scene-1",
       clientId: "bob",
       displayName: "Bob",
@@ -98,7 +101,22 @@ describe("Excalidraw presence", () => {
       await flush();
       expect(alice()?.pointer).toEqual({ x: 8, y: 4, tool: "pointer" });
 
+      // Bob's own pointer update takes a snapshot while Alice is still here.
+      // Hold that reply until the poll has reported her departure.
+      const publish = transport.publish;
+      vi.spyOn(transport, "publish").mockImplementationOnce(async (input) => {
+        const snapshot = await publish(input);
+        await delayed.promise;
+        return snapshot;
+      });
+      local.updatePointer({ pointer: { x: 1, y: 2, tool: "pointer" }, button: "up" });
+      await flush();
+      expect(transport.publish).toHaveBeenCalledOnce();
       await remote.destroy();
+      await flush();
+      expect(alice()).toBeUndefined();
+
+      delayed.resolve();
       await flush();
       expect(alice()).toBeUndefined();
 
@@ -107,7 +125,14 @@ describe("Excalidraw presence", () => {
       await flush();
       expect(alice()?.username).toBe("Alice");
       expect(alice()?.pointer).toBeUndefined();
+
+      // A new request can legitimately see a lower version after the relay restarts.
+      vi.mocked(transport.publish).mockResolvedValueOnce({ version: 1, peers: [] });
+      local.updateSelection({ rectangle: true });
+      await flush();
+      expect(alice()).toBeUndefined();
     } finally {
+      delayed.resolve();
       await remote.destroy();
       await local.destroy();
       remoteDoc.destroy();

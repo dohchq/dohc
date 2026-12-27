@@ -196,8 +196,11 @@ export function createPresenceChannel(options: PresenceChannelOptions): Presence
   let activePublish: Promise<void> | null = null;
   let queuedPublish: Promise<void> | null = null;
 
-  function emit(snapshot: PresenceSnapshot): void {
-    if (stopped) return;
+  function emit(snapshot: PresenceSnapshot, since: number): void {
+    // Poll and publish overlap. If the other reply moved the cursor, poll
+    // from there instead of replaying this response. A recreated relay scope
+    // can start at a lower version, so the cursor is only compared for equality.
+    if (stopped || since !== version) return;
     version = snapshot.version;
     options.onPeers(snapshot.peers);
   }
@@ -207,13 +210,14 @@ export function createPresenceChannel(options: PresenceChannelOptions): Presence
     clearHeartbeat();
     const publish: Promise<void> = (async () => {
       try {
+        const since = version;
         const snapshot = await options.transport.publish({
           topic: options.topic,
           clientId: options.clientId,
           incarnationId,
           state,
         });
-        emit(snapshot);
+        emit(snapshot, since);
       } catch {
         // Presence is best-effort; a failed publish just means we appear later.
       }
@@ -259,13 +263,14 @@ export function createPresenceChannel(options: PresenceChannelOptions): Presence
     while (!stopped) {
       pollController = new AbortController();
       try {
+        const since = version;
         const snapshot = await options.transport.poll({
           topic: options.topic,
-          since: version,
+          since,
           clientId: options.clientId,
           signal: pollController.signal,
         });
-        emit(snapshot);
+        emit(snapshot, since);
       } catch {
         if (stopped) return;
         // Relay unreachable / poll aborted mid-switch: back off, then retry.
