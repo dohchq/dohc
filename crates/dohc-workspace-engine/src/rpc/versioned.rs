@@ -475,7 +475,7 @@ impl EngineService {
     ) -> Result<Value, WireError> {
         let open = self.open(handle)?;
         validate_workspace_param(params.workspace_id.as_deref(), &open.workspace_id)?;
-        let path = params.path.clone();
+        let path = params.path;
         let text = params.text;
         let origin = validated_origin(params.origin.as_deref())?;
         validate_metadata_fields(params.summary.as_deref(), params.correlation_id.as_deref())?;
@@ -915,8 +915,8 @@ impl EngineService {
         let params: VersionedTextRenameParams = parse(request.params)?;
         let open = self.open(request.workspace.as_ref())?;
         validate_workspace_param(params.workspace_id.as_deref(), &open.workspace_id)?;
-        let from_path = params.from_path.clone();
-        let to_path = params.to_path.clone();
+        let from_path = params.from_path;
+        let to_path = params.to_path;
         let origin = validated_origin(params.origin.as_deref())?;
         validate_metadata_fields(params.summary.as_deref(), params.correlation_id.as_deref())?;
         let author_json = validated_author(params.author.as_ref())?;
@@ -985,7 +985,7 @@ impl EngineService {
         let params: VersionedTextDeleteParams = parse(request.params)?;
         let open = self.open(request.workspace.as_ref())?;
         validate_workspace_param(params.workspace_id.as_deref(), &open.workspace_id)?;
-        let path = params.path.clone();
+        let path = params.path;
         let origin = validated_origin(params.origin.as_deref())?;
         validate_metadata_fields(params.summary.as_deref(), params.correlation_id.as_deref())?;
         let author_json = validated_author(params.author.as_ref())?;
@@ -1144,7 +1144,7 @@ impl EngineService {
                 workspace_id: open.workspace_id.clone(),
                 target_version_id: params.target_version_id,
                 source_version_id: params.source_version_id,
-                path: params.path.clone(),
+                path: params.path,
             }),
         )
         .await?;
@@ -1159,7 +1159,7 @@ impl EngineService {
         let params: VersionedTextMergeParams = parse(request.params)?;
         let open = self.open(request.workspace.as_ref())?;
         validate_workspace_param(params.workspace_id.as_deref(), &open.workspace_id)?;
-        let path = params.path.clone();
+        let path = params.path;
         let origin = validated_origin(params.origin.as_deref())?;
         validate_metadata_fields(params.summary.as_deref(), params.correlation_id.as_deref())?;
         let author_json = validated_author(params.author.as_ref())?;

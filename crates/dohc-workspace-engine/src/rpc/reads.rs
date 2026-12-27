@@ -66,11 +66,9 @@ pub(super) fn response_encoded_bytes(id: u64, result: &Value) -> usize {
         .saturating_add(result_bytes)
 }
 
-/// How many leading serialized rows fit a byte budget (at least one always
-/// ships — every string is wire-capped, so a single row fits). Measured on
-/// the serialized JSON, not estimated from raw lengths: escaping can expand
-/// a control-character-heavy string up to 6x, and an estimate that ignores
-/// that can pass the budget while the encoded frame exceeds the limit.
+/// Count leading rows that fit, allowing the first row up to the hard cap.
+/// Measure serialized JSON because escaping control characters can expand
+/// a string to six times its original length.
 pub(super) fn byte_budget_cut_serialized(rows: &[Value], budget: usize) -> usize {
     byte_budget_cut_serialized_with_row_cap(rows, budget, SINGLE_ROW_HARD_CAP_BYTES)
 }
@@ -98,6 +96,17 @@ pub(super) fn byte_budget_cut_serialized_with_row_cap(
         included += 1;
     }
     included
+}
+
+pub(super) fn listing_cut(rows: &[Value]) -> Result<usize, WireError> {
+    let included = byte_budget_cut_serialized(rows, MOMENTS_PAGE_BYTE_BUDGET);
+    if included == 0 && !rows.is_empty() {
+        return Err(WireError::new(
+            ErrorCode::Internal,
+            "a listing row exceeds the response frame budget",
+        ));
+    }
+    Ok(included)
 }
 
 #[derive(Clone)]
@@ -407,7 +416,7 @@ impl EngineService {
             open.actor.list_snapshot_metadata(
                 open.workspace_id.clone(),
                 params.version_id.clone(),
-                params.after_path.clone(),
+                params.after_path,
                 limit + 1,
             ),
         )
@@ -461,13 +470,7 @@ impl EngineService {
                 })
             })
             .collect();
-        let byte_cut = byte_budget_cut_serialized(&row_values, MOMENTS_PAGE_BYTE_BUDGET);
-        if byte_cut == 0 && !row_values.is_empty() {
-            return Err(WireError::new(
-                ErrorCode::Internal,
-                "a listing row exceeds the response frame budget",
-            ));
-        }
+        let byte_cut = listing_cut(&row_values)?;
         let byte_truncated = byte_cut < rows.len();
         let next_after_path = (has_more || byte_truncated)
             .then(|| rows[..byte_cut].last().map(|row| row.path.clone()))
