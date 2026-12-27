@@ -3,13 +3,13 @@ import { listCloudSyncedHomes } from "./cloudSyncedHomes";
 
 const RELAY = "https://relay.example.test";
 
-function relay(status: number, body: unknown, seen: string[] = []) {
+function relay(body: unknown, seen: string[]) {
   return {
     baseUrl: `${RELAY}/`,
     token: "token-1",
     fetch: (async (input: string | URL | Request, init?: RequestInit) => {
       seen.push(`${String(input)} ${new Headers(init?.headers).get("authorization")}`);
-      return Response.json(body, { status });
+      return Response.json(body);
     }) as typeof fetch,
   };
 }
@@ -19,7 +19,6 @@ describe("listCloudSyncedHomes", () => {
     const seen: string[] = [];
     const homes = await listCloudSyncedHomes({
       relay: relay(
-        200,
         {
           workspaces: [
             {
