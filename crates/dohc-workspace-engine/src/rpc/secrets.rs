@@ -173,6 +173,66 @@ pub(super) fn secret_moment_json(moment: &SecretMomentRecord) -> Value {
     })
 }
 
+enum KeyLoadErrors {
+    Detailed,
+    Unavailable,
+}
+
+fn key_unavailable() -> WireError {
+    WireError::new(ErrorCode::Internal, "secret key unavailable")
+}
+
+async fn load_secret_key(
+    cancellation: &OperationCancellation,
+    open: &OpenWorkspace,
+    operation: &str,
+    errors: KeyLoadErrors,
+) -> Result<Option<dohc_engine_crypto::SecretDataKey>, WireError> {
+    let held = open.actor.location();
+    let key_task =
+        tokio::task::spawn_blocking(move || dohc_engine_crypto::load_key_file(held.folder()));
+    let loaded = tokio::select! {
+        biased;
+        () = cancellation.token.cancelled() => return Err(cancellation.interruption(operation)),
+        loaded = key_task => loaded,
+    };
+    match (loaded, errors) {
+        (Ok(Ok(key)), _) => Ok(key),
+        (_, KeyLoadErrors::Unavailable) => Err(key_unavailable()),
+        (Err(_), _) => Err(WireError::new(ErrorCode::Internal, "key-corrupt")),
+        (Ok(Err(error)), _) => Err(map_runtime(RuntimeError::Domain(DomainError::Crypto(
+            error,
+        )))),
+    }
+}
+
+/// Materialize and recorded report the same error for a failed load and for
+/// protected History whose key is missing. An empty workspace needs no key.
+async fn read_history_key(
+    cancellation: &OperationCancellation,
+    open: &OpenWorkspace,
+    operation: &str,
+) -> Result<Option<dohc_engine_crypto::SecretDataKey>, WireError> {
+    let key = load_secret_key(
+        cancellation,
+        open,
+        &format!("{operation} (key load)"),
+        KeyLoadErrors::Unavailable,
+    )
+    .await?;
+    if key.is_none()
+        && EngineService::read_under_ctx(
+            cancellation,
+            operation,
+            open.actor.secret_state_exists(open.workspace_id.clone()),
+        )
+        .await?
+    {
+        return Err(key_unavailable());
+    }
+    Ok(key)
+}
+
 impl EngineService {
     pub(super) async fn secrets_list(
         &self,
@@ -253,18 +313,8 @@ impl EngineService {
         operation: &'static str,
         before_mint: impl std::future::Future<Output = Result<(), WireError>>,
     ) -> Result<(dohc_engine_crypto::SecretDataKey, bool), WireError> {
-        let held = open.actor.location();
-        let key_task =
-            tokio::task::spawn_blocking(move || dohc_engine_crypto::load_key_file(held.folder()));
-        let loaded = tokio::select! {
-            biased;
-            () = cancellation.token.cancelled() => {
-                return Err(cancellation.interruption(operation));
-            }
-            loaded = key_task => loaded
-                .map_err(|_| WireError::new(ErrorCode::Internal, "key-corrupt"))?
-                .map_err(|error| map_runtime(RuntimeError::Domain(DomainError::Crypto(error))))?,
-        };
+        let loaded =
+            load_secret_key(cancellation, open, operation, KeyLoadErrors::Detailed).await?;
         if let Some(key) = loaded {
             return Ok((key, false));
         }
@@ -532,19 +582,13 @@ impl EngineService {
         )
         .await?;
         let key = if has_state {
-            let held = open.actor.location();
-            let key_task = tokio::task::spawn_blocking(move || {
-                dohc_engine_crypto::load_key_file(held.folder())
-            });
-            let loaded = tokio::select! {
-                biased;
-                () = cancellation.token.cancelled() => {
-                    return Err(cancellation.interruption("secrets.compare (key load)"));
-                }
-                loaded = key_task => loaded
-                    .map_err(|_| WireError::new(ErrorCode::Internal, "key-corrupt"))?
-                    .map_err(|error| map_runtime(RuntimeError::Domain(DomainError::Crypto(error))))?,
-            };
+            let loaded = load_secret_key(
+                &cancellation,
+                &open,
+                "secrets.compare (key load)",
+                KeyLoadErrors::Detailed,
+            )
+            .await?;
             Some(loaded.ok_or_else(|| WireError::new(ErrorCode::Internal, "key-corrupt"))?)
         } else {
             None
@@ -629,18 +673,13 @@ impl EngineService {
             )
             .await?;
         }
-        let held = open.actor.location();
-        let key_task =
-            tokio::task::spawn_blocking(move || dohc_engine_crypto::load_key_file(held.folder()));
-        let key = tokio::select! {
-            biased;
-            () = cancellation.token.cancelled() => {
-                return Err(cancellation.interruption("secrets.apply (key load)"));
-            }
-            loaded = key_task => loaded
-                .map_err(|_| WireError::new(ErrorCode::Internal, "key-corrupt"))?
-                .map_err(|error| map_runtime(RuntimeError::Domain(DomainError::Crypto(error))))?,
-        };
+        let key = load_secret_key(
+            &cancellation,
+            &open,
+            "secrets.apply (key load)",
+            KeyLoadErrors::Detailed,
+        )
+        .await?;
         let Some(key) = key else {
             let has_state = Self::read_under_ctx(
                 &cancellation,
@@ -759,35 +798,7 @@ impl EngineService {
         if stat.is_none() {
             return Ok(Value::Null);
         }
-        let held = open.actor.location();
-        let key_task =
-            tokio::task::spawn_blocking(move || dohc_engine_crypto::load_key_file(held.folder()));
-        let key = tokio::select! {
-            biased;
-            () = cancellation.token.cancelled() => {
-                return Err(cancellation.interruption("secrets.materialize (key load)"));
-            }
-            loaded = key_task => loaded
-                .map_err(|_| WireError::new(ErrorCode::Internal, "secret key unavailable"))?
-                .map_err(|_| WireError::new(ErrorCode::Internal, "secret key unavailable"))?,
-        };
-        let Some(key) = key else {
-            // Path and version already validated above (gate + stat).
-            // The state check: a workspace that never minted a key has no
-            // secrets; one with secret rows and no key is
-            // corrupt/misrestored state and fails closed.
-            let has_state = Self::read_under_ctx(
-                &cancellation,
-                "secrets.materialize",
-                open.actor.secret_state_exists(open.workspace_id.clone()),
-            )
-            .await?;
-            if has_state {
-                return Err(WireError::new(
-                    ErrorCode::Internal,
-                    "secret key unavailable",
-                ));
-            }
+        let Some(key) = read_history_key(&cancellation, &open, "secrets.materialize").await? else {
             return Ok(Value::Null);
         };
         // The actor applies the response cap to the tip it authenticates.
@@ -877,32 +888,7 @@ impl EngineService {
             return Ok(json!({ "recorded": false }));
         }
         let cancellation = OperationCancellation::new(ctx);
-        let held = open.actor.location();
-        let key_task =
-            tokio::task::spawn_blocking(move || dohc_engine_crypto::load_key_file(held.folder()));
-        let key = tokio::select! {
-            biased;
-            () = cancellation.token.cancelled() => {
-                return Err(cancellation.interruption("secrets.recorded (key load)"));
-            }
-            loaded = key_task => loaded
-                .map_err(|_| WireError::new(ErrorCode::Internal, "secret key unavailable"))?
-                .map_err(|_| WireError::new(ErrorCode::Internal, "secret key unavailable"))?,
-        };
-        let Some(key) = key else {
-            // No key and no protected state means no History to hold it.
-            let has_state = Self::read_under_ctx(
-                &cancellation,
-                "secrets.recorded",
-                open.actor.secret_state_exists(open.workspace_id.clone()),
-            )
-            .await?;
-            if has_state {
-                return Err(WireError::new(
-                    ErrorCode::Internal,
-                    "secret key unavailable",
-                ));
-            }
+        let Some(key) = read_history_key(&cancellation, &open, "secrets.recorded").await? else {
             return Ok(json!({ "recorded": false }));
         };
         let recorded = Self::read_under_ctx(
