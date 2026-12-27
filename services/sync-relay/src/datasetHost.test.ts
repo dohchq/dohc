@@ -8,6 +8,7 @@ import {
   operationSourceToApprove,
 } from "@dohc/security-contract/dataset-artifacts";
 import { DATASET_STORAGE_FULL, type DatasetDefinition } from "@dohc/security-contract/dataset";
+import { generateDatasetOperations } from "@dohc/security-contract/dataset-operations";
 import { resolveAppDatasetCapability } from "@dohc/security-contract/dataset-authorization";
 import { id, registrationDataset, operationSource, schemaSql } from "./testing/registrationDataset";
 import { fixture as appFixture, limits, owner, pushFile } from "./datasetTestFixture";
@@ -195,9 +196,40 @@ async function fixture(
   };
 }
 
+it("keeps existing owner record links readable with only a bulk read", async () => {
+  const definition = registrationDataset();
+  definition.operations = [{ ...definition.operations[1]!, access: "owner", profile: "bulk" }];
+  const schemaSql = `CREATE TABLE people(id TEXT PRIMARY KEY NOT NULL, name TEXT NOT NULL,
+    _record_version INTEGER NOT NULL DEFAULT 1) STRICT;
+    INSERT INTO people(id,name) VALUES ('real','Ana');`;
+  const operationSource = generateDatasetOperations(definition);
+  const revision = describeDatasetRevision({ definition, revision: 1, schemaSql, operationSource });
+  const f = await fixture(false, { revision, schemaSql, operationSource });
+  await f.activate();
+  const proof = await f.storage.workReferenceDatasetAccess!({
+    workspaceId: "w",
+    userId: "owner",
+    target: {
+      kind: "transactionalRecord",
+      datasetId: scope.datasetId,
+      tableId: id(2),
+      recordId: "real",
+    },
+  });
+  expect(proof?.()).toBe(true);
+});
+
 it("requires both the approved read and an independent matching row, and never admits a link that can run the read", async () => {
   const definition = registrationDataset();
   definition.operations = [
+    // A bulk operation before the phone's read must not stand in for it.
+    {
+      ...definition.operations[1]!,
+      operationId: id(10),
+      name: "exportRows",
+      profile: "bulk",
+      access: "owner",
+    },
     { ...definition.operations[1]!, access: "link" },
     {
       operationId: id(9),

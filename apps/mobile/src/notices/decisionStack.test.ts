@@ -285,8 +285,13 @@ it("limits evidence to the current verified Room and confirmed list while the dr
   await h.lists([1, 2]);
   expect(scope()).toEqual({ workspaceId: "w1", asOf: 1 });
   h.drafts.set(id(1), { selection: null, otherText: "Let's keep" });
+  const visit = h.editor.state();
   h.publish({ confirmed: false, problem: "offline" });
   expect(scope()).toBeNull();
+  expect(h.top()).toBe("q1 open");
+  expect(h.editor.state()).toBe(visit);
+  expect(h.stack.verify(id(1))).not.toBeNull();
+  expect(h.stack.state().recovery).toEqual([]);
   await h.lists([1, 2]);
   expect(scope()).toEqual({ workspaceId: "w1", asOf: 2 });
   h.skip();
@@ -314,6 +319,25 @@ it("shows a question only once its thread shows it open, reading only it and the
   expect(h.stack.state()).toMatchObject({ more: true });
   // Opening the stack answered nothing and marked nothing.
   expect(h.done).toEqual([]);
+});
+
+it("keeps typing in the next question while a saved reply refreshes the same thread", async () => {
+  const h = harness([4, 5]);
+  await h.lists([4, 5]);
+  await h.answer();
+  await h.lands();
+  expect(h.top()).toBe("q5 open");
+  const visit = h.editor.state();
+  expect(visit).not.toBeNull();
+  h.drafts.set(id(5), { selection: null, otherText: "On Tuesday" });
+  const saving = h.saves("op-1");
+  expect(h.top()).toBe("q5 reading");
+  expect(h.stack.verify(id(5))).toBeNull();
+  expect(h.editor.state()).toBe(visit);
+  await saving;
+  expect(h.top()).toBe("q5 open");
+  expect(h.editor.state()).toBe(visit);
+  expect(h.drafts.get(id(5))?.otherText).toBe("On Tuesday");
 });
 
 it("lands each answer, brings the next, and is all clear only once a later list is empty", async () => {
@@ -415,6 +439,7 @@ it("recovers unlisted drafts after a SQLite restart without reading their target
   await first.save();
   disk.crash();
   const h = harness([], [], await launch(disk));
+  expect(h.stack.state()).toMatchObject({ list: "checking", recovery: [] });
   h.publish({ problem: "offline" });
   expect(h.stack.state()).toMatchObject({ list: "failed", recovery: [id(1), id(2)] });
   await h.lists([]);
@@ -439,6 +464,24 @@ it("recovers unlisted drafts after a SQLite restart without reading their target
   disk.crash();
   expect(await (await launch(disk)).count()).toBe(0);
   expect(disk.rows()).toEqual([]);
+});
+
+it("waits for both the list and the outbox before offering to discard a valid draft", async () => {
+  const h = harness([1]);
+  const draft = { selection: null, otherText: "Ask the hotel" };
+  h.drafts.set(id(1), draft);
+  await h.outboxIs("loading");
+  await h.lists([1]);
+  expect(h.stack.state().recovery).toEqual([]);
+  h.stack.discard(id(1), draft);
+  expect(h.drafts.get(id(1))).toBe(draft);
+  await h.outboxIs("failed");
+  expect(h.stack.state().recovery).toEqual([id(1)]);
+  await h.outboxIs("ready");
+  expect(h.stack.state().recovery).toEqual([]);
+  h.leaveAndReturn();
+  expect(h.stack.state().recovery).toEqual([]);
+  expect(h.stack.verify(id(1))).toBeNull();
 });
 
 it("drops the previous visit on background and ignores a discard after the question reopens", async () => {

@@ -500,7 +500,7 @@ function Shortlist() {
   const [edits, setEdits] = useState<Edits>();
   const stale = edits && data && conflict(edits, data);
   const act: Act = async (op, values = {}) => {
-    if (!data || busy || stale || error) return false;
+    if (!data || busy || loading || stale || error) return false;
     setBusy(true);
     say("");
     try {
@@ -544,7 +544,7 @@ function Shortlist() {
         />
       ) : (
         data && (
-          <fieldset key={data.id + data.stage} disabled={busy || !!error}>
+          <fieldset key={data.id + data.stage} disabled={busy || loading || !!error}>
             <View plan={data} act={act} edits={edits} setEdits={setEdits} />
           </fieldset>
         )

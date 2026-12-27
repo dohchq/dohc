@@ -1447,25 +1447,31 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
         const key = { workspaceId: input.workspaceId, datasetId: input.target.datasetId };
         let request: Parameters<typeof host.authorize>[1] | undefined;
         let primaryKeyFieldId: string | undefined;
+        let usePhoneRead = false;
         if (auth.kind === "named") {
           const description = host.describe(auth, key);
           const table = description.tables.find((table) => table.tableId === input.target.tableId);
-          const operation =
-            input.target.kind === "transactionalRecord" && auth.grantId === undefined
-              ? firstTableRead(description, input.target.tableId)
-              : description.operations.find(
-                  (operation) =>
-                    operation.tableId === input.target.tableId &&
-                    operation.kind === "read" &&
-                    operation.readOnly &&
-                    (input.target.kind === "transactionalCollection" ||
-                      (!!table?.primaryKeyFieldId &&
-                        operation.fieldIds.includes(table.primaryKeyFieldId))),
-                );
+          // Existing generated record links can use any keyed read, including a bulk read.
+          // A mixed Collection can only prove the row through the phone's displayed read.
+          usePhoneRead =
+            input.target.kind === "transactionalRecord" &&
+            auth.grantId === undefined &&
+            description.operations.some((op) => op.kind === "action");
+          const operation = usePhoneRead
+            ? firstTableRead(description, input.target.tableId)
+            : description.operations.find(
+                (operation) =>
+                  operation.tableId === input.target.tableId &&
+                  operation.kind === "read" &&
+                  operation.readOnly &&
+                  (input.target.kind === "transactionalCollection" ||
+                    (!!table?.primaryKeyFieldId &&
+                      operation.fieldIds.includes(table.primaryKeyFieldId))),
+              );
           if (!table || !operation) return null;
           primaryKeyFieldId = table.primaryKeyFieldId;
           if (
-            input.target.kind === "transactionalRecord" &&
+            usePhoneRead &&
             (!primaryKeyFieldId || !operation.fieldIds.includes(primaryKeyFieldId))
           )
             return null;
@@ -1536,6 +1542,7 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
           (auth.kind !== "named" ||
             input.grantId !== undefined ||
             authority.caller.kind !== "owner" ||
+            !usePhoneRead ||
             !ownerRecordReads(auth, key, revision.revisionSha256)?.has(operation.operationId))
         )
           return () => false;

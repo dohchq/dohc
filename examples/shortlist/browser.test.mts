@@ -44,8 +44,15 @@ it.runIf(process.env.SHORTLIST_RENDER === "1")(
     const out = resolve(import.meta.dirname, "../../.agent-artifacts/shortlist");
     await mkdir(out, { recursive: true });
     const browser = await chromium.launch();
+    let holdPlan: Promise<void> | undefined;
     const launcher = await createLocalAppLaunchHost({
-      backend: host.apps,
+      backend: {
+        ...host.apps,
+        async request(...args) {
+          if (args[0] === owner.publicationId && args[1] === "query" && holdPlan) await holdPlan;
+          return host.apps.request(...args);
+        },
+      },
       lifetime: signal,
       isolated: true,
     });
@@ -193,6 +200,21 @@ it.runIf(process.env.SHORTLIST_RENDER === "1")(
       await a.frame.getByLabel("Plan title").fill("Dinner?");
       await a.frame.getByLabel("Option 1", { exact: true }).fill("Pizza");
       await a.frame.getByLabel("Option 2", { exact: true }).fill("Tacos");
+      // A save can finish before the refreshed plan arrives. Never edit the old draft then.
+      const saved = Promise.withResolvers<void>();
+      holdPlan = saved.promise;
+      try {
+        await a.click("Save draft");
+        await a.frame.getByText("Saved privately.").waitFor();
+        expect(await a.frame.getByLabel("Plan title").isEditable()).toBe(false);
+      } finally {
+        holdPlan = undefined;
+        saved.resolve();
+      }
+      await a.frame.getByLabel("Plan title").fill("Dinner tomorrow?");
+      expect(await a.frame.getByLabel("Option 1", { exact: true }).inputValue()).toBe("Pizza");
+      await a.click("Discard edits");
+      expect(await a.frame.getByLabel("Plan title").inputValue()).toBe("Dinner?");
       await a.click("Open ballot");
       await a.see("Voting open");
       await b.click("Refresh");

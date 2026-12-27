@@ -239,6 +239,7 @@ export function createDecisionStack(options: {
     const unsettled = options.outstanding();
     held = typeof unsettled === "string" ? unsettled : "known";
     if (typeof unsettled !== "string") for (const target of unsettled) meet(target, null);
+    // A failed refresh retains the last list for this visit. Linked evidence still needs confirmation.
     if (now.confirmed) {
       const names = new Set<string>();
       let strange = false;
@@ -253,7 +254,7 @@ export function createDecisionStack(options: {
         unplaced = { first: unplaced?.first ?? now.asOf, latest: now.asOf };
         options.onUnplaced();
       }
-    } else listed = new Set();
+    } else if (now.asOf === 0) listed = new Set();
     for (const [id, question] of met) {
       for (const record of answers(question))
         if (record.stage === "saved" && !counted.has(record.operationId)) {
@@ -329,16 +330,14 @@ export function createDecisionStack(options: {
       ) as StackQuestion[],
     );
 
+    const now = list.state();
+    const checkingDrafts =
+      held === "loading" || (!now.confirmed && now.problem === null && !now.unsupported);
     const recovery = drafts.keys().filter((id) => {
+      if (drafts.damaged(id)) return true;
+      if (checkingDrafts) return false;
       const target = met.get(id);
-      if (
-        !target ||
-        drafts.damaged(id) ||
-        !listed.has(id) ||
-        done.has(id) ||
-        !shows(target.workspaceId)
-      )
-        return true;
+      if (!target || !listed.has(id) || done.has(id) || !shows(target.workspaceId)) return true;
       const standing = judge(target);
       return held !== "known" || (standing !== "open" && standing !== "reading");
     });
@@ -365,10 +364,14 @@ export function createDecisionStack(options: {
           drafts.set(question.id, { selection: null, otherText: draft.otherText });
         if (!open) editor.open(question.id);
       }
-      // Never fall back to a visit's old question when its current read fails.
-      else if (open && !landed) editor.close();
+      // Keep focus during a shared thread reread. Send still needs the new verification.
+      else if (
+        open &&
+        !landed &&
+        (standing !== "reading" || held !== "known" || drafts.damaged(question.id))
+      )
+        editor.close();
       const placed = shows(question.workspaceId);
-      const now = list.state();
       view = {
         kind: "question",
         recovery,
@@ -397,7 +400,6 @@ export function createDecisionStack(options: {
       };
     } else {
       editor.close();
-      const now = list.state();
       const left = [...met.values()];
       view = {
         kind: "rest",
@@ -505,6 +507,7 @@ export function createDecisionStack(options: {
         targets.stop();
         // On return the card renders once before start() can reverify its thread.
         view = checking;
+        listed = new Set();
         old.clear();
         checked.clear();
       };

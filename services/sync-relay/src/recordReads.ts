@@ -1,7 +1,7 @@
 import type { AppBackendJson } from "@dohc/security-contract/app-backend";
 import type { DatasetDescription } from "@dohc/security-contract/dataset";
 
-/** A record must open through the same first, non-bulk read the phone and desktop use. */
+/** The phone displays the first non-bulk read of a table. */
 export function firstTableRead(description: DatasetDescription, tableId: string) {
   return description.operations.find(
     (operation) =>
