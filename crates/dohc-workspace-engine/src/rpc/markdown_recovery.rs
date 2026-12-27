@@ -5,7 +5,10 @@ use crate::{EngineEvents, lock};
 use dohc_engine_collab::LeaseRegistry;
 use dohc_engine_collab::markdown_write_obligations::{Kind, Obligation};
 use dohc_engine_protocol::wire::WorkspaceHandle;
-use dohc_engine_runtime::{CancellationToken, EngineDbIdentity, NoFaults, RuntimeError};
+use dohc_engine_runtime::{
+    CancellationToken, EngineDbIdentity, NoFaults, RuntimeError, WorkspaceRootGuard,
+};
+use dohc_engine_sync::SyncError;
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
@@ -282,26 +285,23 @@ async fn run(
                 blocked.insert(document);
                 continue;
             }
-            #[cfg(test)]
-            pass_attempts.push(owed.key.clone());
             // A folder back at the same path may belong to a different home.
             // Leave this write due until we can bind the open actor's home.
             let Some(root_guard) = crate::capture_sink::CapturedRoot::bind(&open.root)
                 .ok()
-                .filter(|_| {
+                .filter(|guard| {
                     EngineDbIdentity::of_existing(&open.root.join(".dohc/engine/engine.db"))
                         .is_ok_and(|identity| &identity == open.actor.identity())
+                        && guard.validate(&open.root).is_ok()
                 })
             else {
-                if !retry_root {
-                    eprintln!("engine: Markdown recovery waiting for the workspace folder");
-                }
                 root_unavailable = true;
                 blocked.insert(document);
                 continue;
             };
             let root_guard = Arc::new(root_guard);
-            attempted.insert(owed.order, fingerprint.clone());
+            #[cfg(test)]
+            pass_attempts.push(owed.key.clone());
             let outcome = if matches!(owed.kind, Kind::CollectionAdoption | Kind::RelationCleanup) {
                 match open
                     .actor
@@ -404,6 +404,16 @@ async fn run(
                     )
                     .await
             };
+            // The actor checks the folder again before it writes.
+            if matches!(&outcome, Err(RuntimeError::Identity { .. }))
+                || matches!(&outcome, Err(RuntimeError::Sync(error))
+                    if matches!(error.original(), SyncError::InvalidInput { reason: "workspace-folder-moved" }))
+            {
+                root_unavailable = true;
+                blocked.insert(document);
+                continue;
+            }
+            attempted.insert(owed.order, fingerprint.clone());
             // A check a set-aside write waits for ends without the gates this
             // pass holds. One the reader could not finish is asked for again
             // later, as is a write whose note is open.
@@ -497,6 +507,9 @@ async fn run(
                     blocked.insert(document);
                 }
             }
+        }
+        if root_unavailable && !retry_root {
+            eprintln!("engine: Markdown recovery waiting for the workspace folder");
         }
         retry_root = root_unavailable;
         // Only these saves are asked again. Waking every save would give one

@@ -535,15 +535,19 @@ async fn markdown_recovery_retries_when_the_workspace_folder_returns() {
     let away = other.path().join("away");
     std::fs::rename(root, &away).unwrap();
     let (cancel, mut passes, task) = notes.recover();
-    assert_eq!(next_pass(&mut passes).await, notes.keys[..1]);
+    assert!(next_pass(&mut passes).await.is_empty());
 
     // A replacement folder is not the home whose saves are pending.
     {
         let _gate = notes.open.capture_apply_gate.lock().await;
+        // Discard passes from before this swap while no new write can start.
+        while let Ok(attempts) = passes.try_recv() {
+            assert!(attempts.is_empty());
+        }
         std::fs::create_dir_all(root.join(".dohc/engine")).unwrap();
         std::fs::write(root.join(".dohc/engine/engine.db"), []).unwrap();
     }
-    assert_eq!(next_pass(&mut passes).await, notes.keys[..1]);
+    assert!(next_pass(&mut passes).await.is_empty());
     {
         let _gate = notes.open.capture_apply_gate.lock().await;
         std::fs::rename(root, other.path().join("replacement")).unwrap();
