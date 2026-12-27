@@ -1,5 +1,5 @@
 import { transactions } from "./transaction.test-helper";
-import { createHash } from "node:crypto";
+import { definition, hash, id, schemaSql, source } from "./recovery-export.test-helper";
 import { privateFolder } from "./private-folder.test-helper";
 import { mkdtemp, readFile, writeFile, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -7,7 +7,6 @@ import { join, resolve, sep } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, expect, it } from "vitest";
 import { describeDatasetRevision } from "@dohc/security-contract/dataset-artifacts";
-import type { DatasetDefinition } from "@dohc/security-contract/dataset";
 import { createDatasetJournal, readDatasetApprover, recordDatasetApprover } from "./journal";
 import { prepareDatasetRecoveryExport } from "./recovery-export";
 import {
@@ -27,55 +26,6 @@ import {
 import { initializeDatasetAttribution } from "./dataset-automation-claims";
 import { readDatasetHistory } from "./dataset-history";
 
-const hash = (v: Uint8Array | string) => createHash("sha256").update(v).digest("hex");
-const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
-const schemaSql = "CREATE TABLE items(id INTEGER PRIMARY KEY,value TEXT NOT NULL);";
-const source = "globalThis.operations={read(ctx){return ctx.db.query('SELECT * FROM items')}};";
-const definition: DatasetDefinition = {
-  formatVersion: 1,
-  datasetId: id(1),
-  name: "Items",
-  schemaPath: "schema.sql",
-  operationsPath: "operations.js",
-  tables: [
-    {
-      tableId: id(2),
-      name: "Items",
-      sqlName: "items",
-      primaryKey: "id",
-      fields: [
-        {
-          fieldId: id(3),
-          name: "ID",
-          sqlColumn: "id",
-          type: "number",
-          required: true,
-          unique: true,
-        },
-        {
-          fieldId: id(4),
-          name: "Value",
-          sqlColumn: "value",
-          type: "text",
-          required: true,
-          unique: false,
-        },
-      ],
-    },
-  ],
-  operations: [
-    {
-      operationId: id(5),
-      name: "read",
-      label: "Read",
-      tableId: id(2),
-      kind: "read",
-      access: "owner",
-      readOnly: true,
-      fieldIds: [id(3), id(4)],
-    },
-  ],
-};
 const limits = { maxTotalBytes: 16 * 1024 * 1024 };
 const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => {
