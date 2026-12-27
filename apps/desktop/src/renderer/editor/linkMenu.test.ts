@@ -1,6 +1,5 @@
 // @vitest-environment jsdom
-import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup } from "@testing-library/react";
+import { describe, expect, it, vi } from "vitest";
 import { Editor } from "@tiptap/core";
 import { StarterKit } from "@tiptap/starter-kit";
 import { bridge } from "../bridge";
@@ -131,8 +130,6 @@ describe("normalizeLinkUrl", () => {
 });
 
 describe("makeLinkMenuPlugin: click", () => {
-  afterEach(() => vi.unstubAllGlobals());
-
   it("blocks unsafe read-only link schemes without calling either navigation path", async () => {
     const openWorkspaceLink = vi.fn();
     const openExternalUrl = vi.fn().mockResolvedValue(undefined);
@@ -177,11 +174,6 @@ const PAGE_LINKS = [
 ] as const;
 
 describe("page links in an editable page", () => {
-  afterEach(() => {
-    cleanup();
-    vi.unstubAllGlobals();
-  });
-
   function stubBridge() {
     const openExternalUrl = vi.fn().mockResolvedValue(undefined);
     vi.mocked(bridge).mockReturnValue({ openExternalUrl } as any);

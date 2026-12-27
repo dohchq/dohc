@@ -1,9 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import * as Y from "yjs";
-vi.mock("yjs", async (original) => {
-  const actual = await original<typeof import("yjs")>();
-  return { ...actual, encodeStateAsUpdate: vi.fn(actual.encodeStateAsUpdate) };
-});
+
 function witnessedDoc() {
   const doc = new Y.Doc();
   for (const key of [

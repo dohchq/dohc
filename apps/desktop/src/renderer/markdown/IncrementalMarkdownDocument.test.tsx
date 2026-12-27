@@ -5,16 +5,8 @@ import { bridge } from "../bridge";
 import { IncrementalMarkdownDocument } from "./IncrementalMarkdownDocument";
 
 vi.mock("../bridge", () => ({ bridge: vi.fn() }));
-vi.mock("react-markdown", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("react-markdown")>();
-  return { ...actual, default: vi.fn(actual.default) };
-});
 
-afterEach(() => {
-  cleanup();
-  vi.unstubAllGlobals();
-  vi.useRealTimers();
-});
+afterEach(cleanup);
 
 describe("IncrementalMarkdownDocument", () => {
   it("updates a reused heading's source line when the previous chunk grows", () => {

@@ -19,9 +19,7 @@ import type {
   ListAutomationGroupsResult,
   ListAutomationPeopleResult,
   ListAutomationTargetsResult,
-  RetryCollectionAutomationResult,
   ScheduleHostResult,
-  UndoCollectionAutomationRunResult,
   WriteCollectionAutomationsPayload,
   WriteCollectionAutomationsResult,
 } from "../../ipc/bridgeContract";
@@ -32,7 +30,6 @@ import {
   AutomationsPanel,
   resetKeptAutomationDraftsForTests,
   useCollectionAutomations,
-  type AutomationFocus,
 } from "./AutomationsPanel";
 import { deferred } from "../../testing/deferred";
 import { AutomationRuns } from "./AutomationRuns";
@@ -99,31 +96,12 @@ function summary(
   };
 }
 
-const NOTHING_UNDONE = {
-  status: "undone" as const,
-  reverted: 0,
-  removed: 0,
-  deleted: 0,
-  kept: 0,
-  keptChanged: 0,
-  gone: 0,
-  changedSince: 0,
-  missing: 0,
-  irreversible: 0,
-  actions: 0,
-  actionsReversed: 0,
-};
-
-function read(
-  automations: ValidAutomationSummary[],
-  onServer?: { runs: boolean | null },
-): ListCollectionAutomationsResult {
+function read(automations: ValidAutomationSummary[]): ListCollectionAutomationsResult {
   return {
     status: "read",
     contentHash: HASH,
     automations,
     addsStay: [],
-    ...(onServer ? { onServer } : {}),
   };
 }
 
@@ -131,30 +109,20 @@ type Run = Extract<ListCollectionAutomationRunsResult, { status: "listed" }>["ru
 
 function makeBridge(
   file: ListCollectionAutomationsResult,
-  runs: Run[] = [],
-  options: {
-    holdsUnreadable?: boolean;
-    roundTripWrites?: boolean;
-    /** The server's runs; null when it has no copy of the workspace. */
-    serverRuns?: Run[] | null;
-  } = {},
+  options: { roundTripWrites?: boolean } = {},
 ) {
   let current = file;
-  let holdsUnreadable = options.holdsUnreadable ?? false;
   const failureListeners: Array<(event: { workspaceId: string }) => void> = [];
   const changeListeners = new Set<(event: { workspaceId: string }) => void>();
   const hostListeners = new Set<(workspaceId: string) => void>();
   const written: WriteCollectionAutomationsPayload[] = [];
-  const writeResults: WriteCollectionAutomationsResult[] = [];
   const bridge = {
     listCollectionAutomations: vi.fn(async () => current),
-    writeCollectionAutomations: vi.fn(async (payload: WriteCollectionAutomationsPayload) => {
-      written.push(payload);
-      const result = writeResults.shift() ?? {
-        status: "written" as const,
-        contentHash: "b".repeat(64),
-      };
-      if (result.status === "written") {
+    writeCollectionAutomations: vi.fn(
+      async (
+        payload: WriteCollectionAutomationsPayload,
+      ): Promise<WriteCollectionAutomationsResult> => {
+        written.push(payload);
         let automations = payload.automations;
         if (options.roundTripWrites) {
           const written = writeAutomationsFile(
@@ -170,13 +138,13 @@ function makeBridge(
           });
         }
         current = read(automations.map((automation) => summary(automation)));
-      }
-      return result;
-    }),
+        return { status: "written", contentHash: "b".repeat(64) };
+      },
+    ),
     listCollectionAutomationRuns: vi.fn(
       async (_payload?: { before?: string }): Promise<ListCollectionAutomationRunsResult> => ({
         status: "listed",
-        runs,
+        runs: [],
         next: null,
       }),
     ),
@@ -185,25 +153,11 @@ function makeBridge(
     })),
     listServerAutomationRuns: vi.fn(
       async (_payload?: { before?: string }): Promise<ListServerAutomationRunsResult> => ({
-        runs: options.serverRuns ?? null,
+        runs: null,
         next: null,
       }),
     ),
-    listAutomationHolds: vi.fn(async () => ({ holds: [], unreadable: holdsUnreadable })),
-    resetAutomationHolds: vi.fn(async () => {
-      holdsUnreadable = false;
-      return { status: "reset" as const };
-    }),
-    revealAutomationHolds: vi.fn(async () => undefined),
-    retryCollectionAutomation: vi.fn(async (): Promise<RetryCollectionAutomationResult> => ({
-      status: "queued",
-      press: false,
-    })),
-    undoCollectionAutomationRun: vi.fn(async (): Promise<UndoCollectionAutomationRunResult> => ({
-      ...NOTHING_UNDONE,
-      reverted: 1,
-      changedSince: 1,
-    })),
+    listAutomationHolds: vi.fn(async () => ({ holds: [], unreadable: false })),
     confirmCollectionAutomationStep: vi.fn(async () => ({ status: "confirmed" as const })),
     listAutomationTargets: vi.fn(async (): Promise<ListAutomationTargetsResult> => ({
       collections: [
@@ -264,9 +218,6 @@ function makeBridge(
       return () => hostListeners.delete(listener);
     }),
     onCloudSessionChanged: vi.fn(() => () => undefined),
-    createWorkspaceFile: vi.fn(async ({ relativePath }: { relativePath: string }) => ({
-      relativePath,
-    })),
     listWorkspaceSecrets: vi.fn(async () => ({ kind: "ready" as const, limit: 10, secrets: [] })),
     listAutomationGroups: vi.fn(async (): Promise<ListAutomationGroupsResult> => ({ groups: [] })),
     listAutomationPeople: vi.fn(async (): Promise<ListAutomationPeopleResult> => ({
@@ -285,51 +236,35 @@ function makeBridge(
   const hostChanged = (workspaceId: string) => {
     for (const listener of hostListeners) listener(workspaceId);
   };
-  return { bridge, written, writeResults, replaceFile, hostChanged, automationsChanged };
+  return { bridge, written, replaceFile, hostChanged, automationsChanged };
 }
 
 const ignoreError = () => undefined;
 
 function Panel(props: {
-  workspaceId?: string;
   table?: AutomationTable;
-  onRunChangedRecords?: () => void;
   fields?: FieldDefinition[];
-  focus?: AutomationFocus | null;
-  onNotice?: (message: string, undo?: () => void) => void;
   onError?: (fallback: string, error: unknown, retry?: (() => void) | null) => void;
-  onOpenFile?: (path: string) => void;
-  onOpenScheduleSettings?: () => void;
-  onOpenFields?: () => void;
   closeAsk?: number;
-  onClose?: () => void;
-  onStayed?: () => void;
-  start?: { automation: Automation; seq: number } | null;
-  onStarted?: () => void;
 }) {
   // The shell passes one handler for the page's life; a new one each render would read the file again each render.
   const onError = props.onError ?? ignoreError;
-  const workspaceId = props.workspaceId ?? "ws-1";
+  const workspaceId = "ws-1";
   const automations = useCollectionAutomations(workspaceId, "Tasks", onError);
   return (
     <AutomationsPanel
       workspaceId={workspaceId}
       collectionPath="Tasks"
       table={props.table}
-      onRunChangedRecords={props.onRunChangedRecords}
       automations={automations}
       fields={props.fields ?? FIELDS}
-      focus={props.focus ?? null}
-      start={props.start ?? null}
-      onStarted={props.onStarted}
+      focus={null}
       closeAsk={props.closeAsk ?? 0}
-      onClose={props.onClose ?? (() => undefined)}
-      onStayed={props.onStayed}
-      onOpenFile={props.onOpenFile ?? (() => undefined)}
-      onOpenScheduleSettings={props.onOpenScheduleSettings ?? (() => undefined)}
-      onOpenFields={props.onOpenFields}
+      onClose={() => undefined}
+      onOpenFile={() => undefined}
+      onOpenScheduleSettings={() => undefined}
       onError={onError}
-      onNotice={props.onNotice ?? (() => undefined)}
+      onNotice={() => undefined}
     />
   );
 }
@@ -916,7 +851,7 @@ describe("a list's ⚡ panel, when another account signs in", () => {
   afterEach(() => onError.mockReset());
 
   it("brings back one draft from each side of a sign-out, one after the other", async () => {
-    const { written } = makeBridge(read([summary(stamp), summary(nudge)]), [], {
+    const { written } = makeBridge(read([summary(stamp), summary(nudge)]), {
       roundTripWrites: true,
     });
     const user = userEvent.setup();
