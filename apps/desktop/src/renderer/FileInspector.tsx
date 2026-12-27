@@ -738,9 +738,6 @@ export const FileInspector = memo(function FileInspector(props: FileInspectorPro
   // the PRE-switch body on screen until it answers. Markdown has the engine
   // open to tell it so; the plain-text views have nothing, so this window is
   // where their autosave landed pre-switch text on the post-switch tree.
-  // True from the switch until a reread
-  // SUCCEEDS. A failure leaves the selected version unverified and writes
-  // refused until a later read succeeds.
   // True from a reopenKey change until the child that owns this surface's
   // resync has actually applied it — not merely until the reread lands.
   // The parent only ever arms this. The resyncing child clears it, so writes

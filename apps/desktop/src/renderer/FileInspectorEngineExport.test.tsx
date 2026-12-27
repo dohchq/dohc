@@ -15,7 +15,7 @@ vi.mock("./editor/MarkdownEditor", () => Promise.reject(new Error("editor chunk 
 import { markdownToYDoc } from "@dohc/ydoc-projection";
 import { stubEditorGlobals } from "./FileInspector.editor-fixture";
 import { FileInspector } from "./FileInspector";
-import { DEFAULT_WORKSPACE_SETTINGS } from "../workspaces/workspaceSettings";
+import { inspectorBridge } from "./FileInspector.bridge-fixture";
 import { disposeEngineDocLeasesForTests } from "./collab/engineDocLease";
 
 const DOC_MARKDOWN = "# Plan\n\nBody from the last read.\n";
@@ -23,34 +23,13 @@ const DOC_MARKDOWN = "# Plan\n\nBody from the last read.\n";
 function engineBridge(markdown: string) {
   const serverDoc = markdownToYDoc(markdown);
   return {
-    onWorkspaceActivity: vi.fn(() => () => undefined),
-    readWorkspaceText: vi.fn(async () => ({
-      text: markdown,
-      truncated: false,
-      contentHash: "c".repeat(64),
-    })),
+    ...inspectorBridge(markdown, { contentHash: "c".repeat(64) }),
     writeWorkspaceText: vi.fn(async () => ({ path: "a.md", recorded: true })),
-    listWorkspaceFiles: vi.fn(async () => ({
-      files: [{ path: "a.md", kind: "file" }],
-      folders: [],
-    })),
-    readWorkspaceDatabase: vi.fn(async () => ({ tables: [] })),
-    getWorkspaceSettings: vi.fn(async () => ({
-      settings: DEFAULT_WORKSPACE_SETTINGS,
-      source: "default" as const,
-    })),
     openEngineYDocSession: vi.fn(async () => ({
       available: true,
       initialUpdate: Y.encodeStateAsUpdate(serverDoc),
       lineageGeneration: 1,
     })),
-    applyEngineYDocUpdate: vi.fn(async () => ({ accepted: true as const })),
-    closeEngineYDocSession: vi.fn(async () => undefined),
-    onEngineYDocRemoteUpdate: vi.fn(() => () => undefined),
-    onEngineYDocOwnerHandoff: () => () => undefined,
-    prepareEngineYDocOwnerHandoff: async () => undefined,
-    onEngineYDocLineageReplacement: vi.fn(() => () => undefined),
-    onEngineYDocSaveState: vi.fn(() => () => undefined),
     exportDocumentFile: vi.fn(
       async (_payload: {
         workspaceId: string;
@@ -91,10 +70,7 @@ describe("engine-mode export with no mounted serializer", () => {
     await user.click(screen.getByTestId("document-menu-trigger"));
     await user.click(screen.getByTestId("document-menu-item-export-markdown"));
 
-    expect(
-      await screen.findByText("Document not open"),
-      "gate the refusal on an empty cache -> the stale read body is exported as if it were the live document.",
-    ).toBeTruthy();
+    expect(await screen.findByText("Document not open")).toBeTruthy();
     expect(bridge.exportDocumentFile).not.toHaveBeenCalled();
   });
 });
