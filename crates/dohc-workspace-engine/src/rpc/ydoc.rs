@@ -12,12 +12,12 @@ use crate::rpc::workspace::OpenWorkspace;
 use base64::Engine as _;
 use dohc_engine_collab::ContentKind;
 use dohc_engine_collab::DocKey;
+use dohc_engine_collab::OwnerDeliveryReceipt;
 use dohc_engine_collab::owner_outbox::draft::{OwnerDraftDescriptor, OwnerDraftSnapshot};
 use dohc_engine_protocol::error::ErrorCode;
 use dohc_engine_protocol::error::WireError;
 use dohc_engine_protocol::transport::BlobEgress;
 use dohc_engine_protocol::transport::RequestContext;
-use dohc_engine_protocol::wire::Response;
 use dohc_engine_protocol::wire::WorkspaceHandle;
 use dohc_engine_runtime::NoFaults;
 use dohc_engine_runtime::RuntimeError;
@@ -47,19 +47,12 @@ fn validate_conversion_source(source: Option<&str>) -> Result<(), WireError> {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct OwnerYDocOutboxLimitsParams {
-    max_pending_bytes: i64,
-    max_pending_age_ms: i64,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct OwnerYDocOutboxAppendParams {
     binding: dohc_engine_collab::LiveObjectBinding,
     base_update_base64: String,
     append_key: String,
     update_base64: String,
-    limits: OwnerYDocOutboxLimitsParams,
+    limits: dohc_engine_collab::OwnerOutboxLimits,
 }
 
 #[derive(Deserialize)]
@@ -69,18 +62,7 @@ struct OwnerYDocOutboxIdParams {
     cursor: Option<dohc_engine_collab::OwnerOutboxReadCursor>,
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct OwnerYDocDeliveryReceiptParams {
-    delivery_id: String,
-    update_digest: String,
-    journal_cursor: i64,
-    accepting_host_epoch: i64,
-}
-
-fn owner_delivery_receipt(
-    receipt: OwnerYDocDeliveryReceiptParams,
-) -> Result<dohc_engine_collab::OwnerDeliveryReceipt, WireError> {
+fn validate_owner_delivery_receipt(receipt: &OwnerDeliveryReceipt) -> Result<(), WireError> {
     let wire = 1..=dohc_engine_protocol::MAX_WIRE_INTEGER as i64;
     if !wire.contains(&receipt.accepting_host_epoch) || !wire.contains(&receipt.journal_cursor) {
         return Err(WireError::new(
@@ -88,26 +70,21 @@ fn owner_delivery_receipt(
             "invalid-owner-outbox-receipt",
         ));
     }
-    Ok(dohc_engine_collab::OwnerDeliveryReceipt {
-        delivery_id: receipt.delivery_id,
-        update_digest: receipt.update_digest,
-        journal_cursor: receipt.journal_cursor,
-        accepting_host_epoch: receipt.accepting_host_epoch,
-    })
+    Ok(())
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct OwnerYDocOutboxAcknowledgeParams {
     outbox_id: String,
-    receipts: Vec<OwnerYDocDeliveryReceiptParams>,
+    receipts: Vec<OwnerDeliveryReceipt>,
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct OwnerYDocOutboxAcknowledgeTakenParams {
     outbox_id: String,
-    receipt: OwnerYDocDeliveryReceiptParams,
+    receipt: OwnerDeliveryReceipt,
 }
 
 #[derive(Deserialize)]
@@ -891,10 +868,7 @@ impl EngineService {
                     base_update,
                     append_key: params.append_key,
                     update,
-                    limits: dohc_engine_collab::OwnerOutboxLimits {
-                        max_pending_bytes: params.limits.max_pending_bytes,
-                        max_pending_age_ms: params.limits.max_pending_age_ms,
-                    },
+                    limits: params.limits,
                     created_at_ms: now_ms()?,
                 },
                 cancellation.token(),
@@ -1088,24 +1062,14 @@ impl EngineService {
                 "nextCursor": page.next_cursor,
             }),
         };
-        let envelope = dohc_engine_protocol::wire::Envelope::Response(Response {
-            id: request_id,
-            result,
-        });
-        if serde_json::to_vec(&envelope)
-            .map_err(|_| WireError::new(ErrorCode::Internal, "owner-outbox-state-corrupt"))?
-            .len()
-            > ctx.max_frame_bytes as usize
+        if super::reads::response_encoded_bytes(request_id, &result) > ctx.max_frame_bytes as usize
         {
             return Err(WireError::new(
                 ErrorCode::LimitExceeded,
                 "owner-outbox-page-exceeds-wire-limit",
             ));
         }
-        let dohc_engine_protocol::wire::Envelope::Response(response) = envelope else {
-            unreachable!()
-        };
-        Ok(response.result)
+        Ok(result)
     }
 
     pub(super) async fn owner_ydoc_outbox_acknowledge(
@@ -1115,11 +1079,10 @@ impl EngineService {
         params: Value,
     ) -> Result<Value, WireError> {
         let params: OwnerYDocOutboxAcknowledgeParams = parse(params)?;
-        let receipts = params
+        params
             .receipts
-            .into_iter()
-            .map(owner_delivery_receipt)
-            .collect::<Result<Vec<_>, _>>()?;
+            .iter()
+            .try_for_each(validate_owner_delivery_receipt)?;
         let handle = handle.ok_or_else(workspace_unavailable)?;
         let open = self.open(Some(&handle))?;
         let cancellation = OperationCancellation::new(ctx);
@@ -1136,7 +1099,7 @@ impl EngineService {
             .owner_ydoc_outbox_acknowledge(
                 open.workspace_id.clone(),
                 params.outbox_id,
-                receipts,
+                params.receipts,
                 cancellation.token(),
             )
             .await
@@ -1163,7 +1126,7 @@ impl EngineService {
         params: Value,
     ) -> Result<Value, WireError> {
         let params: OwnerYDocOutboxAcknowledgeTakenParams = parse(params)?;
-        let receipt = owner_delivery_receipt(params.receipt)?;
+        validate_owner_delivery_receipt(&params.receipt)?;
         let handle = handle.ok_or_else(workspace_unavailable)?;
         // Nothing in the engine proves the relay took it, so only the
         // connection that delivers the owner's edits may say so.
@@ -1184,7 +1147,7 @@ impl EngineService {
             .owner_ydoc_outbox_acknowledge_taken(
                 open.workspace_id.clone(),
                 params.outbox_id,
-                receipt,
+                params.receipt,
                 cancellation.token(),
             )
             .await
@@ -1735,6 +1698,7 @@ mod markdown_resync_tests;
 mod tests {
     use super::*;
     use dohc_engine_collab::LeaseRegistry;
+    use dohc_engine_protocol::wire::Response;
     use dohc_engine_runtime::CancellationToken;
     use dohc_engine_runtime::WorkspaceSupervisor;
     use dohc_engine_testkit::ScratchDir;
