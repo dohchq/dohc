@@ -463,6 +463,7 @@ it("offers each current table once and hides stale, protected, deleted, mounted 
     "Private",
     ".env",
     "Removed",
+    "Booking",
     "Other",
   ];
   const cards = paths.map((_, i) => ({
@@ -478,6 +479,7 @@ it("offers each current table once and hides stale, protected, deleted, mounted 
         kind: "table" as const,
         path: paths[i] + "/dataset.json",
         datasetId: paths[i]!,
+        ...(paths[i] === "Booking" && { recordId: 0 }),
         tableId: i === 2 ? "second" : "first",
       },
     ]),
