@@ -3256,7 +3256,7 @@ pub fn add_missing_schema_version_in_tx(
     Ok(true)
 }
 
-/// Encode the base bytes (and their state vector) that originate `key`'s
+/// Encode the full-state bytes that originate `key`'s
 /// replicated lineage, from the state persisted inside the caller's
 /// transaction.
 ///

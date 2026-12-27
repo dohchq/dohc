@@ -114,14 +114,7 @@ pub fn release_imported_owner_activation(
             .optional()
             .map_err(write_sql)?;
         if let Some(digest) = removed {
-            match tx.execute("DELETE FROM binary_blobs WHERE sha256=?1", [&digest]) {
-                Ok(_) => (),
-                Err(rusqlite::Error::SqliteFailure(error, message))
-                    if error.extended_code == rusqlite::ffi::SQLITE_CONSTRAINT_FOREIGNKEY
-                        || (error.extended_code == rusqlite::ffi::SQLITE_CONSTRAINT_TRIGGER
-                            && message.as_deref() == Some("FOREIGN KEY constraint failed")) => {}
-                Err(error) => return Err(write_sql(error)),
-            }
+            crate::owner_outbox::delete_binary_blob_if_unreferenced(tx, &digest)?;
         } else {
             let retained: bool = tx.query_row(
                 "SELECT EXISTS(SELECT 1 FROM ydoc_owner_activation_sources WHERE activation_id=?1)",

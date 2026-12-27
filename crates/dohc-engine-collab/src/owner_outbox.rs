@@ -2249,7 +2249,8 @@ pub(crate) fn abandon_seed_in_tx(
     )
     .map_err(write_sql)?;
     refresh_pending_in_tx(tx, outbox_id)?;
-    delete_binary_blob_if_unreferenced(tx, &digest)
+    delete_binary_blob_if_unreferenced(tx, &digest)?;
+    Ok(())
 }
 
 /// The terminal reason of a refused entry a retirement kept: the relay's
@@ -2881,10 +2882,10 @@ fn committed<T>(outcome: TxnOutcome<T>) -> Result<T, OwnerOutboxError> {
     }
 }
 
-fn delete_binary_blob_if_unreferenced(
+pub(crate) fn delete_binary_blob_if_unreferenced(
     conn: &Connection,
     digest: &str,
-) -> Result<(), OwnerOutboxError> {
+) -> Result<(), StorageError> {
     // Many tables reference binary_blobs, and SQLite builds their checks into
     // the statement. A release deletes one blob per edit, so prepare it once.
     let deleted = conn
@@ -2899,7 +2900,7 @@ fn delete_binary_blob_if_unreferenced(
         {
             Ok(())
         }
-        Err(error) => Err(write_sql(error)),
+        Err(error) => Err(StorageError::persist_public(error)),
     }
 }
 
