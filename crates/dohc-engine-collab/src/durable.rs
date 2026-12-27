@@ -752,8 +752,8 @@ where
             return Err(error);
         }
     };
-    // First advance the cache to the append commit, then rebase on any fold.
-    cache.finish_local_append(key, &outcome, update, &update_sha, probe);
+    // CACHE-VALID requires advancing the cache to the append commit before rebasing on a fold.
+    cache.finish_local_append(key, &outcome, update, update_sha, probe);
     self_bound_log(
         store,
         cache,
@@ -884,10 +884,7 @@ fn append_local_update(
     let (base, replayed_through) = replay_lineage::<CollabError>(conn, key, &mut || Ok(()))?;
     let (seq, record_facts) = {
         let (projection, removal) = match elsewhere {
-            None => (
-                crate::validate_replay_parity_with_scratch(&base, update)?,
-                None,
-            ),
+            None => (validate_replay_parity_with_scratch(&base, update)?, None),
             Some(source) => {
                 let (projection, deletions) =
                     crate::replay_parity::validate_replay_parity_seeing_deletions(&base, update)?;
@@ -2539,7 +2536,7 @@ impl<'tx, 'conn> TransactionDocCache<'tx, 'conn> {
             key,
             &TxnOutcome::Committed(append.clone()),
             update,
-            &sha,
+            sha,
             probe,
         );
         if !append.deduped {

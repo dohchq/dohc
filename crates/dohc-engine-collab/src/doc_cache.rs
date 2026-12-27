@@ -84,8 +84,8 @@ impl CacheTuple {
         }
     }
 
-    fn after_append(marker: &Marker, seq: i64, update_sha: &str) -> Self {
-        let mut tuple = Self::from_marker(marker, Some(update_sha.to_owned()));
+    fn after_append(marker: &Marker, seq: i64, update_sha: String) -> Self {
+        let mut tuple = Self::from_marker(marker, Some(update_sha));
         tuple.head_update_seq = seq;
         tuple
     }
@@ -288,8 +288,7 @@ pub struct CacheStats {
 }
 
 /// What one gate invocation observed, carried out of the append transaction so
-/// the post-commit step knows how to advance the cache. Built only by
-/// [`super::durable`]'s local append path.
+/// the post-commit step knows how to advance the cache.
 #[derive(Default)]
 pub(crate) struct GateBaseProbe {
     pub(crate) served: Option<ServedGateBase>,
@@ -337,16 +336,8 @@ pub(crate) enum GateBaseSource {
 #[derive(Default)]
 #[doc(hidden)]
 pub struct RemoteAppendProbe {
-    pub(crate) served: Option<ServedGateBase>,
+    pub(crate) gate: GateBaseProbe,
     pub(crate) applied_seq: Option<i64>,
-    pub(crate) candidate: Option<IntegratedFrontierDelta>,
-    /// Fresh post-candidate scratch when the entry had none at gate time.
-    pub(crate) rebuilt_scratch: Option<Ydoc>,
-    /// Set immediately before a resident scratch applies the candidate.
-    pub(crate) scratch_mutated: bool,
-    /// Set immediately before the resident note applies the candidate.
-    pub(crate) note_applied: bool,
-    commit: Option<CacheCommitToken>,
 }
 
 impl RemoteAppendProbe {
@@ -355,9 +346,7 @@ impl RemoteAppendProbe {
     /// retained mutation outcome.
     #[doc(hidden)]
     pub fn capture_commit(&mut self, conn: &Connection, key: &DocKey) {
-        self.commit = Some(CacheCommitToken(
-            CacheTuple::read_current(conn, key).ok().flatten(),
-        ));
+        self.gate.capture_commit(conn, key);
     }
 
     /// The note as the admission left it, to write its Markdown from in the
@@ -371,7 +360,7 @@ impl RemoteAppendProbe {
         cache: &'a WriterDocCache,
         key: &DocKey,
     ) -> Result<Option<&'a Ydoc>, CollabError> {
-        let note = match self.served.as_ref().map(|served| &served.source) {
+        let note = match self.gate.served.as_ref().map(|served| &served.source) {
             Some(GateBaseSource::Hit) => cache.entries.get(key).map(|entry| &entry.doc),
             Some(GateBaseSource::Rebuilt { doc, .. }) => Some(doc),
             // Nothing was appended, or the note was judged on a load.
@@ -398,13 +387,6 @@ enum Resident {
     Entry,
     OwnerDraft,
     QueuedNote,
-}
-
-enum GateScratchAdvance {
-    /// The cached append gate already applied this candidate in-transaction.
-    AlreadyApplied,
-    /// A cold check-4 replay produced the exact post-candidate scratch.
-    Replace(Ydoc),
 }
 
 /// The single-writer-thread cache. `!Send` on purpose (it caches `Ydoc`s); it
@@ -661,7 +643,7 @@ impl WriterDocCache {
     /// resident note or check-4 scratch applied the candidate.
     #[doc(hidden)]
     pub fn finish_remote_gate_error(&mut self, key: &DocKey, probe: &RemoteAppendProbe) {
-        self.drop_unverified(key, probe.note_applied, probe.scratch_mutated);
+        self.finish_local_gate_error(key, &probe.gate);
     }
 
     /// Serve a read-only consumer after validating the entry against the
@@ -744,53 +726,52 @@ impl WriterDocCache {
     /// This includes a retained mutation whose projection was refused.
     #[doc(hidden)]
     pub fn finish_remote_append(&mut self, key: &DocKey, update: &[u8], probe: RemoteAppendProbe) {
-        let RemoteAppendProbe {
-            served,
-            applied_seq,
-            candidate,
-            rebuilt_scratch,
-            scratch_mutated,
-            note_applied,
-            commit,
-        } = probe;
-        let Some(served) = served else {
-            if applied_seq.is_some() {
-                // A row was appended to a note judged on a reload. What the
-                // cache holds for the key no longer names the head.
-                self.remove(key);
-            } else {
-                // Nothing was appended: a dedupe, or an update refused after
-                // the gate whose savepoint alone rolled back.
-                self.drop_unverified(key, note_applied, scratch_mutated);
-            }
+        if probe.gate.served.is_none() && probe.applied_seq.is_none() {
+            // A dedupe, or an update refused after the gate whose savepoint
+            // alone rolled back.
+            self.finish_remote_gate_error(key, &probe);
             return;
-        };
-        let (Some(seq), Some(candidate), Some(CacheCommitToken(Some(fresh)))) =
-            (applied_seq, candidate, commit)
-        else {
+        }
+        let Some(seq) = probe.applied_seq else {
             self.remove(key);
             return;
         };
-        let update_sha = crate::hex_sha256(update);
-        let expected = CacheTuple::after_append(&served.observed, seq, &update_sha);
+        self.finish_committed(key, seq, update, None, probe.gate);
+    }
+
+    fn finish_committed(
+        &mut self,
+        key: &DocKey,
+        seq: i64,
+        update: &[u8],
+        local_update_sha: Option<String>,
+        probe: GateBaseProbe,
+    ) {
+        let (Some(served), Some(candidate), Some(CacheCommitToken(Some(fresh)))) =
+            (probe.served, probe.candidate, probe.commit)
+        else {
+            // An append judged on a reload or missing the final tuple cannot
+            // establish what the cache now holds.
+            self.remove(key);
+            return;
+        };
+        let update_sha = local_update_sha.unwrap_or_else(|| crate::hex_sha256(update));
+        let expected = CacheTuple::after_append(&served.observed, seq, update_sha);
         if seq != served.observed.head_update_seq + 1 || fresh != expected {
             self.remove(key);
             return;
         }
-        let scratch_advance = match (scratch_mutated, rebuilt_scratch) {
-            (true, None) => GateScratchAdvance::AlreadyApplied,
-            (false, Some(scratch)) => GateScratchAdvance::Replace(scratch),
-            _ => {
-                self.remove(key);
-                return;
-            }
-        };
+        // The gate either advanced the resident scratch or rebuilt it.
+        if probe.scratch_mutated == probe.rebuilt_scratch.is_some() {
+            self.remove(key);
+            return;
+        }
         match served.source {
             GateBaseSource::Hit => {
-                self.advance_committed(key, update, candidate, fresh, scratch_advance)
+                self.advance_committed(key, update, candidate, fresh, probe.rebuilt_scratch)
             }
             GateBaseSource::Rebuilt { doc, frontier } => {
-                let GateScratchAdvance::Replace(scratch) = scratch_advance else {
+                let Some(scratch) = probe.rebuilt_scratch else {
                     self.remove(key);
                     return;
                 };
@@ -819,7 +800,7 @@ impl WriterDocCache {
         key: &DocKey,
         outcome: &TxnOutcome<AppendOutcome>,
         update: &[u8],
-        update_sha: &str,
+        update_sha: String,
         probe: GateBaseProbe,
     ) {
         match outcome {
@@ -829,65 +810,7 @@ impl WriterDocCache {
                 self.drop_unverified(key, probe.note_applied, false);
             }
             TxnOutcome::Committed(app) => {
-                let GateBaseProbe {
-                    served,
-                    candidate,
-                    rebuilt_scratch,
-                    scratch_mutated,
-                    note_applied: _,
-                    commit,
-                } = probe;
-                let Some(served) = served else {
-                    // A non-deduped append that never reached the gate is
-                    // unexpected; fail safe.
-                    self.remove(key);
-                    return;
-                };
-                let Some(CacheCommitToken(Some(fresh))) = commit else {
-                    self.remove(key);
-                    return;
-                };
-                let Some(candidate) = candidate else {
-                    self.remove(key);
-                    return;
-                };
-                let observed = &served.observed;
-                let expected = CacheTuple::after_append(observed, app.seq, update_sha);
-                let exactly_this_append =
-                    app.seq == observed.head_update_seq + 1 && fresh == expected;
-                if !exactly_this_append {
-                    self.remove(key);
-                    return;
-                }
-                let scratch_advance = match (scratch_mutated, rebuilt_scratch) {
-                    (true, None) => GateScratchAdvance::AlreadyApplied,
-                    (false, Some(scratch)) => GateScratchAdvance::Replace(scratch),
-                    _ => {
-                        self.remove(key);
-                        return;
-                    }
-                };
-                match served.source {
-                    GateBaseSource::Hit => {
-                        self.advance_committed(key, update, candidate, fresh, scratch_advance)
-                    }
-                    GateBaseSource::Rebuilt { doc, frontier } => {
-                        let GateScratchAdvance::Replace(scratch) = scratch_advance else {
-                            self.remove(key);
-                            return;
-                        };
-                        self.install_committed(
-                            key,
-                            CacheInstall {
-                                doc,
-                                frontier,
-                                gate_scratch: Some(scratch),
-                                candidate,
-                            },
-                            fresh,
-                        )
-                    }
-                }
+                self.finish_committed(key, app.seq, update, Some(update_sha), probe);
             }
             // Durable-but-unacked: the head advanced without a verified
             // advancement path. Fail safe.
@@ -909,7 +832,7 @@ impl WriterDocCache {
         applied: &[u8],
         candidate: IntegratedFrontierDelta,
         tuple: CacheTuple,
-        scratch_advance: GateScratchAdvance,
+        rebuilt_scratch: Option<Ydoc>,
     ) {
         self.drop_queued_note(key);
         let Some(entry) = self.entries.get_mut(key) else {
@@ -933,27 +856,17 @@ impl WriterDocCache {
             .saturating_add(applied.len())
             .saturating_add(frontier_bytes);
 
-        let scratch_valid = match scratch_advance {
-            GateScratchAdvance::AlreadyApplied => {
-                if let Some(scratch) = entry.gate_scratch.as_mut() {
-                    scratch.approx_bytes = scratch.approx_bytes.saturating_add(applied.len());
-                    entry.approx_bytes = entry.approx_bytes.saturating_add(applied.len());
-                    true
-                } else {
-                    false
-                }
+        if let Some(doc) = rebuilt_scratch {
+            if let Some(previous) = entry.gate_scratch.take() {
+                entry.approx_bytes = entry.approx_bytes.saturating_sub(previous.approx_bytes);
             }
-            GateScratchAdvance::Replace(doc) => {
-                if let Some(previous) = entry.gate_scratch.take() {
-                    entry.approx_bytes = entry.approx_bytes.saturating_sub(previous.approx_bytes);
-                }
-                let replacement = PersistentGateScratch::new(doc);
-                entry.approx_bytes = entry.approx_bytes.saturating_add(replacement.approx_bytes);
-                entry.gate_scratch = Some(replacement);
-                true
-            }
-        };
-        if !scratch_valid {
+            let replacement = PersistentGateScratch::new(doc);
+            entry.approx_bytes = entry.approx_bytes.saturating_add(replacement.approx_bytes);
+            entry.gate_scratch = Some(replacement);
+        } else if let Some(scratch) = entry.gate_scratch.as_mut() {
+            scratch.approx_bytes = scratch.approx_bytes.saturating_add(applied.len());
+            entry.approx_bytes = entry.approx_bytes.saturating_add(applied.len());
+        } else {
             self.remove(key);
             return;
         }
