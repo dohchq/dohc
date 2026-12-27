@@ -10,7 +10,7 @@ export interface LiveDocumentPath {
   objectId: string;
 }
 
-export interface MoveAcceptedEditsGuardOptions {
+interface MoveAcceptedEditsGuardOptions {
   // The last complete live-host list for the workspace. Undefined before the
   // first list arrives, when nothing counts as live.
   liveDocuments(workspaceId: string): readonly LiveDocumentPath[] | undefined;
@@ -24,12 +24,11 @@ export interface MoveAcceptedEditsGuardOptions {
   ): Promise<unknown>;
   // One ordinary pull, which lands the saved edit in the file.
   relayCatchUp(workspaceId: string, signal: AbortSignal): Promise<void>;
-  // How long each move waits, from its arrival.
-  waitMs?: number;
   // A monotonic clock in milliseconds. Tests replace it.
   now?(): number;
 }
 
+// Each move has its own deadline, even when moves share a catch-up attempt.
 export const MOVE_ACCEPTED_EDITS_WAIT_MS = 3_000;
 
 interface Attempt {
@@ -43,10 +42,7 @@ interface Attempt {
 }
 
 function newAttempt(): Attempt {
-  let settle!: () => void;
-  const done = new Promise<void>((resolve) => {
-    settle = resolve;
-  });
+  const { promise: done, resolve: settle } = Promise.withResolvers<void>();
   return {
     targets: new Set(),
     waiting: 0,
@@ -61,7 +57,6 @@ function newAttempt(): Attempt {
 // pending attempt. A move joins an attempt only when that attempt's targets
 // cover every page it needs.
 export function createMoveAcceptedEditsGuard(options: MoveAcceptedEditsGuardOptions) {
-  const waitMs = options.waitMs ?? MOVE_ACCEPTED_EDITS_WAIT_MS;
   const now = options.now ?? (() => performance.now());
   const active = new Map<string, Attempt>();
   const pending = new Map<string, Attempt>();
@@ -152,11 +147,11 @@ export function createMoveAcceptedEditsGuard(options: MoveAcceptedEditsGuardOpti
         .filter((document) => document.path === path || document.path.startsWith(`${path}/`))
         .map((document) => document.objectId);
       if (!objectIds.length) return;
-      const attempt = join(workspaceId, objectIds, now() + waitMs);
+      const attempt = join(workspaceId, objectIds, now() + MOVE_ACCEPTED_EDITS_WAIT_MS);
       attempt.waiting += 1;
       let timer: ReturnType<typeof setTimeout> | undefined;
       const expired = new Promise<void>((resolve) => {
-        timer = setTimeout(resolve, waitMs);
+        timer = setTimeout(resolve, MOVE_ACCEPTED_EDITS_WAIT_MS);
       });
       try {
         await Promise.race([attempt.done, expired]);
@@ -167,5 +162,3 @@ export function createMoveAcceptedEditsGuard(options: MoveAcceptedEditsGuardOpti
     },
   };
 }
-
-export type MoveAcceptedEditsGuard = ReturnType<typeof createMoveAcceptedEditsGuard>;

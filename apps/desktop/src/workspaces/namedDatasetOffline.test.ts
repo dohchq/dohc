@@ -120,7 +120,6 @@ async function fixture() {
     directory,
     data,
     cache,
-    relayResponse,
     onAccessChanged,
     registry: () => registry,
     offline(value = true) {
