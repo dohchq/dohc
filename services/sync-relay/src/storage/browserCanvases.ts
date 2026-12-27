@@ -52,25 +52,21 @@ export function workTargets(
   return targets;
 }
 
-/** A file on main as the link reads serve it: nothing at or under the epoch floor. */
-export function currentMainFile(
+/** Link reads serve only files above the epoch floor. */
+export function hasCurrentMainFile(
   storage: StorageContext,
   workspaceId: string,
   path: string,
   epochLogFloor: number,
-): { blobSha256: string; contentKind: "text" | "binary" } | null {
-  const row = storage.db
-    .prepare(
-      `SELECT blob_sha256, content_kind FROM sync_relay_current_files
+): boolean {
+  return (
+    storage.db
+      .prepare(
+        `SELECT 1 FROM sync_relay_current_files
         WHERE workspace_id = ? AND version_id = 'main' AND path = ? AND state_relay_seq > ?`,
-    )
-    .get(workspaceId, path, epochLogFloor);
-  return row
-    ? {
-        blobSha256: String(row.blob_sha256),
-        contentKind: row.content_kind === "binary" ? "binary" : "text",
-      }
-    : null;
+      )
+      .get(workspaceId, path, epochLogFloor) !== undefined
+  );
 }
 
 /** One channel's folder, lane, kind and creation time, from its earliest create. */

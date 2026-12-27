@@ -23,7 +23,7 @@ import { accountIsFenced } from "./storage/accountDeletion";
 import {
   channelFolder,
   currentLayoutFiles,
-  currentMainFile,
+  hasCurrentMainFile,
   workTargets,
 } from "./storage/browserCanvases";
 import type { StorageContext } from "./storage/context";
@@ -227,7 +227,7 @@ export function createNamedCanvasesRoute(options: {
         layout,
         objectId,
         revision: file.blobSha256,
-        hasDrawing: currentMainFile(context, workspaceId, inkPath(folder), epochLogFloor) !== null,
+        hasDrawing: hasCurrentMainFile(context, workspaceId, inkPath(folder), epochLogFloor),
         room:
           room?.folderPath === folder &&
           room.type === "chat" &&
