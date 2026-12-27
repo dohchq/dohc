@@ -12,15 +12,6 @@ const bridgeMock = {
   getRelayReceivedShare: vi.fn(),
   pickWorkspaceRoot: vi.fn(),
   getDefaultShareRoot: vi.fn(),
-  createLocalWorkspace: vi.fn(),
-  createWorkspaceFile: vi.fn(),
-  createWorkspaceFolder: vi.fn(),
-  writeWorkspaceText: vi.fn(),
-  writeWorkspaceAsset: vi.fn(),
-  cloudLoginStart: vi.fn(),
-  cloudLoginPoll: vi.fn(),
-  cloudLogout: vi.fn(),
-  openExternalUrl: vi.fn(),
 };
 
 vi.mock("./bridge", () => ({
@@ -68,7 +59,63 @@ const shownFolder = () =>
   screen.queryByTestId("open-share-choose-folder")?.getAttribute("title") ?? null;
 const findFolder = (path: string) => waitFor(() => expect(shownFolder()).toBe(path));
 
+async function separateShare() {
+  const user = userEvent.setup();
+  const onBack = vi.fn();
+  render(
+    <OpenSharedView
+      onWorkspaceReady={vi.fn()}
+      onBack={onBack}
+      resolvedShare={{ shareId: "share-1", shareCode: "code" }}
+    />,
+  );
+  const original = "/home/sam/dohc/shared/share-1";
+  await findFolder(original);
+  const choose = () => user.click(screen.getByTestId("open-share-choose-folder"));
+  return { choose, original, onBack };
+}
+
 describe("OpenSharedView", () => {
+  it("reports a failed folder picker and keeps the suggested location until a successful retry", async () => {
+    bridgeMock.pickWorkspaceRoot.mockRejectedValueOnce(new Error("Folder picker unavailable"));
+    const { choose, original } = await separateShare();
+    await choose();
+    expect((await screen.findByRole("alert")).textContent).toContain("Folder picker unavailable");
+    expect(shownFolder()).toBe(original);
+    await choose();
+    await findFolder("/home/sam/dohc/shared");
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("keeps the current folder on cancel and ignores a late picker failure", async () => {
+    const late = deferred<never>();
+    bridgeMock.pickWorkspaceRoot.mockResolvedValueOnce(null).mockReturnValueOnce(late.promise);
+    const { choose, original } = await separateShare();
+    await choose();
+    expect(shownFolder()).toBe(original);
+    expect(screen.queryByRole("alert")).toBeNull();
+    await choose();
+    await choose();
+    await findFolder("/home/sam/dohc/shared");
+    await act(async () => late.reject(new Error("Earlier picker failed")));
+    expect(shownFolder()).toBe("/home/sam/dohc/shared");
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("leaves Escape to the input method and open menus before going back", async () => {
+    const { onBack } = await separateShare();
+    fireEvent.keyDown(window, { key: "Escape", isComposing: true });
+    document.documentElement.dataset.menuOpen = "";
+    try {
+      fireEvent.keyDown(window, { key: "Escape" });
+    } finally {
+      delete document.documentElement.dataset.menuOpen;
+    }
+    expect(onBack).not.toHaveBeenCalled();
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(onBack).toHaveBeenCalledOnce();
+  });
+
   it("defaults a pre-resolved received share to mount in an active workspace", async () => {
     const user = userEvent.setup();
     const onMounted = vi.fn();
