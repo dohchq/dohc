@@ -838,21 +838,22 @@ where
         // application or an update this owner answers for and has not
         // applied. Its later application counts by journal cursor.
         let tail = private_tail(conn,held,previous_sequence,head,terminal_cursor)?;
-        sequences.extend(tail.sequences.iter().copied());
-        sequences.extend(tail.accepted_sequences.iter().copied());
+        for &sequence in tail.sequences.iter().chain(&tail.accepted_sequences) {
+            sequences.insert(sequence);
+        }
         // A private boundary can retain accepted receipts across several intervals.
         // Bound distinct native sequences by the uncovered native gap.
-        if (sequences.len() as i64) < head-previous_sequence {
+        if (sequences.len as i64) < head-previous_sequence {
             let mut query = conn.prepare("SELECT DISTINCT local_ydoc_sequence FROM live_device_update_applications WHERE relay_database_namespace=?1 AND workspace_id=?2 AND main_version_id=?3 AND object_id=?4 AND lineage_claim_id=?5 AND journal_cursor<=?6 AND local_ydoc_sequence>?7 ORDER BY journal_cursor DESC LIMIT ?8").map_err(read_sql)?;
             let mut rows = query.query(params![held.namespace,b.workspace_id,b.main_version_id,b.object_id,b.lineage_claim_id,previous_cursor,previous_sequence,head-previous_sequence]).map_err(read_sql)?;
             while let Some(row) = rows.next().map_err(read_sql)? {
                 let sequence: i64 = row.get(0).map_err(read_sql)?;
                 integer(sequence,1,head)?;
                 if sequence>previous_sequence { sequences.insert(sequence); }
-                if sequences.len() as i64 == head-previous_sequence { break; }
+                if sequences.len as i64 == head-previous_sequence { break; }
             }
         }
-        if sequences.len() as i64 != head-previous_sequence { return Err(invalid("settlement application coverage is incomplete")); }
+        if sequences.len as i64 != head-previous_sequence { return Err(invalid("settlement application coverage is incomplete")); }
         let covered_sequence = tail.sequences.iter().min().map_or(head, |sequence| sequence - 1);
         let accepted = if tail.any {
             // A pending seed refuses settlement. Once acknowledged, the seed
@@ -920,9 +921,6 @@ fn verified_previous_cursor(
 }
 
 type ReceiptIdentity = (String, String, i64, i64, i64, String);
-
-/// A native source names one binding and its origin. A larger one is corrupt.
-const MAX_NATIVE_SOURCE_BYTES: i64 = 262_144;
 
 /// The native updates this owner answers for and has not applied, which a
 /// settlement keeps out of what it projects: the current activation's own
@@ -1042,7 +1040,7 @@ pub(super) fn private_tail(
     let mut terminal = false;
     while let Some(row) = rows.next().map_err(read_sql)? {
         let length: i64 = row.get(2).map_err(read_sql)?;
-        if !(1..=MAX_NATIVE_SOURCE_BYTES).contains(&length) {
+        if !(1..=super::retirement::MAX_NATIVE_SOURCE_BYTES).contains(&length) {
             return Err(ApplicationError::Corrupt);
         }
         let append_key: String = row.get(0).map_err(read_sql)?;
@@ -1053,18 +1051,20 @@ pub(super) fn private_tail(
         let refused = !accepted
             && !row.get::<_, bool>(4).map_err(read_sql)?
             && !row.get::<_, bool>(5).map_err(read_sql)?;
-        let source: crate::owner_outbox::OwnerOutboxNativeSource =
-            serde_json::from_str(&json).map_err(|_| ApplicationError::Corrupt)?;
-        source
-            .validate(&append_key)
-            .map_err(|_| ApplicationError::Corrupt)?;
+        let source = super::retirement::native_source(
+            &json,
+            length,
+            &append_key,
+            &key,
+            &b.lineage_claim_id,
+            &digest,
+        )?;
         source
             .verify_retained_row(conn)
             .map_err(|_| ApplicationError::Corrupt)?;
         // Another activation's entry is private only as a refusal its
         // released chain left: its content never reaches accepted state.
         if source.binding != *b
-            || source.update_digest != digest
             || source.native_sequence > head
             || source.adoption_id != adoption
                 && !(refused
@@ -1326,18 +1326,6 @@ impl Sequences {
         };
         if fresh {
             self.len += 1;
-        }
-    }
-
-    fn len(&self) -> usize {
-        self.len
-    }
-}
-
-impl Extend<i64> for Sequences {
-    fn extend<I: IntoIterator<Item = i64>>(&mut self, sequences: I) {
-        for sequence in sequences {
-            self.insert(sequence);
         }
     }
 }
