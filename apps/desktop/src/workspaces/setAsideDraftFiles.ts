@@ -1,9 +1,10 @@
-import { mkdir, readFile, readdir, rm } from "node:fs/promises";
+import { mkdir, readFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { classifyEngineFilePathForRead } from "@dohc/security-contract/engine-path-floor";
 import { atomicWriteFile, retryWhileWindowsBusy } from "../atomicReplaceFile";
 import type { SetAsideDraftChange, SetAsideDraftFile } from "../ipc/bridgeContract";
 import type { PendingTreeChange } from "../renderer/workbench/file-tree-optimistic";
+import { folderEntriesOrNone } from "./folderEntries";
 import { movedSetAsideDraft } from "./movedSetAsideDraft";
 
 const DRAFT_FILE = /^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.json$/;
@@ -50,17 +51,12 @@ export function setAsideDraftFiles(
       if (error.code === "ENOENT") return null;
       throw error;
     });
-  const names = () =>
-    readdir(directory).catch((error: NodeJS.ErrnoException) => {
-      if (error.code === "ENOENT") return [];
-      throw error;
-    });
   return {
     /** Read without cleaning up unfinished drafts. Uncertain or pending work needs review. */
     async hasDrafts(workspaceId: string): Promise<boolean> {
       await moving;
       if (work.size) return true;
-      for (const name of await names()) {
+      for (const name of await folderEntriesOrNone(directory)) {
         if (UNFINISHED_WRITE.test(name)) return true;
         const key = DRAFT_FILE.exec(name)?.[1];
         if (!key) continue;
@@ -81,7 +77,7 @@ export function setAsideDraftFiles(
     /** Every draft that can be read. A file that cannot be read stays, and the rest still show. */
     async list(): Promise<SetAsideDraftFile[]> {
       const files: SetAsideDraftFile[] = [];
-      for (const name of await names()) {
+      for (const name of await folderEntriesOrNone(directory)) {
         try {
           const unfinished = UNFINISHED_WRITE.exec(name);
           if (unfinished && Number(unfinished[1]) !== process.pid) {
@@ -118,7 +114,7 @@ export function setAsideDraftFiles(
     },
     move(workspaceId: string, changes: readonly PendingTreeChange[]): Promise<null> {
       const result = Promise.all([moving, ...work.values()]).then(async () => {
-        for (const name of await names()) {
+        for (const name of await folderEntriesOrNone(directory)) {
           const key = DRAFT_FILE.exec(name)?.[1];
           const raw = key === undefined ? null : await read(key);
           const moved = raw === null ? null : movedSetAsideDraft(raw, workspaceId, changes);

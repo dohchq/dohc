@@ -1,7 +1,7 @@
 import { runInKeyedLane } from "../keyedLane";
 import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { createHash, randomUUID } from "node:crypto";
-import { mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { z } from "zod";
 import { decodeStateVector } from "yjs";
@@ -12,6 +12,7 @@ import type {
 import { classifyEngineFilePathForRead } from "@dohc/security-contract/engine-path-floor";
 import { liveDocumentKindForPath } from "@dohc/workspace-contracts/live-documents";
 import { atomicReplaceFileSync, retryWhileWindowsBusy } from "../atomicReplaceFile";
+import { folderEntriesOrNone } from "./folderEntries";
 
 const attribution = z
   .object({
@@ -190,10 +191,7 @@ export async function readTypingCheckpoints(
     unread?: (error: unknown) => void;
   } = {},
 ): Promise<{ file: string; content: string; checkpoint: OutageTypingCheckpoint }[]> {
-  const names = await readdir(directory).catch((e: NodeJS.ErrnoException) => {
-    if (e.code === "ENOENT") return [];
-    throw e;
-  });
+  const names = await folderEntriesOrNone(directory);
   const rows = [];
   for (const name of names) {
     if (!/^[a-f0-9]{64}\.json$/.test(name)) continue;
