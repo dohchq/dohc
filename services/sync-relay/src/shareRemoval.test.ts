@@ -1,17 +1,14 @@
 import { createNamedLiveBrowserResolver } from "./namedLiveBrowserAuth";
 import { afterEach, expect, it, vi } from "vitest";
 import {
-  LINK_KEY,
   closeTestStorages,
   seedNamedShare,
   testStorage,
-  seedLinkGrant,
-  seedDependentGrant,
+  seedJoinedLink,
   closeTestStorage,
   storagePath,
   reopenTestStorage,
 } from "./testing";
-import { hashLinkBearer } from "./linkSecurity";
 
 afterEach(closeTestStorages);
 afterEach(() => vi.restoreAllMocks());
@@ -28,21 +25,12 @@ async function fixture() {
     principalUserId: "reader",
     access: "edit",
   });
-  seedLinkGrant(storage, {
+  seedJoinedLink(storage, {
     shareId: "s",
-    grantId: "link",
-    secretHash: hashLinkBearer("a".repeat(43), LINK_KEY),
     access: "comment",
+    grantId: "dependent",
+    principalUserId: "holder",
   });
-  expect(
-    seedDependentGrant(storage, {
-      shareId: "s",
-      parentGrantId: "link",
-      grantId: "dependent",
-      principalUserId: "holder",
-      createdAtMs: 3,
-    }).ok,
-  ).toBe(true);
   return { storage };
 }
 const removal = { shareId: "s", actorUserId: "owner", nowMs: 3000 };

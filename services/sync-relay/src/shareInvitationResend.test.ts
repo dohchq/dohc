@@ -1,92 +1,39 @@
-import type { EmailMessage } from "@dohc/workspace-auth/smtp";
 import { afterEach, expect, it } from "vitest";
-import { hashLinkBearer } from "./linkSecurity";
 import { SHARE_INVITATION_EMAIL_GRANT_INTERVAL_SECONDS } from "./shareInvitationEmail";
-import type { SyncRelayStorage } from "./storage";
-import type { StorageContext } from "./storage/context";
-import { SHARE_INVITATION_EMAILS } from "./storage/shareInvitationEmails";
 import {
   claimWorkspace,
   closeTestStorages,
   json,
   jsonBody,
-  LINK_KEY,
   request,
-  seedDependentGrant,
-  seedLinkGrant,
-  testHandler,
-  testStorage,
-  RELAY_EXCHANGE_KEY,
+  seedJoinedLink,
 } from "./testing";
+import { invitationFixture, ownerAttempts } from "./testing/shareInvitations";
 
 afterEach(closeTestStorages);
 
 const INTERVAL_MS = SHARE_INVITATION_EMAIL_GRANT_INTERVAL_SECONDS * 1000;
-const browserSessions = {
-  maxSessions: 8,
-  retentionMs: 30000,
-  maxPendingRequests: 4,
-  maxRequestBytes: 16384,
-  maxResponseBytes: 16384,
-  timeoutMs: 1000,
-};
-
-function attempts(storage: SyncRelayStorage, inviter = "owner"): number {
-  return Number(
-    (storage as StorageContext).db
-      .prepare(`SELECT count(*) AS n FROM ${SHARE_INVITATION_EMAILS} WHERE inviter_user_id = ?`)
-      .get(inviter)!.n,
-  );
-}
 
 async function fixture() {
-  const storage = await testStorage();
-  const sent: EmailMessage[] = [];
-  const clock = { nowMs: 1_000_000 };
-  const handler = testHandler(storage, {
-    nowMs: () => clock.nowMs,
-    sendShareInvitationEmail: async (message) => {
-      sent.push(message);
-    },
-    relayPublicOrigin: "https://relay.example.test",
-    relayExchangeKey: RELAY_EXCHANGE_KEY,
-    namedBrowserSessionLimits: browserSessions,
-  });
-  await claimWorkspace(handler, "owner", "workspace");
-  const invite = async (recipientEmail: string, body: Record<string, unknown> = {}) =>
-    json(
-      await handler(
-        request(
-          "owner",
-          "/sync/workspace/shares",
-          jsonBody({
-            paths: ["docs"],
-            access: "edit",
-            subjectName: "Trip plan",
-            recipientEmail,
-            ...body,
-          }),
-        ),
-      ),
-    );
+  const f = await invitationFixture();
   const resendTo = (
     userId: string | null,
     grantId: string,
     shareId: string,
     body: unknown = { workspaceId: "workspace" },
   ) =>
-    handler(
+    f.handler(
       request(userId, `/sync/shares/${shareId}/grants/${grantId}/invitation-email`, jsonBody(body)),
     );
   const resend = async (grantId: string, shareId: string) =>
     json(await resendTo("owner", grantId, shareId));
-  return { storage, handler, sent, clock, invite, resendTo, resend };
+  return { ...f, resendTo, resend };
 }
 
 async function invited() {
   const f = await fixture();
-  await f.invite("friend@dohc.test");
-  await f.invite("pending@example.test");
+  await f.invite({ recipientEmail: "friend@dohc.test" });
+  await f.invite({ recipientEmail: "pending@example.test" });
   expect(f.storage.getShareGrant("grant-0")).toMatchObject({ principalUserId: "friend" });
   expect(f.storage.getShareGrant("grant-1")).toMatchObject({
     principalKind: "email",
@@ -98,13 +45,13 @@ async function invited() {
 
 it("sends one email a minute to one person, counting from their invite", async () => {
   const f = await fixture();
-  await f.invite("friend@dohc.test");
-  await f.invite("pending@example.test");
+  await f.invite({ recipientEmail: "friend@dohc.test" });
+  await f.invite({ recipientEmail: "pending@example.test" });
 
   f.clock.nowMs += INTERVAL_MS - 1;
   expect(await f.resend("grant-0", "share-0")).toEqual({ ok: true, invitationEmail: "recent" });
   expect(f.sent).toHaveLength(2);
-  expect(attempts(f.storage)).toBe(2);
+  expect(ownerAttempts(f.storage)).toBe(2);
 
   f.clock.nowMs += 1;
   expect(await f.resend("grant-0", "share-0")).toEqual({ ok: true, invitationEmail: "sent" });
@@ -116,7 +63,7 @@ it("sends one email a minute to one person, counting from their invite", async (
     "friend@dohc.test",
     "pending@example.test",
   ]);
-  expect(attempts(f.storage)).toBe(4);
+  expect(ownerAttempts(f.storage)).toBe(4);
 
   f.clock.nowMs += INTERVAL_MS;
   expect(await f.resend("grant-0", "share-0")).toEqual({ ok: true, invitationEmail: "sent" });
@@ -127,21 +74,12 @@ it("refuses everyone but the owner, and every grant that is not an invited perso
   const f = await invited();
   await claimWorkspace(f.handler, "owner", "second-workspace");
   await claimWorkspace(f.handler, "neighbor", "other-workspace");
-  seedLinkGrant(f.storage, {
+  seedJoinedLink(f.storage, {
     shareId: "share-0",
-    grantId: "link",
-    secretHash: hashLinkBearer("a".repeat(43), LINK_KEY),
     access: "edit",
+    grantId: "joined",
+    principalUserId: "holder",
   });
-  expect(
-    seedDependentGrant(f.storage, {
-      shareId: "share-0",
-      parentGrantId: "link",
-      grantId: "joined",
-      principalUserId: "holder",
-      createdAtMs: 3,
-    }).ok,
-  ).toBe(true);
   f.storage.createShare({
     share: {
       ...f.storage.getShare("share-0")!,
@@ -163,7 +101,7 @@ it("refuses everyone but the owner, and every grant that is not an invited perso
     ),
   );
   expect(revoked.status).toBe(200);
-  const counted = attempts(f.storage);
+  const counted = ownerAttempts(f.storage);
   const here = { workspaceId: "workspace" };
   const refused: Array<[string | null, string, string, unknown, number]> = [
     ["stranger", "grant-0", "share-0", here, 404],
@@ -200,6 +138,6 @@ it("refuses everyone but the owner, and every grant that is not an invited perso
   expect(read.status).toBe(405);
 
   expect(f.sent).toHaveLength(2);
-  expect(attempts(f.storage)).toBe(counted);
+  expect(ownerAttempts(f.storage)).toBe(counted);
   expect(await f.resend("grant-0", "share-0")).toEqual({ ok: true, invitationEmail: "sent" });
 });
