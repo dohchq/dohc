@@ -28,7 +28,7 @@ fn corrupt(reason: impl Into<String>) -> CollabError {
 }
 
 /// One snapshot per scoped identity. Confirmation requires every merged entry.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Authors(BTreeMap<String, Value>);
 
 impl Authors {
