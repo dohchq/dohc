@@ -74,6 +74,8 @@ it("isolates every target and deletes only the signing-out account, even with ol
     await separate.save();
   }
   held = true;
+  expect(drafts.keys()).toEqual([]);
+  expect(drafts.summary()).toBe(0);
   await store.transaction((sql) => deleteAccountRows(sql, me));
   drafts.set(key, custom);
   await drafts.save();
@@ -82,6 +84,7 @@ it("isolates every target and deletes only the signing-out account, even with ol
   drafts.set(key, text);
   await drafts.save();
   expect(drafts.get(key)).toBeUndefined();
+  expect(drafts.keys()).toEqual([]);
   disk.crash();
   expect(await (await launch(disk)).count()).toBe(0);
   for (const user of [other, elsewhere]) expect((await launch(disk, user)).get(key)).toEqual(text);
@@ -105,14 +108,54 @@ it("never overwrites unread work, and retries a failed read without sending", as
   expect(disk.rows()).toEqual([]);
 });
 
-it("does not discard a damaged draft or replace it with new text", async () => {
+it("isolates unreadable rows, keeping their contents until an explicit discard", async () => {
   const disk = keptDisk();
   disk.sql("INSERT INTO answer_drafts VALUES (?, ?, ?, ?)", me.origin, me.userId, id("one"), "{");
+  disk.sql(
+    "INSERT INTO answer_drafts VALUES (?, ?, ?, ?)",
+    me.origin,
+    me.userId,
+    "bad",
+    JSON.stringify(poll),
+  );
+  disk.sql(
+    "INSERT INTO answer_drafts VALUES (?, ?, ?, ?)",
+    me.origin,
+    me.userId,
+    id("two"),
+    JSON.stringify(text),
+  );
   const drafts = await launch(disk);
-  expect(drafts.state()).toBe("read-failed");
+  expect(drafts.state()).toBe("ready");
+  expect(drafts.get(id("two"))).toEqual(text);
+  expect(drafts.summary()).toBe(3);
+  expect(drafts.damaged(id("one"))).toBe(true);
+  expect(drafts.damaged("bad")).toBe(true);
   drafts.set(id("one"), poll);
+  drafts.clear(id("one"));
+  const send = vi.fn();
+  expect(await drafts.submit(id("one"), send, "test")).toEqual({ kind: "blocked" });
+  expect(send).not.toHaveBeenCalled();
+  drafts.set(id("two"), custom);
   await drafts.save();
-  expect(disk.sql("SELECT draft FROM answer_drafts")).toEqual([{ draft: "{" }]);
+  expect(disk.sql("SELECT draft FROM answer_drafts WHERE question = ?", id("one"))).toEqual([
+    { draft: "{" },
+  ]);
+  disk.crash();
+  const restored = await launch(disk);
+  expect(restored.get(id("two"))).toEqual(custom);
+  expect(restored.damaged(id("one"))).toBe(true);
+});
+
+it("reports additions and removals to Notices even while the store stays ready", async () => {
+  const drafts = createAnswerDrafts(null);
+  const seen: unknown[] = [];
+  const stop = drafts.subscribe(() => seen.push(drafts.summary()));
+  drafts.set(id("one"), text);
+  drafts.set(id("one"), custom);
+  drafts.clear(id("one"));
+  stop();
+  expect(seen).toEqual([1, 0]);
 });
 
 it("ignores a read and a queued write after their sign-in ends", async () => {

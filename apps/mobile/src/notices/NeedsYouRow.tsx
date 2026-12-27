@@ -1,6 +1,6 @@
 import { noticesWords } from "@dohc/interface-words/notices";
 import { useRouter } from "expo-router";
-import { useMemo, useSyncExternalStore } from "react";
+import { useEffect, useMemo, useSyncExternalStore } from "react";
 import { StyleSheet, Text, View } from "react-native";
 import { useAccountStores, useSignIn } from "../account/AccountProvider";
 import { useOutboxState } from "../conversation/useOutbox";
@@ -11,10 +11,12 @@ import { WIDE_GIVE } from "../SpringPressable";
 import { useTheme } from "../theme";
 import { pressFill, ripple, TOUCH } from "../touch";
 import { answersStand, questionId } from "./decisionStack";
+import type { AnswerDrafts } from "./answerDrafts";
 import { answerLookup, outstandingQuestions } from "./noticeAnswers";
 
 const noSubscribe = () => () => undefined;
 const none = () => NO_QUESTIONS;
+const noDrafts = () => 0;
 
 export interface NeedsYou extends OpenQuestionList {
   /**
@@ -22,13 +24,21 @@ export interface NeedsYou extends OpenQuestionList {
    * answer on this phone wasn't sent, whatever the list says.
    */
   readonly waiting: number;
+  readonly drafts: ReturnType<AnswerDrafts["summary"]>;
   /** The phone holds an answer that isn't settled, or can't read whether it does. */
   readonly outstanding: boolean;
 }
 
 /** The account's open questions, with where this phone's answers to them stand. */
 export function useNeedsYou(): NeedsYou {
-  const { questions, outbox } = useAccountStores();
+  const { questions, outbox, answerDrafts } = useAccountStores();
+  const drafts = useSyncExternalStore(
+    answerDrafts?.subscribe ?? noSubscribe,
+    answerDrafts?.summary ?? noDrafts,
+  );
+  useEffect(() => {
+    void answerDrafts?.load();
+  }, [answerDrafts]);
   const signIn = useSignIn();
   const list = useSyncExternalStore(questions?.subscribe ?? noSubscribe, questions?.state ?? none);
   const outboxState = useOutboxState(outbox);
@@ -44,17 +54,31 @@ export function useNeedsYou(): NeedsYou {
         return stand === null || stand === "unsent" ? [questionId(question)] : [];
       }),
     );
-    return { ...list, waiting: waiting.size, outstanding: unsettled.length > 0 };
-  }, [list, outboxState, signIn]);
+    return {
+      ...list,
+      waiting: waiting.size,
+      drafts,
+      outstanding: unsettled.length > 0 || drafts !== 0,
+    };
+  }, [list, outboxState, signIn, drafts]);
 }
 
-/** Opens the questions that wait for the person, over Notices' rows, while any do. */
+/** Also keep Needs you reachable when the phone has drafts but the server lists no questions. */
 export function NeedsYouRow() {
   const theme = useTheme();
   const router = useRouter();
-  const { waiting, truncated } = useNeedsYou();
-  if (waiting === 0) return null;
-  const label = noticesWords.questionsNeedYou(waiting, truncated);
+  const { waiting, truncated, drafts } = useNeedsYou();
+  const label =
+    waiting > 0
+      ? noticesWords.questionsNeedYou(waiting, truncated)
+      : drafts === "read-failed"
+        ? noticesWords.draftsUnavailable
+        : drafts === "save-failed"
+          ? noticesWords.draftNotSaved
+          : typeof drafts === "number" && drafts > 0
+            ? noticesWords.answerDrafts(drafts)
+            : null;
+  if (!label) return null;
   return (
     <View style={styles.inset}>
       <RipplePressable

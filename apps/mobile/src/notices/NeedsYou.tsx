@@ -45,6 +45,7 @@ import { ActionPill } from "./ActionPill";
 import { AllClear } from "./AllClear";
 import type { AnswerDrafts } from "./answerDrafts";
 import { allClear, createDecisionStack, type StackView } from "./decisionStack";
+import { DraftRecovery } from "./DraftRecovery";
 import { NoticeAnswer } from "./NoticeAnswer";
 import {
   answerLookup,
@@ -152,11 +153,17 @@ export function NeedsYou() {
   // The workspaces show or hide apart from what the stack follows.
   useEffect(() => stack.refresh(), [stack, workspaces]);
 
-  const clear = allClear(view);
+  const clear = storage === "ready" && allClear(view);
   const met = useRef(false);
   if (view.kind === "question") met.current = true;
   // The card that had VoiceOver has gone, so what's left is said.
-  const said = view.kind === "question" ? "" : restLines(view).join(" ");
+  const said =
+    view.kind === "question" || !loaded
+      ? ""
+      : [
+          ...(clear ? [noticesWords.allClear] : restLines(view)),
+          ...(view.recovery.length ? [noticesWords.answerDrafts(view.recovery.length)] : []),
+        ].join(" ");
   useEffect(() => {
     if (said) AccessibilityInfo.announceForAccessibility(said);
   }, [said]);
@@ -175,7 +182,9 @@ export function NeedsYou() {
         {storage === "read-failed" || storage === "save-failed" ? (
           <View style={styles.stack}>
             <Text style={[styles.line, { color: theme.danger }]} accessibilityRole="alert">
-              {storage === "read-failed" ? chatWords.outboxUnreadable : chatWords.replyNotKept}
+              {storage === "read-failed"
+                ? noticesWords.draftsUnavailable
+                : noticesWords.draftNotSaved}
             </Text>
             <ActionPill
               label={noticesWords.tryAgain}
@@ -211,6 +220,9 @@ export function NeedsYou() {
             <Rest view={view} onUnskip={stack.unskip} onRetry={stack.retry} />
           </Animated.View>
         )}
+        {loaded && shown && front ? (
+          <DraftRecovery ids={view.recovery} drafts={drafts} discard={stack.discard} />
+        ) : null}
       </KeyboardAwareScrollView>
     </>
   );
@@ -390,7 +402,6 @@ function Card({
 /** What the stack says once no question is left to show. */
 function restLines(view: Extract<StackView, { kind: "rest" }>): readonly string[] {
   const { skipped, sending, list } = view;
-  if (allClear(view)) return [noticesWords.allClear];
   return [
     ...(sending > 0 ? [chatWords.answersSending(sending)] : []),
     ...(skipped > 0 ? [noticesWords.skippedQuestions(skipped)] : []),
@@ -411,9 +422,9 @@ function Rest({
 }) {
   const theme = useTheme();
   const lines = restLines(view);
-  if (lines.length === 0) return <HoldRow />;
+  if (lines.length === 0) return view.list === "checking" ? <HoldRow /> : null;
   return (
-    <View style={styles.rest}>
+    <View style={[styles.rest, view.recovery.length > 0 && styles.compact]}>
       {lines.map((line) => (
         <Text key={line} style={[styles.restText, { color: theme.ink }]}>
           {line}
@@ -474,5 +485,6 @@ const styles = StyleSheet.create({
   meta: { fontSize: 13, fontVariant: ["tabular-nums"] },
   actions: { flexDirection: "row", flexWrap: "wrap", gap: 8, marginTop: 4 },
   rest: { alignItems: "center", gap: 12, paddingTop: 160, paddingHorizontal: 32 },
+  compact: { paddingTop: 24 },
   restText: { fontSize: 17, lineHeight: 22, textAlign: "center" },
 });

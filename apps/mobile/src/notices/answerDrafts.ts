@@ -4,7 +4,7 @@ import type { SignIn } from "../server/account";
 import type { KeptStore } from "../server/keptStore";
 import type { NoticeAnswerView } from "./phoneNotice";
 
-// Only the Needs you stack uses this store. A key is questionId's [workspace, thread, message],
+// Notices counts the Needs you drafts. A key is questionId's [workspace, thread, message],
 // never a Notice visit or a chat row. Keep just the person's input, never a copy of the question.
 const keyOf = z.tuple([z.string(), z.string(), z.string()]);
 const answer = z.strictObject({
@@ -28,7 +28,8 @@ export function createAnswerDrafts(
 ) {
   const account = kept ? [kept.signIn.origin, kept.signIn.userId] : [];
   const current = () => !kept || kept.signIn.isCurrent();
-  const drafts = new Map<string, PollDraft>();
+  // A null entry protects an unreadable row from both a new field and an automatic clear.
+  const drafts = new Map<string, PollDraft | null>();
   const dirty = new Set<string>();
   const submitting = new Set<string>();
   const listeners = new Set<() => void>();
@@ -36,31 +37,39 @@ export function createAnswerDrafts(
   let reading: Promise<void> | undefined;
   let writing: Promise<void> | undefined;
   let retry: ReturnType<typeof setTimeout> | undefined;
+  function notify() {
+    for (const listener of listeners) listener();
+  }
   function report(next: Status) {
     if (status === next || !current()) return;
     status = next;
-    for (const listener of listeners) listener();
+    notify();
   }
   const loaded = () => status === "ready" || status === "save-failed";
+  const available = () => current() && !kept?.held();
 
-  // Don't open an empty field over unread work. Validate the whole read before accepting any edits.
+  // A failed SELECT blocks all fields. A malformed row blocks only its own field.
   async function load() {
     if (!kept || !current() || loaded()) return;
     if (reading) return reading;
     report("loading");
     reading = kept.store
       .read(
-        "SELECT question, draft FROM answer_drafts WHERE origin = ? AND account_id = ?",
+        "SELECT question, draft FROM answer_drafts WHERE origin = ? AND account_id = ? ORDER BY question",
         account,
       )
       .then((rows) => {
         if (!current()) return;
-        const restored = rows.map(({ question, draft }) => {
-          const key = keyOf.parse(JSON.parse(String(question)));
-          if (JSON.stringify(key) !== question) throw new Error("Invalid answer draft target.");
-          return [question, answer.parse(JSON.parse(String(draft)))] as const;
-        });
-        for (const [key, draft] of restored) drafts.set(key, draft);
+        for (const { question, draft } of rows) {
+          const key = String(question);
+          try {
+            if (JSON.stringify(keyOf.parse(JSON.parse(key))) !== key)
+              throw new Error("Invalid answer draft target.");
+            drafts.set(key, answer.parse(JSON.parse(String(draft))));
+          } catch {
+            drafts.set(key, null);
+          }
+        }
         report("ready");
       })
       .catch(() => report("read-failed"))
@@ -107,23 +116,35 @@ export function createAnswerDrafts(
     }
   }
 
-  const set: PollDraftStore["set"] = (key, draft) => {
-    if (!current() || !loaded() || kept?.held()) return;
+  function change(key: string, draft: PollDraft | null) {
+    const before = drafts.size;
     if (draft && (draft.selection || draft.otherText)) drafts.set(key, draft);
     else if (!drafts.delete(key)) return;
     if (kept) {
       dirty.add(key);
       void save();
     }
+    // The list follows membership. Typing in an existing field doesn't redraw it.
+    if (drafts.size !== before) notify();
+  }
+  const set: PollDraftStore["set"] = (key, draft) => {
+    if (available() && loaded() && drafts.get(key) !== null) change(key, draft);
   };
   return {
-    get: (key: string) => (current() && !kept?.held() ? drafts.get(key) : undefined),
+    get: (key: string) => (available() ? (drafts.get(key) ?? undefined) : undefined),
+    keys: () => (available() ? [...drafts.keys()] : []),
+    damaged: (key: string) => available() && drafts.get(key) === null,
+    summary: () => (!available() ? 0 : status === "ready" ? drafts.size : status),
+    // Only a confirmed discard may remove a damaged row. A later edit supersedes the prompt.
+    discard(key: string, expected: PollDraft | undefined) {
+      if (available() && loaded() && drafts.get(key) === (expected ?? null)) change(key, null);
+    },
     set,
     clear: (key: string) => set(key, null),
     // A new screen can open during enqueue, before the outbox shows its record. Only a Send
     // press enters here. The editor still verifies the visit, target and live choices itself.
     async submit(key: string, send: NoticeAnswerView["submit"], body: string, option?: string) {
-      if (!current() || !loaded() || kept?.held() || submitting.has(key))
+      if (!available() || !loaded() || submitting.has(key) || drafts.get(key) === null)
         return { kind: "blocked" } as const;
       const draft = drafts.get(key);
       if (
@@ -149,7 +170,7 @@ export function createAnswerDrafts(
     },
     async count() {
       await load();
-      return loaded() && current() ? drafts.size : null;
+      return loaded() && available() ? drafts.size : null;
     },
   };
 }

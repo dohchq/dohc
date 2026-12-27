@@ -1,7 +1,8 @@
 import { chatMessage, queued } from "../server/testMessages";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { OutboxRecord, WriteOutbox } from "../conversation/conversationWrites";
-import { createPollDraftStore } from "../conversation/pollDrafts";
+import { keptDisk, type KeptDisk } from "../server/testKeptDisk";
+import { createAnswerDrafts } from "./answerDrafts";
 import {
   NO_QUESTIONS,
   type OpenQuestionList,
@@ -22,6 +23,17 @@ beforeEach(() => void vi.useFakeTimers());
 afterEach(() => void vi.useRealTimers());
 
 const SCOPE = { origin: "https://dohc.example", accountId: "u1" };
+
+async function launch(disk: KeptDisk, userId = SCOPE.accountId) {
+  const drafts = createAnswerDrafts({
+    store: disk.launch(),
+    signIn: { origin: SCOPE.origin, userId, isCurrent: () => true },
+    held: () => false,
+  });
+  await drafts.load();
+  return drafts;
+}
+
 /** Question 5 is asked in question 4's thread. */
 const threadOf = (n: number) => (n === 5 ? "t4" : `t${n}`);
 const asked = (n: number, workspaceId = "w1") => ({
@@ -44,9 +56,13 @@ const message = (n: number, fields: Partial<ChatMessage> = {}): ChatMessage =>
     ...fields,
   });
 
-function harness(first: readonly number[], chats: readonly ChatGroup[] = []) {
+function harness(
+  first: readonly number[],
+  chats: readonly ChatGroup[] = [],
+  drafts = createAnswerDrafts(null),
+) {
   // The server: how the thread of question n, `t<n>`, has it.
-  const threads = new Map<string, "open" | "resolved" | "missing" | "fails">();
+  const threads = new Map<string, "open" | "resolved" | "deleted" | "missing" | "fails">();
   for (const n of first) threads.set(`t${n}`, "open");
   const reads: string[] = [];
   const hidden = new Set<string>();
@@ -153,10 +169,11 @@ function harness(first: readonly number[], chats: readonly ChatGroup[] = []) {
       const here = [...threads].filter(([key]) => threadOf(Number(key.slice(1))) === threadId);
       if (here.some(([, state]) => state === "fails")) throw new Error("offline");
       const messages = here.flatMap(([key, state]) =>
-        state === "open" || state === "resolved"
+        state === "open" || state === "resolved" || state === "deleted"
           ? [
               message(Number(key.slice(1)), {
-                decisionState: state,
+                decisionState: state === "deleted" ? "open" : state,
+                ...(state === "deleted" ? { deletedAtMs: 100 } : {}),
                 options: choices.get(key) ?? [],
               }),
             ]
@@ -172,7 +189,6 @@ function harness(first: readonly number[], chats: readonly ChatGroup[] = []) {
   });
   const answers = (target: MessageTarget) =>
     answerLookup(outbox.state(), SCOPE)(target.workspaceId, target.messageId);
-  const drafts = createPollDraftStore();
   let unplaced = 0;
   const done: string[] = [];
   const editor: NoticeEditor = createNoticeEditor({
@@ -312,13 +328,13 @@ it("lands each answer, brings the next, and is all clear only once a later list 
   expect(h.top()).toBe("q1 open");
   await h.answer();
   await h.lands();
-  expect(h.top()).toEqual({ kind: "rest", skipped: 0, sending: 2, list: "whole" });
+  expect(h.top()).toEqual({ kind: "rest", recovery: [], skipped: 0, sending: 2, list: "whole" });
   expect(h.clear()).toBe(false);
   await h.saves("op-1");
   await h.saves("op-2");
   expect(h.done).toEqual(["q2", "q1"]);
   // Both are saved, but the list on hand is from before.
-  expect(h.top()).toEqual({ kind: "rest", skipped: 0, sending: 0, list: "checking" });
+  expect(h.top()).toEqual({ kind: "rest", recovery: [], skipped: 0, sending: 0, list: "checking" });
   expect(h.rereads()).toBe(2);
   await h.lists([]);
   expect(h.clear()).toBe(true);
@@ -374,7 +390,7 @@ it("keeps a skipped question and its draft, and isn't clear until it's answered"
   await h.flush();
   expect(h.top()).toBe("q1 open");
   h.skip();
-  expect(h.top()).toEqual({ kind: "rest", skipped: 2, sending: 0, list: "whole" });
+  expect(h.top()).toEqual({ kind: "rest", recovery: [], skipped: 2, sending: 0, list: "whole" });
   expect(h.clear()).toBe(false);
   h.stack.unskip();
   await h.flush();
@@ -382,9 +398,125 @@ it("keeps a skipped question and its draft, and isn't clear until it's answered"
   expect(h.drafts.get(id(2))?.otherText).toBe("Half a thought");
   h.skip();
   h.skip();
-  // Answered elsewhere, a skipped question holds nothing back.
+  // Answered elsewhere, the question goes but the person's text is still theirs.
   await h.lists([]);
+  expect(h.clear()).toBe(false);
+  expect(h.stack.state()).toMatchObject({ kind: "rest", skipped: 0, recovery: [id(2)] });
+  h.stack.discard(id(2), h.drafts.get(id(2)));
   expect(h.clear()).toBe(true);
+});
+
+it("recovers unlisted drafts after a SQLite restart without reading their targets or sending", async () => {
+  const disk = keptDisk();
+  const first = await launch(disk);
+  const text = { selection: null, otherText: "  Keep\nmy words " };
+  first.set(id(1), text);
+  first.set(id(2), { selection: { kind: "option", option: "Tuesday" }, otherText: "" });
+  await first.save();
+  disk.crash();
+  const h = harness([], [], await launch(disk));
+  h.publish({ problem: "offline" });
+  expect(h.stack.state()).toMatchObject({ list: "failed", recovery: [id(1), id(2)] });
+  await h.lists([]);
+  expect(h.clear()).toBe(false);
+  expect(h.stack.state()).toMatchObject({ list: "whole", recovery: [id(1), id(2)] });
+  expect(h.drafts.get(id(1))).toEqual(text);
+  expect(h.editor.open(id(1))).toBe(false);
+  expect(h.reads).toEqual([]);
+  expect(h.records()).toEqual([]);
+  expect((await launch(disk, "another")).keys()).toEqual([]);
+  h.stack.discard(id(2), h.drafts.get(id(2)));
+  await h.drafts.save();
+  h.stop();
+  disk.crash();
+  const next = harness([], [], await launch(disk));
+  await next.lists([]);
+  expect(next.stack.state().recovery).toEqual([id(1)]);
+  next.stack.discard(id(1), next.drafts.get(id(1)));
+  await next.drafts.save();
+  expect(next.clear()).toBe(true);
+  next.stop();
+  disk.crash();
+  expect(await (await launch(disk)).count()).toBe(0);
+  expect(disk.rows()).toEqual([]);
+});
+
+it("drops the previous visit on background and ignores a discard after the question reopens", async () => {
+  const h = harness([1]);
+  await h.lists([1]);
+  const visit = h.editor.state()!;
+  const text = { selection: null, otherText: "Keep me" };
+  h.drafts.set(id(1), text);
+  h.leaveAndReturn();
+  await h.flush();
+  expect(h.editor.state()).toBeNull();
+  await h.lists([]);
+  expect(h.stack.state()).toMatchObject({ kind: "rest", recovery: [id(1)] });
+  expect((await h.editor.submit(visit, "Late")).kind).toBe("stale");
+  await h.lists([1]);
+  expect(h.top()).toBe("q1 open");
+  expect(h.stack.state().recovery).toEqual([]);
+  h.stack.discard(id(1), text);
+  expect(h.drafts.get(id(1))).toBe(text);
+  await h.lists([]);
+  const later = { ...text, otherText: "Later edit" };
+  h.drafts.set(id(1), later);
+  h.stack.discard(id(1), text);
+  expect(h.drafts.get(id(1))).toBe(later);
+  h.stop();
+  h.stack.discard(id(1), later);
+  expect(h.drafts.get(id(1))).toBe(later);
+  expect(h.records()).toEqual([]);
+});
+
+it("retires an open field on a failed read and shows only its draft when the workspace hides", async () => {
+  const h = harness([1]);
+  await h.lists([1]);
+  const visit = h.editor.state()!;
+  h.drafts.set(id(1), { selection: null, otherText: "My answer" });
+  h.threads.set("t1", "fails");
+  h.stack.retry();
+  await h.flush();
+  expect(h.stack.state()).toMatchObject({
+    kind: "question",
+    unreadable: true,
+    shown: null,
+    verified: null,
+    evidence: null,
+    recovery: [id(1)],
+  });
+  expect(h.editor.state()).toBeNull();
+  expect((await h.editor.submit(visit, "Late")).kind).toBe("stale");
+  h.hidden.add("w1");
+  h.stack.refresh();
+  expect(h.stack.state()).toMatchObject({ kind: "rest", recovery: [id(1)] });
+  expect(h.records()).toEqual([]);
+});
+
+it("protects a damaged field until discard without blocking another question after restart", async () => {
+  const disk = keptDisk();
+  disk.sql(
+    "INSERT INTO answer_drafts VALUES (?, ?, ?, ?)",
+    SCOPE.origin,
+    SCOPE.accountId,
+    id(1),
+    "{",
+  );
+  const h = harness([1, 2], [], await launch(disk));
+  await h.lists([1, 2]);
+  expect(h.stack.state().recovery).toEqual([id(1)]);
+  expect(h.editor.state()).toBeNull();
+  expect(h.stack.verify(id(1))).toBeNull();
+  h.skip();
+  await h.flush();
+  expect(h.editor.state()?.noticeId).toBe(id(2));
+  h.stack.discard(id(1), undefined);
+  await h.drafts.save();
+  expect(h.stack.state().recovery).toEqual([]);
+  h.stop();
+  disk.crash();
+  expect(await (await launch(disk)).count()).toBe(0);
+  expect(disk.rows()).toEqual([]);
 });
 
 it("checks a restored choice against the current poll and refuses a stale tap", async () => {
@@ -412,15 +544,29 @@ it("checks a restored choice against the current poll and refuses a stale tap", 
 });
 
 it("does not open a restored answer over a closed question or an unverified thread", async () => {
-  for (const state of ["resolved", "missing", "fails"] as const) {
-    const h = harness([1]);
-    h.drafts.set(id(1), { selection: null, otherText: "Mine" });
+  const disk = keptDisk();
+  const first = await launch(disk);
+  first.set(id(1), { selection: null, otherText: "Mine" });
+  await first.save();
+  for (const state of ["resolved", "deleted", "missing", "fails"] as const) {
+    disk.crash();
+    const h = harness([1], [], await launch(disk));
     h.threads.set("t1", state);
     await h.lists([1]);
     expect(h.editor.state()).toBeNull();
     expect(h.stack.verify(id(1))).toBeNull();
     expect(h.records()).toEqual([]);
-    if (state === "resolved") expect(h.clear()).toBe(true);
+    expect(h.clear()).toBe(false);
+    expect(h.stack.state().recovery).toEqual([id(1)]);
+    if (state === "missing" || state === "fails") {
+      expect(h.stack.state()).toMatchObject({ unreadable: true, shown: null });
+      h.threads.set("t1", "open");
+      h.stack.retry();
+      await h.flush();
+      expect(h.stack.state().recovery).toEqual([]);
+      expect(h.drafts.get(id(1))?.otherText).toBe("Mine");
+    }
+    h.stop();
   }
 });
 
@@ -488,20 +634,15 @@ it("keeps what the person wrote when another answer wins, and takes no reply to 
   h.reads.length = 0;
   h.publish({ questions: [asked(1)], asOf: 50 });
   // The list dropped it, so nothing goes on the old read's word.
-  expect(h.top()).toBe("q2 reading");
+  expect(h.stack.state().recovery).toEqual([id(2)]);
   expect(h.stack.verify(id(2))).toBeNull();
   await h.flush();
-  expect(h.top()).toBe("q2 done");
-  expect(h.reads).toEqual(["t2"]);
-  h.publish({ asOf: 51 });
-  await h.flush();
-  expect(h.top()).toBe("q2 done");
-  expect(h.reads).toEqual(["t2", "t2"]);
-  expect(h.drafts.get(id(2))?.otherText).toBe("Mine");
-  h.skip();
-  await h.flush();
   expect(h.top()).toBe("q1 open");
+  expect(h.reads).toEqual([]);
+  expect(h.drafts.get(id(2))?.otherText).toBe("Mine");
   h.publish({ questions: [], asOf: 52 });
+  expect(h.clear()).toBe(false);
+  h.stack.discard(id(2), h.drafts.get(id(2)));
   expect(h.clear()).toBe(true);
 });
 
@@ -699,7 +840,7 @@ it("comes back from a chat to the question it was on, with its skips", async () 
   expect(h.top()).toBe("q2 open");
   h.leaveAndReturn();
   await h.flush();
-  expect(h.top()).toBe("q2 open");
+  expect(h.editor.state()).toBeNull();
   expect(h.clear()).toBe(false);
   await h.lists([3, 2, 1]);
   expect(h.top()).toBe("q2 open");

@@ -46,6 +46,17 @@ export const noticesWords = {
   skippedQuestions: (count: number) =>
     count === 1 ? "You skipped 1 question." : `You skipped ${count} questions.`,
   showSkipped: "Show skipped",
+  answerDrafts: (count: number) =>
+    count === 1 ? "1 answer draft on this phone" : `${count} answer drafts on this phone`,
+  draftsUnavailable: "dohc could not read your answer drafts.",
+  draftNotSaved: "dohc could not save your draft changes. Keep dohc open while it tries again.",
+  draftRecovery: "You can’t send these drafts here. You can copy your text or discard a draft.",
+  draftDamaged: "dohc could not read this draft. It’s still on this phone.",
+  draftChoice: "You selected a poll option.",
+  draftEmpty: "You started a custom answer.",
+  discardDraft: "Discard draft",
+  discardDraftTitle: "Discard this answer draft?",
+  discardDraftMessage: "This permanently deletes the draft from this phone. Nothing will be sent.",
   questionReadFailed: "dohc could not read this question.",
   answerNotSent: "Your answer wasn’t sent:",
   /** Sending it failed, and the question ended all the same. */
