@@ -55,12 +55,12 @@ const WORKSPACES_SQL = `SELECT count(*) AS n FROM sync_relay_workspaces w WHERE 
 // Each app live on a link or a canvas recipient's grant counts once, however many versions it keeps.
 // A phone-only Owner Publication, a Workspace Publication or Member app (which no one opens now), a revoked/rotated
 // grant and an app the operator took down don't count.
-const PUBLICATIONS_SQL = `SELECT count(*) AS n FROM (SELECT DISTINCT p.workspace_id,p.audience,p.share_id,p.grant_id,p.grant_generation,
+const PUBLICATIONS_SQL = `SELECT count(*) AS n FROM (SELECT DISTINCT p.workspace_id,p.share_id,p.grant_id,p.grant_generation,
     CASE WHEN json_valid(CAST(b.content AS TEXT)) THEN json_extract(CAST(b.content AS TEXT),'$.appRoot') END
   FROM sync_relay_app_publications p
   JOIN sync_relay_blobs b ON b.workspace_id=p.workspace_id AND b.sha256=p.manifest_sha256
-  WHERE p.owner_user_id=? AND p.active=1 AND p.audience<>'owner'
-    AND p.audience='link' AND EXISTS (
+  WHERE p.owner_user_id=? AND p.active=1 AND p.audience='link'
+    AND EXISTS (
       SELECT 1 FROM sync_relay_share_grants g
       WHERE g.grant_id=p.grant_id AND g.share_id=p.share_id
         AND g.status='active' AND g.revoked_at_ms IS NULL AND g.generation=p.grant_generation

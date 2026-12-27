@@ -670,9 +670,9 @@ export function createSyncRelayHandler({
     launchable: !!shareWebOrigin && !!relayExchangeKeyHash && !!respondToDatasetApp,
     nowMs,
     endShareWebLaunches: endShareWebAppLaunches,
-    served(auth, publicationId, reviewing) {
+    served(auth, publicationId) {
       if (!datasetHost) throw notFound();
-      return datasetHost.servedPublication(auth, publicationId, reviewing);
+      return datasetHost.servedPublication(auth, publicationId, false);
     },
   });
   const isTrustedViewer = (request: Request) =>

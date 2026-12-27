@@ -1,8 +1,7 @@
-import { createHash } from "node:crypto";
 import { afterEach, describe, expect, it } from "vitest";
 import { openSyncRelayStorage } from "../storage";
 import { parseAuthenticatedLogOps } from "../relayLogInputs";
-import { closeTestStorage, closeTestStorages, storagePath, testStorage } from "../testing";
+import { closeTestStorage, closeTestStorages, sha256, storagePath, testStorage } from "../testing";
 import { fenceAccount, initializeAccountDeletion } from "./accountDeletion";
 import {
   ACCOUNT_LIMIT_MESSAGE,
@@ -16,7 +15,6 @@ import { SyncRelayQuotaExceededError } from "./errors";
 
 afterEach(closeTestStorages);
 
-const sha = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
 const bytes = (fill: string, length: number) => Buffer.alloc(length, fill);
 
 async function account(accountLimits: Partial<AccountLimits> = {}) {
@@ -33,7 +31,7 @@ async function account(accountLimits: Partial<AccountLimits> = {}) {
     storage.workspaces.claim({ workspaceId, ownerUserId: "ana", createdAtMs: 1 });
   storage.workspaces.claim({ workspaceId: "ben-home", ownerUserId: "ben", createdAtMs: 1 });
   const put = (workspaceId: string, content: Buffer) =>
-    storage.putBlob({ workspaceId, sha256: sha(content), content, createdAtMs: 1 });
+    storage.putBlob({ workspaceId, sha256: sha256(content), content, createdAtMs: 1 });
   const plan = (
     planName: string | null,
     limits: Partial<AccountLimits>,
@@ -85,7 +83,7 @@ describe("account plans", () => {
     const error = refusal(() => put("work", bytes("c", 60)));
     expect(error.message).toBe(ACCOUNT_LIMIT_MESSAGE);
     expect(error.limit).toEqual({ scope: "account", unit: "bytes", limit: 100, actual: 60 });
-    expect(storage.getBlob("work", sha(bytes("c", 60)))).toBeNull();
+    expect(storage.getBlob("work", sha256(bytes("c", 60)))).toBeNull();
     put("work", bytes("d", 40));
     // The same bytes again add nothing.
     put("home", bytes("a", 60));
@@ -101,7 +99,7 @@ describe("account plans", () => {
       put("home", bytes("a", 60));
       const content = bytes("b", 60);
       expect(() =>
-        second.putBlob({ workspaceId: "work", sha256: sha(content), content, createdAtMs: 1 }),
+        second.putBlob({ workspaceId: "work", sha256: sha256(content), content, createdAtMs: 1 }),
       ).toThrow(SyncRelayQuotaExceededError);
     } finally {
       second.close();
@@ -114,7 +112,7 @@ describe("account plans", () => {
     put("home", bytes("a", 400));
     put("work", bytes("b", 400));
     plan("Free", { storageQuotaBytes: 100 }, 2);
-    expect(storage.getBlob("home", sha(bytes("a", 400)))).not.toBeNull();
+    expect(storage.getBlob("home", sha256(bytes("a", 400)))).not.toBeNull();
     // Exempt maintenance ops (file delete, settlement audit) still succeed when over storage quota.
     const deleteOps = await parseAuthenticatedLogOps(
       [
@@ -161,7 +159,7 @@ describe("account plans", () => {
     ).toThrow(SyncRelayQuotaExceededError);
     expect(() => put("home", bytes("c", 10))).toThrow(SyncRelayQuotaExceededError);
     await storage.collectUnreferencedBlobs("work", { nowMs: Number.MAX_SAFE_INTEGER });
-    expect(storage.getBlob("work", sha(bytes("b", 400)))).toBeNull();
+    expect(storage.getBlob("work", sha256(bytes("b", 400)))).toBeNull();
   });
 
   it("lets a copy a Collection needs to open pass the account's limit by 2 GiB in all, never the workspace's", async () => {
