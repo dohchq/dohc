@@ -1856,13 +1856,7 @@ fn complete_drain_cleanup(
         if let Some((key, lineage)) = &cleanup.projected
             && !cleanup.applied_refusals.is_empty()
         {
-            crate::refusal_notices::clear_lineage_in_tx(
-                tx,
-                &key.workspace_id,
-                &key.version_id,
-                &key.object_id,
-                lineage,
-            )?;
+            crate::clear_markdown_hold_refusals_in_tx(tx, key, lineage)?;
         }
         for (origin_id, origin_seq) in consumed {
             tx.execute(
@@ -7218,13 +7212,7 @@ fn apply_inactive_batch_in_tx(
     let refusal = match projection {
         Ok(()) => {
             if rejected.len() < updates.len() {
-                crate::refusal_notices::clear_lineage_in_tx(
-                    tx,
-                    &key.workspace_id,
-                    &key.version_id,
-                    &key.object_id,
-                    &payload.lineage_claim_id,
-                )?;
+                crate::clear_markdown_hold_refusals_in_tx(tx, key, &payload.lineage_claim_id)?;
             }
             None
         }
@@ -7595,13 +7583,7 @@ pub(crate) fn keep_held_edit_before_delete_in_tx(
     for owed in held.iter().filter(|owed| owed.lineage_claim_id == claim) {
         obligations::complete_in(tx, owed, now_ms).map_err(map_collab_hard_error)?;
     }
-    crate::refusal_notices::clear_lineage_in_tx(
-        tx,
-        &key.workspace_id,
-        &key.version_id,
-        &key.object_id,
-        claim,
-    )?;
+    crate::clear_markdown_hold_refusals_in_tx(tx, key, claim)?;
     Ok(true)
 }
 
@@ -8249,13 +8231,7 @@ pub fn retry_markdown_projection_in_tx(
     )?;
     dohc_engine_collab::markdown_write_obligations::complete_in(tx, owed, now_ms)
         .map_err(map_collab_hard_error)?;
-    crate::refusal_notices::clear_lineage_in_tx(
-        tx,
-        &key.workspace_id,
-        &key.version_id,
-        &key.object_id,
-        &owed.lineage_claim_id,
-    )?;
+    crate::clear_markdown_hold_refusals_in_tx(tx, key, &owed.lineage_claim_id)?;
     Ok(sharing)
 }
 
@@ -8391,13 +8367,7 @@ pub fn project_and_write_in_tx(
             .map_err(map_domain_hard_error)?;
         }
         if let Some(lineage) = lineage.as_deref() {
-            crate::refusal_notices::clear_lineage_in_tx(
-                tx,
-                &key.workspace_id,
-                &key.version_id,
-                &key.object_id,
-                lineage,
-            )?;
+            crate::clear_markdown_hold_refusals_in_tx(tx, key, lineage)?;
         }
         return Ok(false);
     }
@@ -8432,13 +8402,7 @@ pub fn project_and_write_in_tx(
         .map_err(map_domain_hard_error)?;
     }
     if let Some(lineage) = lineage.as_deref() {
-        crate::refusal_notices::clear_lineage_in_tx(
-            tx,
-            &key.workspace_id,
-            &key.version_id,
-            &key.object_id,
-            lineage,
-        )?;
+        crate::clear_markdown_hold_refusals_in_tx(tx, key, lineage)?;
     }
     let authors = match recorded_authors {
         Some(authors) => authors,

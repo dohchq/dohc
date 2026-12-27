@@ -370,26 +370,10 @@ pub fn dismiss_refusal_notice(
     }
 }
 
-/// Clear resolved lineage notices after completing a held Markdown change.
+/// Clear resolved projection and Markdown hold notices for this document lineage.
 pub fn clear_markdown_hold_refusals_in_tx(
     tx: &Transaction<'_>,
     key: &dohc_engine_collab::DocKey,
-    lineage_claim_id: &str,
-) -> Result<(), SyncError> {
-    clear_lineage_in_tx(
-        tx,
-        &key.workspace_id,
-        &key.version_id,
-        &key.object_id,
-        lineage_claim_id,
-    )
-}
-
-pub(crate) fn clear_lineage_in_tx(
-    tx: &Transaction<'_>,
-    workspace_id: &str,
-    version_id: &str,
-    object_id: &str,
     lineage_claim_id: &str,
 ) -> Result<(), SyncError> {
     tx.execute(
@@ -411,8 +395,8 @@ pub(crate) fn clear_lineage_in_tx(
          AND COALESCE(json_extract(r.payload_json,'$.versionId'), \
            json_extract(r.payload_json,'$.targetVersionId'))=?5)",
         params![
-            workspace_id, object_id, lineage_claim_id,
-            crate::apply::DIRECT_RPC_REFUSAL_REPORT_ID, version_id,
+            key.workspace_id, key.object_id, lineage_claim_id,
+            crate::apply::DIRECT_RPC_REFUSAL_REPORT_ID, key.version_id,
             RetainedUpdateRefusal::ProjectionTooLarge(dohc_engine_collab::ContentKind::Plaintext).message_prefix(),
             RetainedUpdateRefusal::ProjectionTooLarge(dohc_engine_collab::ContentKind::Richdoc).message_prefix(),
             RetainedUpdateRefusal::ProjectionTooLarge(dohc_engine_collab::ContentKind::Scene).message_prefix(),
