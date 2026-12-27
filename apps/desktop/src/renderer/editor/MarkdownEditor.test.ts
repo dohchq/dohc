@@ -2,19 +2,9 @@
 import { createElement, createRef } from "react";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import * as Y from "yjs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { markdownToYDoc } from "@dohc/ydoc-projection";
-import { declareBodySequence } from "@dohc/ydoc-projection/body-sequence-yjs";
+import { liveNote } from "./liveNote.testSupport";
 import { MarkdownEditor, type MarkdownEditorHandle } from "./MarkdownEditor";
-
-// A live note as the engine hands it to the editor.
-function liveNote(markdown: string): Y.Doc {
-  const doc = new Y.Doc();
-  declareBodySequence(doc);
-  Y.applyUpdate(doc, Y.encodeStateAsUpdate(markdownToYDoc(markdown)));
-  return doc;
-}
 
 beforeEach(() => {
   vi.stubGlobal(

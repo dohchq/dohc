@@ -1,7 +1,5 @@
 // @vitest-environment jsdom
 import { Editor, Extension } from "@tiptap/core";
-import { StarterKit } from "@tiptap/starter-kit";
-import { TableKit } from "@tiptap/extension-table";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import { makeTableControlsPlugin } from "./tableControls";
@@ -13,15 +11,7 @@ import {
   BODY_SEQUENCE_FIELD,
   declareBodySequence,
 } from "@dohc/ydoc-projection/body-sequence-yjs";
-import {
-  DohcMarkdownTable,
-  DohcTaskItem,
-  MarkdownBulletList,
-  MarkdownListItem,
-  MarkdownOrderedList,
-  MarkdownTaskList,
-} from "@dohc/ydoc-projection/markdown-extensions";
-import { desktopMarkdownExtensions } from "./extensions";
+import { liveEditorExtensions } from "./liveEditor.testSupport";
 
 let elementFromPointResult: Element | null = null;
 Object.defineProperty(document, "execCommand", {
@@ -64,21 +54,7 @@ function liveEditor(seed: Uint8Array): { editor: Editor; doc: Y.Doc } {
   const history = createBodySequenceHistory(doc);
   const editor = new Editor({
     extensions: [
-      ...desktopMarkdownExtensions,
-      StarterKit.configure({
-        trailingNode: false,
-        undoRedo: false,
-        bulletList: false,
-        orderedList: false,
-        listItem: false,
-      }),
-      MarkdownBulletList,
-      MarkdownListItem,
-      MarkdownOrderedList,
-      MarkdownTaskList,
-      DohcTaskItem,
-      TableKit.configure({ table: false }),
-      DohcMarkdownTable.configure({ resizable: true }),
+      ...liveEditorExtensions({ resizable: true }),
       testTableControls,
       BodySequence.configure({
         sequence: doc.getText(BODY_SEQUENCE_FIELD),

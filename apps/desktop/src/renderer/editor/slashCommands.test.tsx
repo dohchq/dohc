@@ -1,23 +1,13 @@
 // @vitest-environment jsdom
 import { beforeEach, describe, expect, it } from "vitest";
 import { Editor, Extension } from "@tiptap/core";
-import { StarterKit } from "@tiptap/starter-kit";
 import * as Y from "yjs";
 import { bodySequencePositions } from "./collabPositions";
-import { TableKit } from "@tiptap/extension-table";
 import { markdownToYDoc } from "@dohc/ydoc-projection";
-import {
-  DohcMarkdownTable,
-  DohcTaskItem,
-  MarkdownBulletList,
-  MarkdownListItem,
-  MarkdownOrderedList,
-  MarkdownTaskList,
-} from "@dohc/ydoc-projection/markdown-extensions";
 import * as bodySequenceEditor from "@dohc/ydoc-projection/body-sequence-editor";
 import { BodySequence } from "@dohc/ydoc-projection/body-sequence-tiptap";
 import { declareBodySequence } from "@dohc/ydoc-projection/body-sequence-yjs";
-import { desktopMarkdownExtensions } from "./extensions";
+import { liveEditorExtensions } from "./liveEditor.testSupport";
 import {
   CLOSED_SLASH_COMMAND_STATE,
   dismissSlashCommand,
@@ -137,21 +127,7 @@ function makeSequenceSlashEditor(markdown: string) {
   const editor = new Editor({
     element: document.createElement("div"),
     extensions: [
-      ...desktopMarkdownExtensions,
-      StarterKit.configure({
-        trailingNode: false,
-        undoRedo: false,
-        bulletList: false,
-        orderedList: false,
-        listItem: false,
-      }),
-      MarkdownBulletList,
-      MarkdownListItem,
-      MarkdownOrderedList,
-      MarkdownTaskList,
-      DohcTaskItem,
-      TableKit.configure({ table: false }),
-      DohcMarkdownTable,
+      ...liveEditorExtensions(),
       BodySequence.configure({
         sequence: ydoc.getText("sequence"),
         containers: ydoc.getMap("containers"),
