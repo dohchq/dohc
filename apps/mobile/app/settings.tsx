@@ -65,6 +65,7 @@ function SettingsScreen() {
     captureQueue,
     sketchDrafts,
     drafts,
+    answerDrafts,
     tappedReplies,
     pageDrafts,
     keptChanges,
@@ -108,9 +109,10 @@ function SettingsScreen() {
   const signOut = async () => {
     // Asked again after, as one can reach its draft, or be tapped, while the drafts are counted.
     const unplaced = tappedReplies.unplaced();
-    const [sketches, unsent, pages, listChanges] = await Promise.all([
+    const [sketches, unsent, answers, pages, listChanges] = await Promise.all([
       sketchDrafts.count(signIn).catch(() => null),
       drafts.count(signIn).catch(() => null),
+      answerDrafts?.count() ?? null,
       pageDrafts.count(signIn).catch(() => null),
       keptChanges.count(signIn).catch(() => null),
     ]);
@@ -122,7 +124,9 @@ function SettingsScreen() {
     const message = damaged
       ? chatWords.deleteDamagedBody
       : accountWords.signOutBody(
-          counts && unsent !== null ? { ...counts, unsent: counts.unsent + unsent } : null,
+          counts && unsent !== null && answers !== null
+            ? { ...counts, unsent: counts.unsent + unsent + answers }
+            : null,
           captures === null ? null : captures + countUnsent(unsentCaptures, signIn),
           sketches,
           pages,

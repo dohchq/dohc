@@ -29,6 +29,7 @@ import {
 import { createAgentStates, type AgentStates } from "../agents/agentState";
 import { createChatWakes, type ChatWakes } from "../conversation/chatWakeState";
 import { createDraftStore, type DraftStore } from "../conversation/drafts";
+import { createAnswerDrafts, type AnswerDrafts } from "../notices/answerDrafts";
 import { createUnsentCaptures, type UnsentCaptures } from "../home/unsentCapture";
 import { DamagedKept } from "../conversation/DamagedKept";
 import { useOutboxState } from "../conversation/useOutbox";
@@ -110,6 +111,7 @@ export interface AccountStores {
   readonly cacheRows: CacheRows;
   /** The composers' unsent text, in kept.db; Sign out deletes it. */
   readonly drafts: DraftStore;
+  readonly answerDrafts: AnswerDrafts | null;
   /** The unsent replies whose alerts were tapped, until their words are in those drafts. */
   readonly tappedReplies: TappedReplies;
   /** Capture forms a session's end took down, in memory; Sign out clears them. */
@@ -250,6 +252,10 @@ export function AccountProvider({ children }: { children: ReactNode }) {
   // Subscribed before the cache and the outbox follow the account, so it runs before either clears anything.
   useEffect(() => teardown.follow(account), [account, teardown]);
   const signIn = state.status === "signed-in" ? state.signIn : null;
+  const answerDrafts = useMemo(
+    () => signIn && createAnswerDrafts({ store: kept, signIn, held: outbox.holding }),
+    [kept, signIn, outbox],
+  );
 
   useEffect(() => cache.follow(account), [account, cache]);
   useEffect(() => clearBinaryCacheOnSignInChange(account), [account]);
@@ -530,6 +536,7 @@ export function AccountProvider({ children }: { children: ReactNode }) {
     workspaceList: list,
     cacheRows,
     drafts,
+    answerDrafts,
     tappedReplies,
     unsentCaptures,
     sketchDrafts,

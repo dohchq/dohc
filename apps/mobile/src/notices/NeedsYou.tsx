@@ -6,15 +6,7 @@ import {
   spokenRelativeTime,
 } from "@dohc/interface-words/notices";
 import { Stack, useIsFocused, useRouter } from "expo-router";
-import {
-  useCallback,
-  useContext,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-  useSyncExternalStore,
-} from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import {
   AccessibilityInfo,
   AppState,
@@ -51,6 +43,7 @@ import { useTheme } from "../theme";
 import { HoldRow } from "../workspace/ListStates";
 import { ActionPill } from "./ActionPill";
 import { AllClear } from "./AllClear";
+import type { AnswerDrafts } from "./answerDrafts";
 import { allClear, createDecisionStack, type StackView } from "./decisionStack";
 import { NoticeAnswer } from "./NoticeAnswer";
 import {
@@ -78,9 +71,8 @@ function canShow(list: WorkspaceList, workspaceId: string) {
 
 function useDecisionStack() {
   const signIn = useSignIn();
-  const { questions, outbox, workspaces, reloadWorkspaces } = useAccount();
+  const { questions, outbox, workspaces, reloadWorkspaces, answerDrafts: drafts } = useAccount();
   const { answered } = useNotices();
-  const drafts = useContext(PollDrafts);
   if (!questions || !drafts) throw new Error("Needs you needs a signed-in account's Notices");
   const latest = useRef(workspaces);
   latest.current = workspaces;
@@ -145,8 +137,18 @@ export function NeedsYou() {
   const outboxState = useOutboxState(outbox);
   const view = useSyncExternalStore(stack.subscribe, stack.state);
   const visit = useSyncExternalStore(editor.subscribe, editor.state);
+  const storage = useSyncExternalStore(drafts.subscribe, drafts.state);
+  const loaded = storage === "ready" || storage === "save-failed";
+  useEffect(() => {
+    if (!shown || !front) return;
+    void drafts.load();
+    return () => void drafts.save();
+  }, [drafts, shown, front]);
   // Only on screen: a chat opened over it, the background, or leaving stops its reads. Its skips and drafts stay.
-  useEffect(() => (shown && front ? stack.start() : undefined), [shown, front, stack]);
+  useEffect(
+    () => (shown && front && loaded ? stack.start() : undefined),
+    [shown, front, loaded, stack],
+  );
   // The workspaces show or hide apart from what the stack follows.
   useEffect(() => stack.refresh(), [stack, workspaces]);
 
@@ -170,7 +172,22 @@ export function NeedsYou() {
         bottomOffset={UNDER_FIELD}
         contentContainerStyle={{ paddingBottom: 24 + (Platform.OS === "android" ? bottom : 0) }}
       >
-        {view.kind === "question" ? (
+        {storage === "read-failed" || storage === "save-failed" ? (
+          <View style={styles.stack}>
+            <Text style={[styles.line, { color: theme.danger }]} accessibilityRole="alert">
+              {storage === "read-failed" ? chatWords.outboxUnreadable : chatWords.replyNotKept}
+            </Text>
+            <ActionPill
+              label={noticesWords.tryAgain}
+              onPress={() => void (loaded ? drafts.save() : drafts.load())}
+            />
+          </View>
+        ) : null}
+        {!loaded ? (
+          storage === "loading" ? (
+            <HoldRow />
+          ) : null
+        ) : view.kind === "question" ? (
           <Animated.View
             key={view.question.id}
             entering={reduced ? undefined : RISES}
@@ -213,7 +230,7 @@ function Card({
   visible: boolean;
   editing: AnswerVisit | null;
   editor: NoticeEditor;
-  drafts: PollDraftStore;
+  drafts: AnswerDrafts;
   blocked: boolean;
   onSkip(id: string): void;
   onRetry(): void;
@@ -239,7 +256,7 @@ function Card({
     noticeId: id,
     shown: view.shown,
     verified: view.verified,
-    showing: true,
+    showing: view.placed,
     named: question,
     answers: view.answers,
     editor,
@@ -247,12 +264,28 @@ function Card({
     actions,
   });
   // The draft outlives the visit, so a skipped question shows it again.
+  // A late native edit or clear from a previous card must never replace the new visit's work.
+  const field = useMemo<PollDraftStore>(() => {
+    const current = (key: string) =>
+      key === id && editing !== null && editor.state() === editing && view.placed;
+    return {
+      get: (key) => (current(key) ? drafts.get(key) : undefined),
+      set: (key, draft) => {
+        if (current(key)) drafts.set(key, draft);
+      },
+      clear: (key) => {
+        if (current(key)) drafts.clear(key);
+      },
+    };
+  }, [drafts, editing, editor, id, view.placed]);
   const answer = base && {
     ...base,
-    draft: () => drafts.get(id)?.otherText ?? "",
-    keepDraft: (text: string) => drafts.set(id, { selection: null, otherText: text }),
+    submit: (body: string, option?: string) => drafts.submit(id, base.submit, body, option),
+    draft: () => field.get(id)?.otherText ?? "",
+    keepDraft: (text: string) => field.set(id, { selection: null, otherText: text }),
     cancel: () => {
-      drafts.clear(id);
+      if (editor.state() !== editing) return;
+      field.clear(id);
       base.cancel();
     },
   };
@@ -306,28 +339,23 @@ function Card({
           }}
         >
           {answer ? (
-            <NoticeAnswer
-              answer={answer}
-              stackedAs={id}
-              landing={landing}
-              questionRef={asked}
-              evidence={
-                visible &&
-                workspaces.status === "ready" &&
-                !workspaces.problem &&
-                canShow(workspaces, workspaceId)
-                  ? view.evidence
-                  : null
-              }
-            />
-          ) : view.unreadable ? (
-            // The question can't show, but what was written for it can.
-            drafts.get(id)?.otherText ? (
-              <Text selectable style={[styles.line, { color: theme.ink }]}>
-                {drafts.get(id)?.otherText}
-              </Text>
-            ) : null
-          ) : (
+            <PollDrafts value={field} key={JSON.stringify(answer.decision.options)}>
+              <NoticeAnswer
+                answer={answer}
+                stackedAs={id}
+                landing={landing}
+                questionRef={asked}
+                evidence={
+                  visible &&
+                  workspaces.status === "ready" &&
+                  !workspaces.problem &&
+                  canShow(workspaces, workspaceId)
+                    ? view.evidence
+                    : null
+                }
+              />
+            </PollDrafts>
+          ) : view.unreadable ? null : (
             <HoldRow />
           )}
           {view.unreadable ? (

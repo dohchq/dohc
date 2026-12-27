@@ -142,7 +142,7 @@ export function createDecisionStack(options: {
   /** A list names a question in a workspace the phone doesn't show: one of the two is old. */
   onUnplaced(): void;
   readonly editor: () => Pick<NoticeEditor, "open" | "close" | "state">;
-  readonly drafts: Pick<PollDraftStore, "get" | "clear">;
+  readonly drafts: PollDraftStore;
   /** An answer to the question was saved. */
   onDone(target: MessageTarget): void;
 }): DecisionStack {
@@ -196,13 +196,14 @@ export function createDecisionStack(options: {
   /** Drops the draft its answer took with it. Text written since, while the answer went, stays. */
   const sent = (question: StackQuestion) => {
     const draft = drafts.get(question.id);
-    const body = answers(question)
-      .flatMap(({ write }) => (write.operation === "reply" ? [write.args.body] : []))
-      .at(-1);
     if (!draft) return;
+    const record = answers(question).at(-1);
+    if (!record || record.withheld || record.write.operation !== "reply") return;
+    const { body, threadId, resolves } = record.write.args;
+    if (threadId !== question.threadId || resolves?.messageId !== question.messageId) return;
     const { selection, otherText } = draft;
     const held = selection?.kind === "option" ? selection.option : otherText;
-    if (held.trim() === body?.trim()) drafts.clear(question.id);
+    if (held.trim() === body.trim()) drafts.clear(question.id);
   };
   const written = (id: string) => (drafts.get(id)?.otherText.trim() ?? "") !== "";
   const meet = (target: MessageTarget, askedAtMs: number | null) => {
@@ -243,6 +244,8 @@ export function createDecisionStack(options: {
         }
       const stand = answersStand(answers(question));
       if (stand !== null) {
+        // The app may have closed after enqueue committed, before the field or landing cleared it.
+        if (stand !== "unsent") sent(question);
         if (stand === "saved") done.set(id, now.asOf);
         else done.delete(id);
         continue;
@@ -250,7 +253,8 @@ export function createDecisionStack(options: {
       // No list yet, as on return from a chat opened over the stack: it says nothing of what it lacks.
       if (now.asOf === 0) continue;
       // Text the person has written stays with its question when another answer wins, so they can keep it.
-      const begun = id === top && !skipped.has(id) && written(id);
+      const begun =
+        id === top && options.editor().state()?.noticeId === id && !skipped.has(id) && written(id);
       if (!listed.has(id)) {
         if (begun) check(question, now.asOf);
         else done.set(id, now.asOf);
@@ -314,11 +318,21 @@ export function createDecisionStack(options: {
     if (question) {
       const read = readOf(question);
       const standing = judge(question);
+      const verified = verifiedQuestion(question, read);
       const open = editor.state()?.noticeId === question.id;
-      if (standing === "open" && !landed && !open) editor.open(question.id);
+      if (!open) editor.close();
+      if (standing === "open" && held === "known" && !landed && verified) {
+        const draft = drafts.get(question.id);
+        // A removed option cannot stay staged. Preserve any custom text for the person to review.
+        if (
+          draft?.selection?.kind === "option" &&
+          !verified.question.options.includes(draft.selection.option)
+        )
+          drafts.set(question.id, { selection: null, otherText: draft.otherText });
+        if (!open) editor.open(question.id);
+      }
       // The field stays only for text whose question is being read again, or was answered elsewhere.
       else if (open && !landed && standing === "unsent") editor.close();
-      const verified = verifiedQuestion(question, read);
       const placed = shows(question.workspaceId);
       const now = list.state();
       view = {
@@ -414,7 +428,8 @@ export function createDecisionStack(options: {
     refresh: update,
     verify(id) {
       const question = met.get(id);
-      if (!question || !shows(question.workspaceId)) return null;
+      if (!running || id !== top || skipped.has(id) || !question || !shows(question.workspaceId))
+        return null;
       // A list that dropped it says it was answered, until its thread shows otherwise.
       return verifiedQuestion(question, readOf(question));
     },

@@ -50,6 +50,7 @@ function harness(first: readonly number[], chats: readonly ChatGroup[] = []) {
   for (const n of first) threads.set(`t${n}`, "open");
   const reads: string[] = [];
   const hidden = new Set<string>();
+  const choices = new Map<string, string[]>();
 
   let list: OpenQuestionList = NO_QUESTIONS;
   const listening = new Set<() => void>();
@@ -153,7 +154,12 @@ function harness(first: readonly number[], chats: readonly ChatGroup[] = []) {
       if (here.some(([, state]) => state === "fails")) throw new Error("offline");
       const messages = here.flatMap(([key, state]) =>
         state === "open" || state === "resolved"
-          ? [message(Number(key.slice(1)), { decisionState: state })]
+          ? [
+              message(Number(key.slice(1)), {
+                decisionState: state,
+                options: choices.get(key) ?? [],
+              }),
+            ]
           : [],
       );
       const value: ChatThread | MissingChat =
@@ -215,6 +221,7 @@ function harness(first: readonly number[], chats: readonly ChatGroup[] = []) {
     publish,
     flush,
     threads,
+    choices,
     reads,
     hidden,
     drafts,
@@ -378,6 +385,58 @@ it("keeps a skipped question and its draft, and isn't clear until it's answered"
   // Answered elsewhere, a skipped question holds nothing back.
   await h.lists([]);
   expect(h.clear()).toBe(true);
+});
+
+it("checks a restored choice against the current poll and refuses a stale tap", async () => {
+  const h = harness([1]);
+  const draft = {
+    selection: { kind: "option", option: "Monday" },
+    otherText: "Next week",
+  } as const;
+  h.drafts.set(id(1), draft);
+  h.choices.set("t1", ["Monday", "Tuesday"]);
+  await h.lists([1]);
+  expect(h.drafts.get(id(1))).toEqual(draft);
+  expect(h.records()).toEqual([]);
+  const old = h.editor.state()!;
+  h.choices.set("t1", ["Tuesday", "Wednesday"]);
+  h.stack.retry();
+  await h.flush();
+  expect(h.drafts.get(id(1))).toEqual({ selection: null, otherText: "Next week" });
+  expect((await h.editor.submit(old, "Monday", "Monday")).kind).toBe("blocked");
+  h.skip();
+  h.stack.unskip();
+  await h.flush();
+  expect((await h.editor.submit(old, "Tuesday", "Tuesday")).kind).toBe("stale");
+  expect(h.records()).toEqual([]);
+});
+
+it("does not open a restored answer over a closed question or an unverified thread", async () => {
+  for (const state of ["resolved", "missing", "fails"] as const) {
+    const h = harness([1]);
+    h.drafts.set(id(1), { selection: null, otherText: "Mine" });
+    h.threads.set("t1", state);
+    await h.lists([1]);
+    expect(h.editor.state()).toBeNull();
+    expect(h.stack.verify(id(1))).toBeNull();
+    expect(h.records()).toEqual([]);
+    if (state === "resolved") expect(h.clear()).toBe(true);
+  }
+});
+
+it("reconciles a restart after enqueue but before the draft cleared, preserving newer work", async () => {
+  const before = harness([1]);
+  await before.lists([1]);
+  await before.answer();
+  for (const body of ["Yes", "Edited"]) {
+    const h = harness([1]);
+    h.drafts.set(id(1), { selection: null, otherText: body });
+    await h.setRecords(before.records());
+    await h.lists([1]);
+    expect(h.drafts.get(id(1))?.otherText).toBe(body === "Yes" ? undefined : body);
+    expect(h.editor.state()).toBeNull();
+    expect(h.records()).toHaveLength(1);
+  }
 });
 
 it("brings back an answer that wasn't sent, and isn't clear while one is unsent", async () => {
