@@ -475,7 +475,7 @@ export async function createLocalAppLaunchHost(options: {
           origin = "",
           pending = 0,
           eventsPending = 0,
-          updated = Date.now();
+          updated = performance.now();
         const lasting = launchOptions?.keepAlive || dev !== undefined;
         let expires = dev ? Infinity : Date.now() + HANDOFF_MS,
           hardExpires = expires;
@@ -870,7 +870,7 @@ export async function createLocalAppLaunchHost(options: {
               return reply(response, 404);
             const fileRoute = url.pathname === "/file",
               lane = fileRoute ? fileBudget : callBudget;
-            const now = Date.now();
+            const now = performance.now();
             for (const bucket of [callBudget, fileBudget])
               bucket.tokens = Math.min(
                 bucket.burst,
@@ -986,10 +986,7 @@ export async function createLocalAppLaunchHost(options: {
             )
               return reply(response, 413);
             let result: unknown;
-            if (
-              row.op === "collection.list" &&
-              (exact(row, ["id", "op", "limit"]) || exact(row, ["id", "op", "limit", "afterPath"]))
-            ) {
+            if (row.op === "collection.list" && exact(row, ["id", "op", "limit"], ["afterPath"])) {
               if (!isAppCollectionPageRequest(row.limit, row.afterPath))
                 return reply(response, 400);
               result = await requestData(
@@ -1090,11 +1087,7 @@ export async function createLocalAppLaunchHost(options: {
               row.op === "backend.file" &&
               exact(row, ["id", "op", "fileId", "operation", "input"], ["dataset"])
             ) {
-              if (
-                typeof row.fileId !== "string" ||
-                row.fileId.length > 128 ||
-                !/^[A-Za-z0-9_-]{16,128}$/.test(row.fileId)
-              )
+              if (typeof row.fileId !== "string" || !/^[A-Za-z0-9_-]{16,128}$/.test(row.fileId))
                 return reply(response, 400);
               const input = parseAppBackendInvokeRequest({
                 authorityRevision: authorityRevision,
