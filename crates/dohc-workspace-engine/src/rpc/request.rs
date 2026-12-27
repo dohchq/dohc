@@ -263,30 +263,14 @@ pub(super) fn validated_author(author: Option<&Value>) -> Result<Option<String>,
         Some("human") => nonempty("humanId") && object.len() == 2,
         _ => false,
     };
-    // Local author ids and names appear in History; reject Unicode controls.
+    // Bound local author ids and names and reject Unicode controls in History.
     if !valid
-        || object
-            .values()
-            .filter_map(Value::as_str)
-            .any(|value| value.chars().any(char::is_control))
+        || object.values().filter_map(Value::as_str).any(|value| {
+            value.len() > dohc_engine_domain::MAX_AUTHOR_FIELD_BYTES
+                || value.chars().any(char::is_control)
+        })
     {
         return Err(WireError::new(ErrorCode::InvalidParams, "invalid-metadata"));
-    }
-    for field in [
-        "agentId",
-        "agentName",
-        "automationId",
-        "humanId",
-        "onBehalfOf",
-        "agentRunId",
-    ] {
-        if object
-            .get(field)
-            .and_then(Value::as_str)
-            .is_some_and(|value| value.len() > dohc_engine_domain::MAX_AUTHOR_FIELD_BYTES)
-        {
-            return Err(WireError::new(ErrorCode::InvalidParams, "invalid-metadata"));
-        }
     }
     let authors = dohc_engine_domain::moment_author_list_json(value);
     Ok(Some(authors))
