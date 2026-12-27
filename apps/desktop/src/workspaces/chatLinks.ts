@@ -94,13 +94,18 @@ export function createChatLinksReader(deps: {
       const read = async (): Promise<ChatLinksPage> => {
         const channels = await store.listChannels({ workspaceId });
         check();
-        const wires = await Promise.all(
-          channels.map((channel) =>
-            store.getChannelWireId({ workspaceId, channelId: channel.id }).catch(() => null),
-          ),
-        );
-        check();
-        if (!wires.includes(parsed.channelWireId)) return null;
+        if (!channels.some((channel) => channel.wireId === parsed.channelWireId)) {
+          // Older stores omit wireId. An explicit null means the channel has no mapping.
+          const unlisted = channels.filter((channel) => channel.wireId === undefined);
+          if (!unlisted.length) return null;
+          const wires = await Promise.all(
+            unlisted.map((channel) =>
+              store.getChannelWireId({ workspaceId, channelId: channel.id }).catch(() => null),
+            ),
+          );
+          check();
+          if (!wires.includes(parsed.channelWireId)) return null;
+        }
         const page = await store.linksPage({
           workspaceId,
           ...parsed,

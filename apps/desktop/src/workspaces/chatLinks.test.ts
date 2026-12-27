@@ -1,8 +1,11 @@
 import { describe, expect, it, vi } from "vitest";
+import type { ChatChannelSummary } from "@dohc/workspace-contracts/engine";
 import { createChatLinksReader } from "./chatLinks";
 import type { ChatScope } from "../ipc/chatScope";
 import type { RegistryEntry } from "./registryStore";
 import { deferred } from "../testing/deferred";
+
+type ListedChannel = Pick<ChatChannelSummary, "id" | "wireId">;
 
 const raw = () => ({
   versionId: "main",
@@ -46,7 +49,7 @@ function harness(share = false) {
   let generation = 1;
   const attachment = Symbol();
   const store = {
-    listChannels: vi.fn(async () => [{ id: "channel" }]),
+    listChannels: vi.fn(async (): Promise<ListedChannel[]> => [{ id: "channel", wireId: "wire" }]),
     getChannelWireId: vi.fn(async (_input: { workspaceId: string; channelId: string }) => "wire"),
     linksPage: vi.fn(async (_input: unknown) => raw()),
   };
@@ -98,6 +101,54 @@ describe("chat Links authority", () => {
     expect(await h.read("w", { channelWireId: "missing" })).toBeNull();
     expect(h.store.linksPage).not.toHaveBeenCalled();
   });
+  it("uses a listed wire ID without looking up any channels, even in a mixed list", async () => {
+    const h = harness();
+    h.store.listChannels.mockResolvedValue([
+      { id: "legacy" },
+      { id: "other", wireId: "other-wire" },
+      { id: "channel", wireId: "wire" },
+    ]);
+    expect(await h.read("w", { channelWireId: "wire" })).toMatchObject({ nextCursor: "sealed" });
+    expect(h.store.getChannelWireId).not.toHaveBeenCalled();
+  });
+  it("never matches a local ID or retries an explicitly unmapped channel", async () => {
+    const h = harness();
+    h.store.listChannels.mockResolvedValue([
+      { id: "wire", wireId: null },
+      { id: "other", wireId: "other-wire" },
+    ]);
+    expect(await h.read("w", { channelWireId: "wire" })).toBeNull();
+    expect(h.store.getChannelWireId).not.toHaveBeenCalled();
+    expect(h.store.linksPage).not.toHaveBeenCalled();
+  });
+  it("looks up only omitted wire IDs and treats failed lookups as misses", async () => {
+    const h = harness();
+    h.store.listChannels.mockResolvedValue([
+      { id: "unmapped", wireId: null },
+      { id: "other", wireId: "other-wire" },
+      { id: "legacy" },
+    ]);
+    h.store.getChannelWireId.mockRejectedValueOnce(Error("unavailable"));
+    expect(await h.read("w", { channelWireId: "wire" })).toBeNull();
+    expect(h.store.linksPage).not.toHaveBeenCalled();
+    expect(await h.read("w", { channelWireId: "wire" })).toMatchObject({ nextCursor: "sealed" });
+    expect(h.store.getChannelWireId.mock.calls).toEqual([
+      [{ workspaceId: "w", channelId: "legacy" }],
+      [{ workspaceId: "w", channelId: "legacy" }],
+    ]);
+  });
+  it("checks authority again after a fallback lookup", async () => {
+    const h = harness();
+    h.store.listChannels.mockResolvedValue([{ id: "legacy" }]);
+    h.store.getChannelWireId.mockImplementation(async () => {
+      h.principal();
+      return "wire";
+    });
+    await expect(h.read("w", { channelWireId: "wire" })).rejects.toThrow(
+      "chat-mention-access-changed",
+    );
+    expect(h.store.linksPage).not.toHaveBeenCalled();
+  });
   it("omitting an absent file gives the same page as an empty conversation", async () => {
     const h = harness();
     h.resolveEngineFiles.mockResolvedValue([{ status: "absent" }] as never);
@@ -126,6 +177,7 @@ describe("chat Links authority", () => {
     expect(h.resolveEngineFiles).not.toHaveBeenCalled();
     expect(h.sync).not.toHaveBeenCalled();
     expect(h.withAuthority).toHaveBeenCalledOnce();
+    expect(h.store.getChannelWireId).not.toHaveBeenCalled();
   });
   it("drops a response after principal authority changes", async () => {
     const h = harness(),
@@ -150,6 +202,9 @@ it("binds continuation scope to authority between pages and preserves engine ref
   });
   await h.read("w", { channelWireId: "wire" });
   await h.read("w", { channelWireId: "wire", cursor: "sealed" });
+  expect(h.sync).toHaveBeenCalledOnce();
+  expect(h.store.listChannels).toHaveBeenCalledTimes(2);
+  expect(h.store.getChannelWireId).not.toHaveBeenCalled();
   h.principal();
   await expect(h.read("w", { channelWireId: "wire", cursor: "sealed" })).rejects.toThrow(
     "chat-mention-access-changed",
