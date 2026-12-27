@@ -2,7 +2,7 @@
 import { EditorState, TextSelection } from "@tiptap/pm/state";
 import { EditorView } from "@tiptap/pm/view";
 import { describe, expect, it } from "vitest";
-import { getDohcProseMirrorSchema } from "@dohc/ydoc-projection";
+import { doc, paragraph, schema } from "./testDocs";
 import {
   wikilinkLookup,
   makeWikilinkPlugin,
@@ -10,17 +10,12 @@ import {
   type WikilinkFile,
 } from "./wikilinkPlugin";
 
-const schema = getDohcProseMirrorSchema();
-
-function docFromParagraphs(texts: string[]) {
-  return schema.nodes.doc!.create(
-    null,
-    texts.map((text) =>
-      text.length > 0
-        ? schema.nodes.paragraph!.create(null, schema.text(text))
-        : schema.nodes.paragraph!.create(),
-    ),
-  );
+function stateFor(texts: string[], files: () => ReadonlyMap<string, WikilinkFile>) {
+  return EditorState.create({
+    schema,
+    doc: doc(...texts.map((text) => (text ? paragraph(text) : paragraph()))),
+    plugins: [makeWikilinkPlugin(files, () => {})],
+  });
 }
 
 describe("wikilinkPlugin incremental decorations", () => {
@@ -31,16 +26,7 @@ describe("wikilinkPlugin incremental decorations", () => {
     const files = [{ path: "other/Plan.md", title: "Other plan" }];
     if (written.includes("#")) files.push({ path: "Plan.md", title: "Root plan" });
     const known = wikilinkLookup(files);
-    const state = EditorState.create({
-      schema,
-      doc: docFromParagraphs([`See [[${written}]]`]),
-      plugins: [
-        makeWikilinkPlugin(
-          () => known,
-          () => {},
-        ),
-      ],
-    });
+    const state = stateFor([`See [[${written}]]`], () => known);
     const view = new EditorView(null, { state });
     try {
       const pill = view.dom.querySelector(".dohc-wikilink-pill");
@@ -53,18 +39,10 @@ describe("wikilinkPlugin incremental decorations", () => {
 
   it("keeps a typed alias out of the navigation target and resolves headings by file", () => {
     const known = wikilinkLookup([{ path: "Plan.md", title: "Our plan" }]);
-    const state = EditorState.create({
-      schema,
-      doc: docFromParagraphs([
-        "See [[Plan|The plan]], [[PLAN#Steps]] and [[plan.md#Steps|First step]].",
-      ]),
-      plugins: [
-        makeWikilinkPlugin(
-          () => known,
-          () => {},
-        ),
-      ],
-    });
+    const state = stateFor(
+      ["See [[Plan|The plan]], [[PLAN#Steps]] and [[plan.md#Steps|First step]]."],
+      () => known,
+    );
     expect(wikilinkPluginKey.getState(state)!.previews).toMatchObject([
       { target: "Plan", display: "The plan", resolved: true },
       { target: "PLAN#Steps", display: "Our plan", resolved: true },
@@ -78,27 +56,13 @@ describe("wikilinkPlugin incremental decorations", () => {
       ["b", { path: "b.md", title: "Beta" }],
       ["c", { path: "c.md", title: "Gamma" }],
     ]);
-    const doc1 = docFromParagraphs(["First [[a]]", "Second [[b]]", "Third [[c]]"]);
-    let state = EditorState.create({
-      schema,
-      doc: doc1,
-      plugins: [
-        makeWikilinkPlugin(
-          () => knownFiles,
-          () => {},
-        ),
-      ],
-    });
+    let state = stateFor(["First [[a]]", "Second [[b]]", "Third [[c]]"], () => knownFiles);
+    const doc1 = state.doc;
     const initialDecos = wikilinkPluginKey.getState(state)!.decorations.find();
     expect(initialDecos).toHaveLength(6); // 3 widgets + 3 hidden inlines
 
     // Simulate a whole-document replacement where only paragraph 0 changed (paragraphs 1 and 2 reused)
-    const nextDoc = doc1.copy(
-      doc1.content.replaceChild(
-        0,
-        schema.nodes.paragraph!.create(null, schema.text("Edited first [[a]]")),
-      ),
-    );
+    const nextDoc = doc1.copy(doc1.content.replaceChild(0, paragraph("Edited first [[a]]")));
     const tr = state.tr.replaceWith(0, state.doc.content.size, nextDoc.content);
     tr.setSelection(TextSelection.create(tr.doc, 1));
     state = state.apply(tr);
@@ -115,17 +79,7 @@ describe("wikilinkPlugin incremental decorations", () => {
       ["a", { path: "a.md", title: "Alpha" }],
       ["b", { path: "b.md", title: "Beta" }],
     ]);
-    const doc = docFromParagraphs(["[[a]][[b]] tail"]);
-    let state = EditorState.create({
-      schema,
-      doc,
-      plugins: [
-        makeWikilinkPlugin(
-          () => knownFiles,
-          () => {},
-        ),
-      ],
-    });
+    let state = stateFor(["[[a]][[b]] tail"], () => knownFiles);
     const ranges = wikilinkPluginKey.getState(state)!.previews;
     expect(ranges).toHaveLength(2);
     const [a, b] = ranges as [(typeof ranges)[0], (typeof ranges)[0]];
@@ -156,17 +110,7 @@ describe("wikilinkPlugin incremental decorations", () => {
       ["foo", { path: "foo.md", title: "Foo" }],
       ["bar", { path: "bar.md", title: "Bar" }],
     ]);
-    const doc = docFromParagraphs(["[[foo]][[bar]]"]);
-    let state = EditorState.create({
-      schema,
-      doc,
-      plugins: [
-        makeWikilinkPlugin(
-          () => knownFiles,
-          () => {},
-        ),
-      ],
-    });
+    let state = stateFor(["[[foo]][[bar]]"], () => knownFiles);
     const [foo] = wikilinkPluginKey.getState(state)!.previews;
     // Delete [[foo]] exactly from foo.from to foo.to
     state = state.apply(state.tr.delete(foo!.from, foo!.to));
@@ -183,17 +127,7 @@ describe("wikilinkPlugin incremental decorations", () => {
       ["first", { path: "first.md", title: "First" }],
       ["second", { path: "second.md", title: "Second" }],
     ]);
-    const doc = docFromParagraphs(["Intro", "Downstream [[second]]"]);
-    let state = EditorState.create({
-      schema,
-      doc,
-      plugins: [
-        makeWikilinkPlugin(
-          () => knownFiles,
-          () => {},
-        ),
-      ],
-    });
+    let state = stateFor(["Intro", "Downstream [[second]]"], () => knownFiles);
     const keyBefore = wikilinkPluginKey
       .getState(state)!
       .decorations.find()
@@ -214,17 +148,7 @@ describe("wikilinkPlugin incremental decorations", () => {
     let knownFiles = new Map<string, WikilinkFile>([
       ["doc", { path: "doc.md", title: "Old Title" }],
     ]);
-    const doc = docFromParagraphs(["See [[doc]] here"]);
-    let state = EditorState.create({
-      schema,
-      doc,
-      plugins: [
-        makeWikilinkPlugin(
-          () => knownFiles,
-          () => {},
-        ),
-      ],
-    });
+    let state = stateFor(["See [[doc]] here"], () => knownFiles);
     // Move cursor outside link so it renders as a pill
     state = state.apply(state.tr.setSelection(TextSelection.create(state.doc, 1)));
     expect(wikilinkPluginKey.getState(state)!.previews[0]!.display).toBe("Old Title");
@@ -243,17 +167,7 @@ describe("wikilinkPlugin incremental decorations", () => {
   it("rebuilds cleanly when editing a single dense paragraph containing hundreds of wikilinks", () => {
     const knownFiles = new Map<string, WikilinkFile>([["a", { path: "a.md", title: "Alpha" }]]);
     const denseText = Array.from({ length: 200 }, () => "[[a]]").join(" ");
-    const doc = docFromParagraphs([denseText, "Second [[a]]"]);
-    let state = EditorState.create({
-      schema,
-      doc,
-      plugins: [
-        makeWikilinkPlugin(
-          () => knownFiles,
-          () => {},
-        ),
-      ],
-    });
+    let state = stateFor([denseText, "Second [[a]]"], () => knownFiles);
     expect(wikilinkPluginKey.getState(state)!.previews).toHaveLength(201);
 
     // Edit at the start of the dense paragraph
@@ -268,17 +182,7 @@ describe("wikilinkPlugin incremental decorations", () => {
     const knownFiles = new Map<string, WikilinkFile>([["a", { path: "a.md", title: "Alpha" }]]);
     const denseText = Array.from({ length: 150 }, () => "[[a]]").join(" ");
     const others = Array.from({ length: 1200 }, (_, i) => `Para ${i} [[a]]`);
-    const doc = docFromParagraphs([denseText, ...others]);
-    let state = EditorState.create({
-      schema,
-      doc,
-      plugins: [
-        makeWikilinkPlugin(
-          () => knownFiles,
-          () => {},
-        ),
-      ],
-    });
+    let state = stateFor([denseText, ...others], () => knownFiles);
     const before = wikilinkPluginKey.getState(state)!;
     expect(before.previews).toHaveLength(1350);
     const untouchedBefore = before.previews[200]!;

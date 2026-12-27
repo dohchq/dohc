@@ -3,18 +3,8 @@ import { createHash } from "node:crypto";
 import { afterEach, expect, it } from "vitest";
 import * as Y from "yjs";
 import { Editor } from "@tiptap/core";
-import { StarterKit } from "@tiptap/starter-kit";
-import { TableKit } from "@tiptap/extension-table";
 import { TextSelection } from "@tiptap/pm/state";
 import { EditorView } from "@tiptap/pm/view";
-import {
-  DohcMarkdownTable,
-  DohcTaskItem,
-  MarkdownBulletList,
-  MarkdownListItem,
-  MarkdownOrderedList,
-  MarkdownTaskList,
-} from "@dohc/ydoc-projection/markdown-extensions";
 import { markdownToYDoc, yDocToMarkdown } from "@dohc/ydoc-projection";
 import { createBodySequenceHistory } from "@dohc/ydoc-projection/body-sequence-editor";
 import { BodySequence } from "@dohc/ydoc-projection/body-sequence-tiptap";
@@ -27,9 +17,7 @@ import {
   createLiveMarkdownJournalValidator,
   WORKER_LIVE_VALIDATION_POLICY,
 } from "@dohc/ydoc-projection/live-journal-validation";
-import { bindEngineYDoc, type EngineYDocTransport } from "../collab/engineYDocProvider";
-import { desktopMarkdownExtensions } from "./extensions";
-import { ListConversions } from "./listEditing";
+import { bindTestNote, liveEditorExtensions } from "./liveEditor.testSupport";
 import { noteEditorDoc } from "./testDocs";
 
 const admit = createLiveMarkdownJournalValidator(WORKER_LIVE_VALIDATION_POLICY);
@@ -47,50 +35,14 @@ type Person = {
 
 /** The desktop: the Markdown editor on the engine's document, sending what it ships to main. */
 async function desktop(baseline: Uint8Array): Promise<Person> {
-  const shipped: Uint8Array[] = [];
-  let remote: ((update: Uint8Array, generation: number) => void) | null = null;
-  const transport: EngineYDocTransport = {
-    initializeDoc: declareBodySequence,
-    open: async () => ({ available: true, initialUpdate: baseline, lineageGeneration: 1 }),
-    stageLocalUpdate: (() => {
-      let sequence = 0;
-      return () => ++sequence;
-    })(),
-    applyLocalUpdate(update) {
-      shipped.push(update);
-    },
-    onRemoteUpdate(listener) {
-      remote = listener;
-      return () => (remote = null);
-    },
-    onLineageReplacement: () => () => {},
-    acknowledgeLineageReplacement: async () => [],
-    close: async () => {},
-  };
-  const binding = await bindEngineYDoc(transport);
-  const doc = binding.doc!;
+  const { doc, take, receive, destroy } = await bindTestNote(baseline);
   const history = createBodySequenceHistory(doc);
   const element = window.document.createElement("div");
   window.document.body.append(element);
   const editor = new Editor({
     element,
     extensions: [
-      ...desktopMarkdownExtensions,
-      StarterKit.configure({
-        trailingNode: false,
-        undoRedo: false,
-        bulletList: false,
-        orderedList: false,
-        listItem: false,
-      }),
-      ListConversions,
-      MarkdownBulletList,
-      MarkdownListItem,
-      MarkdownOrderedList,
-      MarkdownTaskList,
-      DohcTaskItem,
-      TableKit.configure({ table: false }),
-      DohcMarkdownTable,
+      ...liveEditorExtensions({ listConversions: true }),
       BodySequence.configure({
         sequence: doc.getText(BODY_SEQUENCE_FIELD),
         containers: doc.getMap(BODY_CONTAINERS_FIELD),
@@ -102,16 +54,13 @@ async function desktop(baseline: Uint8Array): Promise<Person> {
     editor.destroy();
     history.destroy();
     element.remove();
-    await binding.destroy();
+    await destroy();
   });
   return {
     doc,
     view: editor.view,
-    async take() {
-      await binding.flushPendingLocalUpdates();
-      return Y.mergeUpdates(shipped.splice(0));
-    },
-    receive: (update) => remote!(update, 1),
+    take,
+    receive,
   };
 }
 /** "accepted", or why the server refused the update. */

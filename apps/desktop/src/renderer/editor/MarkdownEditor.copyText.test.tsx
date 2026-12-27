@@ -1,13 +1,9 @@
 // @vitest-environment jsdom
-import { createElement } from "react";
-import { act, cleanup, render, screen } from "@testing-library/react";
-import * as Y from "yjs";
+import { act, cleanup } from "@testing-library/react";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Editor, TiptapEditorHTMLElement } from "@tiptap/core";
+import type { Editor } from "@tiptap/core";
 import { TextSelection } from "@tiptap/pm/state";
-import { markdownToYDoc } from "@dohc/ydoc-projection";
-import { declareBodySequence } from "@dohc/ydoc-projection/body-sequence-yjs";
-import { MarkdownEditor } from "./MarkdownEditor";
+import { openLiveNote } from "./liveNote.testSupport";
 
 beforeAll(() => {
   Object.defineProperty(Range.prototype, "getClientRects", { configurable: true, value: () => [] });
@@ -37,25 +33,6 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-async function open(markdown: string): Promise<Editor> {
-  const ydoc = new Y.Doc();
-  declareBodySequence(ydoc);
-  Y.applyUpdate(ydoc, Y.encodeStateAsUpdate(markdownToYDoc(markdown)));
-  render(
-    createElement(MarkdownEditor, {
-      value: markdown,
-      onDirty: vi.fn(),
-      workspaceId: "workspace-1",
-      path: "notes/copy.md",
-      knownFiles: [],
-      collab: { ydoc, status: "connected", peerCount: 0, synced: true },
-    }),
-  );
-  const { editor } = (await screen.findByTestId("markdown-editor")) as TiptapEditorHTMLElement;
-  if (!editor) throw new Error("The editor surface has no Tiptap editor mounted.");
-  return editor;
-}
-
 // The text/plain a copy of `from`..`to` puts on the clipboard.
 function copiedText(editor: Editor, from: number, to: number): string {
   const { view } = editor;
@@ -78,7 +55,7 @@ describe("plain text copied from a note", () => {
   const markdown = "Some **bold** and *em* and a [link](https://example.com).\n\n- one\n- two\n";
 
   it("is the Markdown of the blocks it holds", async () => {
-    const editor = await open(markdown);
+    const { editor } = await openLiveNote(markdown, "notes/copy.md");
     const text = copiedText(editor, 1, editor.state.doc.content.size - 1);
     expect(text).toBe("Some **bold** and *em* and a [link](https://example.com).\n\n- one\n- two");
   });

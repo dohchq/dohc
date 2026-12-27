@@ -2,27 +2,15 @@
 import { expect, it } from "vitest";
 import { Editor } from "@tiptap/core";
 import { StarterKit } from "@tiptap/starter-kit";
-import { TableKit } from "@tiptap/extension-table";
 import * as Y from "yjs";
-import {
-  DohcMarkdownTable,
-  DohcTaskItem,
-  MarkdownBulletList,
-  MarkdownListItem,
-  MarkdownOrderedList,
-  MarkdownTaskList,
-} from "@dohc/ydoc-projection/markdown-extensions";
 import { markdownToYDoc, serializeRichdocBody, yDocToMarkdown } from "@dohc/ydoc-projection";
 import { createBodySequenceHistory } from "@dohc/ydoc-projection/body-sequence-editor";
 import { BodySequence } from "@dohc/ydoc-projection/body-sequence-tiptap";
 import {
   BODY_CONTAINERS_FIELD,
   BODY_SEQUENCE_FIELD,
-  declareBodySequence,
 } from "@dohc/ydoc-projection/body-sequence-yjs";
-import { bindEngineYDoc, type EngineYDocTransport } from "../collab/engineYDocProvider";
-import { desktopMarkdownExtensions } from "./extensions";
-import { ListConversions } from "./listEditing";
+import { bindTestNote, liveEditorExtensions } from "./liveEditor.testSupport";
 import { sharedBodySequenceHistory } from "./sharedCollaborationHistory";
 import { HistoryInput } from "./historyInput";
 import { EDIT_HISTORY_EVENTS } from "../../ipc/channels";
@@ -97,49 +85,13 @@ it("takes Edit > Undo in a read-only page and changes nothing", () => {
 });
 
 async function desktop(baseline: Uint8Array) {
-  const shipped: Uint8Array[] = [];
-  let remote: ((update: Uint8Array, generation: number) => void) | null = null;
-  const transport: EngineYDocTransport = {
-    initializeDoc: declareBodySequence,
-    open: async () => ({ available: true, initialUpdate: baseline, lineageGeneration: 1 }),
-    stageLocalUpdate: (() => {
-      let sequence = 0;
-      return () => ++sequence;
-    })(),
-    applyLocalUpdate(update) {
-      shipped.push(update);
-    },
-    onRemoteUpdate(listener) {
-      remote = listener;
-      return () => (remote = null);
-    },
-    onLineageReplacement: () => () => {},
-    acknowledgeLineageReplacement: async () => [],
-    close: async () => {},
-  };
-  const binding = await bindEngineYDoc(transport);
-  const doc = binding.doc!;
+  const { doc, take, receive, destroy } = await bindTestNote(baseline);
   const element = document.createElement("div");
   document.body.append(element);
   const editor = new Editor({
     element,
     extensions: [
-      ...desktopMarkdownExtensions,
-      StarterKit.configure({
-        trailingNode: false,
-        undoRedo: false,
-        bulletList: false,
-        orderedList: false,
-        listItem: false,
-      }),
-      ListConversions,
-      MarkdownBulletList,
-      MarkdownListItem,
-      MarkdownOrderedList,
-      MarkdownTaskList,
-      DohcTaskItem,
-      TableKit.configure({ table: false }),
-      DohcMarkdownTable,
+      ...liveEditorExtensions({ listConversions: true }),
       noteHistory(doc),
       HistoryInput,
     ],
@@ -147,15 +99,12 @@ async function desktop(baseline: Uint8Array) {
   return {
     doc,
     editor,
-    async take() {
-      await binding.flushPendingLocalUpdates();
-      return Y.mergeUpdates(shipped.splice(0));
-    },
-    receive: (update: Uint8Array) => remote!(update, 1),
+    take,
+    receive,
     async stop() {
       editor.destroy();
       element.remove();
-      await binding.destroy();
+      await destroy();
     },
   };
 }
