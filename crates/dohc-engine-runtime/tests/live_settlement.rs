@@ -684,10 +684,12 @@ async fn open_owner(
 /// froze the misencoded paragraph. Validation rejects different text and
 /// never overwrites an existing corpus.
 ///
-///   CARGO_BUILD_JOBS=<cores/4> cargo test -p dohc-engine-runtime --release --test integration --no-run
-///   DOHC_TEST_SCRATCH_ROOT=<task>/scratch DOHC_LIVE_HISTORY_CORPUS_DIR=<task>/corpus \
-///     <integration executable> live_settlement::live_history_publication_and_settlement_benchmark \
-///     --ignored --exact --nocapture --test-threads=1
+/// ```sh
+/// CARGO_BUILD_JOBS=<cores/4> cargo test -p dohc-engine-runtime --release --test integration --no-run
+/// DOHC_TEST_SCRATCH_ROOT=<task>/scratch DOHC_LIVE_HISTORY_CORPUS_DIR=<task>/corpus \
+///   <integration executable> live_settlement::live_history_publication_and_settlement_benchmark \
+///   --ignored --exact --nocapture --test-threads=1
+/// ```
 ///
 /// DOHC_LIVE_HISTORY_SCENARIOS (all five, comma separated),
 /// DOHC_LIVE_HISTORY_SAMPLES (31), DOHC_LIVE_HISTORY_FRESH (5 of each fresh
