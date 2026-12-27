@@ -11,10 +11,7 @@ import {
   type AppPublicationCandidate,
   type AppPublicationLimits,
 } from "@dohc/security-contract/app-publication";
-import {
-  parseAppDatasetCapability,
-  type AppDatasetCapability,
-} from "@dohc/security-contract/dataset";
+import type { AppDatasetCapability } from "@dohc/security-contract/dataset";
 
 import {
   effectiveShareSelector,
@@ -404,32 +401,36 @@ export function assertActiveDatasetBindings(
   }
 }
 
-function pendingSharedState(
-  storage: StorageContext,
-  publicationId: string,
-): "published" | "reactivated" | "cancelled" | null {
+function pendingSharedState(storage: StorageContext, publicationId: string) {
   const row = storage.db
-    .prepare("SELECT event_type FROM sync_relay_pending_shared_publications WHERE publication_id=?")
+    .prepare(
+      "SELECT event_type, require_active_bindings_from FROM sync_relay_pending_shared_publications WHERE publication_id=?",
+    )
     .get(publicationId);
   if (!row) return null;
-  if (row.event_type === "reactivated") return "reactivated";
-  if (row.event_type === "cancelled") return "cancelled";
-  return "published";
+  const { event_type: eventType, require_active_bindings_from: requireActiveBindingsFrom } = row;
+  if (eventType === "published" || eventType === "reactivated")
+    return { eventType, requireActiveBindingsFrom } as const;
+  return {
+    eventType: eventType === "cancelled" ? "cancelled" : "published",
+    requireActiveBindingsFrom: null,
+  } as const;
 }
 
 export function pendingSharedPublication(
   storage: StorageContext,
   publicationId: string,
 ): { eventType: "published" | "reactivated"; requireActiveBindingsFrom: string } | null {
-  const row = storage.db
-    .prepare(
-      "SELECT event_type, require_active_bindings_from FROM sync_relay_pending_shared_publications WHERE publication_id=? AND event_type IN ('published', 'reactivated')",
-    )
-    .get(publicationId);
-  if (!row || typeof row.require_active_bindings_from !== "string") return null;
+  const pending = pendingSharedState(storage, publicationId);
+  if (
+    !pending ||
+    pending.eventType === "cancelled" ||
+    typeof pending.requireActiveBindingsFrom !== "string"
+  )
+    return null;
   return {
-    eventType: row.event_type === "reactivated" ? "reactivated" : "published",
-    requireActiveBindingsFrom: row.require_active_bindings_from,
+    eventType: pending.eventType,
+    requireActiveBindingsFrom: pending.requireActiveBindingsFrom,
   };
 }
 
@@ -441,6 +442,24 @@ export function deletePendingSharedPublications(
     "DELETE FROM sync_relay_pending_shared_publications WHERE publication_id=?",
   );
   for (const publicationId of publicationIds) remove.run(publicationId);
+}
+
+function cancelPendingSharedPublication(
+  storage: StorageContext,
+  publicationId: string,
+  eventType: "published" | "reactivated" | "cancelled" | undefined,
+) {
+  if (eventType === "published") {
+    // Never activated: retain a cancellation tombstone so authority_revision advances monotonically
+    // on identical redeploys while keeping the build out of rollback history and feed file reads.
+    storage.db
+      .prepare(
+        "UPDATE sync_relay_pending_shared_publications SET event_type='cancelled', require_active_bindings_from=NULL WHERE publication_id=?",
+      )
+      .run(publicationId);
+  } else if (eventType === "reactivated") {
+    deletePendingSharedPublications(storage, [publicationId]);
+  }
 }
 
 export function publishAppPublication(
@@ -533,9 +552,11 @@ export function publishAppPublication(
       .get(publicationId);
     if (existing) {
       const pendingState =
-        !own && existing.active === 0 ? pendingSharedState(storage, publicationId) : null;
+        !own && existing.active === 0
+          ? pendingSharedState(storage, publicationId)?.eventType
+          : undefined;
       const takenDown =
-        pendingState !== null &&
+        pendingState !== undefined &&
         Boolean(
           storage.db
             .prepare("SELECT 1 FROM sync_relay_app_publication_takedowns WHERE publication_id=?")
@@ -562,16 +583,11 @@ export function publishAppPublication(
             .run(input.requireActiveBindingsFrom!, publicationId);
           recordApproval(storage, publicationId, nextRev, owner, candidate, input.agent);
           return {
-            ...withOperatorTakedown(
-              storage,
-              stored(storage, { ...owner, publicationId, limits: input.limits }),
-            ),
+            ...stored(storage, { ...owner, publicationId, limits: input.limits }),
             pendingActivation: true as const,
           };
         }
-        storage.db
-          .prepare("DELETE FROM sync_relay_pending_shared_publications WHERE publication_id=?")
-          .run(publicationId);
+        deletePendingSharedPublications(storage, [publicationId]);
         storage.db
           .prepare(
             "UPDATE sync_relay_app_publications SET active=1, created_at_ms=?, authority_revision=? WHERE publication_id=?",
@@ -580,10 +596,7 @@ export function publishAppPublication(
         recordApproval(storage, publicationId, nextRev, owner, candidate, input.agent);
         recordPublicationEvent(storage, publicationId, "published", now);
         linkMovedPredecessors(storage, owner, candidate.appRoot, publicationId);
-        return withOperatorTakedown(
-          storage,
-          stored(storage, { ...owner, publicationId, limits: input.limits }),
-        );
+        return stored(storage, { ...owner, publicationId, limits: input.limits });
       }
       if (existing.active === 1) {
         linkMovedPredecessors(storage, owner, candidate.appRoot, publicationId);
@@ -781,9 +794,9 @@ export function activateSharedPublication(
       : { grantId: String(row.grant_id), generation: Number(row.grant_generation) }),
   };
   const now = options?.nowMs ?? Date.now();
-  const liveRows = liveSharedVersions(storage, owner, appRoot);
-  const live = liveRows.map((entry) => entry.publicationId);
-  if (row.pending_event_type !== null) {
+  const live = liveSharedVersions(storage, owner, appRoot);
+  const pending = row.pending_event_type !== null;
+  if (pending) {
     assertPublishingNotHeld(storage, owner.ownerUserId);
     if (
       storage.db
@@ -797,13 +810,11 @@ export function activateSharedPublication(
     assertPublicationRoom(storage, owner.ownerUserId, live.length === 0);
     if (
       options?.expectedCurrentPublicationId !== undefined &&
-      (live[0] ?? null) !== options.expectedCurrentPublicationId
+      (live[0]?.publicationId ?? null) !== options.expectedCurrentPublicationId
     )
       throw relayError("conflict", "Someone shared a newer version of this app first.");
-    const newestCreatedAtMs = liveRows[0]?.createdAtMs ?? -1;
-    storage.db
-      .prepare("DELETE FROM sync_relay_pending_shared_publications WHERE publication_id=?")
-      .run(publicationId);
+    const newestCreatedAtMs = live[0]?.createdAtMs ?? -1;
+    deletePendingSharedPublications(storage, [publicationId]);
     storage.db
       .prepare(
         "UPDATE sync_relay_app_publications SET active=1,moved_to_root=NULL,successor_publication_id=NULL,created_at_ms=max(created_at_ms,?) WHERE publication_id=?",
@@ -816,22 +827,13 @@ export function activateSharedPublication(
       now,
     );
     linkMovedPredecessors(storage, owner, appRoot, publicationId);
-    const retire = storage.db.prepare(
-      "UPDATE sync_relay_app_publications SET active=0,authority_revision=authority_revision+1,successor_publication_id=? WHERE publication_id=?",
-    );
-    for (const older of live) {
-      retire.run(publicationId, older);
-      recordPublicationEvent(storage, older, "withdrawn", now);
-    }
-    forwardPredecessors(storage, workspaceId, publicationId);
-    return;
-  }
-  if (live[0] !== publicationId)
+  } else if (live[0]?.publicationId !== publicationId) {
     throw relayError("conflict", "Someone shared a newer version of this app first.");
+  }
   const retire = storage.db.prepare(
     "UPDATE sync_relay_app_publications SET active=0,authority_revision=authority_revision+1,successor_publication_id=? WHERE publication_id=?",
   );
-  for (const older of live.slice(1)) {
+  for (const { publicationId: older } of pending ? live : live.slice(1)) {
     retire.run(publicationId, older);
     recordPublicationEvent(storage, older, "withdrawn", now);
   }
@@ -929,9 +931,7 @@ export function retirePublication(storage: StorageContext, publicationId: string
       "UPDATE sync_relay_app_publications SET active=0,authority_revision=authority_revision+1 WHERE publication_id=? AND active=1",
     )
     .run(publicationId);
-  storage.db
-    .prepare("DELETE FROM sync_relay_pending_shared_publications WHERE publication_id=?")
-    .run(publicationId);
+  deletePendingSharedPublications(storage, [publicationId]);
   storage.db
     .prepare(
       "DELETE FROM sync_relay_app_publications WHERE publication_id=? AND NOT EXISTS (SELECT 1 FROM sync_relay_app_publication_takedowns WHERE publication_id=?)",
@@ -1087,9 +1087,7 @@ export function listAppPublications(storage: StorageContext, input: ListAppPubli
             active: publication.active,
             linkCurrent: publicationLinkIsCurrent(storage, publication.owner),
             collectionCapability,
-            datasetCapabilities: publication.candidate.capabilities.flatMap((capability) =>
-              capability.kind === "dataset" ? [parseAppDatasetCapability(capability)] : [],
-            ),
+            datasetCapabilities: datasetCaps,
             datasetBindings,
           },
         ];
@@ -1209,19 +1207,7 @@ export function withdrawAppPublication(
     if (pending) {
       if (current.authorityRevision >= Number.MAX_SAFE_INTEGER)
         throw relayError("conflict", "Publication authority is exhausted.");
-      if (pending.eventType === "published") {
-        // Never activated: retain a cancellation tombstone so authority_revision advances monotonically
-        // on identical redeploys while keeping the build out of rollback history and feed file reads.
-        storage.db
-          .prepare(
-            "UPDATE sync_relay_pending_shared_publications SET event_type='cancelled', require_active_bindings_from=NULL WHERE publication_id=?",
-          )
-          .run(input.publicationId);
-      } else {
-        storage.db
-          .prepare("DELETE FROM sync_relay_pending_shared_publications WHERE publication_id=?")
-          .run(input.publicationId);
-      }
+      cancelPendingSharedPublication(storage, input.publicationId, pending.eventType);
       storage.db
         .prepare(
           "UPDATE sync_relay_app_publications SET authority_revision=authority_revision+1 WHERE publication_id=?",
@@ -1349,18 +1335,11 @@ export function disableAppPublication(
       )
       .run(input.publicationId, now, operatorTakedown.reason);
     recordPublicationEvent(storage, input.publicationId, "taken_down", now);
-    const takedownPendingState = pendingSharedState(storage, input.publicationId);
-    if (takedownPendingState === "published") {
-      storage.db
-        .prepare(
-          "UPDATE sync_relay_pending_shared_publications SET event_type='cancelled', require_active_bindings_from=NULL WHERE publication_id=?",
-        )
-        .run(input.publicationId);
-    } else if (takedownPendingState === "reactivated") {
-      storage.db
-        .prepare("DELETE FROM sync_relay_pending_shared_publications WHERE publication_id=?")
-        .run(input.publicationId);
-    }
+    cancelPendingSharedPublication(
+      storage,
+      input.publicationId,
+      pendingSharedState(storage, input.publicationId)?.eventType,
+    );
     storage.db
       .prepare(
         "UPDATE sync_relay_app_publications SET active=0,authority_revision=authority_revision+1 WHERE publication_id=?",
@@ -1534,10 +1513,8 @@ export function reactivateAppPublication(
         .get(input.publicationId)
     )
       throw notFound();
-    const existingPendingState = pendingSharedState(storage, input.publicationId);
-    if (existingPendingState === "published" || existingPendingState === "cancelled")
-      throw notFound();
-    const existingPending = pendingSharedPublication(storage, input.publicationId);
+    const existingPending = pendingSharedState(storage, input.publicationId);
+    if (existingPending && existingPending.eventType !== "reactivated") throw notFound();
     if (current.authorityRevision !== input.expectedAuthorityRevision)
       throw relayError("conflict", "Publication authority changed.");
     const candidate = stored(storage, input).candidate;
@@ -1609,10 +1586,8 @@ export function reactivateAppPublication(
         approvalProvenance,
       };
     }
-    if (existingPending)
-      storage.db
-        .prepare("DELETE FROM sync_relay_pending_shared_publications WHERE publication_id=?")
-        .run(input.publicationId);
+    if (typeof existingPending?.requireActiveBindingsFrom === "string")
+      deletePendingSharedPublications(storage, [input.publicationId]);
     storage.db
       .prepare(
         "UPDATE sync_relay_app_publications SET active=1,authority_revision=authority_revision+1,moved_to_root=NULL,successor_publication_id=NULL,created_at_ms=? WHERE publication_id=?",

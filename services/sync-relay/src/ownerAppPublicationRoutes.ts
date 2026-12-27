@@ -1,6 +1,7 @@
 import { parseApprovalAgent } from "@dohc/security-contract/approval-provenance";
 import { appGrantRefusal } from "@dohc/security-contract/app-grants";
-import { readBoundedJson } from "@dohc/service-http";
+import { SHA256_HEX_PATTERN } from "@dohc/security-contract/wire-patterns";
+import { jsonResponse, readBoundedJson } from "@dohc/service-http";
 import {
   parseAppPublicationCandidate,
   parseAppCollectionCapability,
@@ -34,13 +35,9 @@ export type OwnerAppPublicationRoute = { route: "owner-app-publication"; workspa
 );
 
 function response(value: unknown) {
-  return new Response(JSON.stringify(value), {
-    headers: {
-      "content-type": "application/json",
-      "cache-control": "private, no-store",
-    },
-  });
+  return jsonResponse(value, 200, { "cache-control": "private, no-store" });
 }
+
 function record(value: unknown, fields: string[], optional: string[] = []) {
   try {
     return ticketRecord(value, [
@@ -54,17 +51,25 @@ function record(value: unknown, fields: string[], optional: string[] = []) {
   }
 }
 
+function assertPublicationId(value: unknown, message: string): asserts value is string {
+  if (typeof value !== "string" || !SHA256_HEX_PATTERN.test(value)) throw badRequest(message);
+}
+
+function currentPublicationId(value: unknown): string | null {
+  if (value === null) return null;
+  assertPublicationId(value, "Invalid current publication.");
+  return value;
+}
+
 function movedFromPublicationId(value: unknown): string | undefined {
   if (value === undefined) return;
-  if (typeof value !== "string" || !/^[0-9a-f]{64}$/.test(value))
-    throw badRequest("Invalid previous publication.");
+  assertPublicationId(value, "Invalid previous publication.");
   return value;
 }
 
 function priorPublication(value: unknown): { requireActiveBindingsFrom?: string } {
   if (value === undefined) return {};
-  if (typeof value !== "string" || !/^[0-9a-f]{64}$/.test(value))
-    throw badRequest("Invalid prior publication.");
+  assertPublicationId(value, "Invalid prior publication.");
   return { requireActiveBindingsFrom: value };
 }
 
@@ -136,8 +141,7 @@ export function createOwnerAppPublicationRoutes(options: {
         throw badRequest("Invalid publication list query.");
       const cursor = query.get("cursor") ?? undefined,
         appRoot = query.get("appRoot") ?? undefined;
-      if (cursor !== undefined && !/^[0-9a-f]{64}$/.test(cursor))
-        throw badRequest("Invalid publication cursor.");
+      if (cursor !== undefined) assertPublicationId(cursor, "Invalid publication cursor.");
       if (appRoot !== undefined) parseAppRoot(appRoot);
       const listed = storage.listAppPublications({
         workspaceId: route.workspaceId,
@@ -209,8 +213,7 @@ export function createOwnerAppPublicationRoutes(options: {
           throw badRequest("Invalid app root.");
         if (newest === null) return { appRoot: parseAppRoot(appRoot), newest };
         const { publicationId, ownerState } = record(newest, ["publicationId", "ownerState"]);
-        if (typeof publicationId !== "string" || !/^[0-9a-f]{64}$/.test(publicationId))
-          throw badRequest("Invalid newest publication.");
+        assertPublicationId(publicationId, "Invalid newest publication.");
         if (ownerState !== "pending" && ownerState !== "current")
           throw badRequest("Invalid newest publication.");
         return { appRoot: parseAppRoot(appRoot), newest: { publicationId, ownerState } };
@@ -306,21 +309,15 @@ export function createOwnerAppPublicationRoutes(options: {
         return response(publication);
       }
       const expectedCurrent = input.expectedCurrentPublicationId;
-      if (
-        expectedCurrent !== undefined &&
-        expectedCurrent !== null &&
-        (typeof expectedCurrent !== "string" || !/^[0-9a-f]{64}$/.test(expectedCurrent))
-      )
-        throw badRequest("Invalid current publication.");
+      const expectedCurrentPublicationId =
+        expectedCurrent === undefined ? undefined : currentPublicationId(expectedCurrent);
       return response(
         storage.reactivateAppPublication({
           ...lookup!,
           expectedAuthorityRevision: Number(input.expectedAuthorityRevision),
           agent,
           movedFromPublicationId: movedFromPublicationId(input.movedFromPublicationId),
-          ...(expectedCurrent === undefined
-            ? {}
-            : { expectedCurrentPublicationId: expectedCurrent as string | null }),
+          ...(expectedCurrentPublicationId === undefined ? {} : { expectedCurrentPublicationId }),
           ...priorPublication(input.requireActiveBindingsFrom),
           nowMs: options.nowMs(),
         }),
@@ -345,10 +342,7 @@ export function createOwnerAppPublicationRoutes(options: {
           canvas ? ["agent"] : ["agent", "movedFromPublicationId", "requireActiveBindingsFrom"],
         );
     // The version the publisher reviewed against, so an update never silently replaces another one.
-    const expected = input.expectedCurrentPublicationId;
-    if (expected !== null && (typeof expected !== "string" || !/^[0-9a-f]{64}$/.test(expected)))
-      throw badRequest("Invalid current publication.");
-    const expectedCurrentPublicationId = typeof expected === "string" ? expected : null;
+    const expectedCurrentPublicationId = currentPublicationId(input.expectedCurrentPublicationId);
     const prior = priorPublication(input.requireActiveBindingsFrom);
     let owner;
     if (own) {
