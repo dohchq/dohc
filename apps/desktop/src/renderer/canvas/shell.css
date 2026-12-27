@@ -247,7 +247,6 @@
   &:hover:not(:disabled) {background:color-mix(in srgb,var(--cv-ink) 88%,var(--cv-paper))}
 }
 .cv-shell .cv-add-button {width:48px;min-height:48px;padding:0;border-radius:50%;box-shadow:0 4px 10px -4px #20252061}
-.cv-shell .cv-add-search input {box-shadow:none;border:0;background:transparent;outline:none}
 #cv-reset {font-variant-numeric:tabular-nums;min-width:48px}
 .cv-heading {min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;}
 .cv-heading svg {flex:none;stroke-width:1.85}
