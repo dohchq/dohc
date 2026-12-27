@@ -2,51 +2,71 @@ import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
 
 type TextIndex = {
   text: string;
-  positions: number[];
+  runs: { start: number; pos: number; length: number }[];
 };
 
 function textIndex(doc: ProseMirrorNode): TextIndex {
-  const chars: string[] = [];
-  const positions: number[] = [];
+  const chunks: string[] = [];
+  const runs: TextIndex["runs"] = [];
+  let length = 0;
   let spaced = true;
-  const space = (pos: number) => {
-    if (spaced) return;
-    chars.push(" ");
-    positions.push(pos);
-    spaced = true;
+  const append = (value: string, pos: number) => {
+    if (!value) return;
+    chunks.push(value);
+    runs.push({ start: length, pos, length: value.length });
+    length += value.length;
+    spaced = value.endsWith(" ");
   };
+  // A single space preserves offsets. Only split runs where whitespace collapses.
+  const spaces = / {2,}/g;
   doc.descendants((node, pos) => {
     if (node.isText) {
-      const value = node.text ?? "";
-      for (let at = 0; at < value.length; at += 1) {
-        const char = value[at]!;
-        if (/\s/.test(char)) space(pos + at);
-        else {
-          chars.push(char);
-          positions.push(pos + at);
-          spaced = false;
-        }
+      const value = (node.text ?? "").replace(/[^\S ]/g, " ");
+      let start = spaced ? value.length - value.trimStart().length : 0;
+      spaces.lastIndex = start;
+      for (let match; (match = spaces.exec(value));) {
+        // The collapsed space keeps the position of the first whitespace character.
+        append(value.slice(start, match.index + 1), pos + start);
+        start = spaces.lastIndex;
       }
+      append(value.slice(start), pos + start);
       return false;
     }
-    if (node.isBlock || node.isLeaf) space(-1);
+    // Synthetic spaces separate words but stop selection widening at the boundary.
+    if (!spaced && (node.isBlock || node.isLeaf)) append(" ", -1);
     return true;
   });
-  return { text: chars.join(""), positions };
+  return { text: chunks.join(""), runs };
 }
 
 export function normalizeQuote(quote: string): string {
   return quote.replace(/\s+/g, " ").trim();
 }
 
-function countOf(text: string, quote: string): number {
-  let count = 0;
-  for (let at = text.indexOf(quote); at !== -1; at = text.indexOf(quote, at + 1)) count += 1;
-  return count;
+// Within a run, ProseMirror positions and string offsets advance in UTF-16 units.
+function positionAt({ runs }: TextIndex, offset: number) {
+  let lo = 0;
+  let hi = runs.length;
+  while (lo + 1 < hi) {
+    const mid = Math.floor((lo + hi) / 2);
+    if (runs[mid]!.start <= offset) lo = mid;
+    else hi = mid;
+  }
+  const run = runs[lo]!;
+  return run.pos + (offset - run.start);
+}
+
+function offsetAt({ runs, text }: TextIndex, pos: number) {
+  for (const run of runs) {
+    if (run.pos !== -1 && pos < run.pos + run.length) {
+      return run.start + Math.max(0, pos - run.pos);
+    }
+  }
+  return text.length;
 }
 
 function rangeOf(index: TextIndex, start: number, end: number) {
-  return { from: index.positions[start]!, to: index.positions[end - 1]! + 1 };
+  return { from: positionAt(index, start), to: positionAt(index, end - 1) + 1 };
 }
 
 // An agent that read the Markdown file may quote it with its marks: a heading's
@@ -89,23 +109,22 @@ export function quoteForSelection(
   to: number,
 ): { quote: string; from: number; to: number } | null {
   const index = textIndex(doc);
-  const { text, positions } = index;
-  let start = positions.findIndex((pos) => pos >= from);
-  let end = positions.length;
-  while (end > 0 && !(positions[end - 1]! >= 0 && positions[end - 1]! < to)) end -= 1;
-  if (start === -1 || end <= start) return null;
+  const { text } = index;
+  let start = offsetAt(index, from);
+  let end = offsetAt(index, to);
   while (start < end && text[start] === " ") start += 1;
   while (end > start && text[end - 1] === " ") end -= 1;
   if (end <= start) return null;
   for (let step = 0; step < MAX_WIDEN_STEPS; step += 1) {
-    if (countOf(text, text.slice(start, end)) <= 1) break;
+    const quote = text.slice(start, end);
+    if (text.indexOf(quote) === start && text.indexOf(quote, start + 1) === -1) break;
     const before = start;
     const after = end;
-    if (start > 0 && positions[start - 1] !== -1) {
+    if (start > 0 && positionAt(index, start - 1) !== -1) {
       while (start > 0 && text[start - 1] === " ") start -= 1;
       while (start > 0 && text[start - 1] !== " ") start -= 1;
     }
-    if (end < text.length && positions[end] !== -1) {
+    if (end < text.length && positionAt(index, end) !== -1) {
       while (end < text.length && text[end] === " ") end += 1;
       while (end < text.length && text[end] !== " ") end += 1;
     }
