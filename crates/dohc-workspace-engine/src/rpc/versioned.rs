@@ -1429,6 +1429,76 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn versioned_blobs_switch_from_inline_to_negotiated_egress_at_the_byte_limit() {
+        use crate::rpc::reads::MAX_INBAND_CONTENT_BYTES as LIMIT;
+        use base64::Engine as _;
+        use base64::engine::general_purpose::STANDARD;
+
+        let scratch = ScratchDir::new().unwrap();
+        let service = EngineService::new();
+        let handle = open_for_test(&service, scratch.path()).await;
+        for (kind, path, byte) in [
+            ("versionedText", "note.md", b'x'),
+            ("versionedBinary", "image.png", 0xff),
+        ] {
+            for size in [LIMIT, LIMIT + 1] {
+                let bytes = vec![byte; size];
+                let sha256 = dohc_engine_storage::hex_sha256(&bytes);
+                let encoded = STANDARD.encode(&bytes);
+                let mut params = json!({
+                    "versionId": "main", "path": path, "origin": "api",
+                    "sha256": sha256, "bytesBase64": encoded,
+                });
+                if kind == "versionedText" {
+                    params["publish"] = json!(true);
+                }
+                let write = keyed_request(
+                    1,
+                    &format!("{kind}.writeBlob"),
+                    Some(handle.clone()),
+                    &sha256,
+                    params,
+                );
+                service
+                    .dispatch(RequestContext::unbounded(), write)
+                    .await
+                    .unwrap();
+                let read = request(
+                    2,
+                    &format!("{kind}.readBlob"),
+                    Some(handle.clone()),
+                    json!({"workspaceId": "rpc-publish", "sha256": sha256.to_ascii_uppercase()}),
+                );
+                let plain = service
+                    .dispatch(RequestContext::unbounded(), read.clone())
+                    .await
+                    .unwrap();
+                assert!(plain.blob_egress.is_none());
+                if size == LIMIT {
+                    assert_eq!(plain.response.result, json!({"bytesBase64": encoded}));
+                    continue;
+                }
+                assert_eq!(
+                    plain.response.result,
+                    json!({
+                        "bytesBase64": null, "byteLength": size, "inbandLimitBytes": LIMIT,
+                    })
+                );
+                let mut ctx = RequestContext::unbounded();
+                ctx.capabilities = ["blobs".to_owned()].into();
+                let streamed = service.dispatch(ctx, read).await.unwrap();
+                assert_eq!(streamed.response.result, plain.response.result);
+                let blob = streamed.blob_egress.unwrap();
+                assert_eq!(blob.stream_id, 2);
+                assert_eq!(blob.sha256, sha256);
+                assert_eq!(blob.byte_permit.unwrap().num_permits(), size);
+                assert_eq!(blob.bytes, bytes);
+            }
+        }
+        service.workspace_close(Some(handle)).await.unwrap();
+    }
+
+    #[tokio::test]
     async fn binary_history_restore_keeps_the_deleted_object_identity() {
         let scratch = ScratchDir::new().unwrap();
         let service = EngineService::new();
