@@ -1,11 +1,26 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, expect, it, vi } from "vitest";
-import { SharingPanel, type SharingActions, type SharingLaneView } from "./SharingView";
+import { deferred } from "../../testing/deferred";
+import { WorkspaceSessionProvider } from "../workspace/workspaceSession";
+import {
+  SharingView,
+  SharingPanel,
+  type SharingActions,
+  type SharingLaneView,
+} from "./SharingView";
 
 const automationShareImpact = vi.fn();
-vi.mock("../bridge", () => ({ bridge: () => ({ automationShareImpact }) }));
+const api = {
+  automationShareImpact,
+  requestAccessRefresh: vi.fn(),
+  listSharingAccess: vi.fn(),
+  getShareCopyDetails: vi.fn(),
+  revokeRelayShareGrant: vi.fn(),
+  retuneRelayShareGrant: vi.fn(),
+};
+vi.mock("../bridge", () => ({ bridge: () => api }));
 afterEach(cleanup);
 
 const CANVAS = "canvas-11111111-2222-4333-8444-555555555555";
@@ -25,6 +40,122 @@ const lane = (kind: "granted" | "received", rows: unknown[]) =>
     },
   }) as unknown as SharingLaneView;
 
+const row = {
+  kind: "share",
+  shareId: "share-ana",
+  grantId: "ana",
+  via: "named",
+  granterUserId: "owner",
+  granterEmail: null,
+  recipientUserId: "user-ana",
+  recipientEmail: "ana@dohc.test",
+  subjectName: "Print fair",
+  sharerName: null,
+  selector: { paths: [CANVAS], versionId: null, collections: ["Contacts", "Tasks"] },
+  endedCollections: ["Contacts"],
+  access: "view",
+  status: "active",
+  generation: 1,
+};
+
+async function startAccessWrite(action: "remove" | "change") {
+  api.requestAccessRefresh.mockResolvedValue({ status: "requested" });
+  api.getShareCopyDetails.mockResolvedValue({ status: "unavailable" });
+  api.listSharingAccess.mockImplementation(async ({ lane: kind }) => {
+    const result = lane(kind, kind === "granted" ? [{ ...row, access: "edit" }] : []);
+    if (result.status === "ready") return result.answer;
+  });
+  const failed = vi.fn();
+  const reportError = vi.fn();
+  const removed = vi.fn();
+  const user = userEvent.setup();
+  const view = render(
+    <WorkspaceSessionProvider workspaceId="ws-1">
+      <SharingView
+        workspaceId="ws-1"
+        shareView={false}
+        context={{
+          facts: {
+            cloud: { connected: true, workspaceSynced: true, workspaceSyncConnected: true },
+            shareView: false,
+          },
+          openSyncSettings: vi.fn(),
+          connect: vi.fn(),
+          signIn: vi.fn(),
+        }}
+        notices={{ report: vi.fn(), clear: vi.fn() }}
+        conflictCount={null}
+        onReviewConflicts={vi.fn()}
+        proposals={[]}
+        onReviewChanges={vi.fn()}
+        mounts={[]}
+        onMountsChanged={vi.fn()}
+        onUnmount={vi.fn()}
+        shareRemovals={{ failed, removed, agentDisconnected: vi.fn() }}
+        sharesRevision={0}
+        reportError={reportError}
+        focus={null}
+        onFocused={vi.fn()}
+      />
+    </WorkspaceSessionProvider>,
+  );
+  await user.click(await screen.findByTestId("sharing-item-toggle"));
+  await user.click(screen.getByRole("button", { name: /: Can edit$/ }));
+  await user.click(
+    await screen.findByTestId(
+      action === "remove" ? "sharing-person-remove-ana" : "sharing-person-access-ana-view",
+    ),
+  );
+  const retry = (index: number) =>
+    action === "remove" ? failed.mock.calls[index]![0].retry : reportError.mock.calls[index]![2];
+  return { retry, removed, reportError, unmount: view.unmount };
+}
+
+it.each(["remove", "change"] as const)(
+  "can retry a failed %s after closing the sheet",
+  async (action) => {
+    const operation = action === "remove" ? api.revokeRelayShareGrant : api.retuneRelayShareGrant;
+    const pending = deferred<never>();
+    const second = deferred<never>();
+    operation
+      .mockReset()
+      .mockReturnValueOnce(pending.promise)
+      .mockReturnValueOnce(second.promise)
+      .mockResolvedValue({ access: "view", generation: 2, undo: null });
+    const { retry, removed, unmount } = await startAccessWrite(action);
+    expect(operation).toHaveBeenCalledOnce();
+    unmount();
+    await act(async () => pending.reject(new Error("offline")));
+    const again = retry(0);
+    again();
+    expect(operation).toHaveBeenCalledTimes(2);
+    expect(again()).toBe(false);
+    expect(operation).toHaveBeenCalledTimes(2);
+    await act(async () => second.reject(new Error("still offline")));
+    await act(async () => {
+      retry(1)();
+    });
+    expect(operation).toHaveBeenCalledTimes(3);
+    expect(operation.mock.calls[1]).toEqual(operation.mock.calls[0]);
+    expect(operation.mock.calls[2]).toEqual(operation.mock.calls[0]);
+    if (action === "remove") expect(removed).toHaveBeenCalledOnce();
+  },
+);
+
+it("does not offer an old retry after a newer access change succeeds", async () => {
+  const pending = deferred<never>();
+  api.retuneRelayShareGrant
+    .mockReset()
+    .mockReturnValueOnce(pending.promise)
+    .mockResolvedValue({ access: "view", generation: 2 });
+  const first = await startAccessWrite("change");
+  first.unmount();
+  await startAccessWrite("change");
+  expect(api.retuneRelayShareGrant).toHaveBeenCalledTimes(2);
+  await act(async () => pending.reject(new Error("offline")));
+  expect(first.reportError).not.toHaveBeenCalled();
+});
+
 it("checks the lists that came with a canvas before raising someone to Edit", async () => {
   automationShareImpact.mockResolvedValue({
     stops: [
@@ -38,23 +169,6 @@ it("checks the lists that came with a canvas before raising someone to Edit", as
     ],
   });
   const actions = { retune: vi.fn(), startEnd: vi.fn() };
-  const row = {
-    kind: "share",
-    shareId: "share-ana",
-    grantId: "ana",
-    via: "named",
-    granterUserId: "owner",
-    granterEmail: null,
-    recipientUserId: "user-ana",
-    recipientEmail: "ana@dohc.test",
-    subjectName: "Print fair",
-    sharerName: null,
-    selector: { paths: [CANVAS], versionId: null, collections: ["Contacts", "Tasks"] },
-    endedCollections: ["Contacts"],
-    access: "view",
-    status: "active",
-    generation: 1,
-  };
   const user = userEvent.setup();
   render(
     <SharingPanel
