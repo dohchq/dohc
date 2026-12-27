@@ -6,12 +6,7 @@ const FIRST: &str = "# Late\n\nTyped before.\n";
 const SECOND: &str = "# Late\n\nTyped before.\n\nTyped after.\n";
 
 fn replica(origin: &str) -> (ScratchDir, EngineStore) {
-    let (scratch, _path, mut store) = open_store();
-    seed_replication_version(&mut store, "main", "main");
-    adopt_join_identity(
-        &mut store, "ws", origin, "epoch-1", "stream-1", 1_000, &NoFaults,
-    )
-    .expect("identity");
+    let (scratch, mut store) = super::record_file_edit::device(origin);
     journal_local_replication_op(
         &mut store,
         "ws",
@@ -25,16 +20,6 @@ fn replica(origin: &str) -> (ScratchDir, EngineStore) {
     )
     .expect("probe");
     seed_text_head(&mut store, "late", PATH, "# Late\n");
-    store
-        .write_with(&NoFaults, |tx| {
-            tx.execute(
-                "INSERT OR IGNORE INTO sync_relay_push_state (workspace_id,origin_id,pushed_seq) \
-                 VALUES ('ws',?1,-1)",
-                [origin],
-            )
-            .map_err(SyncError::persist)
-        })
-        .expect("push lane");
     (scratch, store)
 }
 
