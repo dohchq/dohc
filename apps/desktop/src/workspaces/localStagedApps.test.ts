@@ -52,10 +52,6 @@ async function openFixture(overrides?: {
   workspaceRoot?: string;
   onBeforeApproveCreate?: (revisionSha256: string) => void | Promise<void>;
   onBeforePrepareMigration?: (datasetId: string) => void | Promise<void>;
-  onBeforeApproveMigration?: (datasetId: string) => void | Promise<void>;
-  onAfterApproveMigration?: (datasetId: string) => void | Promise<void>;
-  onEnterExclusiveDatasets?: () => void;
-  onTryApprovedArtifacts?: (datasetId: string) => void;
   external?: LocalAppExternal;
 }) {
   const workspaceRoot =
@@ -81,7 +77,6 @@ async function openFixture(overrides?: {
     compile: compileClosedApp,
     preflightCreate: (input) => host.preflightCreate(input),
     tryApprovedArtifacts: async (datasetId) => {
-      overrides?.onTryApprovedArtifacts?.(datasetId);
       try {
         return host.approvedArtifacts(datasetId);
       } catch (error) {
@@ -104,37 +99,57 @@ async function openFixture(overrides?: {
       await overrides?.onBeforePrepareMigration?.(input.revision.datasetId);
       return host.prepareMigrationCandidate(input);
     },
-    approveMigrationCandidate: async (input) => {
-      await overrides?.onBeforeApproveMigration?.(input.datasetId);
-      const migrated = await host.approveMigrationCandidate(input);
-      await overrides?.onAfterApproveMigration?.(input.datasetId);
-      return migrated;
-    },
+    approveMigrationCandidate: (input) => host.approveMigrationCandidate(input),
     discardMigrationCandidate: (input) => host.discardMigrationCandidate(input),
     admitApp: async () => ({ window: true }),
     activateApp: (prepared, signal, by) => host.apps.activate(prepared, signal, by),
-    withExclusiveDatasets: (datasetIds, signal, work) => {
-      overrides?.onEnterExclusiveDatasets?.();
-      return host.withExclusiveDatasets(datasetIds, signal, (exclusive) =>
+    withExclusiveDatasets: (datasetIds, signal, work) =>
+      host.withExclusiveDatasets(datasetIds, signal, (exclusive) =>
         work({
           approveCreate: async (input) => {
             await overrides?.onBeforeApproveCreate?.(input.revisionSha256);
             return exclusive.approve(input);
           },
-          approveMigrationCandidate: async (input) => {
-            await overrides?.onBeforeApproveMigration?.(input.datasetId);
-            const migrated = await exclusive.approveMigrationCandidate(input);
-            await overrides?.onAfterApproveMigration?.(input.datasetId);
-            return migrated;
-          },
+          approveMigrationCandidate: (input) => exclusive.approveMigrationCandidate(input),
         }),
-      );
-    },
+      ),
   });
   return { workspaceRoot, host, staged };
 }
 
 describe("localStagedApps", () => {
+  it.each(["stage", "approve"])(
+    "discards a pending migration when cancelling %s",
+    async (phase) => {
+      const { host, staged } = await openFixture();
+      const files = await loadControlTowerFiles();
+      const controller = new AbortController();
+      const stage = () =>
+        staged.stage({
+          appRoot: "personal-control-tower",
+          deferredWrites: [],
+          adapter: sourceCaptureAdapter(files),
+          signal: controller.signal,
+        });
+      const approve = ({ stageId, reviewDigest }: Awaited<ReturnType<typeof stage>>) =>
+        staged.approve({ stageId, reviewDigest, fromWindow: true, signal: controller.signal });
+      await approve(await stage());
+      const path = "personal-control-tower/expenses/operations.js";
+      files.set(path, files.get(path)! + "\n// expense v2\n");
+      const reviewed = phase === "approve" ? await stage() : null;
+      const prepare = host.prepareMigrationCandidate;
+      vi.spyOn(host, "prepareMigrationCandidate").mockImplementationOnce(async (input) => {
+        const candidate = await prepare(input);
+        controller.abort(new Error("Cancelled app update"));
+        return candidate;
+      });
+      const discard = vi.spyOn(host, "discardMigrationCandidate");
+      await expect(reviewed ? approve(reviewed) : stage()).rejects.toThrow("Cancelled app update");
+      expect(discard).toHaveBeenCalledTimes(1);
+      await expect(discard.mock.results[0]!.value).resolves.toBeUndefined();
+    },
+  );
+
   it("stages the two-Collection Personal Control Tower under .dohc/local/, approves in one action, and executes live reads and writes", async () => {
     const { workspaceRoot, host, staged } = await openFixture();
     const files = await loadControlTowerFiles();

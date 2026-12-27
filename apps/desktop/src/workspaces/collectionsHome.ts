@@ -1,8 +1,11 @@
 import type { DatasetReplicaSource } from "@dohc/app-backend-runtime/replica";
 import { parseDatasetDescription, type DatasetDescription } from "@dohc/security-contract/dataset";
 import { CollectionServerUnreachableError } from "../ipc/errorWords";
+import { workspaceRemoteMatchesCredentials } from "./chatRelayIdentity";
+import type { CloudCredentials } from "./cloudCredentialStore";
 import type { RegistryEntry, RemoteIdentity } from "./registryStore";
 import { routeEachDataset, type OwnerDatasetData } from "./remoteDataset";
+import { RELAY_FETCH_TIMEOUT_MS } from "./sharedChannels";
 
 /**
  * The server that holds a workspace's data Collections: the one it syncs
@@ -15,6 +18,40 @@ export function collectionsServer(
 ): RemoteIdentity | null {
   if (entry.shareView !== undefined) return null;
   return entry.remote ?? entry.pausedRemote ?? null;
+}
+
+/** Release a staged copy under the original server session, even if the review was cancelled. */
+export async function discardStagedServerMigration(
+  server: {
+    credentials: CloudCredentials;
+    data(signal: AbortSignal, assertCurrent: () => void): OwnerDatasetData;
+  },
+  attachmentId: symbol,
+  operation: {
+    workspace: Pick<RegistryEntry, "shareView" | "remote" | "pausedRemote"> & {
+      attachmentId: symbol;
+    };
+    signal: AbortSignal;
+    assertCurrent(): void;
+  },
+  candidate: Parameters<NonNullable<OwnerDatasetData["discardMigrationCandidate"]>>[0],
+) {
+  const assertCurrent = () => {
+    operation.assertCurrent();
+    const workspace = operation.workspace;
+    const remote = collectionsServer(workspace);
+    if (
+      workspace.attachmentId !== attachmentId ||
+      !remote ||
+      !workspaceRemoteMatchesCredentials(remote, server.credentials)
+    )
+      throw new Error("This workspace changed. Open it again.");
+  };
+  const signal = AbortSignal.any([operation.signal, AbortSignal.timeout(RELAY_FETCH_TIMEOUT_MS)]);
+  const data = server.data(signal, assertCurrent);
+  if (!data.discardMigrationCandidate)
+    throw new Error("Collection rule changes are unavailable on this host.");
+  await data.discardMigrationCandidate(candidate);
 }
 
 /** The last Collections list this computer read from the server, for reading offline. */

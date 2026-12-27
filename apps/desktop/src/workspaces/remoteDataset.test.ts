@@ -11,6 +11,7 @@ import {
   routeEachDataset,
 } from "./remoteDataset";
 import { letGoOf } from "./offlineCollectionWrites";
+import { discardStagedServerMigration } from "./collectionsHome";
 import type { OwnerDatasetData } from "./remoteDataset";
 
 const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
@@ -104,20 +105,25 @@ function fixture(shareId?: string) {
       return { datasets: [description], nextCursor: null };
     },
   );
-  const data = createRemoteDatasetData({
+  const session = {
     workspaceId: "workspace",
     ...(shareId === undefined ? {} : { shareId }),
     credentials,
     credentialGeneration: generation,
-    signal: controller.signal,
     currentCredentialGeneration: () => generation,
-    assertCurrent() {
-      if (!current) throw Error("workspace changed");
-    },
     relayJson: relay,
+  };
+  const server = {
+    credentials,
+    data: (signal: AbortSignal, assertCurrent: () => void) =>
+      createRemoteDatasetData({ ...session, signal, assertCurrent }),
+  };
+  const data = server.data(controller.signal, () => {
+    if (!current) throw Error("workspace changed");
   });
   return {
     data,
+    server,
     relay,
     controller,
     switchCredential() {
@@ -130,6 +136,42 @@ function fixture(shareId?: string) {
 }
 
 describe("remote Collection authority", () => {
+  it("releases a cancelled review's copy only in its original workspace and server session", async () => {
+    const f = fixture();
+    const attachmentId = Symbol();
+    const lifetime = new AbortController();
+    const operation = {
+      workspace: {
+        attachmentId,
+        remote: { serverUrl: f.server.credentials.serverUrl, ownerUserId: "owner" },
+      },
+      signal: lifetime.signal,
+      assertCurrent() {},
+    };
+    const candidate = { workspaceId: "workspace", datasetId: id(1), candidateId: id(9) };
+    f.controller.abort(new Error("Review cancelled"));
+    await expect(f.data.discardMigrationCandidate!(candidate)).rejects.toThrow("Review cancelled");
+    const discard = () =>
+      discardStagedServerMigration(f.server, attachmentId, operation, candidate);
+    f.relay.mockResolvedValue({ discarded: true });
+    await discard();
+    const [, path, request] = f.relay.mock.calls[0]!;
+    expect(path).toBe(`/sync/workspace/datasets/${id(1)}/discard-migration`);
+    expect(JSON.parse(String(request.body))).toEqual({ candidateId: candidate.candidateId });
+    expect(request.signal?.aborted).toBe(false);
+    operation.workspace.attachmentId = Symbol();
+    await expect(discard()).rejects.toThrow(/workspace changed/);
+    operation.workspace.attachmentId = attachmentId;
+    operation.workspace.remote.ownerUserId = "another owner";
+    await expect(discard()).rejects.toThrow(/workspace changed/);
+    operation.workspace.remote.ownerUserId = "owner";
+    f.switchCredential();
+    await expect(discard()).rejects.toThrow(/session changed/);
+    lifetime.abort(new Error("Workspace closed"));
+    await expect(discard()).rejects.toThrow("Workspace closed");
+    expect(f.relay).toHaveBeenCalledTimes(1);
+  });
+
   it("never asks a server for the tables of its changes, which an older one would refuse", async () => {
     const f = fixture();
     f.relay.mockResolvedValueOnce({

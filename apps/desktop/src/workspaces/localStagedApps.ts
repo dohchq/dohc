@@ -155,7 +155,6 @@ export interface LocalStagedAppsDependencies {
     workspaceId: string;
     datasetId: string;
     candidateId: string;
-    signal?: AbortSignal;
   }): Promise<unknown>;
   /**
    * Who approves, or a refusal when they may not give the app what it asks for. It runs before any Collection
@@ -215,8 +214,6 @@ interface StoredInProgressStep {
   migrationSha256?: string;
   checkpointSha256?: string;
 }
-
-export type StagedAppProposal = StoredStageProposal;
 
 interface StoredStageProposal {
   version: 1;
@@ -450,8 +447,6 @@ async function readVerifiedStage(
 
   const verifiedBundleFiles: ClosedAppBuild["files"] = [];
   for (const fileMeta of proposal.app.candidate.files) {
-    if (!SHA256_RE.test(fileMeta.sha256))
-      throw new Error("Staged bundle metadata is invalid. Stage the app again.");
     const bytes = await readStagedFile(
       join(bundleDir, fileMeta.sha256),
       "Staged app bundle failed integrity check. Stage the app again.",
@@ -586,6 +581,18 @@ export async function previewStagedApp(input: {
 
 export function createLocalStagedApps(deps: LocalStagedAppsDependencies) {
   const lockKey = `${deps.workspaceId}\0${deps.workspaceRoot}`;
+  // A cancelled review still owns its temporary copy until the host releases it.
+  const discardMigration = async (datasetId: string, candidateId: string) => {
+    try {
+      await deps.discardMigrationCandidate({
+        workspaceId: deps.workspaceId,
+        datasetId,
+        candidateId,
+      });
+    } catch {
+      // If the workspace closed or the host is offline, the candidate will expire.
+    }
+  };
   const discardKeyFor = (stageId: string) => `${lockKey}\0${stageId}`;
   const localState = {
     workspaceId: deps.workspaceId,
@@ -829,6 +836,13 @@ export function createLocalStagedApps(deps: LocalStagedAppsDependencies) {
           decodeUtf8(captured.find((file) => file.path === path)!.bytes);
         const schemaSql = readCaptured(definition.schemaPath);
 
+        const source = {
+          ...(alias === undefined ? {} : { alias }),
+          datasetId: definition.datasetId,
+          datasetPath: descriptorPath,
+          schemaPath: definition.schemaPath,
+          operationsPath: definition.operationsPath,
+        };
         const existing = await deps.tryApprovedArtifacts(definition.datasetId, input.signal);
         deps.assertCurrent();
         input.signal.throwIfAborted();
@@ -865,12 +879,8 @@ export function createLocalStagedApps(deps: LocalStagedAppsDependencies) {
             operationSource,
           });
           steps.push({
-            ...(alias === undefined ? {} : { alias }),
-            datasetId: definition.datasetId,
+            ...source,
             name: definition.name,
-            datasetPath: descriptorPath,
-            schemaPath: definition.schemaPath,
-            operationsPath: definition.operationsPath,
             action: "create",
             targetRevision: 1,
             targetRevisionSha256: targetRevision.revisionSha256,
@@ -902,12 +912,8 @@ export function createLocalStagedApps(deps: LocalStagedAppsDependencies) {
             schemaSql: existing.schemaSql,
           });
           steps.push({
-            ...(alias === undefined ? {} : { alias }),
-            datasetId: definition.datasetId,
+            ...source,
             name: existing.revision.definition.name,
-            datasetPath: descriptorPath,
-            schemaPath: definition.schemaPath,
-            operationsPath: definition.operationsPath,
             action: "unchanged",
             previousRevision: existing.revision.revision,
             previousRevisionSha256: existing.revision.revisionSha256,
@@ -972,12 +978,8 @@ export function createLocalStagedApps(deps: LocalStagedAppsDependencies) {
             migrationSql,
           });
           steps.push({
-            ...(alias === undefined ? {} : { alias }),
-            datasetId: definition.datasetId,
+            ...source,
             name: definition.name,
-            datasetPath: descriptorPath,
-            schemaPath: definition.schemaPath,
-            operationsPath: definition.operationsPath,
             action: "migrate",
             previousRevision: existing.revision.revision,
             previousRevisionSha256: existing.revision.revisionSha256,
@@ -989,14 +991,7 @@ export function createLocalStagedApps(deps: LocalStagedAppsDependencies) {
             changes: rows.map(formatChangeRow),
           });
         } finally {
-          await deps
-            .discardMigrationCandidate({
-              workspaceId: deps.workspaceId,
-              datasetId: definition.datasetId,
-              candidateId: candidate.candidateId,
-              signal: input.signal,
-            })
-            .catch(() => undefined);
+          await discardMigration(definition.datasetId, candidate.candidateId);
         }
       }
 
@@ -1110,11 +1105,8 @@ export function createLocalStagedApps(deps: LocalStagedAppsDependencies) {
         await mkdir(bundleDir, { recursive: true, mode: 0o700 });
         await mkdir(collectionsDir, { recursive: true, mode: 0o700 });
         try {
-          for (const file of preparedApp.files) {
-            if (!SHA256_RE.test(file.sha256))
-              throw new Error("Invalid compiled app artifact hash.");
+          for (const file of preparedApp.files)
             await writeAtomicFile(join(bundleDir, file.sha256), file.bytes);
-          }
           for (const [datasetId, blob] of capturedBlobs) {
             const colDir = join(collectionsDir, datasetId);
             await mkdir(colDir, { recursive: true, mode: 0o700 });
@@ -1514,16 +1506,7 @@ export function createLocalStagedApps(deps: LocalStagedAppsDependencies) {
                 revisionSha256: migrated.revision.revisionSha256,
               });
             } finally {
-              if (!approving) {
-                await deps
-                  .discardMigrationCandidate({
-                    workspaceId: deps.workspaceId,
-                    datasetId: step.datasetId,
-                    candidateId: candidate.candidateId,
-                    signal: input.signal,
-                  })
-                  .catch(() => undefined);
-              }
+              if (!approving) await discardMigration(step.datasetId, candidate.candidateId);
             }
           }
 
