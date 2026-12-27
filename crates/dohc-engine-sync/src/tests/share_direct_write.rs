@@ -113,6 +113,43 @@ fn hold_schema(engine: &mut EngineStore, folder: &str) {
 }
 
 #[test]
+fn record_creation_uses_the_first_matching_sequence_across_numeric_and_text_ids() {
+    let one = "shared/docs/One.md";
+    let two = "shared/docs/Two.md";
+    let first = "---\nid: rec_aaaaaaaaaaaaaaaaaaaaaaaaaa\n---\n";
+    let second = "---\nid: rec_bbbbbbbbbbbbbbbbbbbbbbbbbb\n---\n";
+    let other = "---\nid: rec_cccccccccccccccccccccccccc\n---\n";
+    let (_scratch, _db, mut engine) = proposal_fixture(&[other]);
+    seed_text_head(&mut engine, "7", one, first);
+    seed_text_head(&mut engine, "7.0", two, second);
+
+    // SQLite compares these IDs as text. The earlier key is numeric for One
+    // and text for Two. Picking either wrong creation hides the current record.
+    for (moment, id, path, text) in [
+        ("two-first", json!("7.0"), two, second),
+        ("two-later", json!(7.0), two, other),
+        ("one-first", json!(7), one, first),
+        ("one-later", json!("7"), one, other),
+    ] {
+        let mut payload = create_moment(moment, "", path, text);
+        payload["objectId"] = id;
+        journal_local_moment(&mut engine, &payload, 2_000);
+    }
+
+    let paths = [one.to_owned(), two.to_owned()];
+    let statuses =
+        read_record_creation_statuses(&engine, "ws", SHARE, &paths, &edit_grant()).unwrap();
+    assert_eq!(
+        statuses[one].original_record_id.as_deref(),
+        Some("rec_aaaaaaaaaaaaaaaaaaaaaaaaaa")
+    );
+    assert_eq!(
+        statuses[two].original_record_id.as_deref(),
+        Some("rec_bbbbbbbbbbbbbbbbbbbbbbbbbb")
+    );
+}
+
+#[test]
 fn record_creation_is_durable_offline_and_retries_the_same_submission_after_restart() {
     let text = "---\nid: rec_aaaaaaaaaaaaaaaaaaaaaaaaaa\n---\n";
     let path = "shared/docs/packing/One.md";

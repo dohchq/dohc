@@ -176,7 +176,7 @@ pub fn read_record_creation_statuses(
             // Seek from the path into the moment index. The final equality must keep
             // the snapshot's TEXT affinity: a numeric JSON ID can match a text ID.
             // Probe the raw key (+ strips affinity) and the numeric range below ''.
-            conn.query_row(
+            let mut statement = conn.prepare_cached(
                 "WITH moments AS NOT MATERIALIZED ( \
                    SELECT workspace_id,origin_id,origin_seq,payload_json, \
                      json_extract(payload_json,'$.objectId') AS object_id \
@@ -193,6 +193,8 @@ pub fn read_record_creation_statuses(
                  AND log.object_id=s.object_id \
                  AND json_extract(log.payload_json,'$.payloadBeforePath') IS NULL \
                  AND json_extract(log.payload_json,'$.operation')='write' ORDER BY log.origin_seq LIMIT 1",
+            ).map_err(SyncError::corrupt)?;
+            statement.query_row(
                 params![workspace_id, MAIN_VERSION_ID, path],
                 |row| Ok((text::prefix_from_row(conn, row, 0)?, row.get(1)?, row.get(2)?)),
             )
