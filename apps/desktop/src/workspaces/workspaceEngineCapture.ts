@@ -4519,7 +4519,7 @@ export function createWorkspaceEngineCapture(
       //   the captured version here could write the old version's
       //   projection over the active one. Nothing durable is lost: the
       //   fence replays pending materializations before any switch scans
-      //   the filesystem (lib.rs, materialize_replay_pending_for_fence).
+      //   the filesystem (materialize_replay_pending_for_fence in actor/materialization.rs).
       //
       // The debt's own timer calls the payment (wrapped in `enqueue`), and
       // so does a chain task that must drain the debt before touching the

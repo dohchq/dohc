@@ -82,10 +82,8 @@ function uncertainFailureClock(): () => void {
   };
 }
 
-// The capture exposes no retry hook, so a test that asserts a retry did NOT
-// fire waits past every rung the ladder could have scheduled (initial, then
-// doubling to the cap: 20 + 40 + 80 + 100 ms) and then some. This is the one
-// place a fixed wait remains; it is a bound on the ladder, not a guess.
+// The capture exposes no retry hook. To check that retries stopped, wait
+// through the full test schedule (20 + 40 + 80 + 100 ms) plus a margin.
 async function pastRetryRungs(): Promise<void> {
   const { initial, cap } = TEST_TEARDOWN_RETRY_MS;
   let total = 0;
@@ -400,9 +398,7 @@ async function failRendererUpdate(
 ): Promise<void> {
   const rendererDoc = new Y.Doc();
   Y.applyUpdate(rendererDoc, session.initialUpdate);
-  const before = Y.encodeStateVector(rendererDoc);
-  rendererDoc.getText("plainText").insert(0, "renderer-only edit");
-  session.applyLocalUpdate(Y.encodeStateAsUpdate(rendererDoc, before));
+  typeInto(rendererDoc, session, "renderer-only edit");
   await expect(session.settleNow()).rejects.toThrow(/closed/i);
 }
 
@@ -532,9 +528,7 @@ it("rebinds a live Y.Doc and replays renderer state after the daemon restarts", 
   rendererDoc = new Y.Doc();
   Y.applyUpdate(rendererDoc, session.initialUpdate);
   const stableDoc = session.doc;
-  const before = Y.encodeStateVector(rendererDoc);
-  rendererDoc.getText("plainText").insert(4, " survives");
-  session.applyLocalUpdate(Y.encodeStateAsUpdate(rendererDoc, before));
+  typeInto(rendererDoc, session, " survives");
 
   const settled = await session.settleNow();
   expect(settled?.content).toBe("seed survives remote");
@@ -543,9 +537,7 @@ it("rebinds a live Y.Doc and replays renderer state after the daemon restarts", 
   expect(session.doc).toBe(stableDoc);
   expect(stableDoc.getText("plainText").toString()).toBe("seed survives remote");
 
-  const beforeSecondRestart = Y.encodeStateVector(rendererDoc);
-  rendererDoc.getText("plainText").insert(13, " twice");
-  session.applyLocalUpdate(Y.encodeStateAsUpdate(rendererDoc, beforeSecondRestart));
+  typeInto(rendererDoc, session, " twice", "seed survives".length);
 
   const settledAfterSecondRestart = await session.settleNow();
   expect(settledAfterSecondRestart?.content).toBe("seed survives twice remote");
@@ -793,9 +785,7 @@ it("refuses to reopen onto another object that moved onto the path", async () =>
   expect(typed.claimedRecords).toEqual([]);
   expect(typed.session.doc.getText("plainText").toString()).toBe("old document typed");
   expect(typed.objectChanges()).toBe(1);
-  const before = Y.encodeStateVector(typed.rendererDoc);
-  typed.rendererDoc.getText("plainText").insert(0, "more ");
-  typed.session.applyLocalUpdate(Y.encodeStateAsUpdate(typed.rendererDoc, before));
+  typeInto(typed.rendererDoc, typed.session, "more ", 0);
   await expect(typed.session.settleNow()).rejects.toThrow();
   expect(typed.reopenObjectIds).toHaveLength(1);
   expect(typed.objectChanges()).toBe(1);
@@ -870,9 +860,7 @@ for (const order of ["settle failure first", "drop first"] as const) {
     });
     const rendererDoc = new Y.Doc();
     Y.applyUpdate(rendererDoc, session.initialUpdate);
-    const before = Y.encodeStateVector(rendererDoc);
-    rendererDoc.getText("plainText").insert("recorded".length, " typed");
-    session.applyLocalUpdate(Y.encodeStateAsUpdate(rendererDoc, before));
+    typeInto(rendererDoc, session, " typed");
     await wordRecorded;
 
     currentClient = claimedClient;
@@ -970,16 +958,12 @@ it("evicts a failed generation before accepting the next edit", async () => {
   const rendererDoc = new Y.Doc();
   Y.applyUpdate(rendererDoc, session.initialUpdate);
 
-  const beforeFirst = Y.encodeStateVector(rendererDoc);
-  rendererDoc.getText("plainText").insert(4, " first");
-  session.applyLocalUpdate(Y.encodeStateAsUpdate(rendererDoc, beforeFirst));
+  typeInto(rendererDoc, session, " first");
   await expect(session.settleNow()).resolves.toMatchObject({
     content: "seed first",
   });
 
-  const beforeSecond = Y.encodeStateVector(rendererDoc);
-  rendererDoc.getText("plainText").insert(10, " second");
-  session.applyLocalUpdate(Y.encodeStateAsUpdate(rendererDoc, beforeSecond));
+  typeInto(rendererDoc, session, " second");
   await expect(session.settleNow()).resolves.toMatchObject({
     content: "seed first second",
   });
@@ -1053,6 +1037,7 @@ it("an over-cap settle (content omitted from the response) leaves the engine's f
   // Past the response cap the daemon writes the full file and returns null
   // for the body. The file must stay intact.
   const onDiskBody = "pasted load-test paragraph.\n".repeat(4_000);
+  expect(Buffer.byteLength(onDiskBody)).toBeGreaterThan(48 * 1024);
   const { rootPath, session, capture, states, onError } = await settleWithoutContent(
     "overcap",
     "load.md",
@@ -1060,7 +1045,6 @@ it("an over-cap settle (content omitted from the response) leaves the engine's f
   );
   const onDisk = await readFile(join(rootPath, "load.md"), "utf8");
   expect(onDisk).toBe(onDiskBody);
-  expect(onDisk.length).toBeGreaterThan(48 * 1024);
   expect(states).toContain("saved");
   expect(states).not.toContain("error");
   expect(onError).not.toHaveBeenCalled();
@@ -1380,10 +1364,11 @@ function typeInto(
   rendererDoc: Y.Doc,
   session: { applyLocalUpdate: (update: Uint8Array) => void },
   text: string,
+  index?: number,
 ): void {
   const before = Y.encodeStateVector(rendererDoc);
   const body = rendererDoc.getText("plainText");
-  body.insert(body.length, text);
+  body.insert(index ?? body.length, text);
   session.applyLocalUpdate(Y.encodeStateAsUpdate(rendererDoc, before));
 }
 
@@ -1889,7 +1874,6 @@ it("does not duplicate the document when the reopen finds no durable lineage", a
   await session.close();
 
   expect(state.settled.at(-1)).toBe("Anchor paragraph. PRE_KILL");
-  expect(state.settled.at(-1)?.match(/Anchor paragraph\./g)).toHaveLength(1);
   // The first open seeds; every replacement declines, because the canonical doc
   // already holds the document and will replay it.
   expect(state.seedRequests).toEqual([true, false]);
@@ -2379,16 +2363,8 @@ async function lockedRebindCapture(
   return { capture, state, loopback, workspaceId, rootPath };
 }
 
-/**
- * Open a document and journal one local edit through a renderer mirror.
- *
- * This is the prologue a debt test needs before it can put the path under a
- * lock, and nothing more. Everything a test actually asserts on — when the
- * lock goes on, which failure the fake raises, the order of close and delete,
- * what the journal ends up holding — stays written out in the test, because in
- * most of these the ORDER is the point. A test whose prologue differs at all
- * keeps its own; four do.
- */
+// Seed the edit before exercising the order of locks, closes and deletes.
+// Insert at the start even when a reopened page already has journaled text.
 async function openWithOneEdit(
   capture: WorkspaceEngineCapture,
   text: string,
@@ -2460,23 +2436,11 @@ it("absorbs a busy journal refusal instead of rebinding the generation", async (
 });
 
 it("re-arms a pending locked settle on the generation that replaces a dead one", async () => {
-  // The locked retry ladder lives in the generation and dies
-  // with it. The adoption must ask the replacement to settle when a locked
-  // write is pending, or a lock released after a daemon restart leaves the
-  // artifact stale until an unrelated edit. (A still-held lock at that point
-  // re-enters the provider's own ladder — pinned by the client-package test
-  // "an explicit flush that hits the lock arms the retry too".)
+  // A restart discards the old provider's retry timer. The replacement must
+  // settle the pending edit so it reaches disk without another keystroke.
+  // If the lock still holds, that settle starts the new provider's retries.
   const { capture, state } = await lockedRebindCapture("dohc-ydoc-locked-rebind-");
-  const session = await capture.openYDocSession({
-    path: "note.md",
-    onRemoteUpdate: () => undefined,
-  });
-
-  const rendererDoc = new Y.Doc();
-  Y.applyUpdate(rendererDoc, session.initialUpdate);
-  const before = Y.encodeStateVector(rendererDoc);
-  rendererDoc.getText("plainText").insert(0, "locked edit");
-  await session.applyLocalUpdate(Y.encodeStateAsUpdate(rendererDoc, before));
+  const { session } = await openWithOneEdit(capture, "locked edit");
 
   state.locked = true;
   await expect(session.settleNow()).rejects.toThrow("file-locked");
@@ -2500,16 +2464,8 @@ it("replays no deletion history and settles nothing after the file changed outsi
   // The replacement lacks nothing, so nothing may be journaled into it, and
   // after a stale-target refusal nothing may settle over the outside change.
   const { capture, state } = await lockedRebindCapture("dohc-ydoc-stale-delete-");
-  const session = await capture.openYDocSession({
-    path: "note.md",
-    onRemoteUpdate: () => undefined,
-  });
-  const rendererDoc = new Y.Doc();
-  Y.applyUpdate(rendererDoc, session.initialUpdate);
-  let before = Y.encodeStateVector(rendererDoc);
-  rendererDoc.getText("plainText").insert(0, "abc");
-  await session.applyLocalUpdate(Y.encodeStateAsUpdate(rendererDoc, before));
-  before = Y.encodeStateVector(rendererDoc);
+  const { session, mirror: rendererDoc } = await openWithOneEdit(capture, "abc");
+  const before = Y.encodeStateVector(rendererDoc);
   rendererDoc.getText("plainText").delete(1, 1);
   await session.applyLocalUpdate(Y.encodeStateAsUpdate(rendererDoc, before));
 
@@ -2537,7 +2493,7 @@ it("a rename after a version-switch stand-down refuses instead of saving stale c
   // would read the fence's stand-down as a landed write and record the stale
   // pre-lock disk artifact under the new name.
   //
-  // The Rust engine's fence (`materialize_replay_pending_for_fence`, lib.rs)
+  // The Rust engine's fence (`materialize_replay_pending_for_fence`)
   // replays this write before a switch can succeed, but that replay is a
   // daemon-internal operation this desktop session never opens a provider
   // for, so it never reaches `onSettled` and never clears this JS-side
@@ -2830,17 +2786,10 @@ it.each(["quit", "close"] as const)(
 );
 
 it("a suppressed retry's dirty-session refusal discharges through evict instead of wedging the lease", async () => {
-  // Forcing `settleOnRefusal: false` on a suppressed
-  // retry (the test above) can meet a daemon that refuses the
-  // non-settling release because the session still holds unsettled state —
-  // `ydoc-unsettled-close` — and that refusal is terminal, not transient
-  // (`isTransientEngineRefusal` names only file-locked and
-  // engine-store-busy). Left as a plain rethrow, `scheduleTransientCloseRetry`
-  // never re-arms, and the live entry stays registered with the daemon's
-  // lease held — every later open of the path refuses busy until restart.
-  // The evict discharge the orphan path already uses on this exact refusal
-  // must cover the suppressed-and-refused shape too: nothing is lost (the
-  // durable lineage survives an evict), and nothing is stranded.
+  // After a delete, settling on a refused close could recreate the file.
+  // With `settleOnRefusal: false`, a dirty session can instead get the
+  // terminal refusal `ydoc-unsettled-close`. Eviction releases the lease
+  // and preserves the durable lineage so the next open can succeed.
   const { capture, state } = await lockedRebindCapture(
     "dohc-ydoc-close-retry-unsettled-discharge-",
   );
@@ -2870,7 +2819,6 @@ it("a suppressed retry's dirty-session refusal discharges through evict instead 
     path: "note.md",
     onRemoteUpdate: () => undefined,
   });
-  expect(reopened).toBeTruthy();
   await reopened.close({ settle: false });
   await capture.stop();
 });
@@ -3006,12 +2954,9 @@ it("a folder move settles and closes a live child session before opening its win
   );
 
   const finishMove = await capture.beginFileRename("dir", "moved");
-  // GREEN proof 1: the child's edit landed through the move's own vacate
-  // settle, before the window ever opened — not through some later,
-  // racing settle.
+  // The move must settle the child before it opens the rename window.
   expect(state.settledContents).toEqual(["child settles before the window opens"]);
-  // GREEN proof 2: the session is already gone, so closing it again is a
-  // harmless no-op instead of a fresh settle racing the window.
+  // Closing the released session again must leave the window undisturbed.
   const settlesAtClose = state.settleCalls.length;
   await session.close();
   expect(state.settleCalls).toHaveLength(settlesAtClose);
@@ -3128,12 +3073,12 @@ it("refused renames never stack more than one retry ladder", async () => {
     const settlesAfterRenames = state.settleCalls.length;
 
     // Stacked ladders wake at 1 s, 2 s, and 4 s. One replacement timer
-    // waits beyond this window, so the original generous count bound still applies.
+    // waits beyond this window.
     await advanceAndDrain(4_000);
     const attemptsWhileLocked = state.settleCalls.length - settlesAfterRenames;
     expect(attemptsWhileLocked).toBeLessThanOrEqual(1);
 
-    // Keep the original recovery budget, then observe two more seconds for duplicates.
+    // Allow up to 15 seconds for recovery, then watch for duplicates for two more.
     state.locked = false;
     for (
       let elapsed = 0;
@@ -3256,14 +3201,9 @@ it("a cancelled debt whose release is refused keeps retrying that release", asyn
   // to chase the write would reopen the DELETED path and settle the file
   // back into existence.
   //
-  // The release itself is the subtler half.
-  // `settle: false` does not promise the file is left alone: the provider
-  // escalates a refused release to a settling close to preserve pending
-  // edits, and that close materializes. A cancelled debt must therefore
-  // release with `settleOnRefusal: false`. This assertion is what catches
-  // it — but only since the fake models the escalation; before that it
-  // passed while the real provider recreated the file.
-  // Long enough for two more rungs of the ladder.
+  // A provider can escalate a refused release to a settling close, even
+  // with `settle: false`. The fake models that escalation so a missing
+  // `settleOnRefusal: false` would show up as another write here.
   await pastRetryRungs();
   expect(state.generation).toBe(generationBeforeCancel);
   expect(state.settledContents).toHaveLength(settlesBeforeCancel);
@@ -3296,9 +3236,7 @@ it("a settle the engine refuses for good stops the ladder and says why", async (
   expect(stopMessage).toContain("note.md");
   expect(stopMessage).toContain("history");
 
-  // The liveness proof: the ladder is done. Left armed, the 2s and 4s rungs
-  // both wake inside this window and reopen a session for the same
-  // permanent refusal.
+  // A retry after this permanent refusal would reopen the session and settle again.
   const settlesAtStandDown = state.settleCalls.length;
   const generationAtStandDown = state.generation;
   await pastRetryRungs();
@@ -3349,9 +3287,7 @@ it("a settle that committed but wrote nothing stops the ladder and names the sym
 
   expect(state.settledContents).toHaveLength(0);
 
-  // The liveness proof: the ladder is done. Left armed, its next two rungs
-  // both wake inside this window and reopen a session for the same
-  // permanent condition.
+  // Further retries would reopen the session while the symlink still blocks the write.
   const settlesAtStandDown = state.settleCalls.length;
   const generationAtStandDown = state.generation;
   await pastRetryRungs();
@@ -3360,16 +3296,8 @@ it("a settle that committed but wrote nothing stops the ladder and names the sym
   await capture.stop();
 }, 40_000);
 
-it("a materialized settle after reopening a stood-down path clears the marker and re-enables the rename", async () => {
-  // Only proof clears the marker: a
-  // settle the engine reports as materialized, which is the moment "its
-  // last edit reached disk" becomes true. This is the recovery every
-  // stand-down message already prescribes ("open it to write it again"),
-  // finished all the way through to a real save instead of stopping at
-  // the open.
-  const { capture, state, rootPath } = await lockedRebindCapture(
-    "dohc-ydoc-standdown-settle-clears-",
-  );
+async function standDownOnSymlink(prefix: string) {
+  const { capture, state, rootPath } = await lockedRebindCapture(prefix);
   await writeFile(join(rootPath, "note.md"), "stale pre-lock artifact\n", "utf8");
   const { session } = await openWithOneEdit(capture, "never written");
 
@@ -3386,15 +3314,13 @@ it("a materialized settle after reopening a stood-down path clears the marker an
     .not.toHaveLength(0);
 
   state.unmaterialized = false;
-  const reopened = await capture.openYDocSession({
-    path: "note.md",
-    onRemoteUpdate: () => undefined,
-  });
-  const mirror = new Y.Doc();
-  Y.applyUpdate(mirror, reopened.initialUpdate);
-  const before = Y.encodeStateVector(mirror);
-  mirror.getText("plainText").insert(0, "recovered edit");
-  await reopened.applyLocalUpdate(Y.encodeStateAsUpdate(mirror, before));
+  return { capture, state, rootPath };
+}
+
+it("a materialized settle after reopening a stood-down path clears the marker and re-enables the rename", async () => {
+  // The marker clears once the engine confirms the reopened page reached disk.
+  const { capture, state } = await standDownOnSymlink("dohc-ydoc-standdown-settle-clears-");
+  const { session: reopened } = await openWithOneEdit(capture, "recovered edit");
   await reopened.settleNow();
   // Anti-vacuity: this settle is what cleared it, not some unrelated path.
   // (The doc carries the journaled "never written" text too — the recovery
@@ -3408,22 +3334,9 @@ it("a materialized settle after reopening a stood-down path clears the marker an
 });
 
 it("a delete during a rename clears the given-up write on its destination, even when the move fails", async () => {
-  const { capture, state, rootPath } = await lockedRebindCapture(
+  const { capture, state, rootPath } = await standDownOnSymlink(
     "dohc-ydoc-rename-destination-marker-",
   );
-  await writeFile(join(rootPath, "note.md"), "stale pre-lock artifact\n", "utf8");
-  const { session } = await openWithOneEdit(capture, "never written");
-  state.locked = true;
-  state.replicated = true;
-  await expect(session.close()).rejects.toThrow(/released, but its pre-close settle failed/);
-  state.locked = false;
-  state.unmaterialized = true;
-  await expect
-    .poll(() => state.errorMessages.filter((message) => message.includes("symlink")), {
-      timeout: 15_000,
-    })
-    .not.toHaveLength(0);
-  state.unmaterialized = false;
 
   await writeFile(join(rootPath, "draft.md"), "draft\n", "utf8");
   const finish = await capture.beginFileRename("draft.md", "note.md");
@@ -3900,9 +3813,7 @@ it("Duplicate settles the source and leaves its session and write admission inta
       async () => {
         expect(state.closeCalls).toEqual([]);
         expect(state.settledContents).toContain("first edit");
-        const before = Y.encodeStateVector(mirror);
-        mirror.getText("plainText").insert(0, "still typing ");
-        await session.applyLocalUpdate(Y.encodeStateAsUpdate(mirror, before));
+        typeInto(mirror, session, "still typing ", 0);
       },
       () => [],
     );
