@@ -118,9 +118,8 @@ function bindingMatchesWorkspace<Workspace extends { rootPath: string }>(
  * Owns process-local state whose identity is one attached physical workspace.
  *
  * A workspace id is only a lookup key. Each attachment gets an unforgeable
- * binding with one canonical root. `invalidate` retires that binding even when
- * the same id and root are registered again, so old work cannot survive an
- * absent-to-identical transition.
+ * binding with one canonical root. Registering the same id and root again
+ * after retirement gives the new attachment a fresh binding.
  */
 export function createWorkspaceAuthorityOwner<
   Workspace extends { workspaceId: string; rootPath: string },
@@ -156,17 +155,23 @@ export function createWorkspaceAuthorityOwner<
     return { canonicalRootPath, rootKeys: rootKeys(canonicalRootPath) };
   }
 
-  function ownerOf(keys: readonly string[]): AuthorityRecord<Workspace, State> | undefined {
-    return keys.map((key) => recordsByRootKey.get(key)).find((record) => record !== undefined);
-  }
-
-  function blockerOf(
-    keys: readonly string[],
-    allowed?: WorkspaceAuthorityReservation,
-  ): WorkspaceAuthorityReservation | undefined {
-    return keys
-      .map((key) => blockedRootKeys.get(key))
-      .find((reservation) => reservation !== undefined && reservation !== allowed);
+  function assertRootFree(keys: readonly string[], allowed?: WorkspaceAuthorityReservation): void {
+    for (const key of keys) {
+      const owner = recordsByRootKey.get(key);
+      if (owner) {
+        throw new Error(
+          `This folder is already attached as workspace ${owner.binding.workspaceId}.`,
+        );
+      }
+    }
+    for (const key of keys) {
+      const reservation = blockedRootKeys.get(key);
+      if (reservation && reservation !== allowed) {
+        throw new Error(
+          `This folder is blocked by failed cleanup for workspace ${reservation.workspaceId}.`,
+        );
+      }
+    }
   }
 
   function release<Holder>(
@@ -180,12 +185,7 @@ export function createWorkspaceAuthorityOwner<
   }
 
   function createReservationState(keys: readonly string[]): WorkspaceAuthorityReservationState {
-    let resolve!: () => void;
-    let reject!: (error: unknown) => void;
-    const settled = new Promise<void>((resolvePromise, rejectPromise) => {
-      resolve = resolvePromise;
-      reject = rejectPromise;
-    });
+    const { promise: settled, resolve, reject } = Promise.withResolvers<void>();
     void settled.catch(() => undefined);
     return { rootKeys: keys, settled, resolve, reject, cleanup: null };
   }
@@ -231,30 +231,18 @@ export function createWorkspaceAuthorityOwner<
     allowedReservation?: WorkspaceAuthorityReservation,
   ): AuthorityRecord<Workspace, State> {
     const { canonicalRootPath, rootKeys: keys } = root;
-    const rootOwner = ownerOf(keys);
-    if (rootOwner) {
-      throw new Error(
-        `This folder is already attached as workspace ${rootOwner.binding.workspaceId}.`,
-      );
-    }
-    const blockedReservation = blockerOf(keys, allowedReservation);
-    if (blockedReservation) {
-      throw new Error(
-        `This folder is blocked by failed cleanup for workspace ${blockedReservation.workspaceId}.`,
-      );
-    }
+    assertRootFree(keys, allowedReservation);
     const binding = Object.freeze({
       attachmentId: Symbol(`workspace-attachment:${workspace.workspaceId}`),
       workspaceId: workspace.workspaceId,
       registeredRootPath: workspace.rootPath,
       canonicalRootPath,
     }) as WorkspaceAuthorityBinding<Workspace>;
-    let resolveDrained!: () => void;
-    let rejectDrained!: (error: unknown) => void;
-    const drained = new Promise<void>((resolve, reject) => {
-      resolveDrained = resolve;
-      rejectDrained = reject;
-    });
+    const {
+      promise: drained,
+      resolve: resolveDrained,
+      reject: rejectDrained,
+    } = Promise.withResolvers<void>();
     const record = {
       binding,
       rootKeys: keys,
@@ -285,7 +273,7 @@ export function createWorkspaceAuthorityOwner<
     if (current?.retired) {
       throw new Error("This workspace was closed. Open it again.");
     }
-    if (current && !current.retired && bindingMatchesWorkspace(current.binding, workspace)) {
+    if (current && bindingMatchesWorkspace(current.binding, workspace)) {
       return current;
     }
     if (current) {
@@ -353,6 +341,18 @@ export function createWorkspaceAuthorityOwner<
     return record;
   }
 
+  function useLease<Result>(
+    lease: WorkspaceAuthorityLease<Workspace, State>,
+    work: (lease: WorkspaceAuthorityLease<Workspace, State>) => Result | Promise<Result>,
+  ): Promise<Result> {
+    try {
+      return Promise.resolve(work(lease)).finally(() => lease.release());
+    } catch (error) {
+      lease.release();
+      return Promise.reject(error);
+    }
+  }
+
   function operationForLease(
     lease: WorkspaceAuthorityLease<Workspace, State>,
   ): WorkspaceAuthorityOperation<Workspace, State> {
@@ -392,18 +392,7 @@ export function createWorkspaceAuthorityOwner<
       throw new Error(`Workspace ${workspace.workspaceId} is already registered.`);
     }
     const root = authorityRoot(workspace.rootPath);
-    const rootOwner = ownerOf(root.rootKeys);
-    if (rootOwner) {
-      throw new Error(
-        `This folder is already attached as workspace ${rootOwner.binding.workspaceId}.`,
-      );
-    }
-    const blockedReservation = blockerOf(root.rootKeys);
-    if (blockedReservation) {
-      throw new Error(
-        `This folder is blocked by failed cleanup for workspace ${blockedReservation.workspaceId}.`,
-      );
-    }
+    assertRootFree(root.rootKeys);
     slot.registrationBlocked = true;
     return { slot, root };
   }
@@ -573,15 +562,11 @@ export function createWorkspaceAuthorityOwner<
       void cleanupOperation.then(
         () => {
           reservationState.resolve();
-          if (reservationStates.get(reservation) === reservationState) {
-            reservationStates.delete(reservation);
-          }
+          reservationStates.delete(reservation);
         },
         (error: unknown) => {
           reservationState.reject(error);
-          if (reservationStates.get(reservation) === reservationState) {
-            reservationStates.delete(reservation);
-          }
+          reservationStates.delete(reservation);
         },
       );
       await cleanupOperation;
@@ -618,50 +603,25 @@ export function createWorkspaceAuthorityOwner<
       }
     },
 
-    acquireBinding(
-      binding: WorkspaceAuthorityBinding<Workspace>,
-    ): WorkspaceAuthorityLease<Workspace, State> {
-      return leaseRecord(recordForBinding(binding));
-    },
-
     withAuthority<Result>(
       workspaceId: string,
       work: (lease: WorkspaceAuthorityLease<Workspace, State>) => Result | Promise<Result>,
     ): Promise<Result> {
-      const lease = this.acquire(workspaceId);
-      try {
-        return Promise.resolve(work(lease)).finally(() => lease.release());
-      } catch (error) {
-        lease.release();
-        return Promise.reject(error);
-      }
+      return useLease(this.acquire(workspaceId), work);
     },
 
     withBinding<Result>(
       binding: WorkspaceAuthorityBinding<Workspace>,
       work: (lease: WorkspaceAuthorityLease<Workspace, State>) => Result | Promise<Result>,
     ): Promise<Result> {
-      const lease = this.acquireBinding(binding);
-      try {
-        return Promise.resolve(work(lease)).finally(() => lease.release());
-      } catch (error) {
-        lease.release();
-        return Promise.reject(error);
-      }
+      return useLease(leaseRecord(recordForBinding(binding)), work);
     },
 
     withOperation<Result>(
       workspaceId: string,
       work: (operation: WorkspaceAuthorityOperation<Workspace, State>) => Result | Promise<Result>,
     ): Promise<Result> {
-      const lease = this.acquire(workspaceId);
-      try {
-        const operation = operationForLease(lease);
-        return Promise.resolve(work(operation)).finally(() => lease.release());
-      } catch (error) {
-        lease.release();
-        return Promise.reject(error);
-      }
+      return useLease(this.acquire(workspaceId), (lease) => work(operationForLease(lease)));
     },
 
     async retireBinding(
@@ -687,16 +647,6 @@ export function createWorkspaceAuthorityOwner<
         if (slot?.current === record) slot.current = null;
         release(recordsByRootKey, record.rootKeys, record);
       }
-    },
-
-    async invalidate(workspaceId: string): Promise<void> {
-      const slot = slotFor(workspaceId);
-      const current = slot.current;
-      if (current) retire(current);
-      if (!current) return;
-      await current.drained;
-      if (slot.current === current) slot.current = null;
-      release(recordsByRootKey, current.rootKeys, current);
     },
 
     close(): Promise<void> {

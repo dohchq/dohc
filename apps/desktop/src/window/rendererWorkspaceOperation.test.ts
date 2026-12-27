@@ -26,9 +26,10 @@ describe("renderer workspace operation runner", () => {
       canonicalizeRoot: (rootPath: string) => rootPath,
       createState: () => ({}),
     });
+    const binding = owner.currentBinding("workspace");
     const session: TestSession = {
       workspaceId: "workspace",
-      attachmentId: owner.currentBinding("workspace").attachmentId,
+      attachmentId: binding.attachmentId,
       generation: 1,
       isCurrent: () => true,
     };
@@ -50,7 +51,7 @@ describe("renderer workspace operation runner", () => {
     });
 
     await entered.promise;
-    const retiring = owner.invalidate("workspace");
+    const retiring = owner.retireBinding(binding, { removeBinding() {} });
     try {
       resume.resolve();
       await expect(pending).rejects.toThrow("This workspace was closed. Open it again.");

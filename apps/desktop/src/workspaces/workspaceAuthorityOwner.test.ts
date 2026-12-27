@@ -11,6 +11,24 @@ interface Workspace {
 }
 
 describe("workspace authority owner", () => {
+  it("rejects failed work and releases its lease, but throws on acquiring a retired binding", async () => {
+    const owner = createWorkspaceAuthorityOwner({
+      findWorkspace: () => ({ workspaceId: "workspace", rootPath: "root" }),
+      canonicalizeRoot: (path) => path,
+      createState: () => ({}),
+    });
+    const binding = owner.currentBinding("workspace");
+    const failure = new Error("work failed");
+    await expect(
+      owner.withBinding(binding, () => {
+        throw failure;
+      }),
+    ).rejects.toBe(failure);
+
+    await owner.retireBinding(binding, { removeBinding() {} });
+    expect(() => owner.withBinding(binding, () => undefined)).toThrow("This workspace was closed.");
+  });
+
   it("keeps the registry and tombstone until every finalizer finishes", async () => {
     let workspace: Workspace | null = {
       workspaceId: "workspace",

@@ -428,8 +428,9 @@ describe("desktop CLI workspace context", () => {
       ok: true,
       workspaceId: "workspace",
     });
-    const retired = f.authorities.invalidate("workspace");
-    await retired;
+    await f.authorities.retireBinding(f.authorities.currentBinding("workspace"), {
+      removeBinding() {},
+    });
     await expect(context.stopSync!()).rejects.toThrow(
       "This workspace changed while this ran. Try again.",
     );
@@ -629,8 +630,9 @@ describe("raw fileMove and fileDelete socket requests", () => {
         recordDisk: async () => ["folder/tracked.txt"],
         delete: async () => {
           await expect(lstat(join(f.root, "folder"))).rejects.toMatchObject({ code: "ENOENT" });
-          attachmentId = f.authorities.currentBinding(f.workspace.workspaceId).attachmentId;
-          drained = f.authorities.invalidate(f.workspace.workspaceId);
+          const binding = f.authorities.currentBinding(f.workspace.workspaceId);
+          attachmentId = binding.attachmentId;
+          drained = f.authorities.retireBinding(binding, { removeBinding() {} });
           return "delete-moment";
         },
         moveFile: async () => false,

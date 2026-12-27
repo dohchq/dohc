@@ -84,7 +84,7 @@ describe("desktop workspace callbacks", () => {
     const original = test.attach();
     const oldRelay = test.callbacks.createRelayOnChange(original);
     const held = test.authorities.acquire(original.workspaceId);
-    const retired = test.authorities.invalidate(original.workspaceId);
+    const retired = test.authorities.retireBinding(held.binding, { removeBinding() {} });
     try {
       test.callbacks.onWatcherBatch(original, events);
       oldRelay({ files: true });
@@ -114,7 +114,9 @@ describe("desktop workspace callbacks", () => {
       pathSetChanged: false,
     });
     expect(test.scanWorkspace).toHaveBeenCalledExactlyOnceWith(original.workspaceId);
-    await test.authorities.invalidate(replacement.workspaceId);
+    await test.authorities.retireBinding(test.authorities.currentBinding(replacement.workspaceId), {
+      removeBinding() {},
+    });
     expect(test.disposed).toEqual([original.attachmentId, replacement.attachmentId]);
   });
 });
