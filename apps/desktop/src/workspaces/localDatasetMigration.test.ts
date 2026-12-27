@@ -5,12 +5,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { sourceCaptureAdapter } from "../testing/sourceCaptureAdapter";
-import type { DatasetDefinition, DatasetRevision } from "@dohc/security-contract/dataset";
+import type { DatasetRevision } from "@dohc/security-contract/dataset";
 import {
   createLocalDatasetHost,
   type LocalDatasetHost,
   type LocalDatasetHostOptions,
 } from "./localDatasetHost";
+import { id, itemsDefinition } from "../testing/itemsDataset";
 import { createDatasetFixtureCompiler } from "../testing/datasetFixtureCompiler";
 import { unguardedCollections } from "../testing/collectionsHolder";
 import { collectionReview } from "../testing/collectionReview";
@@ -19,55 +20,12 @@ import { describeDatasetRevision } from "@dohc/security-contract/dataset-artifac
 
 const compileFixture = createDatasetFixtureCompiler();
 
-const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
-const definition: DatasetDefinition = {
-  formatVersion: 1,
-  datasetId: id(1),
-  name: "Items",
-  schemaPath: "items/schema.sql",
+const definition = itemsDefinition({
   operationsPath: "items/operations.ts",
-  tables: [
-    {
-      tableId: id(2),
-      name: "Items",
-      sqlName: "items",
-      primaryKey: "id",
-      fields: [
-        { fieldId: id(3), name: "ID", sqlColumn: "id", type: "text", required: true, unique: true },
-        {
-          fieldId: id(4),
-          name: "Name",
-          sqlColumn: "name",
-          type: "text",
-          required: true,
-          unique: false,
-        },
-      ],
-    },
-  ],
-  operations: [
-    {
-      operationId: id(5),
-      name: "list",
-      label: "List",
-      tableId: id(2),
-      kind: "read",
-      access: "owner",
-      readOnly: true,
-      fieldIds: [id(3), id(4)],
-    },
-    {
-      operationId: id(6),
-      name: "add",
-      label: "Add",
-      tableId: id(2),
-      kind: "create",
-      access: "owner",
-      readOnly: false,
-      fieldIds: [id(4)],
-    },
-  ],
-};
+  access: "owner",
+  listLabel: "List",
+  addLabel: "Add",
+});
 const schema = "CREATE TABLE items(id TEXT PRIMARY KEY NOT NULL,name TEXT NOT NULL);";
 const source = `globalThis.operations={list(ctx:any){return ctx.db.query('SELECT * FROM items ORDER BY id');},
   add(ctx:any,input:any){ctx.db.execute('INSERT INTO items(id,name) VALUES(?,?)',[ctx.requestId,input.name]);return input.name;}};`;
