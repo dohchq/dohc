@@ -8,7 +8,7 @@ import {
   type OpenQuestionStore,
 } from "../server/openQuestions";
 import type { OutboxState } from "../server/outbox";
-import type { ChatMessage, ChatThread, MissingChat } from "../server/workspaceReads";
+import type { ChatGroup, ChatMessage, ChatThread, MissingChat } from "../server/workspaceReads";
 import { allClear, createDecisionStack, LANDS_MS, questionId } from "./decisionStack";
 import {
   answerLookup,
@@ -44,7 +44,7 @@ const message = (n: number, fields: Partial<ChatMessage> = {}): ChatMessage =>
     ...fields,
   });
 
-function harness(first: readonly number[]) {
+function harness(first: readonly number[], chats: readonly ChatGroup[] = []) {
   // The server: how the thread of question n, `t<n>`, has it.
   const threads = new Map<string, "open" | "resolved" | "missing" | "fails">();
   for (const n of first) threads.set(`t${n}`, "open");
@@ -162,7 +162,7 @@ function harness(first: readonly number[]) {
           : { kind: "thread", id: threadId, title: "", messages };
       return { value, cursor: "0.0.0" };
     },
-    readChats: async () => ({ value: [], cursor: "0.0.0" }),
+    readChats: async () => ({ value: chats, cursor: "0.0.0" }),
   });
   const answers = (target: MessageTarget) =>
     answerLookup(outbox.state(), SCOPE)(target.workspaceId, target.messageId);
@@ -239,6 +239,46 @@ function harness(first: readonly number[]) {
     clear: () => allClear(stack.state()),
   };
 }
+
+it("limits evidence to the current verified Room and confirmed list while the draft stays put", async () => {
+  const room: ChatGroup = {
+    kind: "group",
+    type: "chat",
+    id: "g1",
+    name: "Trip",
+    fileFolder: "canvas-55e68ef7-be4f-4947-9c76-96257a980faf",
+    channelWireId: "wire",
+    threadIds: ["t1"],
+    unreadCount: 0,
+    unreadThreadIds: [],
+    unreadByThread: {},
+    messagesByThread: {},
+  };
+  const h = harness([1, 2], [room, { ...room, id: "g2", kind: "agent", threadIds: ["t2"] }]);
+  const scope = () => {
+    const view = h.stack.state();
+    return view.kind === "question" ? view.evidence : null;
+  };
+  await h.lists([1, 2]);
+  expect(scope()).toEqual({ workspaceId: "w1", asOf: 1 });
+  h.drafts.set(id(1), { selection: null, otherText: "Let's keep" });
+  h.publish({ confirmed: false, problem: "offline" });
+  expect(scope()).toBeNull();
+  await h.lists([1, 2]);
+  expect(scope()).toEqual({ workspaceId: "w1", asOf: 2 });
+  h.skip();
+  expect(h.top()).toBe("q2 open");
+  expect(scope()).toBeNull();
+  h.skip();
+  h.stack.unskip();
+  expect(scope()).toBeNull();
+  await h.flush();
+  expect(scope()).toEqual({ workspaceId: "w1", asOf: 2 });
+  expect(h.drafts.get(id(1))?.otherText).toBe("Let's keep");
+  await h.lists([2]);
+  expect(scope()).toBeNull();
+  expect(h.drafts.get(id(1))?.otherText).toBe("Let's keep");
+});
 
 it("shows a question only once its thread shows it open, reading only it and the next", async () => {
   const h = harness([1, 2, 3]);

@@ -17,6 +17,8 @@ import type { AnswerActions } from "../conversation/useOutbox";
 import { WakeState } from "../conversation/WakeState";
 import { useTheme } from "../theme";
 import type { NoticeAnswerView } from "./phoneNotice";
+import type { EvidenceScope } from "./decisionStack";
+import { linkedQuestion, QuestionEvidence } from "./QuestionEvidence";
 import { symbolFallback } from "../symbolFallback";
 
 // An agent's question in its Notice's row. Collapsed, the row shows where the question stands, in its one element.
@@ -56,6 +58,7 @@ export function NoticeAnswer({
   stackedAs,
   landing = false,
   questionRef,
+  evidence,
 }: {
   answer: NoticeAnswerView;
   stackedAs?: string;
@@ -63,6 +66,7 @@ export function NoticeAnswer({
   landing?: boolean;
   /** The question's own element, for VoiceOver's focus. */
   questionRef?: Ref<ViewInstance>;
+  evidence?: EvidenceScope | null;
 }) {
   const theme = useTheme();
   const { question, decision, editing, actions } = answer;
@@ -107,6 +111,8 @@ export function NoticeAnswer({
   const polls = decision.options.length > 0;
   const drafts = useContext(PollDrafts);
   const stacked = stackedAs !== undefined;
+  const body = question?.body;
+  const linked = useMemo(() => (stacked && body ? linkedQuestion(body) : null), [stacked, body]);
   const pollDraftKey = stackedAs ?? (open ? `notice:${editing}:${question.id}` : undefined);
   // Text left when another answer won, or before its question was read again.
   const fieldless = !open || (polls && choices.blocked);
@@ -123,13 +129,14 @@ export function NoticeAnswer({
         <View
           ref={questionRef}
           accessible
-          accessibilityLabel={`${question.authorName}. ${question.body}`}
+          accessibilityLabel={`${question.authorName}. ${linked?.text ?? question.body}`}
           style={stacked ? styles.stacked : [styles.question, { borderLeftColor: theme.line }]}
         >
           <Text style={[styles.author, { color: theme.ink }]}>{question.authorName}</Text>
-          <Text style={[styles.body, { color: theme.ink }]}>{question.body}</Text>
+          <Text style={[styles.body, { color: theme.ink }]}>{linked?.text ?? question.body}</Text>
         </View>
       ) : null}
+      {linked && evidence ? <QuestionEvidence scope={evidence} links={linked.links} /> : null}
       {open && polls && !stacked ? <ReplyContext to={to} onCancel={cancelPoll} /> : null}
       <DecisionCard
         message={asked}

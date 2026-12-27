@@ -1,3 +1,4 @@
+import { isCanvasFolder } from "@dohc/workspace-contracts/canvas";
 import type { OutboxRecord } from "../conversation/conversationWrites";
 import { decisionOf } from "../conversation/decisionAnswers";
 import type { SignIn } from "../server/account";
@@ -55,10 +56,22 @@ export const candidateOf = (record: NoticeRecord, list: WorkspaceList) =>
 export const targetKey = (target: { readonly workspaceId: string; readonly threadId: string }) =>
   JSON.stringify([target.workspaceId, target.threadId]);
 
-/** Whether a chat list names `threadId` as a post's thread. A list that doesn't name it says it's no post. */
+/** The same chat list that places the reply identifies an owner's Room by its channel and canvas folder. */
+function placementOf(chats: readonly ChatGroup[], threadId: string) {
+  const group = chats.find((each) => each.threadIds.includes(threadId));
+  const post = group?.postThreadIds?.includes(threadId) === true;
+  const room =
+    !post &&
+    group?.kind === "group" &&
+    group.type === "chat" &&
+    !group.archived &&
+    !!group.channelWireId &&
+    isCanvasFolder(group.fileFolder);
+  return { post, room };
+}
+
 export const isPost = (chats: readonly ChatGroup[], threadId: string) =>
-  chats.find((group) => group.threadIds.includes(threadId))?.postThreadIds?.includes(threadId) ===
-  true;
+  placementOf(chats, threadId).post;
 
 /** Where the read of a Notice's thread stands. */
 export type TargetRead =
@@ -68,6 +81,7 @@ export type TargetRead =
       readonly thread: ChatThread | MissingChat;
       /** Whether the thread is a post's, from a read of the chat list made with it. Absent when none was asked. */
       readonly post?: boolean;
+      readonly room?: boolean;
     }
   | { readonly kind: "failed" };
 
@@ -262,43 +276,36 @@ export function createNoticeTargets(options: {
     const current = () => signIn.isCurrent() && running.get(key)?.controller === controller;
     const { workspaceId, threadId } = target;
     const threadPromise = lane.screen(() => read(workspaceId, threadId, controller.signal), true);
-    const postPromise =
+    const placement =
       wKey !== null
         ? fetchSharedChats(workspaceId, wKey, controller.signal).then((groups) =>
-            isPost(groups, threadId),
+            placementOf(groups, threadId),
           )
         : undefined;
-    if (postPromise) {
+    if (placement) {
       // Cancel the sibling request on early failure, and hold the slot until both upstream requests settle.
       void threadPromise.catch(() => controller.abort());
-      void postPromise.catch(() => controller.abort());
+      void placement.catch(() => controller.abort());
     }
-    void Promise.allSettled(postPromise ? [threadPromise, postPromise] : [threadPromise]).then(
-      (results) => {
-        const stillCurrent = current();
-        if (running.get(key)?.controller === controller) running.delete(key);
-        activeCount -= 1;
-        if (wKey !== null) releaseWave(wKey);
-        pump();
-        if (!stillCurrent) return;
-        const threadResult = results[0]!;
-        const postResult = results[1];
-        if (
-          threadResult.status !== "fulfilled" ||
-          (postResult !== undefined && postResult.status !== "fulfilled")
-        ) {
-          set(key, { kind: "failed" });
-          return;
-        }
-        const answer = threadResult.value as Read<ChatThread | MissingChat>;
-        if (answer.value.kind === "thread") onThread?.(workspaceId, answer.value);
-        set(key, {
-          kind: "read",
-          thread: answer.value,
-          ...(postResult === undefined ? {} : { post: postResult.value as boolean }),
-        });
-      },
-    );
+    void Promise.allSettled([threadPromise, placement]).then(([threadResult, location]) => {
+      const stillCurrent = current();
+      if (running.get(key)?.controller === controller) running.delete(key);
+      activeCount -= 1;
+      if (wKey !== null) releaseWave(wKey);
+      pump();
+      if (!stillCurrent) return;
+      if (threadResult.status !== "fulfilled" || location.status !== "fulfilled") {
+        set(key, { kind: "failed" });
+        return;
+      }
+      const answer = threadResult.value;
+      if (answer.value.kind === "thread") onThread?.(workspaceId, answer.value);
+      set(key, {
+        kind: "read",
+        thread: answer.value,
+        ...location.value,
+      });
+    });
   };
 
   /** Schedules or starts the target's read, unless the sign-in has ended, and says whether it did. */

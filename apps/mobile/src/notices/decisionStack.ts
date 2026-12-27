@@ -74,6 +74,9 @@ export type StackQuestion = MessageTarget & {
   readonly askedAtMs: number | null;
 };
 
+/** Only a verified Room question on the latest confirmed list may show linked work. */
+export type EvidenceScope = { readonly workspaceId: string; readonly asOf: number };
+
 export type StackView =
   | {
       readonly kind: "question";
@@ -82,6 +85,7 @@ export type StackView =
       /** The question as a current read shows it, in any state. */
       readonly shown: ShownQuestion | null;
       readonly verified: VerifiedQuestion | null;
+      readonly evidence: EvidenceScope | null;
       readonly answers: readonly OutboxRecord[];
       /** Its thread's latest read failed, or lacks it. */
       readonly unreadable: boolean;
@@ -314,16 +318,31 @@ export function createDecisionStack(options: {
       if (standing === "open" && !landed && !open) editor.open(question.id);
       // The field stays only for text whose question is being read again, or was answered elsewhere.
       else if (open && !landed && standing === "unsent") editor.close();
+      const verified = verifiedQuestion(question, read);
+      const placed = shows(question.workspaceId);
+      const now = list.state();
       view = {
         kind: "question",
         question,
         standing,
         shown: shownQuestion(question, read),
-        verified: verifiedQuestion(question, read),
+        verified,
+        evidence:
+          verified &&
+          verified.question.deletedAtMs === undefined &&
+          read?.kind === "read" &&
+          read.room &&
+          placed &&
+          !landed &&
+          standing === "open" &&
+          now.confirmed &&
+          listed.has(question.id)
+            ? { workspaceId: verified.target.workspaceId, asOf: now.asOf }
+            : null,
         answers: answers(question),
         unreadable:
           read?.kind === "failed" || (read?.kind === "read" && !shownQuestion(question, read)),
-        placed: shows(question.workspaceId),
+        placed,
         landing: landed !== undefined,
         more: under !== undefined,
       };
@@ -416,6 +435,8 @@ export function createDecisionStack(options: {
         release();
         options.editor().close();
         targets.stop();
+        // On return the card renders once before start() can reverify its thread.
+        if (view.kind === "question") view = { ...view, evidence: null };
         old.clear();
         checked.clear();
       };

@@ -32,6 +32,8 @@ export const noticesWords = {
   targetReadFailed: "dohc could not read this message.",
   /** The open questions the account's agents asked, answered one after another. */
   needsYou: "Needs you",
+  linkedWork: "Linked work",
+  numberedLink: (number: number) => `Link ${number}`,
   /** `more`: the server has, or may have, more than it lists. */
   questionsNeedYou: (count: number, more: boolean) =>
     more

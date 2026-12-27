@@ -46,6 +46,7 @@ import { useLocalActions, useOutboxState } from "../conversation/useOutbox";
 import { CircleMinus } from "../icons";
 import { QUICK_MS, SETTLE } from "../motion";
 import { readChats, readThread } from "../server/workspaceReads";
+import type { WorkspaceList } from "../server/workspaceList";
 import { useTheme } from "../theme";
 import { HoldRow } from "../workspace/ListStates";
 import { ActionPill } from "./ActionPill";
@@ -68,6 +69,12 @@ import { SwipeRow, type SwipeRowMethods } from "./SwipeRow";
 // Every open question the account's agents asked, one at a time (decisionStack.ts). Answering lands and brings the next;
 // Skip, or a swipe left, keeps the question and its draft for later. It ends on Notices' All clear, and only when
 // nothing is skipped, on its way, unsent or unread. Until then it says what's left.
+
+function canShow(list: WorkspaceList, workspaceId: string) {
+  if (list.status !== "ready" || list.pending.has(workspaceId)) return false;
+  const entry = listedWorkspace(list.workspaces, workspaceId);
+  return entry?.showOnPhone === true && entry.canOpen;
+}
 
 function useDecisionStack() {
   const signIn = useSignIn();
@@ -99,12 +106,7 @@ function useDecisionStack() {
       outbox,
       answers,
       outstanding: () => outstandingQuestions(outbox.state(), scope),
-      shows: (workspaceId) => {
-        const list = latest.current;
-        if (list.status !== "ready" || list.pending.has(workspaceId)) return false;
-        const entry = listedWorkspace(list.workspaces, workspaceId);
-        return entry?.showOnPhone === true && entry.canOpen;
-      },
+      shows: (workspaceId) => canShow(latest.current, workspaceId),
       onUnplaced: reloadWorkspaces,
       onRetry: () => {
         reloadWorkspaces();
@@ -176,6 +178,7 @@ export function NeedsYou() {
           >
             <Card
               view={view}
+              visible={shown && front}
               editing={visit?.noticeId === view.question.id ? visit : null}
               editor={editor}
               drafts={drafts}
@@ -198,6 +201,7 @@ export function NeedsYou() {
 
 function Card({
   view,
+  visible,
   editing,
   editor,
   drafts,
@@ -206,6 +210,7 @@ function Card({
   onRetry,
 }: {
   view: Extract<StackView, { kind: "question" }>;
+  visible: boolean;
   editing: AnswerVisit | null;
   editor: NoticeEditor;
   drafts: PollDraftStore;
@@ -301,7 +306,20 @@ function Card({
           }}
         >
           {answer ? (
-            <NoticeAnswer answer={answer} stackedAs={id} landing={landing} questionRef={asked} />
+            <NoticeAnswer
+              answer={answer}
+              stackedAs={id}
+              landing={landing}
+              questionRef={asked}
+              evidence={
+                visible &&
+                workspaces.status === "ready" &&
+                !workspaces.problem &&
+                canShow(workspaces, workspaceId)
+                  ? view.evidence
+                  : null
+              }
+            />
           ) : view.unreadable ? (
             // The question can't show, but what was written for it can.
             drafts.get(id)?.otherText ? (
