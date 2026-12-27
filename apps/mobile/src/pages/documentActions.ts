@@ -1,3 +1,4 @@
+import { appWords } from "@dohc/interface-words/apps";
 import { confirmWords } from "@dohc/interface-words/confirmations";
 import { documentWords } from "@dohc/interface-words/documents";
 import { sharingWords } from "@dohc/interface-words/sharing";
@@ -9,6 +10,7 @@ export interface DocumentActionsInput {
   readonly shareLink?: () => void;
   readonly copyMarkdown: () => void;
   readonly exportMarkdown: () => void;
+  readonly versions?: () => void;
   readonly rename?: () => void;
   readonly remove?: () => void;
 }
@@ -21,6 +23,9 @@ export async function documentActions(actions: DocumentActionsInput): Promise<vo
       : []),
     { choice: { label: documentWords.copyAsMarkdown }, run: actions.copyMarkdown },
     { choice: { label: documentWords.exportMarkdown }, run: actions.exportMarkdown },
+    ...(actions.versions
+      ? [{ choice: { label: appWords.earlierVersions }, run: actions.versions }]
+      : []),
     ...(actions.rename ? [{ choice: { label: documentWords.rename }, run: actions.rename }] : []),
     ...(actions.remove
       ? [{ choice: { label: confirmWords.delete, destructive: true }, run: actions.remove }]

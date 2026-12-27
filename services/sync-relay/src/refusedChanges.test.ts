@@ -412,6 +412,64 @@ describe("a change the server refused", () => {
     },
   );
 
+  it("confirms only the exact accepted change even after later writes at the same path", async () => {
+    const { storage, send } = await shared("view");
+    const at = { workspaceId: WORKSPACE, path: A, objectId: "object-a" };
+    await send(
+      moment(A, "newer", {
+        objectId: at.objectId,
+        beforePath: A,
+        beforeContent: "new",
+        momentId: "taken",
+        payload: {
+          metadata: { origin: "restore", correlationId: "phone-version:accepted:earlier" },
+        },
+      }),
+      moment(A, "other", {
+        objectId: at.objectId,
+        beforePath: A,
+        beforeContent: "newer",
+        momentId: "later",
+        payload: { metadata: { origin: "api", correlationId: "phone-version:other:earlier" } },
+      }),
+      moment(A, "newer", {
+        objectId: at.objectId,
+        beforePath: A,
+        beforeContent: "old",
+        momentId: "refused",
+        payload: {
+          metadata: { origin: "restore", correlationId: "phone-version:rejected:earlier" },
+        },
+      }),
+      moment(A, "other", { objectId: "duplicate", momentId: "collision" }),
+    );
+    expect(
+      storage.objectIdAtPathInVersion({ workspaceId: WORKSPACE, versionId: "main", path: A }),
+    ).toBe(at.objectId);
+    await send(
+      ...Array.from({ length: 51 }, (_, index) => {
+        const [before, after] =
+          index % 2 === 0 ? (["other", "new"] as const) : (["new", "other"] as const);
+        return change("write", [A, before], [A, after], at.objectId);
+      }),
+    );
+    const replay = (id: string, scope = at) =>
+      storage.mainRestoreMoment({ ...scope, correlationId: `phone-version:${id}:earlier` });
+    expect(replay("accepted")).toBe("taken");
+    expect(replay("rejected")).toBe("refused");
+    expect(replay("other")).toBeNull();
+    expect(replay("accepted", { ...at, path: B })).toBeNull();
+    expect(replay("accepted", { ...at, objectId: "object-b" })).toBeNull();
+    expect(replay("accepted", { ...at, workspaceId: "other" })).toBeNull();
+    expect(storage.mainWriteStatus({ ...at, momentId: "taken" })).toBe("taken");
+    expect(storage.mainWriteStatus({ ...at, momentId: "refused" })).toBe("refused");
+    expect(storage.mainWriteStatus({ ...at, objectId: "duplicate", momentId: "collision" })).toBe(
+      "refused",
+    );
+    expect(storage.mainWriteStatus({ ...at, path: B, momentId: "taken" })).toBeNull();
+    expect(storage.mainWriteStatus({ ...at, momentId: "unknown" })).toBeNull();
+  });
+
   it("opens the file that is there for live editing, and no private one", async () => {
     const { storage, send } = await shared("edit");
     const sized = { payloadAfterContentKind: "text", payloadAfterByteLength: 3 };

@@ -186,6 +186,48 @@ function type(provider: { doc: Y.Doc }, text: string) {
 const settled = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
 
 describe("the page's live connection", () => {
+  it("keeps typing still crossing the bridge when a file change stops editing", async () => {
+    const server = liveServer(ready());
+    const delayed: FromPage[] = [];
+    let delay = false;
+    const adapter = createLiveAdapter({
+      post: (message) => {
+        if (delay) delayed.push(message);
+        else queueMicrotask(() => live.receive(message));
+      },
+      changed: () => undefined,
+    });
+    const live = createPageLive({
+      client: server.client,
+      workspaceId: "ws-1",
+      accountId: "user-1",
+      path: "plan.md",
+      post: adapter.receive,
+    });
+    live.start();
+    await vi.waitFor(() => expect(server.sockets).toHaveLength(1));
+    const socket = server.latest();
+    const provider = () => adapter.provider()!;
+    const relay = relaySide(liveLimits().provider.frames, provider, 1, (bytes) =>
+      socket.frame(...bytes),
+    );
+    socket.send = (data) => relay.receive(new Uint8Array(data));
+    socket.open();
+    await relay.sync(document("base"));
+    await settled();
+    delay = true;
+    type(provider(), " typed");
+    await settled();
+    expect(live.state()).toMatchObject({ phase: "open", unsent: false });
+    const stopped = live.stopEditing();
+    expect(live.state().confirming).toBe(true);
+    for (const message of delayed) live.receive(message);
+    expect(await stopped).toBe(false);
+    expect(live.state()).toMatchObject({ confirming: false, unsent: true });
+    expect(yDocToMarkdown(provider().doc)).toContain("base typed");
+    await live.end();
+  });
+
   it("never seeds the provider: it is empty and takes nothing ahead until the relay's sync", async () => {
     const t = page();
     const app = t.connect();

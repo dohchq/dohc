@@ -1,6 +1,7 @@
 import { useLatest } from "../useLatest";
 import { useMounted } from "../useMounted";
 import type { ServerProblemKind } from "@dohc/interface-words/account";
+import { appWords } from "@dohc/interface-words/apps";
 import { collectionWords } from "@dohc/interface-words/collections";
 import { confirmWords } from "@dohc/interface-words/confirmations";
 import { documentWords } from "@dohc/interface-words/documents";
@@ -27,16 +28,7 @@ import {
   useSyncExternalStore,
 } from "react";
 import { Check, EllipsisVertical, MessageSquare } from "../icons";
-import {
-  Alert,
-  PixelRatio,
-  Platform,
-  Pressable,
-  ScrollView,
-  StyleSheet,
-  Text,
-  View,
-} from "react-native";
+import { Alert, Platform, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { KeyboardController, useKeyboardState } from "react-native-keyboard-controller";
 import { PortalHost } from "react-native-teleport";
 import { PageScrollTop } from "../../modules/page-scroll-top";
@@ -68,7 +60,7 @@ import {
 import { offerFileShareLink } from "../server/phoneShareLinks";
 import { views } from "../server/workspaceData";
 import { useTheme } from "../theme";
-import { pressOpacity, ripple, TOUCH } from "../touch";
+import { pressOpacity, ripple } from "../touch";
 import { NoWorkspace, ScreenFailure, useWorkspaceGap } from "../workspace/ListStates";
 import { withoutEarlierFile } from "../workspace/earlierFile";
 import { fileRoute } from "../workspace/fileRoute";
@@ -83,6 +75,7 @@ import { createPageHost, pageMountKey, type HeldPageMount } from "./pageHost";
 import { createPageImages } from "./pageImages";
 import {
   createPageLive,
+  holdsForMutation,
   holdsMount,
   holdsPage,
   holdsUnsent,
@@ -91,6 +84,8 @@ import {
 } from "./pageLive";
 import { usePagePeople } from "./pagePeople";
 import { resolvePageLink } from "./pageLinks";
+import { addOpenPage } from "./openPages";
+import { pageScript } from "./pageScript";
 import { pageTimings, timingOwner } from "./pageTimings";
 import { propertySave } from "./propertySave";
 import { usePageReconnect } from "./usePageReconnect";
@@ -117,28 +112,6 @@ const inferPropertyField = (key: string, value: RecordValue): FieldDefinition =>
   if (typeof value === "string" && /^https?:\/\//i.test(value)) return { name: key, type: "url" };
   return { name: key, type: "text" };
 };
-const pageScript = (
-  path: string,
-  markdown: string,
-  live: boolean,
-  propertyFields: readonly FieldDefinition[],
-  propertiesEditable: boolean,
-  relationLabels: Readonly<Record<string, string>>,
-  heading: string | undefined,
-) =>
-  `window.__dohcPage = ${JSON.stringify({
-    title: pageTitle(path),
-    propertyFields,
-    propertiesEditable,
-    relationLabels,
-    emptyPropertyLabel: collectionWords.emptyProperty,
-    markdown,
-    live,
-    heading,
-    images: true,
-    textScale: PixelRatio.getFontScale(),
-    touchSize: TOUCH,
-  })}; true;`;
 
 // A link names the workspace it was made in. The page never shows from another, which may hold the same path. With none
 // open, it says why, unless the link also names a store instance, as a canvas card does.
@@ -242,15 +215,63 @@ function PageScreen(props: {
   const name = path.split("/").pop() ?? path;
   const view = useMemo(() => views.page(path), [path]);
   const { state: found, retry } = useView(view);
-  const { expectedObjectId } = props;
+  // Keep the sheet's selection through the final editor report and the write.
+  // A feed read can already describe a new file before the write answers.
+  const [mutation, setMutation] = useState<
+    { kind: "version" } | { kind: "file"; objectId: string; last: string | null } | null
+  >(null);
+  const mutatingRef = useRef<"file" | "version" | null>(null);
+  const mutating = mutation !== null;
+  // A file action can finish under another screen. Never bind this screen
+  // to a replacement at the old path, including after Undo of a delete.
+  const [finishedFile, setFinishedFile] = useState<{
+    objectId: string;
+    kind: "renamed" | "deleted" | "restored";
+    last?: string;
+  } | null>(null);
+  const pendingFile = mutation?.kind === "file" ? mutation : null;
+  const expectedObjectId =
+    props.expectedObjectId ?? pendingFile?.objectId ?? finishedFile?.objectId;
   const current = withoutEarlierFile(found, expectedObjectId);
+  // Delete invalidates the path before reporting success. A later server read
+  // of the same object can confirm a restore from Deleted files or another device.
+  useEffect(() => {
+    if (
+      finishedFile?.kind === "deleted" &&
+      !current.loading &&
+      !current.fromCache &&
+      !current.stale &&
+      !current.problem &&
+      current.value?.kind === "page" &&
+      current.value.objectId === finishedFile.objectId
+    )
+      setFinishedFile({ kind: "restored", objectId: finishedFile.objectId });
+  }, [finishedFile, current]);
   // A path-keyed read may still contain a previous occupant, including its last text after deletion.
-  const state: typeof current =
-    expectedObjectId !== undefined &&
-    (current.value?.kind === "missing" ||
-      (current.value?.kind === "page" && current.value.objectId !== expectedObjectId))
-      ? { ...current, value: current.loading ? null : { kind: "missing" } }
-      : current;
+  const state: typeof current = pendingFile
+    ? {
+        ...current,
+        value:
+          pendingFile.last === null
+            ? null
+            : { kind: "page", objectId: pendingFile.objectId, markdown: pendingFile.last },
+        problem: null,
+        stale: false,
+      }
+    : finishedFile && finishedFile.kind !== "restored"
+      ? {
+          ...current,
+          value: {
+            kind: "missing",
+            ...(finishedFile.last !== undefined ? { last: finishedFile.last } : {}),
+          },
+          problem: null,
+        }
+      : expectedObjectId !== undefined &&
+          (current.value?.kind === "missing" ||
+            (current.value?.kind === "page" && current.value.objectId !== expectedObjectId))
+        ? { ...current, value: current.loading ? null : { kind: "missing" } }
+        : current;
   const { state: docCollectionsState } = useView(views.documentCollections);
   const showToast = useShowToast();
   const { current: currentWorkspace } = useShownWorkspaces();
@@ -301,7 +322,6 @@ function PageScreen(props: {
   // The web view this mount took, and no other.
   const web = useRef<TakenEditor | null>(null);
   const [shown, setShown] = useState<{ mount: number; id: number } | null>(null);
-  const [mutating, setMutating] = useState(false);
   const [commentsOpen, setCommentsOpen] = useState(false);
 
   // A page deleted while open keeps the last text its workspace's store read of it.
@@ -383,7 +403,10 @@ function PageScreen(props: {
     update();
     return live?.subscribe(update);
   }, [live, mountKey, onHold]);
-  const holding = live !== null && holdsPage(liveState);
+  const holding =
+    live !== null &&
+    holdsPage(liveState) &&
+    (liveState.shown || liveState.phase !== "lost" || holdsMount(liveState));
   const liveShown = liveState.facts?.status === "live";
   useEffect(() => {
     if (liveShown) timing?.("live");
@@ -400,9 +423,14 @@ function PageScreen(props: {
     if (focused) setDeciding((now) => (now === "discarded" ? now : null));
   }, [focused]);
   const { state: feedState } = useFeed();
-  const reconnect = usePageReconnect(live, visible && deciding === null, feedState.reach);
+  const reconnect = usePageReconnect(
+    live,
+    visible && deciding === null && !mutating,
+    feedState.reach,
+  );
   const shownLive = reconnect.state ?? liveState;
   const tryAgain = () => {
+    if (mutatingRef.current) return;
     setDeciding(null);
     reconnect.tryAgain();
   };
@@ -543,20 +571,18 @@ function PageScreen(props: {
       if (mountedRef.current) setPropSaving(false);
     }
   };
-  // A rename or delete closes the socket, and no session opens until it ends or is cancelled. The ref holds while the
-  // host's own update renders ahead of `mutating`.
-  const mutatingRef = useRef(false);
-  const closeSocketBeforeMutation = async () => {
-    mutatingRef.current = true;
-    setMutating(true);
-    await host.gone();
-  };
-  const cancelMutation = () => {
-    mutatingRef.current = false;
-    setMutating(false);
+  const cancelMutation = (owner: "file" | "version") => {
+    if (mutatingRef.current !== owner) return;
+    mutatingRef.current = null;
+    setMutation(null);
   };
   const guardUnsent = () => {
-    if (!holdsUnsent(host.state().live?.state() ?? NO_STATE)) return false;
+    const state = host.state().live?.state() ?? NO_STATE;
+    if (!holdsForMutation(state)) return false;
+    if (state.confirming && !state.unsent) {
+      Alert.alert(documentWords.checkingEdits);
+      return true;
+    }
     Alert.alert(
       documentWords.unsentTitle,
       documentWords.unsentBody,
@@ -565,34 +591,95 @@ function PageScreen(props: {
     );
     return true;
   };
+  const closeSocketBeforeMutation = async (change: NonNullable<typeof mutation>) => {
+    const owner = change.kind;
+    const session = host.state().live;
+    // A failed rename can leave the same sheet open for a corrected name.
+    if (mutatingRef.current)
+      return owner === "file" && mutatingRef.current === owner && session === null;
+    mutatingRef.current = owner;
+    setMutation(change);
+    if (session && (!(await session.stopEditing()) || host.state().live !== session)) {
+      if (mountedRef.current) {
+        cancelMutation(owner);
+        guardUnsent();
+      }
+      return false;
+    }
+    await host.gone();
+    return mountedRef.current && mutatingRef.current === owner;
+  };
+  // Restoring an earlier version, or undoing that, reaches this page from another screen or a toast.
+  const versionHold = useLatest({
+    guardUnsent,
+    close: () => closeSocketBeforeMutation({ kind: "version" }),
+    reopen: () => cancelMutation("version"),
+  });
+  useEffect(() => {
+    if (workspaceId === undefined) return;
+    return addOpenPage({
+      workspaceId,
+      path,
+      guardUnsent: () => mutatingRef.current !== null || versionHold.current.guardUnsent(),
+      close: () => versionHold.current.close(),
+      reopen: () => {
+        if (mountedRef.current) versionHold.current.reopen();
+      },
+    });
+  }, [workspaceId, path, versionHold]);
+  const canSeeVersions =
+    canEditFiles &&
+    path.toLowerCase().endsWith(".md") &&
+    currentWorkspace?.pageVersionsAvailable === true;
+  const openVersions = () => {
+    if (data && objectId && canSeeVersions)
+      router.push(fileRoute("page-versions", data.workspaceId, path, { objectId }));
+  };
+  const selectedText = (id: string) =>
+    readObjectId === id ? read : sentObjectIdTo(mount) === id ? sentTo(mount) : null;
   const startRename = () => {
     if (!canEditFiles || !objectId || guardUnsent()) return;
+    const last = selectedText(objectId);
     lifecycle.openRename({
       path,
       objectId,
-      before: closeSocketBeforeMutation,
+      guard: guardUnsent,
+      before: () => closeSocketBeforeMutation({ kind: "file", objectId, last }),
       onDone: (nextPath) =>
         expectedObjectId
           ? router.setParams({ path: encodeURIComponent(nextPath) })
           : data && router.replace(fileRoute("page", data.workspaceId, nextPath)),
-      onCancel: cancelMutation,
+      onDoneInBackground: () => {
+        setFinishedFile({ objectId, kind: "renamed" });
+        cancelMutation("file");
+      },
+      onCancel: () => cancelMutation("file"),
     });
   };
   const startDelete = () => {
     if (!canEditFiles || !objectId || guardUnsent()) return;
+    const last = selectedText(objectId);
     lifecycle.confirmDelete({
       path,
       objectId,
       guard: guardUnsent,
-      before: closeSocketBeforeMutation,
+      before: () => closeSocketBeforeMutation({ kind: "file", objectId, last }),
       onDone: () => (router.canGoBack() ? router.back() : router.replace("/")),
-      onCancel: cancelMutation,
+      onDoneInBackground: () => {
+        setFinishedFile({ objectId, kind: "deleted", ...(last !== null ? { last } : {}) });
+        cancelMutation("file");
+      },
+      onRestored: () => setFinishedFile({ objectId, kind: "restored" }),
+      onCancel: () => cancelMutation("file"),
     });
   };
 
   // A page a live session holds keeps the text its editor mounted with. A later read the phone can't show (too large,
   // missing) never takes the editor away, with edits only its provider has.
-  const markdown = holding ? (sentTo(mount) ?? read) : read;
+  // A newly mounted editor must not pin the cached text while a restore
+  // refreshes the page. A failed first connection has no live text to keep.
+  const refreshingVersion = mutation?.kind === "version" && !live;
+  const markdown = refreshingVersion ? null : holding ? (sentTo(mount) ?? read) : read;
   useEffect(() => {
     if (markdown !== null) timing?.("read");
   }, [markdown, timing]);
@@ -804,15 +891,15 @@ function PageScreen(props: {
     given.current = { mount, markdown, objectId: displayedReadObjectId };
     web.current?.injectJavaScript(
       sent === null
-        ? pageScript(
-            path,
+        ? pageScript({
+            title: pageTitle(path),
             markdown,
-            canOpenLive,
+            live: canOpenLive,
             propertyFields,
             propertiesEditable,
             relationLabels,
             heading,
-          )
+          })
         : `window.__dohcReplaceRead?.(${JSON.stringify(markdown)}); true;`,
     );
   }, [started, mount, markdown, painted, live, path, host]);
@@ -870,34 +957,44 @@ function PageScreen(props: {
   // Leaving with edits the server hasn't applied asks first. The way out runs once the next render has let the page go.
   const [leaving, setLeaving] = useState<(() => void) | null>(null);
   const question = useRef(0);
-  usePreventRemove(holdsUnsent(liveState) && !leaving, ({ repeat }) => {
-    const leave = () => setLeaving(() => repeat);
-    // This question replaces an earlier one: that one's answer no longer counts, nor does a copy of it that never came.
-    const mine = ++question.current;
-    const stay = () => {
-      if (question.current === mine) setDeciding(null);
-    };
-    if (wantsMarkdown.current?.failed) wantsMarkdown.current = null;
-    setDeciding("asked");
-    Alert.alert(
-      documentWords.unsentTitle,
-      documentWords.unsentBody,
-      [
-        { text: confirmWords.cancel, style: "cancel", onPress: stay },
-        { text: documentWords.copyAsMarkdown, onPress: () => copyMarkdown(leave, stay) },
-        {
-          text: documentWords.discardEdits,
-          style: "destructive",
-          onPress() {
-            setDeciding("discarded");
-            keptEdits.current?.discard();
-            leave();
+  usePreventRemove(
+    (holdsForMutation(liveState) || (mutating && live !== null)) && !leaving,
+    ({ repeat }) => {
+      // Don't remove the bridge while a file change waits for its final draft.
+      // After a timeout the person can still explicitly copy or discard it.
+      const latest = host.state().live?.state() ?? NO_STATE;
+      if (mutatingRef.current) {
+        Alert.alert(documentWords.checkingEdits);
+        return;
+      }
+      const leave = () => setLeaving(() => repeat);
+      // This question replaces an earlier one: that one's answer no longer counts, nor does a copy of it that never came.
+      const mine = ++question.current;
+      const stay = () => {
+        if (question.current === mine) setDeciding(null);
+      };
+      if (wantsMarkdown.current?.failed) wantsMarkdown.current = null;
+      setDeciding("asked");
+      Alert.alert(
+        latest.unsent ? documentWords.unsentTitle : documentWords.unconfirmedEdits,
+        documentWords.unsentBody,
+        [
+          { text: confirmWords.cancel, style: "cancel", onPress: stay },
+          { text: documentWords.copyAsMarkdown, onPress: () => copyMarkdown(leave, stay) },
+          {
+            text: documentWords.discardEdits,
+            style: "destructive",
+            onPress() {
+              setDeciding("discarded");
+              keptEdits.current?.discard();
+              leave();
+            },
           },
-        },
-      ],
-      { cancelable: true, onDismiss: stay },
-    );
-  });
+        ],
+        { cancelable: true, onDismiss: stay },
+      );
+    },
+  );
   useEffect(() => leaving?.(), [leaving]);
 
   // Edits an earlier editor left unconfirmed (keptPage.ts) go back into the page. Ones that can't are asked about, one
@@ -1033,7 +1130,7 @@ function PageScreen(props: {
     <ScreenFailure text={documentWords.noLongerAvailable} />
   ) : state.value?.kind === "too-large" && !holding ? (
     <ScreenFailure text={documentWords.tooLargeToOpen} />
-  ) : markdown === null && state.problem ? (
+  ) : !refreshingVersion && markdown === null && state.problem ? (
     <ScreenFailure
       text={documentWords.couldntRead}
       cause={problemText(state.problem)}
@@ -1119,6 +1216,8 @@ function PageScreen(props: {
 
   // What stopped editing, under the header, with Try again when another open may work.
   const lostReason = shownLive.phase === "lost" ? shownLive.reason : null;
+  const staleRead =
+    !liveState.shown && !deleted && markdown !== null && (state.stale || markdown !== read);
   const liveStrip =
     shownLive.phase === "refused" ? (
       <Strip
@@ -1148,9 +1247,11 @@ function PageScreen(props: {
     shareLink,
     copyMarkdown,
     exportMarkdown,
+    openVersions,
     startRename,
     startDelete,
     canShareLink,
+    canSeeVersions,
     canRenameFile,
     canEditFiles,
   });
@@ -1230,6 +1331,7 @@ function PageScreen(props: {
                         ...(actions.canShareLink ? { shareLink: actions.shareLink } : {}),
                         copyMarkdown: () => actions.copyMarkdown(),
                         exportMarkdown: () => actions.exportMarkdown(),
+                        ...(actions.canSeeVersions ? { versions: actions.openVersions } : {}),
                         ...(actions.canRenameFile ? { rename: actions.startRename } : {}),
                         ...(actions.canEditFiles ? { remove: actions.startDelete } : {}),
                       });
@@ -1283,6 +1385,14 @@ function PageScreen(props: {
             >
               {documentWords.exportMarkdown}
             </Stack.Toolbar.MenuAction>
+            {canSeeVersions ? (
+              <Stack.Toolbar.MenuAction
+                icon="clock.arrow.circlepath"
+                onPress={() => headerActions.current.openVersions()}
+              >
+                {appWords.earlierVersions}
+              </Stack.Toolbar.MenuAction>
+            ) : null}
             {canRenameFile ? (
               <Stack.Toolbar.MenuAction
                 icon="pencil"
@@ -1303,7 +1413,17 @@ function PageScreen(props: {
           </Stack.Toolbar.Menu>
         </Stack.Toolbar>
       ),
-    [showsText, typing, deleted, copied, canShareLink, canRenameFile, canEditFiles, headerActions],
+    [
+      showsText,
+      typing,
+      deleted,
+      copied,
+      canShareLink,
+      canSeeVersions,
+      canRenameFile,
+      canEditFiles,
+      headerActions,
+    ],
   );
 
   return (
@@ -1313,7 +1433,20 @@ function PageScreen(props: {
       {failure ?? (
         <>
           {/* What's shown stays while a refresh that failed, or a failing feed, waits for Try again. */}
-          {kept && markdown !== null && !holding ? (
+          {staleRead ? (
+            <Strip
+              theme={theme}
+              icon={state.loading ? "lock" : "failed"}
+              text={state.loading ? documentWords.checkingPage : documentWords.stalePage}
+              {...(!state.loading && {
+                action: documentWords.tryAgain,
+                onAction: () => {
+                  retry();
+                  if (lostReason !== null) tryAgain();
+                },
+              })}
+            />
+          ) : kept && markdown !== null && !liveState.shown ? (
             <Strip
               theme={theme}
               icon="failed"
@@ -1322,7 +1455,7 @@ function PageScreen(props: {
               onAction={kept.retry}
             />
           ) : null}
-          {liveStrip}
+          {staleRead && lostReason !== null ? null : liveStrip}
           {unwritten?.mount === mount ? (
             <Strip
               theme={theme}

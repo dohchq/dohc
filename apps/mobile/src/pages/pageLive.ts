@@ -49,6 +49,8 @@ export interface PageLive {
   giveUp(reason: string): void;
   /** A message the web view posted. */
   receive(message: unknown): void;
+  /** Stop typing before a file change. Keep the editor if it cannot confirm a clean stop. */
+  stopEditing(): Promise<boolean>;
   /** Closes the socket, stops the page's editing, and ignores every later message. */
   end(): Promise<void>;
 }
@@ -112,6 +114,7 @@ export function createPageLive(options: {
     shown: false,
   };
   let gen = 0;
+  let stopping = false;
   let open: {
     readonly controller: AbortController;
     socket?: LiveSocket;
@@ -163,12 +166,10 @@ export function createPageLive(options: {
   const isSettled = (facts: LiveFacts | null) =>
     facts?.status === "disconnected" || facts?.status === "quarantined";
 
-  function lose(reason: string, fromPage = false) {
+  function lose(reason: string) {
     if (state.phase === "ended" || state.phase === "refused") return;
     const confirming =
-      !fromPage &&
-      !isSettled(state.facts) &&
-      (Boolean(open?.connected) || Boolean(state.confirming));
+      !isSettled(state.facts) && (Boolean(open?.connected) || Boolean(state.confirming));
     void close();
     set({ phase: "lost", reason, confirming });
   }
@@ -181,6 +182,7 @@ export function createPageLive(options: {
   }
 
   async function begin() {
+    if (stopping) return;
     void close();
     const held = { controller: new AbortController() };
     open = held;
@@ -240,7 +242,8 @@ export function createPageLive(options: {
       if (socket.protocol !== "dohc-live-v1") return refuse("invalid-socket-protocol");
       stream = next;
       held.connected = true;
-      set({ phase: "open", reason: null, confirming: false });
+      // A new socket says nothing about the edits the provider kept across the drop.
+      set({ phase: "open", reason: null });
       next.toPage({
         type: "connect",
         limits: answer.limits,
@@ -268,15 +271,11 @@ export function createPageLive(options: {
     const held = stream;
     const order = held?.check(message) ?? "stale";
     if (order === "stale") {
-      if (retired?.check(message) === "next") {
-        if (message.type === "state") {
-          const settled = isSettled(message.facts);
-          if (message.facts.unsent || (settled && state.confirming))
-            set({
-              ...(message.facts.unsent ? { unsent: true } : {}),
-              ...(settled ? { confirming: false } : {}),
-            });
-        } else if (message.type === "close" && state.confirming) set({ confirming: false });
+      if (retired?.check(message) === "next" && message.type === "state") {
+        // Only until the next connect can the old provider settle the pending check.
+        if (!held && isSettled(message.facts))
+          set({ unsent: message.facts.unsent, confirming: false });
+        else if (message.facts.unsent) set({ unsent: true });
       }
       return;
     }
@@ -303,16 +302,18 @@ export function createPageLive(options: {
         return;
       case "close":
         // Only the open connection's: a late one must not end the open Try again started.
-        if (state.phase === "open") lose("connection", true);
+        // The provider can post close before its final state.
+        if (state.phase === "open") lose("connection");
         return;
       case "state": {
+        retired = null;
         const facts = message.facts;
         const settled = isSettled(facts);
         set({
           facts,
           unsent: facts.unsent,
           shown: state.shown || facts.status === "live",
-          ...(settled ? { confirming: false } : {}),
+          ...(settled || state.phase === "open" ? { confirming: false } : {}),
           ...(facts.status === "live" ? { objectId: held.objectId } : {}),
         });
         if (facts.status !== "quarantined") return;
@@ -323,8 +324,39 @@ export function createPageLive(options: {
     }
   }
 
+  // A keystroke can already be in the editor while its first dirty report is
+  // still crossing the bridge. Leave the stream mounted for the provider's
+  // final report and any draft it posts before that report.
+  async function stopEditing() {
+    if (stopping || state.phase === "ended" || holdsForMutation(state)) return false;
+    stopping = true;
+    if (open?.connected) set({ phase: "lost", reason: "connection", confirming: true });
+    const closed = close();
+    if (state.confirming) {
+      await new Promise<void>((resolve) => {
+        const done = () => {
+          clearTimeout(timer);
+          listeners.delete(check);
+          resolve();
+        };
+        const check = () => {
+          if (!state.confirming) done();
+        };
+        const timer = setTimeout(done, 2_000);
+        listeners.add(check);
+      });
+    }
+    await closed;
+    // No retry, including a manual one, may start between this check and end().
+    const clean = () => state.phase !== "ended" && !holdsForMutation(state);
+    if (clean()) return true;
+    stopping = false;
+    return false;
+  }
+
   return {
     state: () => state,
+    stopEditing,
     subscribe(listener) {
       listeners.add(listener);
       return () => void listeners.delete(listener);
@@ -391,6 +423,10 @@ export function liveMark(state: PageLiveState): MarkKey {
 
 /** Whether leaving the page would lose text the server hasn't applied. */
 export const holdsUnsent = (state: PageLiveState) => state.phase !== "ended" && state.unsent;
+
+/** A disconnected editor can still be about to report unsent typing. */
+export const holdsForMutation = (state: PageLiveState) =>
+  holdsUnsent(state) || (state.phase !== "ended" && Boolean(state.confirming));
 
 /**
  * Whether a live page must stay mounted across a same-workspace store reopen: while edits are unsent, while the

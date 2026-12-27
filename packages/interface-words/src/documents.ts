@@ -72,6 +72,29 @@ export const documentWords = {
   refusedChanged: "This file changed before your change finished. Try again.",
   refusedLiveActive: "Someone is editing this page right now. Close it everywhere, then try again.",
   refusedLiveUnsettled: "Recent edits are still saving. Wait a moment, then try again.",
+  /** Phone: a page's list of earlier versions, and restoring one. `when` is a date and time. */
+  noEarlierVersions:
+    "No earlier versions yet. This list starts again when a page is renamed, or restored after a delete.",
+  versionCount: (count: number) => `${count} versions`,
+  latestVersionsOnly: (count: number) => `Only the latest ${count} versions are shown here.`,
+  versionsScanLimited: "Only versions from the latest 1,000 changes are shown here.",
+  noRecentVersions: "No earlier versions found in the latest 1,000 changes.",
+  versionUnavailable: "This version is no longer available.",
+  restoreRefused:
+    "This change didn't sync. Your phone and computer may show different text. Check the page and any conflicts on desktop before editing.",
+  versionsChanged: "This page changed, so nothing was restored. Here are its latest versions.",
+  versionChanged:
+    "This page changed, so nothing was restored. Reopen Earlier versions to try again.",
+  versionRestored: "Restored",
+  refusedLiveShared:
+    "Other people can edit this page live, so an earlier version can't be restored. Open the version you want and copy its text into the page.",
+  refusedConflicted: "This page has a sync conflict. Resolve it on desktop, then try again.",
+  refusedLiveMismatch:
+    "dohc could not verify that the live and saved copies match. Nothing was restored. You can copy the text you need from Earlier versions.",
+  restoredVersion: (when: string) => `Restored the version from ${when}`,
+  couldntUndoRestore: "dohc could not undo this restore.",
+  undoRestoreChanged:
+    "This page changed after the restore, so nothing was undone. The text from before the restore is in Earlier versions.",
   copied: "Copied",
   /** The save mark. Calm states (saved, saving) draw nothing. */
   mark: {
@@ -141,6 +164,10 @@ export const documentWords = {
   /** Phone: a page in a note format only a newer dohc opens. The desktop's sentence, said of the page. */
   needsNewerDohc: "This page needs a newer version of dohc. Update dohc to open it.",
   /** Phone: leaving a page whose edits the server hasn't applied. */
+  checkingEdits: "Checking for unsaved edits. Wait a moment, then try again.",
+  unconfirmedEdits: "Your latest edits may not be saved",
+  stalePage: "This saved copy may be out of date. Try again to see the latest text.",
+  checkingPage: "Showing a saved copy while checking for newer text.",
   unsentTitle: "Your server hasn't saved your latest edits",
   unsentBody: "Copy the page to keep them, or discard them.",
   discardEdits: "Discard edits",

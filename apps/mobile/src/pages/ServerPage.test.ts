@@ -10,7 +10,9 @@ import { editorPool } from "./editorPool";
 import type { FromPage, LiveFacts } from "./liveBridge";
 import { answer, facts, liveServer, OPEN, pageSide, ready } from "./liveFixtures";
 import { createPageDrafts } from "./pageDrafts";
+import { withPageClosed } from "./openPages";
 import { createScopedEnds } from "./pageLive";
+import { PageVersion } from "./PageVersion";
 import { ServerPage } from "./ServerPage";
 
 // The signed-in page screen over a server that opens pages. The web view is a stand-in that says what the real one does.
@@ -57,18 +59,28 @@ const world = vi.hoisted(() => ({
   dismiss: undefined as (() => void) | undefined,
   /** Someone leaves while the screen holds unsent edits. */
   leave: undefined as ((leaving: { repeat: () => void }) => void) | undefined,
+  removalBlocked: false,
+  alertTitle: "",
+  doneInBackground: undefined as (() => void) | undefined,
+  submit: undefined as (() => void) | undefined,
+  deferSubmit: false,
+  preview: false,
+  router: { dismiss: vi.fn(), dismissTo: vi.fn() },
+  restore: vi.fn(),
   /** The page's menu, by icon. */
   menu: {} as Record<string, () => void>,
+  startChange: vi.fn(),
 }));
 
 vi.mock("react-native", () => ({
   Alert: {
     alert: (
-      _title: string,
+      title: string,
       _body: string,
-      buttons: (typeof world.alerts)[number],
+      buttons: (typeof world.alerts)[number] = [],
       options?: { onDismiss?: () => void },
     ) => {
+      world.alertTitle = title;
       world.alerts.push(buttons);
       world.dismiss = options?.onDismiss;
     },
@@ -108,11 +120,16 @@ vi.mock("expo-router", () => {
   return {
     Stack: { Screen: Nothing, Toolbar },
     useIsFocused: () => world.focused,
-    useLocalSearchParams: () => ({ path: "Notes/Plan.md", workspace: "ws-1" }),
-    usePreventRemove: (_holds: boolean, asked: (leaving: { repeat: () => void }) => void) => {
+    useLocalSearchParams: () => ({
+      path: "Notes/Plan.md",
+      workspace: "ws-1",
+      ...(world.preview && { objectId: "obj-1", moment: "older", head: "latest", saved: "123" }),
+    }),
+    usePreventRemove: (holds: boolean, asked: (leaving: { repeat: () => void }) => void) => {
+      world.removalBlocked = holds;
       world.leave = asked;
     },
-    useRouter: () => ({}),
+    useRouter: () => world.router,
   };
 });
 vi.mock("../../modules/page-scroll-top", () => ({
@@ -134,14 +151,49 @@ vi.mock("../copy", () => ({
   useCopiedMark: () => [false, () => {}],
 }));
 vi.mock("../home/FileNameSheet", () => ({
-  // The person confirms at once, and the change itself never answers.
+  // A test may delay confirmation or complete the write under another screen.
   useFileLifecycle: () => {
-    const change = (file: { before(): Promise<void> }) => void file.before();
+    const change = (file: {
+      guard(): boolean;
+      before(): Promise<boolean>;
+      onDoneInBackground(): void;
+    }) => {
+      world.submit = () => {
+        if (file.guard()) return;
+        void file.before().then((clean) => {
+          if (clean) {
+            world.startChange();
+            world.doneInBackground = file.onDoneInBackground;
+          }
+        });
+      };
+      if (!world.deferSubmit) world.submit();
+    };
     return { sheet: null, openRename: change, confirmDelete: change };
   },
 }));
 vi.mock("../icons", () => ({}));
 vi.mock("../notices/Toast", () => ({ useShowToast: () => () => {} }));
+vi.mock("../notices/ActionPill", () => ({
+  ActionPill: ({
+    label,
+    onPress,
+    disabled,
+    busy,
+  }: {
+    label: string;
+    onPress(): void;
+    disabled?: boolean;
+    busy?: boolean;
+  }) => h("button", { onClick: onPress, disabled: disabled || busy }, label),
+}));
+vi.mock("../server/pageVersions", () => ({
+  fetchPageVersion: async () => ({ markdown: "Earlier text" }),
+}));
+vi.mock("./useVersionRestore", () => ({
+  useVersionRestore: () => world.restore,
+  versionTime: () => "Yesterday",
+}));
 vi.mock("../openWebLink", () => ({}));
 vi.mock("../server/phoneShareLinks", () => ({}));
 vi.mock("../server/pictureFiles", () => ({ createPictureCache: () => ({ close() {} }) }));
@@ -201,6 +253,15 @@ beforeEach(async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   server = liveServer(ready(), ready());
   world.pages = [];
+  world.startChange.mockClear();
+  world.doneInBackground = undefined;
+  world.submit = undefined;
+  world.deferSubmit = false;
+  world.preview = false;
+  world.router.dismiss.mockClear();
+  world.router.dismissTo.mockClear();
+  world.restore.mockReset();
+  world.alertTitle = "";
   world.signIn = {
     client: server.client,
     isCurrent: () => true,
@@ -230,7 +291,7 @@ beforeEach(async () => {
   screen = document.createElement("div");
   const root = createRoot(screen);
   unmount = () => act(async () => root.unmount());
-  draw = () => act(async () => root.render(h(ServerPage)));
+  draw = () => act(async () => root.render(h(world.preview ? PageVersion : ServerPage)));
   await draw();
 });
 afterEach(async () => {
@@ -356,6 +417,54 @@ it("asks about edits kept for a page that no longer opens, and deletes them only
   expect(await drafts.count(signIn)).toBe(0);
 });
 
+describe.each(["restored", "changed"] as const)("a version restore that returns %s", (kind) => {
+  async function begin() {
+    world.preview = true;
+    await draw();
+    let finish!: () => void;
+    world.restore.mockReturnValue(
+      new Promise((resolve) => {
+        finish = () => resolve({ kind });
+      }),
+    );
+    const [copy, restore] = screen.querySelectorAll("button");
+    await act(async () => restore!.click());
+    expect(restore!.disabled).toBe(true);
+    return { finish, copy: copy!, restore: restore! };
+  }
+
+  it("leaves a newer screen alone and keeps the preview available to copy", async () => {
+    const { finish, copy, restore } = await begin();
+    world.focused = false;
+    await draw();
+    await act(async () => finish());
+    world.focused = true;
+    await draw();
+    expect(world.router.dismiss).not.toHaveBeenCalled();
+    expect(world.router.dismissTo).not.toHaveBeenCalled();
+    expect(screen.textContent).toContain(
+      kind === "restored" ? documentWords.versionRestored : documentWords.versionChanged,
+    );
+    expect(restore.disabled).toBe(true);
+    await act(async () => {
+      restore.click();
+      copy.click();
+    });
+    expect(world.restore).toHaveBeenCalledOnce();
+    expect(world.copied).toEqual(["Earlier text"]);
+  });
+
+  it("returns to the page or refreshed list when still in front", async () => {
+    const { finish } = await begin();
+    await act(async () => finish());
+    if (kind === "restored") expect(world.router.dismiss).toHaveBeenCalledWith(2);
+    else
+      expect(world.router.dismissTo).toHaveBeenCalledWith(
+        expect.objectContaining({ pathname: "/page-versions" }),
+      );
+  });
+});
+
 describe("reconnecting by itself", () => {
   const asks = () => server.server.paths().filter((path) => path === OPEN).length;
   const wait = (ms: number) => act(async () => void (await vi.advanceTimersByTimeAsync(ms)));
@@ -461,15 +570,205 @@ describe("reconnecting by itself", () => {
     expect(asks()).toBe(1);
   });
 
-  it.each([
+  describe.each([
     ["rename", "pencil"],
     ["delete", "trash"],
-  ])("asks nothing once a %s starts", async (_change, icon) => {
-    await steady();
+  ])("%s while editing", (_change, icon) => {
+    it.each(["before submit", "during shutdown", "before start", "before reply", "after reply"])(
+      "never opens a replacement that arrives %s",
+      async (arrival) => {
+        const page = await steady();
+        world.deferSubmit = true;
+        await act(async () => world.menu[icon]!());
+        const replace = async (when: string) => {
+          if (arrival !== when) return;
+          world.page = world.read({ kind: "page", markdown: "Replacement", objectId: "obj-2" });
+          await draw();
+        };
+        const scripts = () => (world.pages as Page[]).flatMap((entry) => entry.scripts).join("");
+        await replace("before submit");
+        await act(async () => world.submit!());
+        await replace("during shutdown");
+        expect(world.pages.at(-1)).toBe(page);
+        expect(world.startChange).not.toHaveBeenCalled();
+        expect(screen.textContent).not.toContain(documentWords.noLongerAvailable);
+        await act(async () => page.report(facts("disconnected")));
+        expect(world.startChange).toHaveBeenCalledOnce();
+        const next = world.pages.at(-1) as Page;
+        expect(next).not.toBe(page);
+        await replace("before start");
+        await act(async () => next.say({ kind: "started" }));
+        expect(next.scripts.join("")).toContain("Hello");
+        world.focused = false;
+        await draw();
+        await replace("before reply");
+        expect(scripts()).not.toContain("Replacement");
+        // The file operation invalidates the path before notifying this screen.
+        if (arrival === "after reply") {
+          const previous = world.read({ kind: "page", markdown: "Hello", objectId: "obj-1" });
+          world.page = { ...previous, state: { ...previous.state, stale: true, loading: true } };
+          await draw();
+        }
+        await act(async () => world.doneInBackground!());
+        await replace("after reply");
+        world.focused = true;
+        await draw();
+        await wait(5_000);
+        expect(asks()).toBe(1);
+        expect(scripts()).not.toContain("Replacement");
+        if (icon === "pencil")
+          expect(screen.textContent).toContain(documentWords.noLongerAvailable);
+        else {
+          expect(world.pages.at(-1)).toBe(next);
+          world.page = world.read({
+            kind: "page",
+            markdown: "Restored elsewhere",
+            objectId: "obj-1",
+          });
+          await draw();
+          await wait(1);
+          expect(asks()).toBe(2);
+          expect(scripts()).toContain("Restored elsewhere");
+          expect(scripts()).not.toContain("Replacement");
+        }
+      },
+    );
+
+    it("holds Back after a clean report until the socket closes", async () => {
+      const page = await steady();
+      const socket = server.latest();
+      const close = socket.close.bind(socket);
+      vi.spyOn(socket, "close").mockImplementation(() => {});
+      await act(async () => world.menu[icon]!());
+      await act(async () => page.report(facts("disconnected")));
+      expect(world.removalBlocked).toBe(true);
+      const repeat = vi.fn();
+      await act(async () => world.leave!({ repeat }));
+      expect(world.alertTitle).toBe(documentWords.checkingEdits);
+      expect(repeat).not.toHaveBeenCalled();
+      await act(async () => close());
+      expect(world.removalBlocked).toBe(false);
+      expect(world.startChange).toHaveBeenCalledOnce();
+    });
+
+    it("keeps the editor and resumes reconnect if the last report contains typing", async () => {
+      const page = await steady();
+      await act(async () => world.menu[icon]!());
+      expect(server.latest().closed).toBe(true);
+      await act(async () => world.tryAgain!());
+      expect(asks()).toBe(1);
+      await act(async () => page.report(facts("disconnected", 1)));
+      expect(world.startChange).not.toHaveBeenCalled();
+      expect(world.pages.at(-1)).toBe(page);
+      await wait(1_000);
+      expect(asks()).toBe(2);
+    });
+
+    it("waits for the editor and still reconnects", async () => {
+      const page = await steady();
+      await drop();
+      await act(async () => world.menu[icon]!());
+      expect(world.startChange).not.toHaveBeenCalled();
+      await wait(1_000);
+      expect(asks()).toBe(2);
+      await liveAgain(page);
+    });
+
+    it("starts after a clean report and suppresses reconnect", async () => {
+      const page = await steady();
+      await drop();
+      await act(async () => page.report(facts("disconnected")));
+      await act(async () => world.menu[icon]!());
+      expect(world.startChange).toHaveBeenCalledOnce();
+      await wait(60_000);
+      expect(asks()).toBe(1);
+    });
+  });
+
+  it("keeps Back from losing delayed typing while Undo stops the provider", async () => {
+    const page = await steady();
+    const change = vi.fn(async () => true);
+    const repeat = vi.fn();
+    let pending!: Promise<unknown>;
+    await act(async () => {
+      pending = withPageClosed({ workspaceId: "ws-1", path: "Notes/Plan.md" }, change);
+    });
+    expect(world.removalBlocked).toBe(true);
+    await act(async () => world.leave!({ repeat }));
+    expect(world.alertTitle).toBe(documentWords.checkingEdits);
+    expect(repeat).not.toHaveBeenCalled();
+    await act(async () => page.report(facts("disconnected", 1)));
+    expect(await pending).toBe("unsent");
+    expect(change).not.toHaveBeenCalled();
+    expect(world.pages.at(-1)).toBe(page);
+    expect(world.removalBlocked).toBe(true);
+    await act(async () => world.leave!({ repeat }));
+    expect(world.alertTitle).toBe(documentWords.unsentTitle);
+    expect(world.alerts.at(-1)!.map(({ text }) => text)).toContain(documentWords.copyAsMarkdown);
+  });
+
+  it("labels the saved copy and retries the read if both refresh and live reopen fail", async () => {
+    const page = await steady();
+    const retry = vi.fn();
+    const change = async () => {
+      const old = world.read({ kind: "page", markdown: "Hello", objectId: "obj-1" });
+      world.page = { retry, state: { ...old.state, stale: true, problem: "offline" } };
+    };
+    await act(async () => {
+      const pending = withPageClosed({ workspaceId: "ws-1", path: "Notes/Plan.md" }, change);
+      page.report(facts("disconnected"));
+      await pending;
+    });
+    await draw();
+    const next = world.pages.at(-1) as Page;
+    await act(async () => next.say({ kind: "started" }));
+    await wait(1);
     await drop();
-    await act(async () => world.menu[icon]!());
-    await wait(60_000);
-    expect(asks()).toBe(1);
+    expect(next.scripts.join("")).toContain("Hello");
+    expect(screen.textContent).toContain(documentWords.stalePage);
+    await act(async () => world.tryAgain!());
+    expect(retry).toHaveBeenCalledOnce();
+    expect(asks()).toBe(3);
+    const loading = world.read({ kind: "page", markdown: "Hello", objectId: "obj-1" });
+    world.page = { ...loading, state: { ...loading.state, stale: true, loading: true } };
+    await draw();
+    expect(screen.textContent).toContain(documentWords.checkingPage);
+    expect(world.tryAgain).toBeUndefined();
+    // A replacement editor starts numbering its own connections from one.
+    await act(async () => server.latest().open());
+    await act(async () => next.report(facts("live"), 2));
+    expect(screen.textContent).not.toContain(documentWords.stalePage);
+  });
+
+  it("never paints cached text in the replacement editor while a restore reads and live reopening fails", async () => {
+    const page = await steady();
+    let finish!: () => void;
+    const reading = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    const change = vi.fn(() => reading);
+    let pending!: Promise<unknown>;
+    await act(async () => {
+      pending = withPageClosed({ workspaceId: "ws-1", path: "Notes/Plan.md" }, change);
+    });
+    expect(change).not.toHaveBeenCalled();
+    await act(async () => page.report(facts("disconnected")));
+    expect(change).toHaveBeenCalledOnce();
+    const next = world.pages.at(-1) as Page;
+    expect(next).not.toBe(page);
+    await act(async () => next.say({ kind: "started" }));
+    expect(next.scripts.join("")).not.toContain("Hello");
+    world.page = world.read({ kind: "page", markdown: "Fresh text", objectId: "obj-1" });
+    await draw();
+    await act(async () => {
+      finish();
+      await pending;
+    });
+    await wait(1);
+    expect(asks()).toBe(2);
+    await drop();
+    expect(next.scripts.join("")).toContain("Fresh text");
+    expect(next.scripts.join("")).not.toContain("Hello");
   });
 
   /** A page whose drop left an edit unsent, and someone leaving it. */

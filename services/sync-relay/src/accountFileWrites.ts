@@ -21,7 +21,10 @@ import {
   workspaceNameError,
 } from "@dohc/workspace-contracts/workspace-paths";
 import { meetsEnginePathBounds, validateUserWritePath } from "@dohc/workspace-core";
-import { LIVE_MARKDOWN_SEED_MAX_BYTES } from "@dohc/live-session-contract/limits";
+import {
+  LIVE_MARKDOWN_MAX_BYTES,
+  LIVE_MARKDOWN_SEED_MAX_BYTES,
+} from "@dohc/live-session-contract/limits";
 import {
   DaemonRefusalError,
   openEngineYdocProviderSession,
@@ -37,6 +40,8 @@ import { LiveRoomUnsavedError, type LiveRooms } from "./liveRoom";
 import { untilAborted } from "./namedLiveFrameHost";
 import type { CanvasLibrary } from "./phoneWorkReferences";
 import { editPhoneCanvas, createPhoneCanvas } from "./phoneCanvases";
+import { hasOpenTextConflict } from "./phoneSketches";
+import { readPageHistory } from "./pageVersionHistory";
 import { observeRelayWrites } from "./relayWriteChanges";
 import type { CopyVisitor, ServerCopies } from "./serverCopies";
 import type { SyncRelayStorage } from "./storage";
@@ -57,7 +62,8 @@ export type AccountFileWriteOperation =
   | "uploadFile"
   | "renameFile"
   | "deleteFile"
-  | "restoreDeletedFile";
+  | "restoreDeletedFile"
+  | "restorePageVersion";
 export const isAccountFileWriteOperation = (name: string): name is AccountFileWriteOperation =>
   name === "drawCanvas" ||
   name === "arrangeCanvas" ||
@@ -66,7 +72,8 @@ export const isAccountFileWriteOperation = (name: string): name is AccountFileWr
   name === "uploadFile" ||
   name === "renameFile" ||
   name === "deleteFile" ||
-  name === "restoreDeletedFile";
+  name === "restoreDeletedFile" ||
+  name === "restorePageVersion";
 
 export const MAX_UPLOAD_FILE_BYTES = MAX_VERSIONED_BINARY_FILE_BYTES;
 const MAX_UPLOAD_FILE_BASE64_CHARS = 4 * Math.ceil(MAX_UPLOAD_FILE_BYTES / 3);
@@ -85,6 +92,10 @@ export type AccountFileWriteRefusal =
   | "stale-object"
   | "live-active"
   | "live-unsettled"
+  | "live-shared"
+  | "conflicted"
+  | "live-mismatch"
+  | "restore-refused"
   | "restore-unavailable";
 
 export type AccountFileWriteResult =
@@ -96,6 +107,8 @@ export type AccountFileWriteResult =
       readonly linksUpdated?: number;
       readonly insertedCard?: KnownCard;
       readonly deleteMomentId?: string;
+      /** What `restorePageVersion` wrote. Restoring from it undoes that. */
+      readonly restoredMomentId?: string;
     }
   | { readonly ok: false; readonly refusal: AccountFileWriteRefusal; readonly reason: string };
 
@@ -124,6 +137,8 @@ const UNSETTLED_CODES = new Set([
 const UNSETTLED_MSG =
   "Recent live edits have not finished saving yet. Wait a moment, then try again.";
 const ACTIVE_MSG = "Someone is editing this page right now. Close it everywhere, then try again.";
+const SHARED_MSG =
+  "Other people can edit this page live, so an earlier version can't be restored here.";
 export const parentDir = (path: string) =>
   path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "";
 const refuse = (refusal: AccountFileWriteRefusal, reason: string): AccountFileWriteResult => ({
@@ -306,6 +321,7 @@ const parseId = (v: unknown, label: string) => {
   return v;
 };
 export const parseObjectId = (v: unknown) => parseId(v, "expectedObjectId");
+export const parseMomentId = (v: unknown) => parseId(v, "momentId");
 
 function assertSafeUserPath(value: unknown, message: string): string {
   if (
@@ -446,6 +462,27 @@ export function parseAccountFileWrite(operation: AccountFileWriteOperation, args
       path,
       objectId: parseObjectId(body.objectId),
       deleteMomentId: parseId(body.deleteMomentId, "deleteMomentId"),
+      requestId: parseRequestId(body.requestId),
+    } as const;
+  }
+  if (operation === "restorePageVersion") {
+    const body = parseFields(args, [
+      "path",
+      "objectId",
+      "momentId",
+      "expectedHeadMomentId",
+      "requestId",
+    ]);
+    const { path } = validateAllowedFileWritePath(body.path, {
+      allowSketch: false,
+      checkDestination: false,
+    });
+    return {
+      operation,
+      path,
+      objectId: parseObjectId(body.objectId),
+      momentId: parseMomentId(body.momentId),
+      expectedHeadMomentId: parseId(body.expectedHeadMomentId, "expectedHeadMomentId"),
       requestId: parseRequestId(body.requestId),
     } as const;
   }
@@ -619,13 +656,16 @@ async function prepareLiveMutation(
   ownerUserId: string,
   nowMs: () => number,
   signal: AbortSignal,
-  hold = false,
+  { hold = false, unlessShared = false }: { hold?: boolean; unlessShared?: boolean } = {},
 ): Promise<
   | { readonly blocked: AccountFileWriteResult }
   | { readonly blocked: null; readonly release: () => void }
 > {
   if (liveEditors(deps.storage).connected({ workspaceId, objectId }))
     return { blocked: refuse("live-active", ACTIVE_MSG) };
+  // Checked before the host stops, and again as it retires, since a share can start in between.
+  if (unlessShared && deps.storage.isLiveForSharing(workspaceId, objectId))
+    return { blocked: refuse("live-shared", SHARED_MSG) };
   const host = deps.liveHost?.();
   const rooms = deps.liveRooms?.();
   const fence = (
@@ -639,6 +679,7 @@ async function prepareLiveMutation(
       prepared,
       drainNow: host === undefined,
       hold,
+      unlessShared,
       nowMs: nowMs(),
       guard: () => signal.throwIfAborted(),
     });
@@ -667,6 +708,10 @@ async function prepareLiveMutation(
   if (outcome === "waiting" || outcome.status === "unsettled")
     return { blocked: refuse("live-unsettled", UNSETTLED_MSG) };
   if (outcome.status === "active") return { blocked: refuse("live-active", ACTIVE_MSG) };
+  if (outcome.status === "shared") {
+    host?.reconcile();
+    return { blocked: refuse("live-shared", SHARED_MSG) };
+  }
   if (outcome.status === "retired" && host) {
     host.reconcile();
     try {
@@ -727,7 +772,7 @@ export async function retireIdleLiveNote(
       input.ownerUserId,
       input.nowMs,
       input.signal,
-      true,
+      { hold: true },
     );
     if (prepared.blocked)
       return !prepared.blocked.ok && prepared.blocked.refusal === "live-active"
@@ -992,6 +1037,159 @@ export async function runAccountFileWrite(
         );
         if (outcome && outcome !== "replay") return outcome;
         return await confirmRestored(outcome === "replay");
+      }
+
+      if (parsed.operation === "restorePageVersion") {
+        const { path, objectId } = parsed;
+        const main = { workspaceId, versionId: "main", path };
+        const correlationId = `phone-version:${parsed.requestId}:${parsed.momentId}`;
+        const changed = () =>
+          refuse("stale-object", "This page changed since its versions were listed. Try again.");
+        const unavailable = () =>
+          refuse("restore-unavailable", "This version can no longer be restored.");
+        /** A recent write might still be waiting for publication. */
+        const localWrite = async () =>
+          (
+            await files.listMoments({
+              workspaceId,
+              versionId: "main",
+              objectId,
+              limit: 50,
+              metadataOnly: true,
+            })
+          ).moments.find(
+            (moment) =>
+              moment.path === path &&
+              moment.metadataOrigin === "restore" &&
+              moment.metadataCorrelationId === correlationId,
+          )?.momentId;
+        const finish = async (restoredMomentId: string) => {
+          await replica.sync(signal);
+          await authorize();
+          const status = deps.storage.mainWriteStatus({
+            workspaceId,
+            objectId,
+            momentId: restoredMomentId,
+            path,
+          });
+          // This copy has already written the text. Main declining it can leave
+          // different copies, unlike a stale selection rejected before the write.
+          if (status === "refused")
+            return refuse(
+              "restore-refused",
+              "The change did not sync. Check the page and any conflicts on desktop.",
+            );
+          if (!status || deps.storage.objectIdAtPathInVersion(main) !== objectId)
+            throw unconfirmed("the restore");
+          return await complete({ ok: true, path, objectId, restoredMomentId });
+        };
+        await assertOutsideCollection(files, workspaceId, path, true);
+        if (deps.storage.objectIdAtPathInVersion(main) !== objectId)
+          return refuse("not-found", "This page is no longer here.");
+        const already =
+          deps.storage.mainRestoreMoment({ workspaceId, objectId, path, correlationId }) ??
+          (await localWrite());
+        if (already) return await finish(already);
+        // Don't retire a live host for an unusable selection. Settlement can add
+        // history, so check the selection again while sync is paused below.
+        const selection = async () => {
+          const history = await readPageHistory(files, { workspaceId, path, objectId, signal });
+          if (!history) return refuse("not-found", "This page is no longer here.");
+          if (!history.unchangedSince.has(parsed.expectedHeadMomentId)) return changed();
+          if (await hasOpenTextConflict(files, workspaceId, "main", path))
+            return refuse(
+              "conflicted",
+              "This page has a sync conflict. Resolve it on desktop, then try again.",
+            );
+          const version = history.versions.find((one) => one.momentId === parsed.momentId);
+          const text =
+            version && (await files.readTextBlob({ workspaceId, sha256: version.blobSha256 }));
+          if (typeof text !== "string") return unavailable();
+          return { history, text };
+        };
+        const first = await selection();
+        if (!("history" in first)) return first;
+        await authorize();
+        const prepared = await prepareLiveMutation(
+          deps,
+          workspaceId,
+          objectId,
+          undefined,
+          owner,
+          input.nowMs,
+          signal,
+          { unlessShared: true },
+        );
+        if (prepared.blocked) return prepared.blocked;
+        try {
+          await replica.sync(signal);
+          await authorize();
+          const restore = async (): Promise<AccountFileWriteResult | string> => {
+            // Guard the path from the start of this check. The separate object
+            // head guard still covers every edit since the phone listed versions.
+            const { latestMomentOrder } = await files.listMoments({
+              workspaceId,
+              versionId: "main",
+              limit: 1,
+              metadataOnly: true,
+            });
+            await assertOutsideCollection(files, workspaceId, path, true);
+            const selected = await selection();
+            if (!("history" in selected)) return selected;
+            const { history, text } = selected;
+            await authorize();
+            try {
+              const { moment } = await files.writeTextFile({
+                ...main,
+                text,
+                publish: true,
+                expectedSha256: history.blobSha256,
+                expectedPathClearSinceOrder: latestMomentOrder,
+                expectedPathClearObjectId: objectId,
+                expectedPathClearHeadMomentId: history.head.momentId,
+                restoreBeforeMomentId: parsed.momentId,
+                requestId: parsed.requestId,
+                metadata: { origin: "restore", correlationId },
+                author,
+              });
+              return moment.momentId;
+            } catch (error) {
+              if (!(error instanceof DaemonRefusalError)) throw error;
+              switch (error.message) {
+                case "live-page-owned":
+                case "live-document-binding-active":
+                  return refuse("live-active", ACTIVE_MSG);
+                case "write-precondition-failed":
+                  // The file can already show the chosen text while the live document
+                  // still differs. Listing the very same versions again won't fix that.
+                  if (
+                    (await files.readTextFile({ ...main, maxBytes: LIVE_MARKDOWN_MAX_BYTES }))
+                      ?.blobSha256 === history.blobSha256
+                  )
+                    return refuse(
+                      "live-mismatch",
+                      "The live and saved copies could not be verified. Nothing was restored.",
+                    );
+                  return changed();
+                case "restore-path-collision":
+                case "restore-head-changed":
+                  return changed();
+                case "ydoc-note-uses-a-newer-body-format":
+                case "ydoc-resolution-not-representable":
+                case "invalid-input":
+                  return unavailable();
+                default:
+                  throw error;
+              }
+            }
+          };
+          const outcome = replica.withSyncPaused
+            ? await replica.withSyncPaused(restore, signal)
+            : await restore();
+          return typeof outcome === "string" ? await finish(outcome) : outcome;
+        } finally {
+          prepared.release();
+        }
       }
 
       const operationId = `${OPERATION_ID_PREFIX}${parsed.requestId}`;

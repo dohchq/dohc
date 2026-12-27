@@ -710,6 +710,44 @@ export function mainFileChanges(
   };
 }
 
+/** idx_capture_correlation includes refused writes too. The moment's own
+ * admission decides the reply, regardless of how many edits followed it. */
+export function mainRestoreMoment(
+  storage: StorageContext,
+  input: { workspaceId: string; objectId: string; path: string; correlationId: string },
+): string | null {
+  const hit = storage.db
+    .prepare(
+      `SELECT json_extract(payload_json, '$.momentId') AS moment_id
+       FROM sync_relay_log INDEXED BY idx_capture_correlation
+       WHERE workspace_id = ? AND op_kind = 'moment.append' AND json_valid(payload_json)
+         AND json_extract(payload_json, '$.versionId') = 'main'
+         AND json_extract(payload_json, '$.operation') = 'write'
+         AND json_extract(payload_json, '$.metadata.correlationId') = ?
+         AND json_extract(payload_json, '$.metadata.origin') = 'restore'
+         AND json_extract(payload_json, '$.objectId') = ?
+         AND json_extract(payload_json, '$.path') = ?
+       ORDER BY relay_seq LIMIT 1`,
+    )
+    .get(input.workspaceId, input.correlationId, input.objectId, input.path);
+  return typeof hit?.moment_id === "string" ? hit.moment_id : null;
+}
+
+/** A refused write also enters the log. Its decision survives later edits to the same file. */
+export function mainWriteStatus(
+  storage: StorageContext,
+  input: { workspaceId: string; objectId: string; momentId: string; path: string },
+): "taken" | "refused" | null {
+  const row = storage.db
+    .prepare(
+      `SELECT ${notRefusedSql("m")} AS taken
+     FROM sync_relay_object_moments m
+     WHERE m.workspace_id = ? AND m.object_id = ? AND m.moment_id = ? AND m.version_id = 'main' AND m.path = ?
+     ORDER BY m.relay_seq LIMIT 1`,
+    )
+    .get(input.workspaceId, input.objectId, input.momentId, input.path);
+  return row ? (row.taken === 1 ? "taken" : "refused") : null;
+}
 /**
  * Whether the file took every one of these saves, newest first, since the one that left it at `held`. True only when
  * nothing can have come between them: each starts from what the one before left, at the path the file had all along, and

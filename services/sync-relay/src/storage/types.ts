@@ -972,6 +972,7 @@ export interface SyncRelayStorage {
   setServiceHostEnrollmentEnabled(
     input: import("./serviceHostEnrollment").SetServiceHostEnrollmentEnabledInput,
   ): import("./serviceHostEnrollment").ServiceHostEnrollment | null;
+  isLiveForSharing(workspaceId: string, objectId: string): boolean;
   retireIdleServiceHostEnrollment(
     input: Parameters<typeof import("./serviceHostEnrollment").retireIdleServiceHostEnrollment>[1],
   ): import("./serviceHostEnrollment").RetireIdleServiceHostEnrollmentResult;
@@ -2258,6 +2259,18 @@ export interface SyncRelayStorage {
     /** Also a change the server refused, which put the file nowhere. */
     orRefused?: true;
   }): ObjectMomentRow | null;
+  mainRestoreMoment(input: {
+    workspaceId: string;
+    objectId: string;
+    path: string;
+    correlationId: string;
+  }): string | null;
+  mainWriteStatus(input: {
+    workspaceId: string;
+    objectId: string;
+    momentId: string;
+    path: string;
+  }): "taken" | "refused" | null;
   // Store one submit. `submitId` is idempotent per share: a retried POST
   // returns `created: false` and the proposal it already made, so a lost
   // response can never become two proposals for one intent.

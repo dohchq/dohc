@@ -2112,7 +2112,9 @@ pub fn write_published_text_in_tx(
     )
 }
 
-/// Copy a stored text preimage forward without changing its object identity.
+/// Copy a stored text forward without changing its object identity: the
+/// moment's preimage, or for a record-only write, the text it recorded, which
+/// was never the file's head and so is no other moment's preimage.
 pub fn write_history_text_in_tx(
     tx: &Transaction<'_>,
     input: &WriteText,
@@ -2134,13 +2136,24 @@ pub fn write_published_history_text_in_tx(
         },
     )?;
     let normalized = normalized_write_input(input.into())?;
+    let sha256 = text_blob_sha256(&input.text);
+    let stored = if source.sync_record_only {
+        source.operation == MomentOp::Write
+            && source
+                .before_path
+                .as_deref()
+                .is_none_or(|path| path == normalized.path)
+            && source.after_content_kind == "text"
+            && source.after_blob_sha256.as_deref() == Some(sha256.as_str())
+    } else {
+        source.before_present
+            && source.before_content_kind == "text"
+            && source.before_blob_sha256.as_deref() == Some(sha256.as_str())
+    };
     if source.version_id != input.version_id
         || source.path != normalized.path
         || source.operation == MomentOp::Rename
-        || source.sync_record_only
-        || !source.before_present
-        || source.before_content_kind != "text"
-        || source.before_blob_sha256.as_deref() != Some(text_blob_sha256(&input.text).as_str())
+        || !stored
         || input.metadata_origin != "restore"
     {
         return Err(DomainError::InvalidInput {

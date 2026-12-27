@@ -742,6 +742,9 @@ class SqliteSyncRelayStorage implements SyncRelayStorage {
       targetPath,
     );
   }
+  isLiveForSharing(workspaceId: string, objectId: string): boolean {
+    return serviceHostEnrollmentStorage.isLiveForSharing(this, workspaceId, objectId);
+  }
   retireIdleServiceHostEnrollment(
     input: Parameters<typeof serviceHostEnrollmentStorage.retireIdleServiceHostEnrollment>[1],
   ) {
@@ -2385,6 +2388,24 @@ class SqliteSyncRelayStorage implements SyncRelayStorage {
 
   objectLastKnownPath(workspaceId: string, objectId: string): string | undefined {
     return objectIndexStorage.objectLastKnownPath(this, workspaceId, objectId);
+  }
+
+  mainRestoreMoment(input: {
+    workspaceId: string;
+    objectId: string;
+    path: string;
+    correlationId: string;
+  }) {
+    return objectIndexStorage.mainRestoreMoment(this, input);
+  }
+
+  mainWriteStatus(input: {
+    workspaceId: string;
+    objectId: string;
+    momentId: string;
+    path: string;
+  }) {
+    return objectIndexStorage.mainWriteStatus(this, input);
   }
 
   objectMoment(input: {

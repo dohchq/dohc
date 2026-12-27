@@ -22,6 +22,10 @@ const REFUSAL_TEXT = {
   "stale-object": () => documentWords.refusedChanged,
   "live-active": () => documentWords.refusedLiveActive,
   "live-unsettled": () => documentWords.refusedLiveUnsettled,
+  "live-shared": () => documentWords.refusedLiveShared,
+  conflicted: () => documentWords.refusedConflicted,
+  "live-mismatch": () => documentWords.refusedLiveMismatch,
+  "restore-refused": () => documentWords.restoreRefused,
   "restore-unavailable": () => confirmWords.restoreUnavailable,
 } as const;
 
@@ -32,6 +36,8 @@ export type FileWriteResult =
       readonly path: string;
       readonly objectId: string;
       readonly deleteMomentId?: string;
+      /** What restoring an earlier version wrote. Restoring from it undoes that. */
+      readonly restoredMomentId?: string;
       readonly insertedCard?: Model<typeof KnownCard>;
     }
   | { readonly ok: false; readonly refusal: FileWriteRefusal; readonly reason: string };
@@ -86,6 +92,7 @@ function readFileWriteResult(body: unknown): FileWriteResult | null {
   if (result.ok) {
     if (!text(result.path, 1024) || !text(result.objectId, 256)) return null;
     if (result.deleteMomentId !== undefined && !text(result.deleteMomentId, 256)) return null;
+    if (result.restoredMomentId !== undefined && !text(result.restoredMomentId, 256)) return null;
     const insertedCard = result.insertedCard !== undefined && parse(KnownCard, result.insertedCard);
     return {
       ok: true,
@@ -93,6 +100,9 @@ function readFileWriteResult(body: unknown): FileWriteResult | null {
       path: result.path,
       objectId: result.objectId,
       ...(result.deleteMomentId !== undefined ? { deleteMomentId: result.deleteMomentId } : {}),
+      ...(result.restoredMomentId !== undefined
+        ? { restoredMomentId: result.restoredMomentId }
+        : {}),
     };
   }
   if (
@@ -136,6 +146,16 @@ export function fileWriteOperations(client: ServerClient, workspaceId: string) {
       input: { path: string; objectId: string; deleteMomentId: string; requestId: string },
       signal?: AbortSignal,
     ) => run("restoreDeletedFile", input, signal),
+    restorePageVersion: (
+      input: {
+        path: string;
+        objectId: string;
+        momentId: string;
+        expectedHeadMomentId: string;
+        requestId: string;
+      },
+      signal?: AbortSignal,
+    ) => run("restorePageVersion", input, signal),
     uploadFile: (
       input: { path: string; requestId: string; bytesBase64: string },
       signal?: AbortSignal,

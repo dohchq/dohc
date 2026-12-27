@@ -102,12 +102,14 @@ describe("the account's workspace list", () => {
     const [hidden] = workspaces as Record<string, unknown>[];
     expect(hidden).not.toHaveProperty("photoCaptureAvailable");
     expect(hidden).not.toHaveProperty("deletedFilesAvailable");
+    expect(hidden).not.toHaveProperty("pageVersionsAvailable");
     expect(workspaces).toEqual([
       expect.anything(),
       expect.objectContaining({
         workspaceId: "trip",
         photoCaptureAvailable: true,
         deletedFilesAvailable: true,
+        pageVersionsAvailable: true,
       }),
     ]);
   });

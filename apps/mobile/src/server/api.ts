@@ -121,6 +121,8 @@ export interface AccountWorkspace {
   readonly fileWritesAvailable?: boolean;
   /** Whether the server lists this workspace's deleted pages. An older one doesn't say. */
   readonly deletedFilesAvailable?: boolean;
+  /** Whether the server lists and restores a page's earlier versions. An older one doesn't say. */
+  readonly pageVersionsAvailable?: boolean;
   /** Whether the server takes a photo with a capture. Absent from a saved list, as the server may have changed since. */
   readonly photoCaptureAvailable?: boolean;
 }
@@ -142,7 +144,8 @@ export const accountWorkspace = (item: unknown): AccountWorkspace | null =>
   typeof item.showOnPhone === "boolean" &&
   (item.role === undefined || item.role === "owner") &&
   (item.fileWritesAvailable === undefined || typeof item.fileWritesAvailable === "boolean") &&
-  (item.deletedFilesAvailable === undefined || typeof item.deletedFilesAvailable === "boolean")
+  (item.deletedFilesAvailable === undefined || typeof item.deletedFilesAvailable === "boolean") &&
+  (item.pageVersionsAvailable === undefined || typeof item.pageVersionsAvailable === "boolean")
     ? {
         workspaceId: item.workspaceId,
         name: item.name,
@@ -153,6 +156,9 @@ export const accountWorkspace = (item: unknown): AccountWorkspace | null =>
           : {}),
         ...(item.deletedFilesAvailable !== undefined
           ? { deletedFilesAvailable: item.deletedFilesAvailable }
+          : {}),
+        ...(item.pageVersionsAvailable !== undefined
+          ? { pageVersionsAvailable: item.pageVersionsAvailable }
           : {}),
         photoCaptureAvailable: item.photoCaptureAvailable === true,
       }

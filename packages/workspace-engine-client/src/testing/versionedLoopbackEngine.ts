@@ -1170,6 +1170,8 @@ export class VersionedLoopbackEngine implements EngineTransport {
     const restoreBeforeMomentId = serdeOptionalParamString(params, "restoreBeforeMomentId");
     const historySource =
       restoreBeforeMomentId === undefined ? undefined : state.moments.get(restoreBeforeMomentId);
+    // A record-only write is put back as recorded: no later change has its text before it.
+    const kept = historySource?.wire.syncRecordOnly ? historySource.after : historySource?.before;
     if (
       restoreBeforeMomentId !== undefined &&
       (!historySource ||
@@ -1177,8 +1179,11 @@ export class VersionedLoopbackEngine implements EngineTransport {
         historySource.wire.versionId !== versionId ||
         historySource.wire.path !== path ||
         historySource.wire.operation === "rename" ||
-        historySource.before?.contentKind !== "text" ||
-        historySource.before.text !== text)
+        (historySource.wire.syncRecordOnly &&
+          (historySource.wire.operation !== "write" ||
+            (historySource.wire.beforePath != null && historySource.wire.beforePath !== path))) ||
+        kept?.contentKind !== "text" ||
+        kept.text !== text)
     ) {
       throw new Error("invalid-input");
     }
