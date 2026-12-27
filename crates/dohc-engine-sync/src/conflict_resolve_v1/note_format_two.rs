@@ -352,14 +352,7 @@ pub(super) fn received(
     if payload.conflict_id != named {
         return Ok(Received::NotAConversion);
     }
-    let update: Option<Vec<u8>> = tx
-        .query_row(
-            "SELECT bytes FROM binary_blobs WHERE sha256=?1",
-            [&successor.update_blob_sha256],
-            |row| row.get(0),
-        )
-        .optional()
-        .map_err(SyncError::corrupt)?;
+    let update = dohc_engine_storage::get_binary_blob(tx, &successor.update_blob_sha256)?;
     if update.and_then(|update| in_format_two(&update)).is_none() {
         return Ok(Received::NotAConversion);
     }

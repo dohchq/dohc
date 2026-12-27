@@ -3460,18 +3460,17 @@ fn note_shows_reviewed_side(
     }))
 }
 
+fn lineage_blob(tx: &Transaction<'_>, sha: &str) -> Result<Vec<u8>, SyncError> {
+    dohc_engine_storage::get_binary_blob(tx, sha)?
+        .ok_or_else(|| SyncError::corrupt(rusqlite::Error::QueryReturnedNoRows))
+}
+
 fn matches_stored_lineage_state(
     tx: &Transaction<'_>,
     doc: &dohc_engine_collab::Ydoc,
     base_sha: &str,
 ) -> Result<bool, SyncError> {
-    let bytes: Vec<u8> = tx
-        .query_row(
-            "SELECT bytes FROM binary_blobs WHERE sha256=?1",
-            [base_sha],
-            |row| row.get(0),
-        )
-        .map_err(SyncError::corrupt)?;
+    let bytes = lineage_blob(tx, base_sha)?;
     let base = dohc_engine_collab::Ydoc::wire();
     base.apply(&bytes).map_err(map_local_collab_error)?;
     Ok(doc.encode_state_vector() == base.encode_state_vector()
@@ -3483,20 +3482,8 @@ fn imported_successor(
     transition: &LineageTransitionV1,
     successor: &SuccessorV1,
 ) -> Result<SuccessorBase, SyncError> {
-    let update: Vec<u8> = tx
-        .query_row(
-            "SELECT bytes FROM binary_blobs WHERE sha256=?1",
-            [&successor.update_blob_sha256],
-            |row| row.get(0),
-        )
-        .map_err(SyncError::corrupt)?;
-    let state_vector: Vec<u8> = tx
-        .query_row(
-            "SELECT bytes FROM binary_blobs WHERE sha256=?1",
-            [&successor.state_vector_blob_sha256],
-            |row| row.get(0),
-        )
-        .map_err(SyncError::corrupt)?;
+    let update = lineage_blob(tx, &successor.update_blob_sha256)?;
+    let state_vector = lineage_blob(tx, &successor.state_vector_blob_sha256)?;
     Ok(SuccessorBase {
         lineage_claim_id: successor.lineage_claim_id.clone(),
         epoch_tag: successor.epoch_tag.clone(),
@@ -6924,6 +6911,52 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn conflict_lineage_and_successor_read_a_multipart_update() {
+        use dohc_engine_storage::{FILE_PART_BYTES, hex_sha256, is_stored_in_parts, put_file_blob};
+
+        let (_scratch, mut store, key, built) = receiver_fixture();
+        store.enable_large_files(1_000).unwrap();
+        let mut transition = built.validated.payload.lineage_transition.unwrap();
+        let text = "x".repeat(FILE_PART_BYTES + 1);
+        let result_sha = hex_sha256(text.as_bytes());
+        let identity = SuccessorIdentity::derive(SuccessorIdentityInput {
+            key: &key,
+            predecessor_claim_id: &transition.predecessor_claim_id,
+            predecessor_state_vector_sha256: &transition.predecessor_state_vector_sha256,
+            artifact_op_kind: "conflict.resolve",
+            artifact_id: "conflict-1",
+            artifact_preimage_sha256: &transition.artifact_preimage_sha256,
+            content_kind: ContentKind::Plaintext,
+            result_sha256: &result_sha,
+        });
+        let base = fresh_successor_base(&identity, &text).unwrap();
+        let successor = transition.successor.as_mut().unwrap();
+        successor.lineage_claim_id = base.lineage_claim_id.clone();
+        successor.epoch_tag = base.epoch_tag;
+        successor.result_sha256 = result_sha;
+        successor.update_blob_sha256 = base.lineage_claim_id;
+        successor.state_vector_blob_sha256 = store.put_binary_blob(&base.state_vector).unwrap();
+        let successor = transition.successor.as_ref().unwrap();
+        let update = base.update;
+        let doc = dohc_engine_collab::Ydoc::wire();
+        doc.apply(&update).unwrap();
+
+        store
+            .write_with(&NoFaults, |tx| {
+                let sha = &successor.update_blob_sha256;
+                put_file_blob(tx, sha, update.len() as u64, &mut update.as_slice())?;
+                assert!(is_stored_in_parts(tx, sha)?);
+                let imported = imported_successor(tx, &transition, successor)?;
+                assert_eq!(imported.update.len(), update.len());
+                assert!(imported.update == update);
+                assert_eq!(imported.state_vector, base.state_vector);
+                assert!(matches_stored_lineage_state(tx, &doc, sha)?);
+                Ok::<_, SyncError>(())
+            })
+            .unwrap();
     }
 
     #[test]
