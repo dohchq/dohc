@@ -406,7 +406,14 @@ export function createAccount(options: {
         if (ending) await forget(ending.origin, ending.token);
         return;
       }
-      if (unmarked && ending) await options.pendingSignOuts?.begin(ending);
+      // A confirmed replacement of damaged kept.db also removes a previous attempt's marker.
+      // Restore it before asking the server so an offline retry stays signed out across launches.
+      if (
+        ending &&
+        options.pendingSignOuts &&
+        (unmarked || (!marked && !(await options.pendingSignOuts.isPending(ending))))
+      )
+        await options.pendingSignOuts.begin(ending);
       advance();
       saved = null;
       unrevoked = ending;
@@ -423,10 +430,8 @@ export function createAccount(options: {
       try {
         await cleaning;
       } catch (error) {
-        if (!leaving) {
-          if (marked && saved === ending)
-            await options.pendingSignOuts?.cancel(ending).catch(() => undefined);
-        }
+        if (!leaving && marked && saved === ending)
+          await options.pendingSignOuts?.cancel(ending).catch(() => undefined);
         throw error;
       }
     }

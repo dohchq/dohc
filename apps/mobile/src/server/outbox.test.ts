@@ -928,6 +928,34 @@ describe("signing out with the account's token store", () => {
     run.stop();
   });
 
+  it("keeps a pending sign-out after agreeing to replace a damaged store while offline", async () => {
+    const disk = keptDisk();
+    const server = testServer();
+    server.on("GET", "/sync/account/sessions", "offline");
+    const tokens = memoryStore(SIGNED_IN);
+    const kept = disk.launch();
+    const first = launchReal(disk, server, tokens.store, kept);
+    await first.account.restore();
+    await ready(first.outbox);
+    await expect(first.account.signOut()).rejects.toThrow();
+    // Discover damage on Retry, after the original cleanup. Only the confirmed retry can replace the file.
+    await kept.destroy();
+    writeFileSync(disk.path, "not a database ".repeat(400));
+    await expect(first.account.signOut()).rejects.toThrow();
+    await vi.waitFor(() => expect(first.outbox.state().status).toBe("damaged"));
+    first.outbox.agreeToDestroy();
+    await expect(first.account.signOut()).rejects.toThrow();
+    first.stop();
+    disk.crash();
+    const next = launchReal(disk, server, tokens.store);
+    await next.account.restore();
+    expect(next.account.state().status).toBe("signed-out");
+    await vi.waitFor(() =>
+      expect(next.account.state()).toMatchObject({ pendingSignOut: "failed" }),
+    );
+    next.stop();
+  });
+
   it("releases the outbox when signing out offline and forgets the old sign-in across launches", async () => {
     const disk = keptDisk();
     const server = testServer();

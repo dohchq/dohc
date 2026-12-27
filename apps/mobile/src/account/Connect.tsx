@@ -247,19 +247,13 @@ export function Connect() {
                     ? accountWords.forgetFailed
                     : accountWords.signOutUnfinished(pendingServer)
                 }
-                onRetry={
-                  pendingSignOut === "forget-failed"
-                    ? () => void forgetOnPhone(pendingServer)
-                    : () => void retrySignOut()
-                }
+                onRetry={() => void retrySignOut()}
               />
-              {pendingSignOut === "failed" ? (
-                <Button
-                  quiet
-                  label={accountWords.forgetOnPhone}
-                  onPress={() => void forgetOnPhone(pendingServer)}
-                />
-              ) : null}
+              <Button
+                quiet
+                label={accountWords.forgetOnPhone}
+                onPress={() => void forgetOnPhone(pendingServer)}
+              />
             </View>
           ) : null}
           {blocked ? null : phase.kind === "code" ? (
