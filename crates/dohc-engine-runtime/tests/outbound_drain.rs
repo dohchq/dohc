@@ -10,7 +10,7 @@ use dohc_engine_runtime::{
 use dohc_engine_storage::{EngineStore, StorageError};
 use dohc_engine_sync::{
     ApplyDisposition, ApplyOutcome, ReplicationEnvelope, apply_moment_envelope_detailed,
-    apply_replication_envelope, apply_secret_envelope, apply_version_envelope,
+    apply_secret_envelope, apply_version_envelope,
 };
 use dohc_engine_testkit::{ScratchDir, engine_db_path};
 use rusqlite::params;
@@ -139,28 +139,6 @@ fn secret_key() -> SecretDataKey {
     SecretDataKey::from_bytes(&[0x11; 32]).expect("secret key")
 }
 
-/// `snapshots` carries a `metadata_origin` column that the replication
-/// boundary is allowed to rewrite (see dohc-engine-collab's
-/// `captured_head_sha`); comparisons against that table drop the column by
-/// name so the assertion still catches a genuine content mismatch.
-fn snapshot_origin_column_index(statement: &rusqlite::Statement<'_>, table: &str) -> Option<usize> {
-    (table == "snapshots")
-        .then(|| {
-            statement
-                .column_names()
-                .into_iter()
-                .position(|name| name == "metadata_origin")
-        })
-        .flatten()
-}
-
-fn row_values(row: &rusqlite::Row<'_>, skip: Option<usize>) -> rusqlite::Result<Vec<String>> {
-    (0..row.as_ref().column_count())
-        .filter(|index| Some(*index) != skip)
-        .map(|index| row.get_ref(index).map(|value| format!("{value:?}")))
-        .collect()
-}
-
 fn workspace_table_rows(
     store: &EngineStore,
     workspace_id: &str,
@@ -172,20 +150,15 @@ fn workspace_table_rows(
             let mut statement = conn.prepare(&format!(
                 "SELECT * FROM {table} WHERE workspace_id=?1 ORDER BY {order_by}"
             ))?;
-            let skip = snapshot_origin_column_index(&statement, table);
             statement
-                .query_map([workspace_id], |row| row_values(row, skip))?
+                .query_map([workspace_id], |row| {
+                    (0..row.as_ref().column_count())
+                        .map(|index| row.get_ref(index).map(|value| format!("{value:?}")))
+                        .collect::<rusqlite::Result<Vec<String>>>()
+                })?
                 .collect::<Result<Vec<_>, _>>()
         })
         .expect("read workspace table")
-}
-
-fn version_rows(store: &EngineStore, workspace_id: &str, table: &str) -> Vec<Vec<String>> {
-    workspace_table_rows(store, workspace_id, table, "version_id,path,object_id")
-}
-
-fn secret_rows(store: &EngineStore, workspace_id: &str, table: &str) -> Vec<Vec<String>> {
-    workspace_table_rows(store, workspace_id, table, "version_id,path")
 }
 
 fn copy_op_blobs(source: &EngineStore, peer: &mut EngineStore, op: &LoggedOp) {
@@ -232,31 +205,6 @@ fn copy_op_blobs(source: &EngineStore, peer: &mut EngineStore, op: &LoggedOp) {
     } else {
         Vec::new()
     };
-    if op.op_kind == "conflict.resolve" {
-        for side in ["current", "incoming", "result"] {
-            let head = &op.payload["transition"][side];
-            if head["present"].as_bool() == Some(true) {
-                shas.push((
-                    head["blobSha256"].as_str().expect("conflict head blob sha"),
-                    head["contentKind"].as_str() == Some("binary"),
-                ));
-            }
-        }
-        if let Some(successor) = op.payload["lineageTransition"]["successor"].as_object() {
-            shas.push((
-                successor["updateBlobSha256"]
-                    .as_str()
-                    .expect("successor update sha"),
-                true,
-            ));
-            shas.push((
-                successor["stateVectorBlobSha256"]
-                    .as_str()
-                    .expect("successor state-vector sha"),
-                true,
-            ));
-        }
-    }
     shas.sort_unstable();
     shas.dedup();
     for (sha, binary) in shas {
@@ -310,23 +258,6 @@ fn apply_logged_op(peer: &mut EngineStore, workspace_id: &str, op: &LoggedOp) {
             assert!(outcome_refusals.is_empty());
             assert!(outcome_sharing_declined.is_empty());
             assert_eq!(result.conflicts_opened, 0, "{:?}", op.payload);
-        }
-        "conflict.resolve" => {
-            assert!(matches!(
-                apply_replication_envelope(
-                    peer,
-                    &mut dohc_engine_collab::WriterDocCache::new(),
-                    &envelope,
-                    &NoFaults,
-                    &dohc_engine_sync::NoLiveLeases,
-                )
-                .expect("apply conflict.resolve envelope"),
-                ApplyOutcome {
-                    primary: ApplyDisposition::Applied(_),
-                    refusals: ref outcome_refusals,
-                    sharing_declined: ref outcome_sharing_declined,
-                } if outcome_refusals.is_empty() && outcome_sharing_declined.is_empty()
-            ));
         }
         "version.create" => {
             assert!(matches!(
@@ -517,28 +448,44 @@ async fn drive_every_mutation_kind(actor: &ActorHandle, workspace_id: &str, root
         )
         .await
         .expect("seed merge delete path");
-    actor
-        .write_secret_file(
-            SecretWrite {
-                workspace_id: workspace_id.to_owned(),
-                version_id: "main".to_owned(),
-                path: ".env".to_owned(),
-                text: "TOKEN=secret".to_owned(),
-                moment_id: "secret-moment-put".to_owned(),
-                metadata_origin: "api".to_owned(),
-                metadata_summary: Some("Updated .env".to_owned()),
-                metadata_correlation_id: None,
-                now_ms: 90,
-            },
-            SecretWriteDisk::Queue {
-                root_dir: root_dir.to_path_buf(),
-            },
-            secret_key(),
-            Arc::new(NoFaults),
-            CancellationToken::new(),
-        )
-        .await
-        .expect("write secret");
+    let put_secret = async |version_id: &str,
+                            path: &str,
+                            text: &str,
+                            moment_id: &str,
+                            metadata_summary: Option<&str>,
+                            now_ms: i64| {
+        actor
+            .write_secret_file(
+                SecretWrite {
+                    workspace_id: workspace_id.to_owned(),
+                    version_id: version_id.to_owned(),
+                    path: path.to_owned(),
+                    text: text.to_owned(),
+                    moment_id: moment_id.to_owned(),
+                    metadata_origin: "api".to_owned(),
+                    metadata_summary: metadata_summary.map(str::to_owned),
+                    metadata_correlation_id: None,
+                    now_ms,
+                },
+                SecretWriteDisk::Queue {
+                    root_dir: root_dir.to_path_buf(),
+                },
+                secret_key(),
+                Arc::new(NoFaults),
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap_or_else(|error| panic!("{moment_id} failed {error:?}"));
+    };
+    put_secret(
+        "main",
+        ".env",
+        "TOKEN=secret",
+        "secret-moment-put",
+        Some("Updated .env"),
+        90,
+    )
+    .await;
     actor
         .create_named_version(
             CreateNamedVersion {
@@ -554,24 +501,27 @@ async fn drive_every_mutation_kind(actor: &ActorHandle, workspace_id: &str, root
         )
         .await
         .expect("create named version");
-    actor
-        .delete_secret_file(
-            root_dir.to_path_buf(),
-            SecretDelete {
-                workspace_id: workspace_id.to_owned(),
-                version_id: "main".to_owned(),
-                path: ".env".to_owned(),
-                moment_id: "secret-moment-delete".to_owned(),
-                metadata_origin: "api".to_owned(),
-                metadata_summary: None,
-                metadata_correlation_id: None,
-                now_ms: 110,
-            },
-            Arc::new(NoFaults),
-            CancellationToken::new(),
-        )
-        .await
-        .expect("delete secret");
+    let delete_secret = async |version_id: &str, path: &str, moment_id: &str, now_ms: i64| {
+        actor
+            .delete_secret_file(
+                root_dir.to_path_buf(),
+                SecretDelete {
+                    workspace_id: workspace_id.to_owned(),
+                    version_id: version_id.to_owned(),
+                    path: path.to_owned(),
+                    moment_id: moment_id.to_owned(),
+                    metadata_origin: "api".to_owned(),
+                    metadata_summary: None,
+                    metadata_correlation_id: None,
+                    now_ms,
+                },
+                Arc::new(NoFaults),
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap_or_else(|error| panic!("{moment_id} failed {error:?}"));
+    };
+    delete_secret("main", ".env", "secret-moment-delete", 110).await;
     actor
         .create_named_version(
             CreateNamedVersion {
@@ -672,28 +622,15 @@ async fn drive_every_mutation_kind(actor: &ActorHandle, workspace_id: &str, root
         )
         .await
         .expect("merge source delete");
-    actor
-        .write_secret_file(
-            SecretWrite {
-                workspace_id: workspace_id.to_owned(),
-                version_id: "version-plan".to_owned(),
-                path: ".apply-put.env".to_owned(),
-                text: "APPLY=sealed".to_owned(),
-                moment_id: "secret-apply-source-put".to_owned(),
-                metadata_origin: "api".to_owned(),
-                metadata_summary: None,
-                metadata_correlation_id: None,
-                now_ms: 165,
-            },
-            SecretWriteDisk::Queue {
-                root_dir: root_dir.to_path_buf(),
-            },
-            secret_key(),
-            Arc::new(NoFaults),
-            CancellationToken::new(),
-        )
-        .await
-        .expect("write apply put source");
+    put_secret(
+        "version-plan",
+        ".apply-put.env",
+        "APPLY=sealed",
+        "secret-apply-source-put",
+        None,
+        165,
+    )
+    .await;
     actor
         .apply_secret_file(
             root_dir.to_path_buf(),
@@ -712,46 +649,16 @@ async fn drive_every_mutation_kind(actor: &ActorHandle, workspace_id: &str, root
         )
         .await
         .expect("apply secret put");
-    actor
-        .write_secret_file(
-            SecretWrite {
-                workspace_id: workspace_id.to_owned(),
-                version_id: "main".to_owned(),
-                path: ".env".to_owned(),
-                text: "TOKEN=target".to_owned(),
-                moment_id: "secret-apply-delete-target".to_owned(),
-                metadata_origin: "api".to_owned(),
-                metadata_summary: None,
-                metadata_correlation_id: None,
-                now_ms: 175,
-            },
-            SecretWriteDisk::Queue {
-                root_dir: root_dir.to_path_buf(),
-            },
-            secret_key(),
-            Arc::new(NoFaults),
-            CancellationToken::new(),
-        )
-        .await
-        .expect("write apply delete target");
-    actor
-        .delete_secret_file(
-            root_dir.to_path_buf(),
-            SecretDelete {
-                workspace_id: workspace_id.to_owned(),
-                version_id: "version-plan".to_owned(),
-                path: ".env".to_owned(),
-                moment_id: "secret-apply-delete-source".to_owned(),
-                metadata_origin: "api".to_owned(),
-                metadata_summary: None,
-                metadata_correlation_id: None,
-                now_ms: 177,
-            },
-            Arc::new(NoFaults),
-            CancellationToken::new(),
-        )
-        .await
-        .expect("delete apply source");
+    put_secret(
+        "main",
+        ".env",
+        "TOKEN=target",
+        "secret-apply-delete-target",
+        None,
+        175,
+    )
+    .await;
+    delete_secret("version-plan", ".env", "secret-apply-delete-source", 177).await;
     actor
         .apply_secret_file(
             root_dir.to_path_buf(),
@@ -770,46 +677,16 @@ async fn drive_every_mutation_kind(actor: &ActorHandle, workspace_id: &str, root
         )
         .await
         .expect("apply secret delete");
-    actor
-        .write_secret_file(
-            SecretWrite {
-                workspace_id: workspace_id.to_owned(),
-                version_id: "main".to_owned(),
-                path: ".restore.env".to_owned(),
-                text: "RESTORE=sealed".to_owned(),
-                moment_id: "secret-restore-source".to_owned(),
-                metadata_origin: "api".to_owned(),
-                metadata_summary: None,
-                metadata_correlation_id: None,
-                now_ms: 190,
-            },
-            SecretWriteDisk::Queue {
-                root_dir: root_dir.to_path_buf(),
-            },
-            secret_key(),
-            Arc::new(NoFaults),
-            CancellationToken::new(),
-        )
-        .await
-        .expect("write restore source");
-    actor
-        .delete_secret_file(
-            root_dir.to_path_buf(),
-            SecretDelete {
-                workspace_id: workspace_id.to_owned(),
-                version_id: "main".to_owned(),
-                path: ".restore.env".to_owned(),
-                moment_id: "secret-restore-delete".to_owned(),
-                metadata_origin: "api".to_owned(),
-                metadata_summary: None,
-                metadata_correlation_id: None,
-                now_ms: 200,
-            },
-            Arc::new(NoFaults),
-            CancellationToken::new(),
-        )
-        .await
-        .expect("delete restore source");
+    put_secret(
+        "main",
+        ".restore.env",
+        "RESTORE=sealed",
+        "secret-restore-source",
+        None,
+        190,
+    )
+    .await;
+    delete_secret("main", ".restore.env", "secret-restore-delete", 200).await;
     actor
         .restore_secret_file(
             root_dir.to_path_buf(),
@@ -940,16 +817,16 @@ async fn relay_enabled_mutations_emit_payloads_that_apply_to_a_clean_peer() {
         apply_logged_op(&mut peer_store, workspace_id, op);
     }
 
-    assert_eq!(
-        version_rows(&peer_store, workspace_id, "fork_base_snapshots"),
-        version_rows(&source_store, workspace_id, "fork_base_snapshots"),
-        "fork_base_snapshots differ",
-    );
-    assert_eq!(
-        secret_rows(&peer_store, workspace_id, "secret_fork_bases"),
-        secret_rows(&source_store, workspace_id, "secret_fork_bases"),
-        "secret_fork_bases differ",
-    );
+    for (table, order) in [
+        ("fork_base_snapshots", "version_id,path,object_id"),
+        ("secret_fork_bases", "version_id,path"),
+    ] {
+        assert_eq!(
+            workspace_table_rows(&peer_store, workspace_id, table, order),
+            workspace_table_rows(&source_store, workspace_id, table, order),
+            "{table} differ",
+        );
+    }
 
     let snapshot_heads = |store: &EngineStore| {
         store
