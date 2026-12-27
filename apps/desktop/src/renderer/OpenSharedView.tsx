@@ -4,13 +4,14 @@ import {
   shareSenderLabel,
 } from "@dohc/security-contract/share-labels";
 import { isComposingKey } from "./ui/keys";
-import { useMouseBackButton } from "./useMouseBackButton";
+import { useEscapeBack, useMouseBackButton } from "./useMouseBackButton";
 import { useRequestSequence } from "./useRequestSequence";
 import { isCloudSyncFolderCancelled } from "../ipc/errorWords";
 import { ipcErrorMessage } from "./ipcError";
 import { ArrowLeft, Check, FolderInput, FolderOpen, AppWindow } from "lucide-react";
 import { useContext, useEffect, useRef, useState } from "react";
 import { bridge } from "./bridge";
+import { displayPath } from "./NewWorkspaceCard";
 import { CloudLogin } from "./CloudLogin";
 import { SHARE_ACCESS_WORDS } from "./shareAccess";
 import type {
@@ -87,11 +88,7 @@ function reportAddAfterLeaving(
   });
 }
 
-type Gate = { kind: "checking" } | { kind: "signed-out" } | { kind: "signed-in"; email: string };
-
-function isWindows(): boolean {
-  return bridge().platform === "win32";
-}
+type Gate = "checking" | "signed-out" | "signed-in";
 
 // Edit on the live version is the grant a separate view can edit. A folder
 // added to a workspace is read-only at every level.
@@ -112,10 +109,6 @@ function openingWords(mode: "mount" | "separate", level: ShareAccess | null): st
   if (mode === "mount") return "Adds a read-only copy to this workspace.";
   if (level === "edit") return "Opens as its own editable workspace.";
   return level === null ? "Opens as its own workspace." : "Opens as its own read-only workspace.";
-}
-
-function displayPath(path: string): string {
-  return isWindows() ? path.replaceAll("/", "\\") : path;
 }
 
 const OPEN_MODES = [
@@ -140,9 +133,7 @@ export function OpenSharedView(
     mountInto?: MountInto;
   } & ConnectionNoticeHost,
 ) {
-  const [gate, setGate] = useState<Gate>(
-    props.resolvedShare ? { kind: "signed-in", email: "" } : { kind: "checking" },
-  );
+  const [gate, setGate] = useState<Gate>(props.resolvedShare ? "signed-in" : "checking");
   const [code, setCode] = useState("");
   const [loadedPreview, setPreview] = useState<RelayShareReceivedRow | null>(null);
   const preview = props.resolvedShare?.share ?? loadedPreview;
@@ -180,25 +171,16 @@ export function OpenSharedView(
       .cloudStatus({})
       .then((status) => {
         if (!sessionRef.isCurrent(session)) return;
-        setGate(
-          status.connected
-            ? { kind: "signed-in", email: status.email ?? "" }
-            : { kind: "signed-out" },
-        );
+        setGate(status.connected ? "signed-in" : "signed-out");
         if (status.connected) setSigningIn(false);
       })
       .catch(() => {
-        if (sessionRef.isCurrent(session)) setGate({ kind: "signed-out" });
+        if (sessionRef.isCurrent(session)) setGate("signed-out");
       });
   }
 
   useEffect(() => {
     if (!props.resolvedShare) checkSession();
-    return () => {
-      sessionRef.next();
-      folderRequestRef.next();
-      suggestRequestRef.next();
-    };
     // Session check runs once on mount; CloudLogin's onConnected re-runs it.
   }, []);
 
@@ -214,9 +196,15 @@ export function OpenSharedView(
   const mode = pickedMode ?? (props.mountInto && level !== "edit" ? "mount" : "separate");
   const mounting = mode === "mount" && !!props.mountInto;
 
+  // A folder choice or error belongs to the mode that requested it.
+  useEffect(() => {
+    folderRequestRef.next();
+    setError(null);
+  }, [mounting, folderRequestRef]);
+
   // Only a pasted code has an unknown grant, and only a signed-in session
   // can ask the relay about it. A mode the person picked needs no answer.
-  const accessShareId = !props.resolvedShare && gate.kind === "signed-in" ? shareId : null;
+  const accessShareId = !props.resolvedShare && gate === "signed-in" ? shareId : null;
   const checkingAccess =
     pickedMode === null && accessShareId !== null && !pastedLevels.has(accessShareId);
   // Neither half is checked until the grant decides the default, so a click
@@ -290,18 +278,26 @@ export function OpenSharedView(
 
   async function chooseFolder() {
     const request = folderRequestRef.next();
-    const picked = await bridge().pickWorkspaceRoot();
-    if (picked && folderRequestRef.isCurrent(request)) setChosen(picked);
+    try {
+      const picked = await bridge().pickWorkspaceRoot();
+      if (picked && folderRequestRef.isCurrent(request)) {
+        setChosen(picked);
+        setError(null);
+      }
+    } catch (cause) {
+      if (folderRequestRef.isCurrent(request)) setError(ipcErrorMessage(cause));
+    }
   }
 
   async function open() {
     // Enter reaches here without the button, so the lookup gates both.
     if (opening || checkingAccess || shareCode.length === 0) return;
     if (!mounting && !folder) return;
-    if (gate.kind !== "signed-in") {
+    if (gate !== "signed-in") {
       setSigningIn(true);
       return;
     }
+    folderRequestRef.next();
     const actionRequest = actionRequests.next();
     setOpening(true);
     setError(null);
@@ -340,28 +336,16 @@ export function OpenSharedView(
     }
   }
 
-  const onBackRef = useRef(props.onBack);
-  onBackRef.current = props.onBack;
-  useEffect(() => {
-    if (opening) return;
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== "Escape" || event.defaultPrevented || isComposingKey(event)) return;
-      if (document.documentElement.dataset.menuOpen !== undefined) return;
-      event.preventDefault();
-      onBackRef.current();
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [opening]);
+  useEscapeBack(props.onBack, opening);
 
   const canOpen =
-    gate.kind !== "checking" &&
+    gate !== "checking" &&
     !opening &&
     !checkingAccess &&
     shareCode.length > 0 &&
     (mounting || folder !== null);
   const missingInputReason =
-    canOpen || gate.kind === "checking" || opening || checkingAccess || checkingDefaultFolder
+    canOpen || gate === "checking" || opening || checkingAccess || checkingDefaultFolder
       ? null
       : shareCode.length === 0
         ? !mounting && folder === null
@@ -473,7 +457,7 @@ export function OpenSharedView(
           // Plain text, not a chip: there is nothing to change here.
           <p className="m-0 flex h-9 items-center gap-2 px-0.5 text-[13px]">
             <FolderOpen size={13} strokeWidth={1.9} aria-hidden className="shrink-0 text-subtle" />
-            <span className="text-ink">shared-with-me{isWindows() ? "\\" : "/"}</span>
+            <span className="text-ink">{displayPath("shared-with-me/")}</span>
           </p>
         ) : (
           <FolderChip
@@ -518,7 +502,7 @@ export function OpenSharedView(
         ) : null}
       </div>
 
-      {signingIn && gate.kind !== "signed-in" ? (
+      {signingIn && gate !== "signed-in" ? (
         <div
           ref={signInPanel}
           tabIndex={-1}
