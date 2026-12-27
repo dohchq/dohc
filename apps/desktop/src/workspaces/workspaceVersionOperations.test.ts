@@ -4,7 +4,6 @@ import { existsSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
-  DaemonRefusalError,
   VERSIONED_METHOD,
   type ConflictRecord,
   type JsonObject,
@@ -21,7 +20,6 @@ import {
   settledConflictForWire,
   settledSnapshotForWire,
 } from "@dohc/workspace-engine-client/testing";
-import type { EngineWorkspaceSessions } from "@dohc/workspace-engine-client/daemon";
 import { mockDaemonSessions } from "../testing/liveEngineSessions";
 import {
   createWorkspaceEngineCapture,
@@ -41,26 +39,11 @@ const RESTORER = { kind: "human", humanId: "local-person" } as const;
 
 const WORKSPACE_ID = "version-ops-test";
 
-interface EngineMomentRow {
-  versionId: string;
-  path: string;
-  operation: string;
-  text: string;
-  summary: string | null;
-}
-
 let momentQueryId = 1;
 
-// The daemon-path reader: `moments.list` over the wire, because the loopback
-// behind the daemon harness keeps its state in memory. Rows come back newest
-// first and are re-sorted ascending, the order a history reads in.
-//
-// It reports the text each write landed, so it keeps writes alone. A delete
-// repeats its preimage on the after side and a binary write has no text
-// there at all, so keying on `afterText` by itself would report a removed body
-// as though a write had landed it.
-async function readDaemonMoments(loopback: VersionedLoopbackEngine): Promise<EngineMomentRow[]> {
-  const moments: MomentRecord[] = [];
+// Deletes can repeat the old text on the after side. Count only writes with text.
+async function countTextWrites(loopback: VersionedLoopbackEngine): Promise<number> {
+  let count = 0;
   let beforeMomentOrder: number | null = null;
   for (;;) {
     const response = await loopback.sendRequest({
@@ -75,59 +58,24 @@ async function readDaemonMoments(loopback: VersionedLoopbackEngine): Promise<Eng
       moments: MomentRecord[];
       nextBeforeMomentOrder: number | null;
     };
-    moments.push(...page.moments);
-    if (page.nextBeforeMomentOrder === null) break;
+    count += page.moments.filter(
+      (moment) => moment.operation === "write" && moment.afterText !== null,
+    ).length;
+    if (page.nextBeforeMomentOrder === null) return count;
     beforeMomentOrder = page.nextBeforeMomentOrder;
   }
-  return moments
-    .filter((moment) => moment.operation === "write" && moment.afterText !== null)
-    .sort((left, right) => left.momentOrder - right.momentOrder)
-    .map((moment) => ({
-      versionId: moment.versionId,
-      path: moment.path,
-      operation: moment.operation,
-      text: moment.afterText as string,
-      summary: moment.metadataSummary ?? null,
-    }));
 }
 
 function conflictState(path: string, value: JsonValue | undefined): ConflictRecord["base"] {
-  if (value === null || typeof value !== "object" || Array.isArray(value)) {
-    return {
-      path,
-      contentKind: "text",
-      snapshot: null,
-      binarySha256: null,
-      binaryByteLength: null,
-      binaryObjectId: null,
-      binaryLatestMomentId: null,
-      metadataSummary: null,
-      metadataCorrelationId: null,
-    };
-  }
-  if (typeof value.objectId !== "string" || typeof value.latestMomentId !== "string") {
-    throw new Error("conflict snapshot fixture is missing required head fields");
-  }
-  // A binary side carries its content address and head identity, never a text
-  // snapshot -- the daemon shape `conflict_state_json` emits.
-  if (value.contentKind === "binary") {
-    // Coercing here would turn a missing hash into the STRING "undefined" and a
-    // missing length into NaN, and the fixture would sail on describing a head
-    // that cannot exist. Reject, the way the object id above does.
-    if (typeof value.sha256 !== "string" || typeof value.byteLength !== "number") {
-      throw new Error("binary conflict fixture is missing its content address or size");
-    }
-    return {
-      path,
-      contentKind: "binary",
-      snapshot: null,
-      binarySha256: value.sha256,
-      binaryByteLength: value.byteLength,
-      binaryObjectId: value.objectId,
-      binaryLatestMomentId: value.latestMomentId,
-      metadataSummary: null,
-      metadataCorrelationId: null,
-    };
+  if (
+    value === null ||
+    typeof value !== "object" ||
+    Array.isArray(value) ||
+    value.contentKind !== "text" ||
+    typeof value.objectId !== "string" ||
+    typeof value.latestMomentId !== "string"
+  ) {
+    throw new Error("expected an existing text file in the conflict fixture");
   }
   if (typeof value.text !== "string" && typeof value.byteLength !== "number") {
     throw new Error("conflict snapshot fixture is missing required text fields");
@@ -150,37 +98,13 @@ function conflictState(path: string, value: JsonValue | undefined): ConflictReco
   };
 }
 
-// A side is present when it holds either a text snapshot or a binary head.
-// Testing only for a snapshot reads every binary side as an absent one, which
-// turns "keep the other version's image" into "delete the file".
-function sidePresent(side: ConflictRecord["current"]): boolean {
-  return side.snapshot !== null || side.binarySha256 !== null;
-}
-
-function liveStateMatches(
-  live: JsonValue,
-  recorded: ConflictRecord["current"],
-  targetPath: string,
-): boolean {
-  // A binary side is as strict as a text one: same path, same bytes, and the
-  // same head identity, so a recreated same-bytes head cannot pass
-  // (`live_state_matches_conflict_current` in crates/dohc-engine-domain).
-  if (recorded.contentKind === "binary") {
-    if (live === null || typeof live !== "object" || Array.isArray(live)) {
-      return false;
-    }
-    return (
-      live.contentKind === "binary" &&
-      live.path === recorded.path &&
-      live.sha256 === recorded.binarySha256 &&
-      live.objectId === recorded.binaryObjectId &&
-      live.latestMomentId === recorded.binaryLatestMomentId
-    );
-  }
-  if (recorded.snapshot === null) {
-    return live === null && targetPath === recorded.path;
-  }
-  if (live === null || typeof live !== "object" || Array.isArray(live)) {
+function liveStateMatches(live: JsonValue, recorded: ConflictRecord["current"]): boolean {
+  if (
+    recorded.snapshot === null ||
+    live === null ||
+    typeof live !== "object" ||
+    Array.isArray(live)
+  ) {
     return false;
   }
   return (
@@ -192,8 +116,8 @@ function liveStateMatches(
   );
 }
 
-// VersionedLoopbackEngine decides every merge outcome. This bridge only models
-// the workspace-scoped conflict ledger that surrounds the versioned contract.
+// The loopback decides merge outcomes. This fixture records the text conflicts
+// between existing files that these tests list and resolve.
 class ConflictLoopbackEngine extends VersionedLoopbackEngine {
   private readonly conflicts = new Map<string, ConflictRecord>();
   private conflictClock = 1;
@@ -264,6 +188,7 @@ class ConflictLoopbackEngine extends VersionedLoopbackEngine {
       const workspace = this.requiredWorkspace(request);
       const params = request.params as JsonObject;
       const status = params.status;
+      // The adapter can split this page when it loads the conflict bodies.
       const afterConflictId = params.afterConflictId;
       let conflicts = [...this.conflicts.values()]
         .filter(
@@ -308,7 +233,7 @@ class ConflictLoopbackEngine extends VersionedLoopbackEngine {
           path: existing.path,
         },
       });
-      if (!liveStateMatches(live.result, existing.current, existing.path)) {
+      if (!liveStateMatches(live.result, existing.current)) {
         throw new Error("conflict-stale-target");
       }
       const resolution = String(local.resolution);
@@ -344,83 +269,9 @@ class ConflictLoopbackEngine extends VersionedLoopbackEngine {
         };
       }
 
-      if (resolution === "apply-incoming" && existing.incoming.contentKind === "binary") {
-        const source = await super.sendRequest({
-          id: this.internalRequestId--,
-          method: VERSIONED_METHOD.binaryRead,
-          workspace,
-          params: { versionId: existing.sourceVersionId, path: existing.path },
-        });
-        const bytesBase64 = (source.result as JsonObject | null)?.bytesBase64;
-        if (typeof bytesBase64 !== "string") {
-          throw new Error(`No binary bytes for ${existing.path}.`);
-        }
-        await super.sendRequest({
-          id: this.internalRequestId--,
-          method: VERSIONED_METHOD.binaryWrite,
-          workspace,
-          params: {
-            versionId: existing.targetVersionId,
-            path: existing.path,
-            bytesBase64,
-            objectId: String(local.objectId),
-            momentId: String(local.writeMomentId),
-            origin: String(local.metadataOrigin),
-          },
-        });
-        this.conflicts.set(key, resolved);
-        return {
-          id: request.id,
-          result: {
-            conflict: settledConflictForWire(resolved),
-            placed: true,
-            write: null,
-            delete: null,
-          },
-        };
-      }
-
-      if (resolution === "apply-incoming" && !sidePresent(existing.incoming)) {
-        const deletion = !sidePresent(existing.current)
-          ? null
-          : await super.sendRequest({
-              id: this.internalRequestId--,
-              idempotencyKey: String(local.deleteMomentId),
-              method: VERSIONED_METHOD.textDelete,
-              workspace,
-              params: {
-                versionId: existing.targetVersionId,
-                path: existing.path,
-                origin: String(local.metadataOrigin),
-                ...(typeof local.metadataSummary === "string"
-                  ? { summary: local.metadataSummary }
-                  : {}),
-                ...(typeof local.metadataCorrelationId === "string"
-                  ? { correlationId: local.metadataCorrelationId }
-                  : {}),
-              },
-            });
-        this.conflicts.set(key, resolved);
-        return {
-          id: request.id,
-          result: {
-            conflict: settledConflictForWire(resolved),
-            placed: true,
-            write: null,
-            delete: deletion?.result ?? null,
-          },
-        };
-      }
-
-      // The ledger holds full bodies; withholding happens at serve time
-      // (`settledConflictForWire`, `conflictListRowForWire`). A withheld side
-      // here would mean the fixture lost the body it is being asked to apply.
-      const incomingText = existing.incoming.snapshot?.text ?? null;
-      if (resolution === "apply-incoming" && incomingText === null) {
-        throw new Error("state-corrupt");
-      }
       const text =
-        resolution === "apply-incoming" ? (incomingText ?? "") : String(local.mergedText);
+        resolution === "apply-incoming" ? existing.incoming.snapshot?.text : local.mergedText;
+      if (typeof text !== "string") throw new Error("expected text for the conflict resolution");
       // The daemon settles inside the store, so `versionedText.write`'s in-band
       // request cap never bounds this body.
       const write = this.settleTextWrite({
@@ -454,101 +305,6 @@ class ConflictLoopbackEngine extends VersionedLoopbackEngine {
           delete: null,
         },
       };
-    }
-
-    if (request.method === VERSIONED_METHOD.versionsSetArchived) {
-      const workspace = this.requiredWorkspace(request);
-      const params = request.params as JsonObject;
-      if (params.archived === true) {
-        const versionId = String(params.versionId);
-        const hasOpen = [...this.conflicts.values()].some(
-          (conflict) =>
-            conflict.workspaceId === workspace &&
-            conflict.status === "open" &&
-            conflict.metadata.origin !== "sync" &&
-            (conflict.sourceVersionId === versionId || conflict.targetVersionId === versionId),
-        );
-        if (hasOpen) {
-          throw new DaemonRefusalError(
-            {
-              code: "INVALID_PARAMS",
-              message: "version-has-open-conflicts",
-              retry: "no",
-            },
-            null,
-          );
-        }
-      }
-      return super.sendRequest(request);
-    }
-
-    if (request.method === VERSIONED_METHOD.versionsMerge) {
-      const workspace = this.requiredWorkspace(request);
-      const params = request.params as JsonObject;
-      const targetVersionId = String(params.targetVersionId);
-      const sourceVersionId = String(params.sourceVersionId);
-      const path = String(params.path);
-      const liveTarget = (
-        await super.sendRequest({
-          id: this.internalRequestId--,
-          method: VERSIONED_METHOD.textRead,
-          workspace,
-          params: { versionId: targetVersionId, path },
-        })
-      ).result;
-      const liveSource = (
-        await super.sendRequest({
-          id: this.internalRequestId--,
-          method: VERSIONED_METHOD.textRead,
-          workspace,
-          params: { versionId: sourceVersionId, path },
-        })
-      ).result;
-      for (const [key, existing] of this.conflicts) {
-        if (
-          existing.workspaceId !== workspace ||
-          existing.status !== "open" ||
-          existing.metadata.origin === "sync" ||
-          existing.targetVersionId !== targetVersionId ||
-          existing.sourceVersionId !== sourceVersionId ||
-          existing.path !== path
-        ) {
-          continue;
-        }
-        if (
-          liveStateMatches(liveTarget, existing.current, path) &&
-          liveStateMatches(liveSource, existing.incoming, path)
-        ) {
-          this.requests.push(request);
-          const comparison = (
-            await super.sendRequest({
-              id: this.internalRequestId--,
-              method: VERSIONED_METHOD.versionsCompare,
-              workspace,
-              params: { targetVersionId, sourceVersionId, path },
-            })
-          ).result;
-          return {
-            id: request.id,
-            result: {
-              status: "conflict",
-              conflictId: existing.id,
-              comparison,
-              deduped: true,
-              materializeEnqueued: false,
-              materialized: false,
-              materializeOutcome: "skipped",
-            },
-          };
-        }
-        this.conflicts.set(key, {
-          ...existing,
-          status: "resolved",
-          chosenFrom: "current",
-          resolution: "kept-current",
-          updatedAtMs: this.conflictClock++,
-        });
-      }
     }
 
     const response = await super.sendRequest(request);
@@ -603,48 +359,15 @@ async function readText(root: string, path: string): Promise<string> {
   return readFile(join(root, path), "utf8");
 }
 
-function desktopOwnedLoopbackCapture(
-  root: string,
-  options: {
-    attachmentId?: symbol;
-    onError?: (context: string, error: unknown) => void;
-    rustEngineSessions?: EngineWorkspaceSessions;
-  } = {},
-): WorkspaceEngineCapture {
-  const {
-    attachmentId = Symbol("test-workspace-attachment"),
-    rustEngineSessions,
-    ...rest
-  } = options;
-  return createWorkspaceEngineCapture({
-    workspaceId: WORKSPACE_ID,
-    rootPath: root,
-    attachmentId,
-    rustEngineSessions:
-      rustEngineSessions ??
-      mockDaemonSessions({
-        rootPath: root,
-        workspaceId: WORKSPACE_ID,
-        loopback: new VersionedLoopbackEngine(),
-      }),
-    ...rest,
-  });
-}
-
-// The daemon-adapter loopback. `requests` proves that operations cross the wire,
-// while capture and disk materialization remain desktop-owned.
 function desktopOwnedVersionLoopbackCapture(
   root: string,
   loopback: VersionedLoopbackEngine,
-  requests?: Request[],
 ): WorkspaceEngineCapture {
-  return desktopOwnedLoopbackCapture(root, {
-    rustEngineSessions: mockDaemonSessions({
-      rootPath: root,
-      workspaceId: WORKSPACE_ID,
-      loopback,
-      requests,
-    }),
+  return createWorkspaceEngineCapture({
+    workspaceId: WORKSPACE_ID,
+    rootPath: root,
+    attachmentId: Symbol("test-workspace-attachment"),
+    rustEngineSessions: mockDaemonSessions({ rootPath: root, workspaceId: WORKSPACE_ID, loopback }),
   });
 }
 
@@ -779,13 +502,13 @@ describe("mergeVersionIntoMain", () => {
     expect(await readText(root, "c.md")).toBe("combined c\n");
     expect((await engine.listOpenConflictsPage()).conflicts).toHaveLength(0);
 
-    const momentsBefore = (await readDaemonMoments(loopback)).length;
+    const writesBefore = await countTextWrites(loopback);
     engine.observeFileEvents([
       { path: "b.md", operation: "update" },
       { path: "c.md", operation: "update" },
     ]);
     await engine.stop();
-    expect(await readDaemonMoments(loopback)).toHaveLength(momentsBefore);
+    expect(await countTextWrites(loopback)).toBe(writesBefore);
   });
 });
 
@@ -865,6 +588,12 @@ describe("combineCanvasLayouts", () => {
     });
 
     expect(await engine.combineCanvasLayouts()).toBe(2);
+    expect(loopback.requests).toContainEqual(
+      expect.objectContaining({
+        method: "conflicts.list",
+        params: expect.objectContaining({ afterConflictId: "conflict-a" }),
+      }),
+    );
     expect(await readText(root, apart.path)).toBe(apart.at(10, 20, 0));
     expect(await readText(root, served.path)).toBe(served.at(10, 20, 0));
     expect(await readText(root, three.path)).toBe(three.at(10, 0, 0));

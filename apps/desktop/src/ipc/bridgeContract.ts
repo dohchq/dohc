@@ -223,27 +223,15 @@ const WORKSPACE_EDITOR_TEXT = z.string().superRefine((text, ctx) => {
   });
 });
 
-// Stored-body fields are the exception to the caps above. Every RESPONSE field
-// on this schema carries text the ENGINE already accepted, not text a renderer
-// supplied. The engine accepts a text write up to MAX_TEXT_BYTES — 10 MiB of
-// UTF-8 (`crates/dohc-engine-domain/src/store.rs`) — and it never gates a
-// settle on the smaller in-band response cap
-// (`crates/dohc-engine-runtime/src/actor.rs` settle), so an over-cap document
-// lands on disk like any other. The bound below is the engine's own, so the
-// bridge is never the gate that rejects a stored body. Zod counts UTF-16 code
-// units and UTF-8 never spends less than one byte per code unit, so this
-// character bound admits every body the engine could hold.
+// The engine stores up to 10 MiB of UTF-8 per text body (MAX_TEXT_BYTES).
+// Each UTF-16 code unit costs at least one UTF-8 byte, so this IPC character
+// ceiling admits every stored body. The engine still checks combined resolutions
+// in bytes, and the encoded request must fit the negotiated frame. WireLimits
+// defaults to 14 MiB each for a frame and a single string.
 //
-// Matching the storage contract does not promise that every stored body
-// arrives. The daemon caps one wire string at 8 MiB (`WireLimits`,
-// `crates/dohc-engine-protocol/src/limits.rs`), so a larger body reaches the
-// renderer only by blob hydration. `versionedText.read`, the moment timeline,
-// compare rows, and conflict listing all hydrate withheld bodies — see
-// VERSION_TEXT.
-//
-// One REQUEST field shares the schema — the combined conflict resolution at
-// VERSION_TEXT. There this bound is only a ceiling on what crosses IPC; the
-// engine owns the real limit and re-checks it.
+// The daemon budgets encoded responses separately. For example, when a conflict
+// row exceeds 8 MiB minus 64 KiB of envelope space, it withholds the side bodies.
+// By default listTextConflicts reads those bodies back by digest with readTextBlob.
 export const ENGINE_TEXT_MAX_CHARS = 10 * 1024 * 1024;
 function engineStoredText(label: string) {
   return z.string().superRefine((text, ctx) => {
