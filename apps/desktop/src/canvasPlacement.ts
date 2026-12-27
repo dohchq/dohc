@@ -29,7 +29,7 @@ export type Placement = Pick<Card, "id" | "bounds" | "z"> & {
 
 export function placement(card: Card, source: Source | undefined): Placement & Card {
   if (!source) return { ...card, source: null };
-  const view = source.kind === "table" && isWorkCard(card) ? card.view : undefined;
+  const view = source.kind === "table" && source.recordId === undefined && isWorkCard(card) ? card.view : undefined;
   return { ...card, source: source.kind === "table" ? { ...source, view } : source };
 }
 
@@ -268,7 +268,7 @@ export function placeCards(
   let drop: Point | undefined;
   let z = nextZ(cards);
   for (const [i, { reference, source }] of items.entries()) {
-    const view = source.kind === "table" ? source.view : undefined;
+    const view = source.kind === "table" && source.recordId === undefined ? source.view : undefined;
     const matches = byReference.get(reference) ?? [];
     // Every browser placed is a new one, even at an address already on the canvas.
     const present =

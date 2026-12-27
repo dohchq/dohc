@@ -353,6 +353,7 @@ export async function referenceFor(workspaceId: string, source: Source) {
             datasetPath: source.path,
             tableId: source.tableId,
             expectedDatasetId: source.datasetId,
+            ...(source.recordId !== undefined && { recordId: source.recordId }),
           }
         : { kind: source.kind, path: source.path },
   });
