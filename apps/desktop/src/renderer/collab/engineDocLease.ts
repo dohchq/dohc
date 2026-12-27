@@ -15,7 +15,6 @@ import type { LiveDocumentKind } from "@dohc/workspace-contracts/live-documents"
 import { declareSceneRoots, exportPortableScene, stableJson } from "@dohc/excalidraw-scene";
 import { declareBodySequence } from "@dohc/ydoc-projection/body-sequence-yjs";
 import type { BinaryFileData } from "@excalidraw/excalidraw/types";
-import type { ArtifactAssetDescriptor } from "@dohc/workspace-engine-client";
 import type { EngineYDocSaveStateEvent, ReadOnlyTransitionCause } from "../../ipc/bridgeContract";
 import { readError, withErrorWords } from "../../ipc/errorWords";
 import { bridge } from "../bridge";
@@ -130,7 +129,6 @@ type EngineDocOpenOutcome =
       pairedInstalls: number;
       objectId: string | null;
       versionId: string | null;
-      artifactAssets: readonly ArtifactAssetDescriptor[];
       keptEditsPath: string | null;
       readArtifactAsset: EngineYDocBinding["readArtifactAsset"];
       addImage: EngineYDocBinding["addImage"];
@@ -588,11 +586,7 @@ function createEngineDocSession(input: EngineDocInput, requestKey: string): Engi
     publish((current) => ({ ...current, outcome }));
   };
 
-  const boundOutcome = (
-    doc: Y.Doc,
-    bound: EngineYDocBinding,
-    artifactAssets: readonly ArtifactAssetDescriptor[],
-  ): EngineDocOpenOutcome => ({
+  const boundOutcome = (doc: Y.Doc, bound: EngineYDocBinding): EngineDocOpenOutcome => ({
     kind: "bound",
     doc,
     objectId: bound.objectId,
@@ -600,7 +594,6 @@ function createEngineDocSession(input: EngineDocInput, requestKey: string): Engi
     lastSave: bound.lastSave,
     pairedInstalls: bound.pairedInstalls,
     versionId: bound.versionId,
-    artifactAssets,
     keptEditsPath: bound.keptEditsPath,
     readArtifactAsset: (descriptor) => bound.readArtifactAsset(descriptor),
     addImage: (file) => bound.addImage(file),
@@ -1003,7 +996,7 @@ function createEngineDocSession(input: EngineDocInput, requestKey: string): Engi
     }));
     const bound = retiredBinding ?? binding;
     if (bound) {
-      setOutcome(boundOutcome(retired, bound, [...bound.artifactAssets]));
+      setOutcome(boundOutcome(retired, bound));
     }
     reportSaveState(
       saveProblem("error", "dohc could not finish replacing this document."),
@@ -1384,7 +1377,7 @@ function createEngineDocSession(input: EngineDocInput, requestKey: string): Engi
             replacementSaveState = null;
             if (checkedState) onSaveState(checkedState);
             observeSaveState(replacement);
-            setOutcome(boundOutcome(replacement, bound, bound.artifactAssets));
+            setOutcome(boundOutcome(replacement, bound));
           });
           // The head changes in the task that applied its state, so a check
           // never reads one without the other.
@@ -1411,7 +1404,7 @@ function createEngineDocSession(input: EngineDocInput, requestKey: string): Engi
           const doc = bound.doc;
           observeSaveState(doc);
           if (deletionPending) captureDeletion(doc, deletionCause);
-          setOutcome(boundOutcome(doc, bound, bound.artifactAssets));
+          setOutcome(boundOutcome(doc, bound));
         } catch {
           if (!disposed) {
             setOutcome({ kind: "unavailable" });
