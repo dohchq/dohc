@@ -66,10 +66,6 @@ const readerAccess: LiveRoomAuthority = {
 type Fixture = ReturnType<typeof registered>;
 
 interface Engine {
-  /** Waited on before each save is committed. */
-  hold?: Promise<void>;
-  /** The engine never answers a committed save. */
-  silent?: boolean;
   /** The engine's next answers, each given instead of committing; then it commits. */
   answers?: (LiveUpdateRefusal | "retry")[];
   /** How many saves reached the engine. */
@@ -130,8 +126,7 @@ function ownerCapture(f: Fixture, engine: Engine = {}): NamedFrameHostSession {
         },
       };
     },
-    async submit(input, signal) {
-      await engine.hold;
+    async submit(input) {
       engine.saves = (engine.saves ?? 0) + 1;
       const next = engine.answers?.shift();
       if (next === "retry") return { result: "retry", reason: "host-unavailable" } as never;
@@ -147,10 +142,6 @@ function ownerCapture(f: Fixture, engine: Engine = {}): NamedFrameHostSession {
         ...(input.room ? { room: input.room } : {}),
       });
       if (result.kind !== "accepted") return { result: "refused", reason: result.reason } as never;
-      if (engine.silent)
-        await new Promise((_, reject) =>
-          signal.addEventListener("abort", () => reject(signal.reason), { once: true }),
-        );
       return {
         result: "success",
         ack: {
@@ -169,23 +160,17 @@ function ownerCapture(f: Fixture, engine: Engine = {}): NamedFrameHostSession {
 function rooms(
   f: Fixture,
   limits: {
-    maxUpdateBytes?: number;
-    saveTimeoutMs?: number;
     saveEveryMs?: number;
     pauseAfterMs?: number;
     maxNoteBytes?: number;
     policy?: typeof policy;
-    /** The policy of the save's own check, if not `policy`. */
-    check?: typeof policy;
-    /** The storage the room reads, if not the note's. */
-    storage?: Fixture["storage"];
   } = {},
   engine: Engine = {},
 ) {
-  const check = createLiveMarkdownJournalValidator(limits.check ?? limits.policy ?? policy);
+  const check = createLiveMarkdownJournalValidator(limits.policy ?? policy);
   const created = createLiveRooms({
-    storage: limits.storage ?? f.storage,
-    maxUpdateBytes: limits.maxUpdateBytes ?? 1 << 20,
+    storage: f.storage,
+    maxUpdateBytes: 1 << 20,
     maxNoteBytes: limits.maxNoteBytes ?? 1 << 22,
     maxAppliedBytes: 1 << 20,
     policy: limits.policy ?? policy,
@@ -195,7 +180,6 @@ function rooms(
     },
     // Tests save by leaving unless they set the timer.
     saveEveryMs: limits.saveEveryMs ?? 3_600_000,
-    ...(limits.saveTimeoutMs ? { saveTimeoutMs: limits.saveTimeoutMs } : {}),
     ...(limits.pauseAfterMs === undefined ? {} : { pauseAfterMs: limits.pauseAfterMs }),
     log() {},
     openSaver: async () => ownerCapture(f, engine),
@@ -217,14 +201,12 @@ function editor(
     actor: f.actor,
   });
   if (binding.kind !== "current") throw new Error("Binding is not current.");
-  /** Full reads of this editor's access, and whether it has ended, as a link session expiring. */
-  const access = { reads: 0, ended: false };
+  const access = { ended: false };
   const inner = {
     hostEpoch,
     invalidated: lifetime.signal,
     assertCurrent() {
       lifetime.signal.throwIfAborted();
-      access.reads += 1;
       if (!access.ended) return;
       // As the capture does: a failed read closes it.
       lifetime.abort(new Error("Access ended."));
@@ -248,11 +230,6 @@ function editor(
     session,
     doc,
     access,
-    /** Ends this editor's access as a write that changes it does: its capture closes at once. */
-    end() {
-      access.ended = true;
-      lifetime.abort(new Error("Access ended."));
-    },
     async open() {
       sync = await session.openSync(Y.encodeStateVector(doc), signal);
       Y.applyUpdate(doc, sync.missingStateUpdate);
@@ -290,6 +267,22 @@ const unsaved = (f: Fixture) =>
   liveRoomEdits(f.storage as StorageContext, f.input.evidence.document);
 const savedAuthors = (f: Fixture) =>
   f.journalRows().journal.map((row) => JSON.parse(String(row.author_snapshot_json)));
+
+it("lets an already cancelled editor leave while another opens the same room", async () => {
+  const f = note();
+  const room = rooms(f);
+  const a = editor(f, room, ana);
+  const b = editor(f, room, ben);
+  const reason = new Error("Opening cancelled");
+  try {
+    const opening = a.session.openSync(Y.encodeStateVector(a.doc), AbortSignal.abort(reason));
+    await Promise.all([expect(opening).rejects.toBe(reason), b.open()]);
+    expect(unsaved(f)).toHaveLength(0);
+  } finally {
+    a.session.close();
+    b.session.close();
+  }
+});
 
 it("writes an edit down before answering, passes it on, and saves it under its sender", async () => {
   const f = note();

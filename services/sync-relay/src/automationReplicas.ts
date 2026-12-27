@@ -1,3 +1,4 @@
+import { untilAborted } from "./untilAborted";
 import { pathExists } from "./pathExists";
 import { workspaceIsDeleted } from "./storage/accountDeletion";
 import { createHash, randomBytes } from "node:crypto";
@@ -1477,16 +1478,6 @@ async function writeEngineConfig(root: string): Promise<string> {
 // The engine asks for another try after a backoff.
 const isBusy = (error: unknown) =>
   error instanceof EngineRequestError && error.wireError?.retry === "afterBackoff";
-
-// The work's answer, or its caller's abort reason as soon as the caller gives up.
-function untilAborted<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
-  if (signal.aborted) return Promise.reject(signal.reason);
-  return new Promise<T>((resolve, reject) => {
-    const abort = () => reject(signal.reason);
-    signal.addEventListener("abort", abort, { once: true });
-    work.then(resolve, reject).finally(() => signal.removeEventListener("abort", abort));
-  });
-}
 
 // Beside the engine's folder: settlement read this incarnation's folder, so its unsent writes are final.
 const SETTLED_MARKER = "settled";

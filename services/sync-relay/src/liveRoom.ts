@@ -30,6 +30,8 @@ import {
   type LiveDocumentKey,
   type LiveUpdateRefusal,
 } from "@dohc/live-session-contract/live-update-admission";
+import { liveDocumentId } from "./liveDocumentKey.js";
+import { untilAborted } from "./untilAborted.js";
 import type { NamedFrameRoomHost } from "./namedLiveFrameHost.js";
 import type { OwnerOutboxAdmission } from "./ownerOutboxDelivery.js";
 import type {
@@ -60,7 +62,6 @@ import {
   type LiveRoomPauseCause,
 } from "./storage/liveRoomPauses.js";
 import {
-  documentParams,
   liveJournalRowsSince,
   liveJournalSeedClientIds,
   liveNoteBaseBytes,
@@ -241,13 +242,6 @@ function senders(edits: readonly { readonly sender: LiveAuthorSnapshot }[]): Liv
 const refused = (reason: Extract<NamedFrameSubmissionResult, { result: "refused" }>["reason"]) =>
   ({ result: "refused", reason }) as const;
 const sha256 = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
-const raceAbort = <T>(promise: Promise<T>, signal: AbortSignal) =>
-  new Promise<T>((resolve, reject) => {
-    const abort = () => reject(signal.reason);
-    if (signal.aborted) abort();
-    signal.addEventListener("abort", abort, { once: true });
-    promise.then(resolve, reject).finally(() => signal.removeEventListener("abort", abort));
-  });
 
 /**
  * Whether an update builds only on what `doc` has, and which editor ids it adds content under.
@@ -542,7 +536,7 @@ export function createLiveRooms(options: LiveRoomsOptions): LiveRooms {
     let committed = false;
     let answer: NamedFrameSubmissionResult | undefined;
     try {
-      const saver = await raceAbort(ensureSaver(room), deadline);
+      const saver = await untilAborted(ensureSaver(room), deadline);
       answer = await saver.host.submit(
         {
           deliveryId: randomUUID(),
@@ -638,11 +632,11 @@ export function createLiveRooms(options: LiveRoomsOptions): LiveRooms {
   async function drain(room: Room, signal: AbortSignal) {
     room.closing += 1;
     try {
-      await raceAbort(room.opened, signal);
+      await untilAborted(room.opened, signal);
       for (let failed = 0; room.unsaved.length && !room.lifetime.signal.aborted && failed < 2;) {
         const before = room.unsaved.length;
         if (!room.saving) runSave(room);
-        await raceAbort(Promise.resolve(room.saving), signal);
+        await untilAborted(Promise.resolve(room.saving), signal);
         failed = room.unsaved.length < before ? 0 : failed + 1;
       }
     } finally {
@@ -787,7 +781,7 @@ export function createLiveRooms(options: LiveRoomsOptions): LiveRooms {
   }
 
   function openRoom(document: LiveDocumentKey): Room {
-    const key = JSON.stringify(documentParams(document));
+    const key = liveDocumentId(document);
     const existing = rooms.get(key);
     if (existing) return existing;
     if (closed) throw new Error("Live rooms are closed.");
@@ -875,11 +869,11 @@ export function createLiveRooms(options: LiveRoomsOptions): LiveRooms {
     if (closed) return;
     try {
       const documents = liveRoomDocuments(storage);
-      const activeKeys = new Set(documents.map((doc) => JSON.stringify(documentParams(doc))));
+      const activeKeys = new Set(documents.map(liveDocumentId));
       for (const key of failingSinceByKey.keys())
         if (!rooms.has(key) && !activeKeys.has(key)) clearFailureState(key);
       for (const document of documents) {
-        const key = JSON.stringify(documentParams(document));
+        const key = liveDocumentId(document);
         if (!retryTimers.has(key) && !liveRoomPaused(storage, document)) openRoom(document);
       }
     } catch (error) {
@@ -1061,16 +1055,11 @@ export function createLiveRooms(options: LiveRoomsOptions): LiveRooms {
             paused = true;
             return host.openSync(clientVector, signal);
           }
+          signal.throwIfAborted();
           const held = openRoom(host.room.document);
           room = held;
           held.members += 1;
-          await new Promise<void>((resolve, reject) => {
-            const abort = () => reject(signal.reason);
-            signal.addEventListener("abort", abort, { once: true });
-            held.opened.then(resolve, reject).finally(() => {
-              signal.removeEventListener("abort", abort);
-            });
-          });
+          await untilAborted(held.opened, signal);
           held.lifetime.signal.throwIfAborted();
           host.assertCurrent();
           if (owner) {
@@ -1280,7 +1269,7 @@ export function createLiveRooms(options: LiveRoomsOptions): LiveRooms {
           ...liveRoomDocuments(storage),
         ])
           if (noteKey(document) === key && liveRoomLineageIsCurrent(storage, document))
-            held.set(JSON.stringify(documentParams(document)), document);
+            held.set(liveDocumentId(document), document);
         let saving: Room[];
         try {
           saving = await Promise.all(

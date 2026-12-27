@@ -1,3 +1,4 @@
+import { createLogLineCap } from "./logLineCap";
 import { serverLogLine } from "./serverLogWords";
 import { LiveTicketsRetained } from "./storage/liveDocumentAuthority";
 
@@ -40,17 +41,13 @@ export function createLiveOpenRefusalLog(
   log: (line: string) => void = (line) => console.error(line),
   now: () => number = Date.now,
 ) {
-  const shown = new Map<string, { atMs: number; since: number }>();
+  // Keep each reason's count until its next line, even across a burst of different failures.
+  const repeated = createLogLineCap(60_000, Infinity);
   return (reason: string): void => {
-    const state = shown.get(reason) ?? { atMs: -Infinity, since: 0 };
-    shown.set(reason, state);
-    state.since++;
-    if (now() - state.atMs < 60_000) return;
-    const count = state.since;
-    state.atMs = now();
-    state.since = 0;
+    const held = repeated(reason, now());
+    if (held === undefined) return;
     try {
-      log(`[sync-relay] live open told to try again: ${reason} (${String(count)}x)`);
+      log(`[sync-relay] live open told to try again: ${reason} (${String(held + 1)}x)`);
     } catch {
       return;
     }
