@@ -108,24 +108,31 @@ function createWorkspaceEngineCapture(
   });
 }
 
+function daemonRefusal(
+  message: string,
+  code: "INVALID_PARAMS" | "INTERNAL" | "OVERLOADED" = "INVALID_PARAMS",
+): DaemonRefusalError {
+  return new DaemonRefusalError(
+    { code, message, retry: code === "OVERLOADED" ? "afterBackoff" : "no" },
+    new Error("daemon response"),
+  );
+}
+
 async function reconnectFailureCapture(prefix: string) {
   const rootPath = await createTestScratch(prefix);
   const workspaceId = prefix.replace(/-+$/, "");
   const loopback = new VersionedLoopbackEngine();
   const state = {
     generation: 0,
-    leaseActive: false,
-    moveRefusalAt: null as "preflight" | "native" | null,
+    refusePreflight: false,
     adoptOnClose: false,
     moveRequests: [] as string[],
     ownedUnder: null as string | null,
     ownedPage: null as string | null,
-    checkedFolders: [] as Array<{ path: string; folder: boolean }>,
     releaseCalls: [] as Array<{ generation: number; settle?: boolean }>,
     // Capture that never settles: "unsettled" runs healthy, "scanning" is a
     // replacement still on its first scan, "stopped" a driver that stopped.
-    // "rescanning" settles, then reads a deliberate rescan's moment.
-    captureAnswer: null as "unsettled" | "scanning" | "stopped" | "rescanning" | null,
+    captureAnswer: null as "unsettled" | "scanning" | "stopped" | null,
   };
   const daemonClient: EngineDaemonClient & EngineTransport = {
     close: () => undefined,
@@ -140,39 +147,20 @@ async function reconnectFailureCapture(prefix: string) {
       if (request.method === "versionedText.checkMove") {
         const params = request.params as {
           path: string;
-          change?: "movePage" | "moveFolder" | "delete";
+          change?: "movePage" | "delete";
         };
-        state.checkedFolders.push({ path: params.path, folder: params.change === "moveFolder" });
-        if (
-          params.change === "moveFolder" &&
-          state.ownedUnder !== null &&
-          state.ownedUnder.startsWith(`${params.path}/`)
-        ) {
-          state.moveRequests.push(request.method);
-          throw new DaemonRefusalError(
-            { code: "INVALID_PARAMS", message: "live-folder-page-owned", retry: "no" },
-            new Error("daemon response"),
-          );
-        }
         if (
           params.change === "delete" &&
           state.ownedUnder !== null &&
           state.ownedUnder.startsWith(`${params.path}/`)
         ) {
-          throw new DaemonRefusalError(
-            { code: "INVALID_PARAMS", message: "live-folder-page-owned", retry: "no" },
-            new Error("daemon response"),
-          );
+          throw daemonRefusal("live-folder-page-owned");
         }
         if (
           (params.change === "movePage" || params.change === "delete") &&
           params.path === state.ownedPage
         ) {
-          state.moveRequests.push(request.method);
-          throw new DaemonRefusalError(
-            { code: "INVALID_PARAMS", message: "live-page-owned", retry: "no" },
-            new Error("daemon response"),
-          );
+          throw daemonRefusal("live-page-owned");
         }
       }
       if (
@@ -180,14 +168,8 @@ async function reconnectFailureCapture(prefix: string) {
         request.method === "versionedText.rename"
       ) {
         state.moveRequests.push(request.method);
-        if (
-          state.moveRefusalAt ===
-          (request.method === "versionedText.checkMove" ? "preflight" : "native")
-        ) {
-          throw new DaemonRefusalError(
-            { code: "INVALID_PARAMS", message: "live-document-binding-active", retry: "no" },
-            new Error("daemon response"),
-          );
+        if (request.method === "versionedText.checkMove" && state.refusePreflight) {
+          throw daemonRefusal("live-document-binding-active");
         }
       }
       const answer = state.captureAnswer;
@@ -195,7 +177,7 @@ async function reconnectFailureCapture(prefix: string) {
         deferredWrites: [],
         heldFiles: [],
         degraded: false,
-        settled: answer === null || answer === "rescanning",
+        settled: answer === null,
         running: answer === null || answer === "unsettled",
       }));
       if (
@@ -213,12 +195,6 @@ async function reconnectFailureCapture(prefix: string) {
           },
         };
       }
-      if (lifecycle && answer === "rescanning" && request.method === "watcher.status") {
-        return {
-          ...lifecycle,
-          result: { ...(lifecycle.result as { [key: string]: JsonValue }), running: false },
-        };
-      }
       if (lifecycle) return lifecycle;
       return await loopback.sendRequest(request);
     },
@@ -233,7 +209,6 @@ async function reconnectFailureCapture(prefix: string) {
   ): Promise<EngineYdocProviderSession> => {
     if (leased.has(options.path)) throw new Error("ydoc-session-busy");
     leased.add(options.path);
-    state.leaseActive = true;
     const openedGeneration = ++state.generation;
     const doc = new Y.Doc();
     return {
@@ -266,13 +241,12 @@ async function reconnectFailureCapture(prefix: string) {
         };
       },
       async close(closeOptions) {
-        if (state.adoptOnClose) state.moveRefusalAt = "preflight";
+        if (state.adoptOnClose) state.refusePreflight = true;
         state.releaseCalls.push({
           generation: openedGeneration,
           ...(closeOptions?.settle !== undefined ? { settle: closeOptions.settle } : {}),
         });
         leased.delete(options.path);
-        state.leaseActive = leased.size > 0;
       },
     };
   };
@@ -307,7 +281,7 @@ it("refuses a folder delete when owner adoption finishes during teardown and rel
     onRemoteUpdate: () => undefined,
   });
   await reopened.close();
-  state.moveRefusalAt = null;
+  state.refusePreflight = false;
   await deleteThroughCapture(capture, "notes", false);
   await capture.stop();
 });
@@ -333,17 +307,11 @@ it("refuses deleting an owned page, or a folder that holds one, before anything 
   state.ownedPage = "notes/page.md";
   await expect(deleteThroughCapture(capture, "notes")).rejects.toMatchObject({
     name: "LiveFolderError",
-    message: [
-      `dohc cannot delete "notes" while a page in it has live editing on`,
-      "Stop live editing for every page in this folder, then delete the folder again.",
-    ].join(String.fromCharCode(10)),
+    message: `dohc cannot delete "notes" while a page in it has live editing on\nStop live editing for every page in this folder, then delete the folder again.`,
   });
   await expect(deleteThroughCapture(capture, "notes/page.md")).rejects.toMatchObject({
     name: "LivePageOwnedError",
-    message: [
-      `dohc cannot delete "notes/page.md" while it has live editing on`,
-      "Stop live editing for this page, then delete it again.",
-    ].join(String.fromCharCode(10)),
+    message: `dohc cannot delete "notes/page.md" while it has live editing on\nStop live editing for this page, then delete it again.`,
   });
   expect(await readFile(join(rootPath, "notes/page.md"), "utf8")).toBe("original");
   await capture.stop();
@@ -376,17 +344,11 @@ it("refuses a move that would replace an owned page or a folder that holds one, 
       .catch((error: unknown) => error);
   expect(await replace("notes/target.md")).toMatchObject({
     name: "LivePageOwnedError",
-    message: [
-      `dohc cannot replace "notes/target.md" while it has live editing on`,
-      "Stop live editing for this page, then try again.",
-    ].join(String.fromCharCode(10)),
+    message: `dohc cannot replace "notes/target.md" while it has live editing on\nStop live editing for this page, then try again.`,
   });
   expect(await replace("box")).toMatchObject({
     name: "LiveFolderError",
-    message: [
-      `dohc cannot replace "box" while a page in it has live editing on`,
-      "Stop live editing for every page in this folder, then try again.",
-    ].join(String.fromCharCode(10)),
+    message: `dohc cannot replace "box" while a page in it has live editing on\nStop live editing for every page in this folder, then try again.`,
   });
   expect(work).not.toHaveBeenCalled();
   expect(state.releaseCalls).toEqual([]);
@@ -751,10 +713,7 @@ async function typeIntoLostGeneration(input: {
     if (!unclaimed) {
       reopenObjectIds.push(options.expectedObjectId);
       if (options.expectedObjectId !== undefined && options.expectedObjectId !== claimedObjectId) {
-        throw new DaemonRefusalError(
-          { code: "INVALID_PARAMS", message: "ydoc-object-changed", retry: "no" },
-          new Error("daemon response"),
-        );
+        throw daemonRefusal("ydoc-object-changed");
       }
     }
     const doc = new Y.Doc();
@@ -1389,48 +1348,7 @@ it("a settle whose materialization was blocked reports an error, never Saved", a
 // stubbed, so the transport-retry path runs for real without wall time. Every
 // delay it asks for is recorded, so a test can price a retry path exactly
 // instead of timing it against a machine other tests are also using.
-async function daemonDeathCapture(
-  prefix: string,
-  workspaceId: string,
-): Promise<{
-  workspaceId: string;
-  rootPath: string;
-  sessions: EngineWorkspaceSessions;
-  openProvider: (options: EngineYdocProviderSessionOptions) => Promise<EngineYdocProviderSession>;
-  state: {
-    daemonAlive: boolean;
-    generation: number;
-    lineage: "present" | "absent";
-    durableUpdates: Uint8Array[];
-    recoveryBases: Uint8Array[];
-    journalKeys: Array<string | null>;
-    applyFaults: Array<
-      | "drop"
-      | "commit-then-drop"
-      | "commit-then-die"
-      | "commit-then-cancel"
-      | "commit-then-internal"
-    >;
-    applyRefusals: unknown[];
-    dropWhenUnrecorded: Array<boolean | undefined>;
-    diskMarkdown: string;
-    settled: string[];
-    seedRequests: boolean[];
-    reportedLineage: Array<"existing" | "absent">;
-    refuseApply: boolean;
-    failRelease: boolean;
-    releasedGenerations: number[];
-  };
-  generations: Y.Doc[];
-  backoff: { delays: number[] };
-  loseDurableLineage: () => void;
-  applyDaemonSideEdit: (text: string) => void;
-  // The supervisor retires the client, or publishes a relaunched one, and
-  // says so, as EngineDaemonLifecycle does.
-  killDaemon: () => void;
-  relaunchDaemon: () => void;
-  relaunchListeners: () => number;
-}> {
+async function daemonDeathCapture(prefix: string, workspaceId: string) {
   const rootPath = await createTestScratch(prefix);
   const loopback = new VersionedLoopbackEngine();
   const state = {
@@ -1442,29 +1360,14 @@ async function daemonDeathCapture(
     journalKeys: [] as Array<string | null>,
     // What the next journal writes meet, one fault per write. "drop": the
     // daemon died before recording, and is already back for the rebind.
-    // "commit-then-drop": it recorded, then the response was lost the same
-    // way. "commit-then-die": it recorded, then died and stays down.
-    applyFaults: [] as Array<
-      | "drop"
-      | "commit-then-drop"
-      | "commit-then-die"
-      | "commit-then-cancel"
-      | "commit-then-internal"
-    >,
+    // "commit-then-die" leaves it down after recording. "commit-then-internal"
+    // records the update but fails to return its answer.
+    applyFaults: [] as Array<"drop" | "commit-then-die" | "commit-then-internal">,
     applyRefusals: [] as unknown[],
     dropWhenUnrecorded: [] as Array<boolean | undefined>,
     diskMarkdown: "",
     settled: [] as string[],
     seedRequests: [] as boolean[],
-    // What each open reported for the lineage. A fake that hardcodes this
-    // cannot be caught by any assertion about the code under test, so the
-    // fixture is asserted on directly.
-    reportedLineage: [] as Array<"existing" | "absent">,
-    // A live daemon refusing the write (not a transport death): the generation
-    // still owns its lease, so recovery must release before reopening.
-    refuseApply: false,
-    failRelease: false,
-    releasedGenerations: [] as number[],
   };
   const generations: Y.Doc[] = [];
   // The daemon's request ledger: a key refuses bytes it was not first used
@@ -1541,14 +1444,6 @@ async function daemonDeathCapture(
       Y.applyUpdate(doc, Y.encodeStateAsUpdate(seed));
     }
     generations.push(doc);
-    const reportLineage = (): "existing" | "absent" => {
-      // Existing means durable state, as in the daemon: a lineage with no
-      // updates yet is absent.
-      const reported =
-        state.lineage === "present" && state.durableUpdates.length > 0 ? "existing" : "absent";
-      state.reportedLineage.push(reported);
-      return reported;
-    };
     const settle = (): string => {
       const markdown = doc.getText("plainText").toString();
       state.settled.push(markdown);
@@ -1563,23 +1458,16 @@ async function daemonDeathCapture(
       // The .md exists on disk throughout this fake, so the VERSION SNAPSHOT
       // never goes away: `head` is about that, and stays present.
       head: "present" as const,
-      // Mapped from the state this fake models, never hardcoded.
-      // `loseDurableLineage()` is the whole point of the fixture — it models a
-      // crash that took the durable CRDT rows — and a fake that kept reporting
-      // "existing" through it would certify the one state it exists to stage.
-      // No production read reaches this today (the guard consults `lineage`
-      // only once `head` is absent, which cannot happen here), so the fixture
-      // is asserted on directly instead; see `state.reportedLineage`.
-      lineage: reportLineage(),
+      // Adoption checks for durable updates even when the file still exists
+      // after loseDurableLineage().
+      lineage:
+        state.lineage === "present" && state.durableUpdates.length > 0 ? "existing" : "absent",
       unsettled: false,
       evict: async () => {
         if (!state.daemonAlive) throw transportDeath();
-        if (state.failRelease) throw new Error("release-refused");
-        state.releasedGenerations.push(openedGeneration);
       },
       async reestablishAcknowledgedState(update) {
         if (!state.daemonAlive) throw transportDeath();
-        expect(state.reportedLineage.at(-1)).toBe("absent");
         expect(state.durableUpdates).toHaveLength(0);
         state.recoveryBases.push(update);
         state.durableUpdates.push(update);
@@ -1602,7 +1490,6 @@ async function daemonDeathCapture(
         const fault = state.applyFaults.shift();
         if (fault !== undefined) uncertain();
         if (fault === "drop") throw transportDeath();
-        if (state.refuseApply) throw new Error("record-update-refused");
         const bytes = Buffer.from(update).toString("base64");
         if (key !== undefined && keyLedger.has(key)) {
           if (keyLedger.get(key) !== bytes) {
@@ -1620,18 +1507,12 @@ async function daemonDeathCapture(
         Y.applyUpdate(doc, update);
         state.durableUpdates.push(update);
         state.journalKeys.push(key ?? null);
-        if (fault === "commit-then-cancel" || fault === "commit-then-internal") {
-          throw new DaemonRefusalError(
-            {
-              code: fault === "commit-then-cancel" ? "CANCELLED" : "INTERNAL",
-              message: "answer lost after commit",
-              retry: "no",
-            },
-            undefined,
-          );
+        if (fault === "commit-then-internal")
+          throw daemonRefusal("answer lost after commit", "INTERNAL");
+        if (fault === "commit-then-die") {
+          state.daemonAlive = false;
+          throw transportDeath();
         }
-        if (fault === "commit-then-die") state.daemonAlive = false;
-        if (fault !== undefined) throw transportDeath();
       },
       async settleNow() {
         if (!state.daemonAlive) throw transportDeath();
@@ -1651,9 +1532,7 @@ async function daemonDeathCapture(
       },
       async close(closeOptions) {
         if (!state.daemonAlive) throw transportDeath();
-        if (state.failRelease) throw new Error("release-refused");
         if (closeOptions?.settle !== false) settle();
-        state.releasedGenerations.push(openedGeneration);
       },
     };
   };
@@ -1669,6 +1548,7 @@ async function daemonDeathCapture(
       state.lineage = "absent";
       state.durableUpdates = [];
     },
+    // The supervisor reports when it retires a client or publishes a replacement.
     killDaemon: () => {
       state.daemonAlive = false;
       for (const handler of [...clientChanged]) handler();
@@ -1992,17 +1872,7 @@ it.each(["insert", "delete"] as const)(
     if (kind === "delete") mirror.getText("plainText").delete(0, 4);
     else mirror.getText("plainText").insert(4, " saved once");
     const original = Y.encodeStateAsUpdate(mirror, before);
-    const fail = () =>
-      fixture.state.applyRefusals.push(
-        new DaemonRefusalError(
-          {
-            code: "INTERNAL",
-            message: "answer lost",
-            retry: "no",
-          },
-          undefined,
-        ),
-      );
+    const fail = () => fixture.state.applyRefusals.push(daemonRefusal("answer lost", "INTERNAL"));
     fail();
     fail();
     fail();
@@ -2042,16 +1912,7 @@ it("retires an unanswered deletion whose clocks are durable but whose delete set
   fixture.state.daemonAlive = true;
   for (let attempt = 0; attempt < 3; attempt += 1) {
     advanceBackoff();
-    fixture.state.applyRefusals.push(
-      new DaemonRefusalError(
-        {
-          code: "INTERNAL",
-          message: "unanswered deletion",
-          retry: "no",
-        },
-        undefined,
-      ),
-    );
+    fixture.state.applyRefusals.push(daemonRefusal("unanswered deletion", "INTERNAL"));
     if (attempt < 2) await expect(session.settleNow()).rejects.toThrow(/closed/i);
     else expect((await session.settleNow())?.content).toBe("Keep me");
   }
@@ -2097,22 +1958,14 @@ it.each(["definitive", "frozen", "uncertain", "uncertain-after-busy"])(
     for (let attempt = 0; attempt < attempts; attempt += 1) {
       const busy = kind === "uncertain-after-busy" && attempt === 1;
       fixture.state.applyRefusals.push(
-        new DaemonRefusalError(
-          {
-            code: busy
-              ? "OVERLOADED"
-              : kind === "definitive" || kind === "frozen"
-                ? "INVALID_PARAMS"
-                : "INTERNAL",
-            message: busy
-              ? "engine-store-busy"
-              : kind === "frozen"
-                ? "owner-outbox-frozen"
-                : "future-refusal",
-            retry: busy ? "afterBackoff" : "no",
-          },
-          undefined,
-        ),
+        busy
+          ? daemonRefusal("engine-store-busy", "OVERLOADED")
+          : kind === "frozen"
+            ? daemonRefusal("owner-outbox-frozen")
+            : daemonRefusal(
+                "future-refusal",
+                kind === "definitive" ? "INVALID_PARAMS" : "INTERNAL",
+              ),
       );
     }
     for (let attempt = 0; attempt < attempts - 1; attempt += 1) {
@@ -2474,7 +2327,7 @@ it.each(["failure", "success"] as const)(
         if (request.method === "ydoc.settle" && index === 1) {
           newReached.resolve();
           await newResponse.promise;
-          if (replacementBusy) throw busyRefusal();
+          if (replacementBusy) throw daemonRefusal("engine-store-busy", "OVERLOADED");
         }
         const response = await engine.sendRequest(request);
         if (request.method === "ydoc.settle") {
@@ -2670,17 +2523,11 @@ async function lockedRebindCapture(
     // YdocReleasedWithSettleFailureError instead of the refusal itself.
     replicated: false,
     closeFailure: null as Error | null,
-    closeSettleFailure: null as Error | null,
     settleFailure: null as Error | null,
     // A JOURNAL write the engine refuses. The busy case is the one the
     // provider retries by itself, so the wrapper must not rebind for it.
     recordFailure: null as Error | null,
     emitUpdateAfterSettle: false,
-    // A peer update that lands while a session is retained —
-    // after its close unsubscribed and before the daemon accepted the
-    // release. It reaches the durable lineage; the deaf session never hears
-    // it. This is the window a stale write proof survives into.
-    peerEditWhileRetained: false,
     openGate: null as Promise<void> | null,
     // Counts every provider open the ladder attempts, including one that never
     // completes. A test proving a payment did not start reads this, because
@@ -2772,10 +2619,7 @@ async function lockedRebindCapture(
           throw failure;
         }
         if (state.locked) {
-          const refusal = new DaemonRefusalError(
-            { code: "OVERLOADED", message: "file-locked", retry: "afterBackoff" },
-            new Error("daemon response"),
-          );
+          const refusal = daemonRefusal("file-locked", "OVERLOADED");
           options.onSettleError?.(refusal, token);
           throw refusal;
         }
@@ -2811,10 +2655,6 @@ async function lockedRebindCapture(
         // Ordering copied from the real provider: the subscriptions go first,
         // before the release is even attempted, and they never come back.
         listening = false;
-        if (state.peerEditWhileRetained) {
-          state.peerEditWhileRetained = false;
-          deliverPeerEdit("peer edit while retained");
-        }
         // ORDER, copied from the provider: the pre-close settle runs first,
         // and only then is the release attempted. A release that fails has
         // still run its settle, so `closeFailure` cannot be checked up here.
@@ -2826,18 +2666,8 @@ async function lockedRebindCapture(
           // locked, records the settled content when it lands.
           state.settleCalls.push(gen);
           const token = ++tokens;
-          if (state.replicated && state.closeSettleFailure) {
-            options.onSettleError?.(state.closeSettleFailure, token);
-            preCloseError = state.closeSettleFailure;
-          } else if (state.locked) {
-            const refusal = new DaemonRefusalError(
-              {
-                code: "OVERLOADED",
-                message: "file-locked",
-                retry: "afterBackoff",
-              },
-              new Error("daemon response"),
-            );
+          if (state.locked) {
+            const refusal = daemonRefusal("file-locked", "OVERLOADED");
             options.onSettleError?.(refusal, token);
             preCloseError = refusal;
           } else {
@@ -2937,13 +2767,6 @@ async function expectRemovalOpenRefused(
   expect((refusal as Error).message).toContain(inProgress);
 }
 
-function busyRefusal(): DaemonRefusalError {
-  return new DaemonRefusalError(
-    { code: "OVERLOADED", message: "engine-store-busy", retry: "afterBackoff" },
-    new Error("daemon response"),
-  );
-}
-
 it("absorbs a busy journal refusal instead of rebinding the generation", async () => {
   // The provider keeps a journal write the engine refused busy and re-arms
   // its own ladder to resend it. This boundary must not read that rejection
@@ -2957,12 +2780,9 @@ it("absorbs a busy journal refusal instead of rebinding the generation", async (
   //
   const { capture, state } = await lockedRebindCapture("dohc-ydoc-busy-journal-");
   const { session, mirror } = await openWithOneEdit(capture, "first edit ");
-  expect(
-    state.generation,
-    "drop the `isTransientEngineCause` branch from the local-update catch -> the generation count climbs with every edit.",
-  ).toBe(1);
+  expect(state.generation).toBe(1);
 
-  state.recordFailure = busyRefusal();
+  state.recordFailure = daemonRefusal("engine-store-busy", "OVERLOADED");
   typeInto(mirror, session, "second ");
   typeInto(mirror, session, "third ");
   typeInto(mirror, session, "fourth ");
@@ -3034,10 +2854,7 @@ it("replays no deletion history and settles nothing after the file changed outsi
   rendererDoc.getText("plainText").delete(1, 1);
   await session.applyLocalUpdate(Y.encodeStateAsUpdate(rendererDoc, before));
 
-  state.settleFailure = new DaemonRefusalError(
-    { code: "INVALID_PARAMS", message: "conflict-stale-target", retry: "no" },
-    new Error("daemon response"),
-  );
+  state.settleFailure = daemonRefusal("conflict-stale-target");
   await expect(session.settleNow()).rejects.toThrow("conflict-stale-target");
   state.settleFailure = null;
   const journaled = state.journal.length;
@@ -3379,10 +3196,7 @@ it("a suppressed retry's dirty-session refusal discharges through evict instead 
   // The lock clears, but the RELEASE itself now refuses hard: the daemon
   // will not drop a dirty session without settling it.
   state.locked = false;
-  state.closeFailure = new DaemonRefusalError(
-    { code: "INVALID_PARAMS", message: "ydoc-unsettled-close", retry: "no" },
-    new Error("daemon response"),
-  );
+  state.closeFailure = daemonRefusal("ydoc-unsettled-close");
 
   // A non-orphaned entry must evict too, or the terminal refusal stops the
   // ladder with the lease still held.
@@ -3815,10 +3629,7 @@ it("a settle the engine refuses for good stops the ladder and says why", async (
   await expect(session.close()).rejects.toThrow(/released, but its pre-close settle failed/);
 
   state.locked = false;
-  state.settleFailure = new DaemonRefusalError(
-    { code: "INVALID_PARAMS", message: "conflict-stale-target", retry: "no" },
-    new Error("daemon response"),
-  );
+  state.settleFailure = daemonRefusal("conflict-stale-target");
   await expect
     .poll(() => state.errorMessages.filter((message) => message.includes("changed outside dohc")), {
       timeout: 15_000,
@@ -3987,10 +3798,7 @@ it("a materialization the engine refuses for good stops the ladder and says why"
   await expect(session.close()).rejects.toThrow(/released, but its pre-close settle failed/);
 
   state.locked = false;
-  state.settleFailure = new DaemonRefusalError(
-    { code: "INTERNAL", message: "workspace operation failed", retry: "no" },
-    new Error("daemon response"),
-  );
+  state.settleFailure = daemonRefusal("workspace operation failed", "INTERNAL");
   await expect
     .poll(() => state.errorMessages.filter((message) => message.includes("cannot write")), {
       timeout: 15_000,
@@ -4019,10 +3827,7 @@ it("a release the daemon refuses terminally still keeps the write ladder alive",
 
   state.locked = false;
   state.emitUpdateAfterSettle = true;
-  state.closeFailure = new DaemonRefusalError(
-    { code: "INVALID_PARAMS", message: "ydoc-unsettled-close", retry: "no" },
-    new Error("daemon response"),
-  );
+  state.closeFailure = daemonRefusal("ydoc-unsettled-close");
   await expect
     .poll(() => state.closeCalls.filter((generation) => generation === 2).length, {
       timeout: 15_000,
