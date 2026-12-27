@@ -38,10 +38,11 @@ import {
 import type { StorageContext } from "./context";
 import type { RetirementKey } from "./serviceActivationRetirement";
 import type { LiveHostConnectionCoordinate, StoredLiveDocumentAuthority } from "./types";
+import { baselineRecord } from "./liveJournalInputs";
 import { snapshotHostCoordinate } from "../liveTicketInputs";
 import {
   authorityInteger,
-  baselineRecord,
+  journalHost,
   decodeLiveDocumentAuthorityStructure,
   currentLiveDocumentBinding,
   authorizeLiveDocument,
@@ -62,7 +63,6 @@ import { WHERE_DOCUMENT, documentParams } from "./liveDocumentSql";
 import { liveJournalCheckpointDue } from "./liveJournalCheckpoint";
 import {
   journalDocument,
-  journalHost,
   liveJournalCut,
   verifyJournalCut,
   decodeJournalRow,

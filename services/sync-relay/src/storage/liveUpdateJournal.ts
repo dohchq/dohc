@@ -59,7 +59,6 @@ import {
   type AdmittedLiveUpdate,
   type LiveUpdateSubmissionMetadata,
 } from "@dohc/live-session-contract/live-update-admission";
-import type { HostControlSnapshot } from "@dohc/live-session-contract/host-control";
 import type { StorageContext } from "./context";
 import { SERVICE_ACTIVATIONS } from "./serviceActivationSchema";
 import { ORDINARY_ACTIVATION_SEEDS, seedClientIds } from "./ordinaryActivationBasis";
@@ -81,22 +80,15 @@ import type {
 import { LiveJournalAdmittedCapacityError } from "./errors";
 import { LIVE_JOURNAL_TABLE, LIVE_JOURNAL_PROVENANCE } from "./schema";
 import { snapshotHostCoordinate } from "../liveTicketInputs";
-import { readLiveHostControl } from "./hostControl";
+import { baselineRecord, journalArray, journalBytes, journalRanges } from "./liveJournalInputs";
 import { assertContentQuota } from "./accountPlans";
 import { WHERE_DOCUMENT as JOURNAL_DOCUMENT_WHERE, documentParams } from "./liveDocumentSql";
 import { registerLiveDeliveryEvent } from "./liveDeliveryReservations";
 import { recordAgentConnectionActionInTransaction } from "./agentConnections";
 import {
-  baselineRecord,
-  baselineByteBuffer,
-  baselineByteOffset,
-  baselineByteLength,
-  baselineBufferLength,
-  baselineBufferResizable,
   authorityInteger,
-  authorityIntegrity,
   currentLiveDocumentMoment,
-  assertCurrentAuthorityHost,
+  journalHost,
   snapshotCurrentBindingRequest,
   decodeLiveDocumentAuthorityStructure,
   authorizeLiveDocument,
@@ -128,39 +120,6 @@ export function journalDocument(value: unknown): LiveDocumentKey {
   if (document.mainVersionId !== "main") throw new TypeError("Journal document must be main.");
   return document;
 }
-function journalBytes(value: unknown): Uint8Array {
-  if (!nodeTypes.isUint8Array(value)) throw new TypeError("Invalid journal bytes.");
-  const buffer = Reflect.apply(baselineByteBuffer, value, []) as ArrayBuffer;
-  const offset = Reflect.apply(baselineByteOffset, value, []) as number;
-  const length = Reflect.apply(baselineByteLength, value, []) as number;
-  const backingLength = Reflect.apply(baselineBufferLength, buffer, []) as number;
-  if (
-    length < 1 ||
-    length > 20_971_520 ||
-    offset > backingLength ||
-    length > backingLength - offset ||
-    (baselineBufferResizable && Reflect.apply(baselineBufferResizable, buffer, []))
-  )
-    throw new TypeError("Invalid journal bytes.");
-  return new Uint8Array(new Uint8Array(buffer, offset, length));
-}
-function journalArray<T>(value: unknown, maximum: number, capture: (value: unknown) => T): T[] {
-  if (
-    !Array.isArray(value) ||
-    nodeTypes.isProxy(value) ||
-    Object.getPrototypeOf(value) !== Array.prototype
-  )
-    throw new TypeError("Invalid journal array.");
-  const count = Object.getOwnPropertyDescriptor(value, "length")!.value as number;
-  if (count > maximum || Reflect.ownKeys(value).length !== count + 1)
-    throw new TypeError("Invalid journal array.");
-  return Array.from({ length: count }, (_, index) => {
-    const descriptor = Object.getOwnPropertyDescriptor(value, String(index));
-    if (!descriptor?.enumerable || !Object.hasOwn(descriptor, "value"))
-      throw new TypeError("Invalid journal array entry.");
-    return capture(descriptor.value);
-  });
-}
 function journalRecord(
   value: unknown,
   required: readonly string[],
@@ -178,18 +137,6 @@ function journalRecord(
     result[key] = descriptor.value;
   }
   return result;
-}
-function journalRanges(value: unknown): LiveUpdateStructRange[] {
-  const ranges = journalArray(value, Number.MAX_SAFE_INTEGER, (row) =>
-    parseLiveUpdateStructRange(baselineRecord(row, ["clientId", "startClock", "endClock"])),
-  );
-  for (let index = 1; index < ranges.length; index++) {
-    const a = ranges[index - 1]!,
-      b = ranges[index]!;
-    if (a.clientId > b.clientId || (a.clientId === b.clientId && a.endClock >= b.startClock))
-      throw new TypeError("Noncanonical journal ranges.");
-  }
-  return ranges;
 }
 function journalBinding(value: unknown, previous?: LiveObjectBinding): LiveObjectBinding {
   const record = baselineRecord(value, [
@@ -1353,29 +1300,6 @@ export function verifyJournalCut(cut: LiveUpdateJournalCut): void {
     );
   for (const row of cut.suffix) journalDigest(row.bytes, row.digest);
 }
-export function journalHost(
-  db: SqliteDb,
-  candidate: LiveHostConnectionCoordinate,
-):
-  | HostControlSnapshot
-  | { kind: "retry"; reason: "host-unavailable" }
-  | { kind: "refused"; reason: "stale-session" } {
-  const host = readLiveHostControl(db);
-  if (host) assertCurrentAuthorityHost(db, host);
-  if (!host || host.admissionState !== "open" || host.transition)
-    return { kind: "retry", reason: "host-unavailable" };
-  authorityIntegrity(host.registeredInstanceId !== null && host.registeredConnectionId !== null);
-  if (
-    candidate.mode !== host.configuredMode ||
-    candidate.hostId !== host.configuredHostId ||
-    candidate.hostEpoch !== host.hostEpoch ||
-    candidate.instanceId !== host.registeredInstanceId ||
-    candidate.connectionId !== host.registeredConnectionId
-  )
-    return { kind: "refused", reason: "stale-session" };
-  return host;
-}
-
 function snapshotJournalValidation(value: unknown, checkpointDue: boolean): LiveJournalValidation {
   const outer = baselineRecord(value, ["kind"], true);
   if (outer.kind === "refused") {
