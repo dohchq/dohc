@@ -21,16 +21,15 @@ function isAbsentError(error: unknown): boolean {
 // a warning. Distinct marked folders always keep their own folder path because
 // a local disk scan cannot prove two folders share identical relay bindings.
 async function folderHasMarker(rootPath: string, folder: string): Promise<boolean> {
-  const dirPath = folder === "" ? rootPath : join(rootPath, ...folder.split("/"));
+  const dirPath = join(rootPath, ...folder.split("/"));
   let entries: string[];
   try {
     entries = await readdir(dirPath);
   } catch (error) {
     return !isAbsentError(error);
   }
-  const candidates = entries.filter((entry) => isFolderMarkerPath(entry));
-  if (candidates.length === 0) return false;
-  for (const name of candidates) {
+  for (const name of entries) {
+    if (!isFolderMarkerPath(name)) continue;
     const filePath = join(dirPath, name);
     try {
       const stat = await lstat(filePath);

@@ -2,7 +2,7 @@ import { execFile } from "node:child_process";
 import { chmod, mkdir, readFile, readdir, stat, symlink, writeFile } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { promisify } from "node:util";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import { ipcWireError, readError, withErrorWords } from "../ipc/errorWords";
 import { workspaceFileOperations } from "../ipc/workspaceFileOperations";
 import {
@@ -14,10 +14,6 @@ import {
 } from "./markedCopies";
 import { withPrivacyDenial } from "./privacyDenial";
 import { createTestScratch } from "./testTemp";
-
-vi.mock("node:fs/promises", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("node:fs/promises")>()),
-}));
 
 const linkType = process.platform === "win32" ? "junction" : "dir";
 const unmarked = (profile: string) => ({
