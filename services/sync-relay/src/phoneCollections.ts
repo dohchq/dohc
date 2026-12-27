@@ -1422,7 +1422,13 @@ export function createPhoneCollections(options: {
   }
 
   return {
-    canvasTable(userId: string, workspaceId: string, datasetId: string, tableId: string) {
+    canvasTable(
+      userId: string,
+      workspaceId: string,
+      datasetId: string,
+      tableId: string,
+      recordId?: string | number,
+    ) {
       if (!options.host) return null;
       try {
         const description = describe(
@@ -1431,8 +1437,16 @@ export function createPhoneCollections(options: {
           workspaceId,
           datasetId,
         );
-        if (!readOperation(description, tableId)) return null;
-        return description.tables.find((table) => table.tableId === tableId)?.name ?? null;
+        const read = readOperation(description, tableId);
+        const table = description.tables.find((table) => table.tableId === tableId);
+        if (!table || !read) return null;
+        // The phone's own read must support a lookup by key, even if another operation can read it.
+        if (
+          recordId !== undefined &&
+          (!table.primaryKeyFieldId || !read.fieldIds.includes(table.primaryKeyFieldId))
+        )
+          return null;
+        return table.name;
       } catch (error) {
         if (error instanceof RelayError || error instanceof DatasetHostError) return null;
         throw error;

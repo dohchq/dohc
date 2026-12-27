@@ -495,6 +495,8 @@ export async function makeWorkReference(
     target: WorkTarget;
     createdAtMs: number;
     preferred?: readonly string[];
+    /** Recheck the same approved record read just before saving a canvas. */
+    retainRecordCheck?: (check: () => boolean) => void;
     identityKey?: string | Uint8Array;
   },
 ): Promise<WorkReferenceMapping> {
@@ -559,6 +561,8 @@ export async function makeWorkReference(
       createdAtMs: existing ? Number(existing.created_at_ms) : input.createdAtMs,
     };
     if (!existing) insert(storage, input.workspaceId, mapping, "server", current);
+    if (target.kind === "transactionalRecord")
+      input.retainRecordCheck?.(datasetAccess.get(targetJson(target))!);
     // A caller with a received identity never gets the private binding back.
     return { ...mapping, target: input.target };
   });

@@ -4,6 +4,7 @@ import { createDatasetJournal } from "@dohc/app-backend-runtime/journal";
 import { encodeRecoveryManifest } from "@dohc/app-backend-runtime/recovery";
 import { readdir } from "node:fs/promises";
 import { PHONE_READS } from "@dohc/workspace-contracts/phone-reads";
+import { ArrangeCanvas, arrangeCanvas, newCanvas, print } from "@dohc/workspace-contracts/canvas";
 import { join } from "node:path";
 import { afterEach, expect, it } from "vitest";
 import { describeDatasetRevision } from "@dohc/security-contract/dataset-artifacts";
@@ -25,6 +26,7 @@ import type { SyncRelayStorage } from "./storage";
 import { fenceAccount, initializeAccountDeletion } from "./storage/accountDeletion";
 import { prepareWorkReferenceRegistration } from "./storage/workReferences";
 import { testAccountRoute } from "./testing/accountRoute";
+import { seedNamedShare } from "./testing/seedNamedShare";
 
 const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => {
@@ -372,12 +374,13 @@ async function phone(keys = KEYS.slice(0, 2), { empty = false } = {}) {
     },
   };
   let check: ResolveAccountSession = resolveAccountSession;
+  const phoneCollections = createPhoneCollections({ storage, host: reading });
   const route = testAccountRoute({
     storage,
     resolveAccountSession: (request) => check(request),
     copies: () => undefined,
     nowMs: () => 2_000,
-    phoneCollections: createPhoneCollections({ storage, host: reading }),
+    phoneCollections,
   });
   async function opRaw(operation: string, args: unknown, as = "owner:phone-1:phone") {
     return await route(
@@ -422,6 +425,7 @@ async function phone(keys = KEYS.slice(0, 2), { empty = false } = {}) {
   }
   return {
     storage: base.storage,
+    phoneCollections,
     blobs: async () =>
       (
         await readdir(join(directory, "blobs"), { recursive: true, withFileTypes: true }).catch(
@@ -1054,7 +1058,6 @@ it("refuses a history it can't read", async () => {
 
 it("opens a Collection's work links for its owner", async () => {
   const f = await phone();
-  const storage = f.storage as SyncRelayStorage;
   const table = "C".repeat(43),
     record = "R".repeat(43);
   const references = [
@@ -1085,49 +1088,305 @@ it("opens a Collection's work links for its owner", async () => {
     expect(answer.status).toBe(200);
     return PHONE_READS.workReferences.parse(answer.body.result).references;
   };
-  const phoneCollections = createPhoneCollections({ storage, host: f.host });
-  const place = (tableId: string) =>
-    canvasReferences({ storage, phoneCollections }, "owner", "w", [
+  const place = (tableId: string, recordId?: string | number) =>
+    canvasReferences(f, "owner", "w", [
       {
         id: "card",
         bounds: { x: 0, y: 0, width: 748, height: 470 },
-        source: { kind: "table", datasetId: DATASET, tableId },
+        source: { kind: "table", datasetId: DATASET, tableId, recordId },
       },
     ]);
   expect(await place(NOTES)).toBeNull();
   expect(await place(id(999))).toBeNull();
+  expect(await place(NOTES, "r01")).toBeNull();
+  expect(await place(PEOPLE, "missing")).toBeNull();
+  const pinned = await place(PEOPLE, "r01");
+  expect(pinned?.references.get("card")).toBe(record);
+  expect(pinned?.current()).toBe(true);
   const placed = await place(PEOPLE);
   expect(placed?.references.get("card")).toBe(table);
   expect(placed?.current()).toBe(true);
   const people = { kind: "collection", datasetId: DATASET, tableId: PEOPLE };
   expect(await links()).toEqual({ [table]: people, [record]: people });
-  const widget = async () => {
+  const widgets = async () => {
     const answer = await f.op("workReferences", { references: [record, table], canvas: true });
     expect(answer.status).toBe(200);
-    const cards = PHONE_READS.workReferences.parse(answer.body.result).references;
-    expect(cards[record]).toBeNull();
-    return cards[table];
+    return PHONE_READS.workReferences.parse(answer.body.result).references;
   };
-  const shop = await widget();
+  const cards = await widgets();
+  const shop = cards[table];
   expect(shop).toEqual({ ...people, name: "People" });
+  expect(cards[record]).toEqual({ ...shop, kind: "record", recordId: "r01" });
   if (shop?.kind !== "collection") throw Error("Missing Shop list");
   expect(await edit(f, { datasetId: shop.datasetId, tableId: shop.tableId })).toMatchObject(
     ok({ saved: { version: 2 } }),
   );
-  const fair = await widget();
-  if (fair?.kind !== "collection") throw Error("Missing Fair list");
+  expect(await widgets()).toEqual(cards);
+  const fair = cards[record];
+  if (fair?.kind !== "record") throw Error("Missing Fair record");
   const reopened = await f.op("collectionRecords", {
     datasetId: fair.datasetId,
     tableId: fair.tableId,
-    recordId: "r01",
+    recordId: fair.recordId,
   });
   expect(reopened.body.result).toMatchObject({
     rows: [{ version: 2, values: { [NAME]: "Maya" } }],
   });
+  // The table is still visible, but this phone's operation can't look up a single record.
+  f.describing((description) => ({
+    ...description,
+    operations: description.operations.map((op) =>
+      op.operationId === READ ? { ...op, fieldIds: [NAME] } : op,
+    ),
+  }));
+  expect(await widgets()).toEqual({ [table]: shop, [record]: null });
+  expect(await place(PEOPLE, "r01")).toBeNull();
+  f.describing((description) => description);
   // A Collection whose file is gone opens for nobody.
   pushFile(f.storage, "dataset", collectionFile, null);
-  expect(await widget()).toBeNull();
+  expect(await widgets()).toEqual({ [table]: null, [record]: null });
+  expect(await place(PEOPLE, "r01")).toBeNull();
   expect(await links()).toEqual({ [table]: null, [record]: null });
+});
+
+it("opens a record whose generated key is hidden from the phone's field list", async () => {
+  const f = await phone([]);
+  await addGuest(f);
+  const [recordId] = await guests(f);
+  expect(recordId).toBeTruthy();
+  const address = { datasetId: DATASET, tableId: GUESTS, recordId };
+  const placed = await canvasReferences(f, "owner", "w", [
+    {
+      id: "guest",
+      bounds: { x: 0, y: 0, width: 360, height: 280 },
+      source: { kind: "table", ...address },
+    },
+  ]);
+  const reference = placed!.references.get("guest")!;
+  const answer = await f.op("workReferences", { references: [reference], canvas: true });
+  expect(answer.body.result).toEqual({
+    ok: true,
+    references: { [reference]: { kind: "record", ...address, name: "Guests" } },
+  });
+  expect((await f.op("collectionRecords", address)).body.result).toMatchObject({
+    rows: [{ id: recordId, values: { [GUEST_NAME]: "Maya" } }],
+  });
+});
+
+async function designDecisions(custom = false) {
+  const f = await phone([], { empty: true });
+  const decisions: DatasetDefinition = {
+    ...definition,
+    tables: [
+      {
+        tableId: PEOPLE,
+        name: "Design decisions",
+        sqlName: "decisions",
+        primaryKey: "id",
+        fields: [
+          {
+            fieldId: KEY,
+            name: "ID",
+            sqlColumn: "id",
+            type: "number",
+            required: true,
+            unique: true,
+          },
+          {
+            fieldId: NAME,
+            name: "Decision",
+            sqlColumn: "decision",
+            type: "text",
+            required: true,
+            unique: false,
+          },
+        ],
+      },
+    ],
+    operations: definition.operations
+      .filter((op) => op.tableId === PEOPLE)
+      .map((op) => ({
+        ...op,
+        fieldIds: op.fieldIds.filter((field) => field === KEY || field === NAME),
+      })),
+  };
+  const schemaSql =
+    'CREATE TABLE decisions(id INTEGER PRIMARY KEY NOT NULL, decision TEXT NOT NULL, "_record_version" INTEGER NOT NULL DEFAULT 1) STRICT;';
+  const operationSource =
+    generateDatasetOperations(decisions) + (custom ? "\n// custom reader" : "");
+  const approved = describeDatasetRevision({
+    definition: decisions,
+    revision: 1,
+    schemaSql,
+    operationSource,
+  });
+  await f.host.activate(owner, {
+    ...scope,
+    revision: approved,
+    schemaSql,
+    operationSource,
+    capacityBytes: 1024 * 1024,
+  });
+  const revisionSha256 = approved.revisionSha256;
+  const stamp = { ...scope, revision: 1, revisionSha256 };
+  for (const [key, text] of ["Move search", "Keep toolbar"].entries())
+    await f.host.invoke(owner, {
+      ...stamp,
+      operationId: CREATE,
+      input: { values: { [KEY]: key, [NAME]: text } },
+      idempotencyKey: id(200 + key),
+    });
+  return { f, stamp };
+}
+
+it("requires the host's record proof even when the phone can read a custom table", async () => {
+  const { f } = await designDecisions(true);
+  const address = { kind: "table" as const, datasetId: DATASET, tableId: PEOPLE };
+  const pin = (recordId?: number) =>
+    canvasReferences(f, "owner", "w", [
+      {
+        id: "work",
+        bounds: { x: 0, y: 0, width: 360, height: 280 },
+        source: { ...address, recordId },
+      },
+    ]);
+  expect((await pin())?.current()).toBe(true);
+  expect(await pin(0)).toBeNull();
+});
+
+it("edits decision zero beside a screenshot through the same list and history", async () => {
+  const { f, stamp } = await designDecisions();
+  const { revisionSha256 } = stamp;
+  const path = "mockup.png";
+  pushFile(f.storage, "mockup", null, { path, text: "screenshot" });
+  const layout = { ...newCanvas("Review"), roomId: "review" };
+  const address = { datasetId: DATASET, tableId: PEOPLE };
+  const addition = (recordId: string | number) => ({
+    id: id(302),
+    bounds: { x: 560, y: 0, width: 360, height: 280 },
+    source: { kind: "table" as const, ...address, recordId },
+  });
+  const input = ArrangeCanvas.parse({
+    id: layout.id,
+    roomId: layout.roomId,
+    channelName: layout.channelName,
+    objectId: "layout",
+    requestId: id(303),
+    changes: [],
+    additions: [
+      {
+        id: id(301),
+        bounds: { x: 0, y: 0, width: 530, height: 490 },
+        source: { kind: "file", path, objectId: "mockup" },
+      },
+      addition(0),
+    ],
+  });
+  const placed = await canvasReferences(f, "owner", "w", input.additions);
+  expect(placed?.current()).toBe(true);
+  const saved = arrangeCanvas(layout, input, placed!.references);
+  const reference = saved.cards[1]!.reference;
+  expect(print(saved)).not.toContain("recordId");
+  const pin = (recordId: string | number) =>
+    canvasReferences(f, "owner", "w", [addition(recordId)]);
+  expect((await pin(0))?.references.get(id(302))).toBe(reference);
+  const other = (await pin(1))?.references.get(id(302));
+  expect(other).toMatch(/^[A-Za-z0-9_-]{43}$/);
+  expect(other).not.toBe(reference);
+  expect(await pin("1")).toBeNull();
+  const open = async () => {
+    const answer = await f.op("workReferences", { references: [reference], canvas: true });
+    return PHONE_READS.workReferences.parse(answer.body.result).references[reference];
+  };
+  const destination = await open();
+  expect(destination).toEqual({
+    kind: "record",
+    ...address,
+    name: "Design decisions",
+    recordId: 0,
+  });
+  if (destination?.kind !== "record") throw Error("Missing decision");
+  const { datasetId, tableId, recordId } = destination;
+  const target = { datasetId, tableId, recordId };
+  const history = await historyOf(f);
+  const read = () => f.op("collectionRecords", target);
+  expect((await read()).body.result).toMatchObject({
+    history,
+    rows: [{ id: 0, version: 1, values: { [NAME]: "Move search" } }],
+  });
+  const change = { ...target, history, revisionSha256, value: "Keep search on top" };
+  expect(await edit(f, change)).toEqual(ok({ saved: { priorValue: "Move search", version: 2 } }));
+  expect((await edit(f, { ...change, idempotencyKey: id(304) })).body.result).toMatchObject({
+    refused: { code: "stale_record" },
+  });
+  const expected = { id: 0, version: 2, values: { [NAME]: change.value } };
+  expect((await read()).body.result).toMatchObject({ history, rows: [expected] });
+  const list = { rows: [expected, { id: 1, version: 1, values: { [NAME]: "Keep toolbar" } }] };
+  expect((await f.records()).body.result).toMatchObject(list);
+  const desktop = await f.host.invoke(owner, {
+    ...stamp,
+    operationId: READ,
+    input: { limit: 2 },
+    idempotencyKey: id(305),
+  });
+  expect(desktop.result).toMatchObject(list);
+  const pending = await pin(0);
+  expect(pending?.references.get(id(302))).toBe(reference);
+  expect(
+    await f.op("collectionDelete", {
+      ...deleteRequest(history),
+      ...target,
+      revisionSha256,
+      expectedVersion: 2,
+    }),
+  ).toEqual(ok({ saved: {} }));
+  expect(pending?.current()).toBe(false);
+  expect(await open()).toBeNull();
+  expect(await pin(0)).toBeNull();
+  expect((await read()).body.result).toMatchObject({ rows: [] });
+});
+
+it("keeps an owner's pinned record private when a named editor receives the canvas folder", async () => {
+  const f = await phone(["1"]);
+  const pin = (recordId: string | number, user = "owner") =>
+    canvasReferences(f, user, "w", [
+      {
+        id: "card",
+        bounds: { x: 0, y: 0, width: 360, height: 280 },
+        source: { kind: "table", datasetId: DATASET, tableId: PEOPLE, recordId },
+      },
+    ]);
+  const reference = (await pin("1"))!.references.get("card")!;
+  expect(await pin(1)).toBeNull();
+  const folder = "canvas-" + id(402);
+  seedNamedShare(f.storage, {
+    shareId: id(400),
+    workspaceId: "w",
+    granterUserId: "owner",
+    selectorJson: JSON.stringify({ paths: [folder], versionId: null }),
+    createdAtMs: 1,
+    grantId: id(401),
+    principalUserId: "ben",
+    access: "edit",
+  });
+  const reader = { kind: "user" as const, userId: "ben", grantId: id(401) };
+  const identityKey = "k".repeat(32);
+  expect(await f.storage.resolveWorkReference({ reference, reader, identityKey })).toEqual({
+    status: "unavailable",
+  });
+  expect(
+    (await f.storage.listWorkReferences({ workspaceId: "w", reader, identityKey })).references,
+  ).toEqual([]);
+  const args = { references: [reference], canvas: true };
+  expect(await f.op("workReferences", args, "ben:phone-2:phone")).toEqual(notFound);
+  expect(await pin("1", "ben")).toBeNull();
+  expect(await edit(f, { recordId: "1" }, "ben:phone-2:phone")).toEqual(notFound);
+  expect((await f.op("workReferences", args, "owner:device:desktop")).body.result).toEqual({
+    ok: true,
+    references: { [reference]: null },
+  });
+  f.showOnPhone(false);
+  expect(await f.op("workReferences", args)).toEqual(notFound);
 });
 
 it("resolves cross-dataset relation labels and enforces visibility on the target dataset", async () => {
