@@ -23,11 +23,8 @@ import {
   LocalAppUnavailableError,
 } from "./localAppLaunch";
 import { prepareLocalAppPublication } from "./ownerAppPublication";
-import {
-  localDatasetAppId,
-  createServerCollectionsTransport,
-  type ServerOwnerDatasetCopy,
-} from "./serverDatasetApps";
+import { localDatasetAppId } from "./localDatasetApps";
+import { createServerCollectionsTransport, type ServerOwnerDatasetCopy } from "./serverDatasetApps";
 import {
   sealWorkspaceSecret,
   workspaceSecretKeyring,

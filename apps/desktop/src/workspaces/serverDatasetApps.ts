@@ -1,24 +1,19 @@
-import { createHash } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
-import {
-  parseAppPublicationCandidate,
-  type AppPublicationCandidate,
+import type {
+  AppDatasetCapability,
+  AppPublicationCandidate,
 } from "@dohc/security-contract/app-publication";
 import {
   AppBackendLimitError,
   parseAppBackendFile,
   parseAppBackendInvokeRequest,
-  parseAppBackendUploadMeta,
 } from "@dohc/security-contract/app-backend";
 import {
   isAppBackendRuntimeError,
   type AppBackendRuntimeOptions,
   type JsonValue,
 } from "@dohc/app-backend-runtime";
-import {
-  parseDatasetAttemptRequest,
-  parseDatasetAttemptResult,
-} from "@dohc/security-contract/dataset-attempts";
+import { parseDatasetAttemptResult } from "@dohc/security-contract/dataset-attempts";
 import type { ApprovalAgent } from "@dohc/security-contract/approval-provenance";
 import type { AppApprover } from "./appApproval";
 import {
@@ -33,7 +28,6 @@ import {
   isDatasetServerNotFound,
   readDatasetServerError,
 } from "../ipc/errorWords";
-import { APP_PUBLICATION_LIMITS } from "./ownerAppPublication";
 import type { LocalAppPrepared, LocalAppRow, LocalAppStore } from "./localAppStore";
 import {
   LocalAppConflictError,
@@ -45,13 +39,16 @@ import {
 import {
   createSyncedVisitorPreview,
   PREVIEW_UNAVAILABLE,
-  type SyncedVisitorPreviewSeed,
+  type SyncedVisitorPreviewSource,
 } from "./syncedVisitorPreview";
 import { PREVIEW_READ_ONLY } from "./localPreviewStore";
-import type { AppDatasetCapability } from "@dohc/security-contract/app-publication";
 import type { LocalDatasetAgent } from "./localDatasetHost";
 import {
   datasetCapabilitiesOf,
+  localDatasetAppId,
+  parseAppAttempt,
+  parseAppUpload,
+  parseDatasetAppActivation,
   selectDatasetCapability,
   type DatasetAppKind,
 } from "./localDatasetApps";
@@ -201,18 +198,12 @@ export function createServerCollectionsTransport(
   };
 }
 
-/** The id of an app approved on this computer over Collections, the same for the same candidate. */
-export const localDatasetAppId = (workspaceId: string, candidate: AppPublicationCandidate) =>
-  createHash("sha256")
-    .update(JSON.stringify(["dohc-local-dataset-app-v1", workspaceId, candidate]))
-    .digest("hex");
-
 /** How long a withdrawal that could not reach the server waits before it goes again. */
 const WITHDRAWAL_RETRY_MS = 10_000,
   APPROVAL_TIMEOUT_MS = 35_000,
   MAX_RELAY_CONCURRENT = 3;
 
-export interface ServerOwnerDatasetCopy {
+export interface ServerOwnerDatasetCopy extends SyncedVisitorPreviewSource {
   readIfReady(input: {
     datasetId: string;
     revision: number;
@@ -231,13 +222,6 @@ export interface ServerOwnerDatasetCopy {
     revisionSha256: string;
     signal: AbortSignal;
   }): Promise<boolean>;
-  previewSeed?(input: {
-    datasetId: string;
-    revision: number;
-    revisionSha256: string;
-    fieldNames?: true;
-    signal: AbortSignal;
-  }): Promise<SyncedVisitorPreviewSeed | null>;
   noteServerWrite(datasetId: string, revision?: number): void;
 }
 
@@ -444,9 +428,9 @@ export function createServerDatasetApps(options: {
     }
     return signal ? until(revision, signal) : revision;
   };
-  const approvedHere = (publicationId: string) => {
+  const approvedHere = (publicationId: string, expected?: number) => {
     try {
-      current(publicationId);
+      current(publicationId, expected);
       return true;
     } catch {
       return false;
@@ -727,13 +711,7 @@ export function createServerDatasetApps(options: {
     ) {
       options.assertCurrent();
       signal.throwIfAborted();
-      const candidate = parseAppPublicationCandidate(prepared.candidate, APP_PUBLICATION_LIMITS);
-      if (
-        candidate.capabilities.length === 0 ||
-        candidate.capabilities.some((capability) => capability.kind !== "dataset")
-      )
-        throw new Error("Choose an app connected to a Collection.");
-      const capabilities = datasetCapabilitiesOf(candidate);
+      const { candidate, capabilities } = parseDatasetAppActivation(prepared);
       const resourceId = capabilities.length === 1 ? capabilities[0]!.datasetId : "";
       const publicationId = localDatasetAppId(options.workspaceId, candidate);
       if (expectedAuthorityRevision !== undefined)
@@ -806,11 +784,7 @@ export function createServerDatasetApps(options: {
       while (owned.size) await Promise.all(owned);
     },
     describe(value: LocalAppRow) {
-      let active = false;
-      try {
-        current(value.publicationId, value.authorityRevision);
-        active = true;
-      } catch {}
+      const active = approvedHere(value.publicationId, value.authorityRevision);
       const capabilities = declared(value);
       return {
         publicationId: value.publicationId,
@@ -851,22 +825,7 @@ export function createServerDatasetApps(options: {
       if (options.preview && (action === "attempt" || action === "upload"))
         throw new Error(PREVIEW_READ_ONLY);
       if (action === "attempt") {
-        if (!raw || typeof raw !== "object" || Array.isArray(raw))
-          throw new Error("Invalid pending submission request.");
-        const {
-          authorityRevision,
-          operation: name,
-          dataset,
-          ...request
-        } = raw as Record<string, unknown>;
-        const parsed = parseDatasetAttemptRequest(request);
-        const identity = parseAppBackendInvokeRequest({
-          authorityRevision,
-          operation: name,
-          input: {},
-          idempotencyKey: "attempt",
-          ...(Object.hasOwn(raw, "dataset") ? { dataset } : {}),
-        });
+        const { parsed, identity } = parseAppAttempt(raw);
         const { cap, found } = operation(
           publicationId,
           identity.authorityRevision,
@@ -888,17 +847,7 @@ export function createServerDatasetApps(options: {
         ).then((value) => parseDatasetAttemptResult(value, parsed.action));
       }
       if (action === "upload") {
-        if (
-          !raw ||
-          typeof raw !== "object" ||
-          Array.isArray(raw) ||
-          !("bytes" in raw) ||
-          !(raw.bytes instanceof Uint8Array)
-        )
-          throw new Error("Invalid app upload.");
-        const { bytes, ...meta } = raw as Record<string, unknown> & { bytes: Uint8Array };
-        const { authorityRevision, ...upload } = parseAppBackendUploadMeta(meta);
-        if (upload.byteLength !== bytes.byteLength) throw new Error("Invalid app upload.");
+        const { bytes, authorityRevision, upload } = parseAppUpload(raw);
         const cap = selectDatasetCapability(
           current(publicationId, authorityRevision).capabilities,
           upload.dataset,
