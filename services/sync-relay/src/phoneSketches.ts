@@ -7,6 +7,7 @@ import {
   assertRestorableElement,
   canonicalPortableScene,
   foldScene,
+  isExcalidrawAssetMimeType,
   lostElementRevisions,
   repairImportedIndices,
   validateSceneElements,
@@ -46,18 +47,6 @@ const MAX_SKETCH_FILE_BYTES = 16 * 1024 * 1024;
 const MAX_HYDRATED_ASSET_BYTES = 24 * 1024 * 1024;
 const MAX_SAVE_ELEMENTS = 10_000;
 const EMPTY_SET: ReadonlySet<string> = new Set();
-const ASSET_MIME_TYPES = new Set([
-  "image/svg+xml",
-  "image/png",
-  "image/jpeg",
-  "image/gif",
-  "image/webp",
-  "image/bmp",
-  "image/x-icon",
-  "image/avif",
-  "image/jfif",
-  "application/octet-stream",
-]);
 export type PhoneSketchOperation = "readSketch" | "createSketch" | "saveSketch";
 const SKETCH_OPS: ReadonlySet<string> = new Set<PhoneSketchOperation>([
   "readSketch",
@@ -213,7 +202,7 @@ async function hydrateSceneAssets(
   let missingAssets = 0;
   let totalBytes = 0;
   for (const d of descriptors) {
-    if (!ASSET_MIME_TYPES.has(d.mimeType)) {
+    if (!isExcalidrawAssetMimeType(d.mimeType)) {
       missingAssets += 1;
       continue;
     }
@@ -388,7 +377,7 @@ function parsePortableSketch(
     }
     rawFiles[id] = valid as unknown as JsonObject;
     if (
-      !ASSET_MIME_TYPES.has(valid.mimeType) ||
+      !isExcalidrawAssetMimeType(valid.mimeType) ||
       totalBytes + valid.dataURL.length > MAX_HYDRATED_ASSET_BYTES
     ) {
       missingAssets += 1;

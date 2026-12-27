@@ -10,6 +10,7 @@ import {
   exportPortableScene,
   foldScene,
   insertElementRevision,
+  isExcalidrawAssetMimeType,
   lostElementRevisions,
   parseRevisionKey,
   putSceneAsset,
@@ -34,6 +35,14 @@ const element = (id: string, version: number, nonce: number, extra = {}) => ({
 function merge(target: Y.Doc, ...sources: Y.Doc[]) {
   for (const source of sources) Y.applyUpdate(target, Y.encodeStateAsUpdate(source));
 }
+
+it("matches Excalidraw asset MIME types exactly, including the binary fallback", () => {
+  expect(isExcalidrawAssetMimeType("image/jfif")).toBe(true);
+  expect(isExcalidrawAssetMimeType("application/octet-stream")).toBe(true);
+  expect(isExcalidrawAssetMimeType("image/tiff")).toBe(false);
+  expect(isExcalidrawAssetMimeType("IMAGE/PNG")).toBe(false);
+  expect(isExcalidrawAssetMimeType("image/png; charset=utf-8")).toBe(false);
+});
 
 describe("element revisions", () => {
   it("converges in either update order and retains offline branches", () => {
