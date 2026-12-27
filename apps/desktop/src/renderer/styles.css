@@ -694,9 +694,7 @@ body {
   box-sizing: border-box;
   flex: 1 0 auto;
   min-height: 0;
-  /* Top matter (PageIdentity + inline properties) supplies the space above
-   * the body now, so this only needs a small settle gap — not the old 40px
-   * chasm that stacked under the title. */
+  /* PageIdentity and inline properties already provide space above the body. */
   padding: 6px var(--dohc-editor-gutter) 120px;
   color: var(--dohc-ink);
   cursor: text;

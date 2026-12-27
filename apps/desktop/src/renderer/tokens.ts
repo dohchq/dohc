@@ -8,13 +8,8 @@ export interface ThemeTokens {
   line: string;
   ink: string;
   muted: string;
-  subtle: string;
   accent: string;
   agent: string;
-  match: string;
-  success: string;
-  warning: string;
-  danger: string;
 }
 
 export const palette: Record<"light" | "dark", ThemeTokens> = {
@@ -25,13 +20,8 @@ export const palette: Record<"light" | "dark", ThemeTokens> = {
     line: "#e1e2e5",
     ink: "#212225",
     muted: "#53565c",
-    subtle: "#63676f",
     accent: "#2b3036",
     agent: "#666d2e",
-    match: "#326fce",
-    success: "#38684e",
-    warning: "#855f1e",
-    danger: "#9d3c28",
   },
   dark: {
     bg: "#111214",
@@ -40,13 +30,8 @@ export const palette: Record<"light" | "dark", ThemeTokens> = {
     line: "#28292c",
     ink: "#f4f4f5",
     muted: "#a6a8af",
-    subtle: "#878991",
     accent: "#d4d5da",
     agent: "#c0c585",
-    match: "#4382fa",
-    success: "#82c29b",
-    warning: "#d9a94e",
-    danger: "#e1866c",
   },
 };
 
@@ -57,13 +42,8 @@ export const CSS_TOKEN_NAMES: Record<keyof ThemeTokens, string> = {
   line: "--dohc-line",
   ink: "--dohc-ink",
   muted: "--dohc-muted",
-  subtle: "--dohc-subtle",
   accent: "--dohc-accent",
   agent: "--dohc-agent",
-  match: "--dohc-match",
-  success: "--dohc-success",
-  warning: "--dohc-warning",
-  danger: "--dohc-danger",
 };
 
 export const identityHues: Record<"light" | "dark", Record<IdentityHue, string>> = {
