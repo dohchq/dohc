@@ -1630,6 +1630,8 @@ export function createDatasetHandler<
             return { kind: "sql" as const, ...result };
           }
           if (input.action === "trace") {
+            if (!("trace" in data) || !data.trace)
+              throw new Error("Operation traces are unavailable for this Collection.");
             const result = await data.trace({
               datasetId: input.datasetId,
               limit: input.limit,

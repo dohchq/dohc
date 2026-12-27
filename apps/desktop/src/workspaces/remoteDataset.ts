@@ -205,7 +205,7 @@ export interface OwnerDatasetData {
     limit?: number;
     signal?: AbortSignal;
   }): Promise<PersistentSqlResult & { copy?: import("@dohc/cli/dataset").DatasetCopyStatus }>;
-  trace(input: {
+  trace?(input: {
     datasetId: string;
     limit?: number;
   }): Promise<{ entries: DatasetTraceEntry[]; limit: number }>;
@@ -1206,6 +1206,11 @@ export function routeEachDataset(
         );
       return authority.querySql(value);
     },
-    trace: async (value) => (await target(value.datasetId)).trace(value),
+    trace: async (value) => {
+      const authority = await target(value.datasetId);
+      if (!authority.trace)
+        throw new Error("Operation traces are unavailable for this Collection.");
+      return authority.trace(value);
+    },
   };
 }
