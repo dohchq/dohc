@@ -4,14 +4,14 @@ import { expect, it, vi } from "vitest";
 import { createUnwrittenReleases, keptEarlierRelease } from "./ownerLiveReleases";
 import { createTestScratch } from "./testTemp";
 
-const binding = (objectId: string, restoreFenceGeneration = 0) => ({
+const binding = (objectId: string) => ({
   workspaceId: "owner",
   mainVersionId: "main",
   objectId,
   lineageClaimId: "a".repeat(64),
   currentPath: `${objectId}.md`,
   selectorPaths: [`${objectId}.md`],
-  restoreFenceGeneration,
+  restoreFenceGeneration: 0,
 });
 const release = (
   objectId: string,

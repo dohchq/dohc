@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
-import { dirname, join, resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import type {
@@ -18,15 +18,13 @@ import {
 } from "../testing/fakeOwnerLive";
 import { directDocumentProjection } from "./documentProjection";
 import { createOwnerLiveDelivery, type ServerOwnerDelivery } from "./ownerLiveDelivery";
-import type { OwnerEngineCalls } from "./ownerLiveEngine";
 import { type OwnerLiveQuarantineRecord } from "./ownerLiveQuarantine";
-import { liveRecoveryUpdates, parseLiveRecoveryPackage } from "./ownerLiveRecoveryCopy";
 import {
-  createUnwrittenReleases,
-  recoverySnapshot,
-  type UnwrittenRelease,
-  type UnwrittenReleases,
-} from "./ownerLiveReleases";
+  liveRecoveryPackage,
+  liveRecoveryUpdates,
+  parseLiveRecoveryPackage,
+} from "./ownerLiveRecoveryCopy";
+import { createUnwrittenReleases, recoverySnapshot } from "./ownerLiveReleases";
 import type { OwnerLiveStop } from "./ownerLiveStop";
 import type { RegistryEntry } from "./registryStore";
 import { createServerOwnerConnection } from "./serverOwnerConnection";
@@ -36,15 +34,14 @@ import { readLocalStateFrom } from "./workspaceLocalState";
 
 type Dependencies = Parameters<typeof createOwnerLiveDelivery>[0];
 type ServerSession = NonNullable<Awaited<ReturnType<ServerOwnerDelivery["connect"]>>>;
-type Released = Awaited<ReturnType<OwnerEngineCalls["ownerYDocRelease"]>>;
 
 const ended = "This live editing session ended.";
 
-const bindingOf = (path: string, objectId: string, lineageClaimId = "a".repeat(64)) => ({
+const bindingOf = (path: string, objectId: string) => ({
   workspaceId: "owner",
   mainVersionId: "main",
   objectId,
-  lineageClaimId,
+  lineageClaimId: "a".repeat(64),
   currentPath: path,
   selectorPaths: [path],
   restoreFenceGeneration: 1,
@@ -57,46 +54,8 @@ const ready = (path: string, objectId: string, extra: object = {}) => ({
   ...extra,
 });
 
-/** Stops that took refused edits and could not write the file, kept in memory. */
-function memoryReleases(unwritten: UnwrittenRelease[], recoveries: Map<string, string>) {
-  const keep = (rows: UnwrittenRelease[]) => unwritten.splice(0, unwritten.length, ...rows);
-  return {
-    list: async (id) => unwritten.filter((row) => row.workspaceId === id),
-    put: async (release, recovery) => {
-      const created = !recoveries.has(release.objectId);
-      if (created) recoveries.set(release.objectId, recovery);
-      keep([...unwritten.filter((row) => row.objectId !== release.objectId), release]);
-      return created;
-    },
-    recovery: async (_id, objectId) => recoveries.get(objectId) ?? null,
-    endRetry: async (id, objectId) => {
-      keep(
-        unwritten.map((row) =>
-          row.workspaceId === id && row.objectId === objectId ? { ...row, retry: false } : row,
-        ),
-      );
-    },
-    written: async (id, objectId, { snapshot }) => {
-      if (
-        !unwritten.some(
-          (row) =>
-            row.workspaceId === id &&
-            row.objectId === objectId &&
-            row.retry &&
-            snapshot !== null &&
-            row.snapshot === snapshot,
-        )
-      )
-        return;
-      recoveries.delete(objectId);
-      keep(unwritten.filter((row) => row.workspaceId !== id || row.objectId !== objectId));
-    },
-    remove: async (id, objectId) => {
-      if (!unwritten.some((row) => row.workspaceId === id && row.objectId === objectId)) return;
-      recoveries.delete(objectId);
-      keep(unwritten.filter((row) => row.workspaceId !== id || row.objectId !== objectId));
-    },
-  } satisfies UnwrittenReleases;
+async function releaseFile() {
+  return join(await createTestScratch("dohc-unwritten-state-"), "owner-live-releases.json");
 }
 
 /**
@@ -106,9 +65,9 @@ function memoryReleases(unwritten: UnwrittenRelease[], recoveries: Map<string, s
 async function owner(
   rows: () => unknown[] = () => [],
   session: Partial<ServerSession> = {},
-  options: { releases?: UnwrittenReleases; server?: false; rootPath?: string } = {},
+  options: { releasesFile?: string; server?: false } = {},
 ) {
-  const rootPath = options.rootPath ?? (await createTestScratch("dohc-owner-live-"));
+  const rootPath = await createTestScratch("dohc-owner-live-");
   await openedLocalState({ workspaceId: "owner", rootPath });
   const registry = new Map<string, RegistryEntry>([
     ["owner", { workspaceId: "owner", rootPath, kind: "personal", mode: "local-first" }],
@@ -124,12 +83,12 @@ async function owner(
     ...session,
   });
   let quitting = false;
-  const unwritten: UnwrittenRelease[] = [],
-    recoveries = new Map<string, string>();
+  const file = options.releasesFile ?? (await releaseFile());
+  const records = () => createUnwrittenReleases(() => file);
   const dependencies: Dependencies = {
     engine: engine.port,
     ...(options.server === false ? {} : { serverOwnerDelivery: server.delivery }),
-    ownerLiveReleases: options.releases ?? memoryReleases(unwritten, recoveries),
+    ownerLiveReleases: records(),
     localPersonId: () => "person",
     documentProjection: directDocumentProjection,
     findWorkspace: (id) => registry.get(id) ?? null,
@@ -144,16 +103,10 @@ async function owner(
     server,
     dependencies,
     rootPath,
-    unwritten,
-    recoveries,
-    setQuitting(value: boolean) {
-      quitting = value;
-    },
-    /** As the engine lifecycle starts it. Returns the ingress it asks the daemon for. */
-    async start(env: NodeJS.ProcessEnv = {}) {
-      const ingress = await ownerLive.prepare(env, false);
+    records,
+    async start() {
+      await ownerLive.prepare({}, false);
       ownerLive.start();
-      return ingress;
     },
     workspace: () =>
       authorities.withAuthority("owner", (lease) => ({
@@ -190,32 +143,29 @@ function recoveryQueue(binding: LiveObjectBinding, accepted?: string, pending?: 
   const update = Y.encodeStateAsUpdate(doc, before);
   doc.destroy();
   return {
-    update,
-    queue: {
-      outboxId: "outbox",
-      binding,
-      baseUpdate,
-      baseUpdateDigest: digest(baseUpdate),
-      checkpoint,
-      checkpointDigest: digest(checkpoint),
-      state: "quarantined" as const,
-      pendingBytes: update.byteLength,
-      oldestEntryAtMs: 1,
-      quarantineReason: "capacity-refused",
-      observedBinding: null,
-      retryDeliveryId: null,
-      entries: [
-        {
-          sequence: 2,
-          appendKey: "append",
-          deliveryId: "delivery",
-          updateDigest: digest(update),
-          update,
-          byteLength: update.byteLength,
-          createdAtMs: 1,
-        },
-      ],
-    },
+    outboxId: "outbox",
+    binding,
+    baseUpdate,
+    baseUpdateDigest: digest(baseUpdate),
+    checkpoint,
+    checkpointDigest: digest(checkpoint),
+    state: "quarantined" as const,
+    pendingBytes: update.byteLength,
+    oldestEntryAtMs: 1,
+    quarantineReason: "capacity-refused",
+    observedBinding: null,
+    retryDeliveryId: null,
+    entries: [
+      {
+        sequence: 2,
+        appendKey: "append",
+        deliveryId: "delivery",
+        updateDigest: digest(update),
+        update,
+        byteLength: update.byteLength,
+        createdAtMs: 1,
+      },
+    ],
   };
 }
 /**
@@ -223,7 +173,7 @@ function recoveryQueue(binding: LiveObjectBinding, accepted?: string, pending?: 
  * page, so a read follows every cursor through every part. A cursor from
  * another snapshot reads as changed.
  */
-function servedPages(queue: OwnerYDocOutboxRecovery, chunk = 64) {
+function servedPages(queue: OwnerYDocOutboxRecovery) {
   const snapshot = digest(Buffer.from(`snapshot:${queue.outboxId}`));
   const cursor = (part: string, sequence = 0, offset = 0) => ({ snapshot, part, sequence, offset });
   const first = queue.entries[0];
@@ -265,7 +215,7 @@ function servedPages(queue: OwnerYDocOutboxRecovery, chunk = 64) {
     const at = (requested as ReturnType<typeof cursor> | undefined) ?? cursor("header");
     if (at.snapshot !== snapshot) return { kind: "readChanged" };
     const part = parts.get(`${at.part}:${at.sequence}`)!,
-      bytes = part.bytes.subarray(at.offset, at.offset + chunk),
+      bytes = part.bytes.subarray(at.offset, at.offset + 64),
       end = at.offset + bytes.byteLength;
     return {
       kind: "page",
@@ -286,47 +236,12 @@ const releasedStop = {
   state: "released",
 };
 const stopOf = (row: object) => row as OwnerLiveStop;
-/** A release as the engine answers it: its Stop names the kept edits the request named. */
-const releaseAnswer =
-  (materialized: boolean): OwnerEngineCalls["ownerYDocRelease"] =>
-  async (_request, _binding, _person, release) =>
-    ({
-      ...releasedStop,
-      ...(release.keptSnapshot === undefined ? {} : { keptSnapshot: release.keptSnapshot }),
-      materialized,
-    }) as Released;
-const releaseConflict: OwnerEngineCalls["ownerYDocRelease"] = async () => {
-  throw new EngineRequestError(0, {
-    code: "INVALID_PARAMS",
-    message: "owner-stop-conflict",
-    retry: "no",
-  });
-};
-// The engine calls that change a Stop.
-const stopCalls = new Set([
-  "ownerYDocStopRequest",
-  "ownerYDocStopRetired",
-  "ownerYDocStopClear",
-  "ownerYDocRelease",
-  "ownerYDocPause",
-  "ownerYDocPausedCopyWritten",
-]);
-const stopMethods = (methods: string[]) => methods.filter((method) => stopCalls.has(method));
-const listedStop = (stop: OwnerLiveStop) => stop.state === "requested" || stop.retirementOwed;
-/**
- * A Stop's record of refused edits it could not write, from queue "outbox"
- * at head "delivery", with its stored package, in a real file. The engine's
- * reader is stood in for as it lists them: hidden only behind that queue
- * while it holds the same edits. Each launch is a new desktop process on the
- * same records and the same engine state.
- */
-async function keptRelease(
-  path = "notes/plan.md",
-  stored: ReturnType<typeof recoveryQueue>["queue"] = recoveryQueue(keptBinding).queue,
-) {
-  const rootPath = await createTestScratch("dohc-unwritten-");
-  const file = join(await createTestScratch("dohc-unwritten-state-"), "owner-live-releases.json");
-  const { liveRecoveryPackage } = await import("./ownerLiveRecoveryCopy");
+
+/** Seed a previous desktop session's release before the engine rebuilds its queue. */
+async function keptRelease() {
+  const file = await releaseFile();
+  const path = keptBinding.currentPath;
+  const stored = recoveryQueue(keptBinding);
   await createUnwrittenReleases(() => file).put(
     {
       workspaceId: "owner",
@@ -342,67 +257,7 @@ async function keptRelease(
       liveRecoveryPackage(stored, { path, reason: "invalid-update", storedOn: "this-computer" }),
     ),
   );
-  const engine = {
-    queues: [] as OwnerLiveQuarantineRecord[],
-    snapshots: new Map<string, string>(),
-    stops: [] as OwnerLiveStop[],
-    release: releaseConflict,
-    queue: undefined as OwnerYDocOutboxRecovery | undefined,
-  };
-  const launch = async () => {
-    const f = await owner(
-      () => [],
-      {},
-      { releases: createUnwrittenReleases(() => file), server: false, rootPath },
-    );
-    f.engine.readQuarantines.mockImplementation(async (_client, _handle, options) => [
-      ...engine.queues,
-      ...(options?.unwritten ?? [])
-        .filter(
-          (release) =>
-            !engine.queues.some(
-              (row) =>
-                row.objectId === release.objectId &&
-                row.headDeliveryId === release.headDeliveryId &&
-                row.outboxId !== null &&
-                engine.snapshots.get(row.outboxId) === release.snapshot,
-            ),
-        )
-        .map((release): OwnerLiveQuarantineRecord => ({
-          objectId: release.objectId,
-          path: release.path,
-          reason: release.reason,
-          outboxId: null,
-          binding: release.binding,
-          headDeliveryId: release.headDeliveryId,
-          recovery: release.retry ? "not-written" : "cannot-write",
-        })),
-    ]);
-    f.engine.readQueue.mockImplementation(async () => {
-      if (!engine.queue) throw new Error("Unexpected queue read.");
-      return engine.queue;
-    });
-    f.engine.client.ownerYDocStopList.mockImplementation(async () =>
-      engine.stops.filter(listedStop),
-    );
-    // As the engine resolves it: a document names its own Stop.
-    f.engine.client.ownerYDocStopClear.mockImplementation(async (_request, document) => {
-      const cleared = engine.stops.filter((stop) => stop.document.objectId === document.objectId);
-      engine.stops = engine.stops.filter((stop) => !cleared.includes(stop));
-      return cleared[0];
-    });
-    f.engine.client.ownerYDocRelease.mockImplementation((...args) => engine.release(...args));
-    const workspace = { workspaceId: "owner", rootPath };
-    f.ownerLive.workspaceOpened(workspace);
-    await vi.waitFor(() => expect(f.ownerLive.ownerLiveQuarantines("owner")).not.toEqual([]));
-    return { f, workspace, methods: () => stopMethods(f.engine.methods()) };
-  };
-  const records = () => createUnwrittenReleases(() => file);
-  const packageFile = join(
-    dirname(file),
-    `owner-live-recovery-${createHash("sha256").update("owner\0object").digest("hex")}.dohc-recovery.json`,
-  );
-  return { engine, launch, records, rootPath, packageFile };
+  return file;
 }
 
 afterEach(() => {
@@ -626,24 +481,37 @@ describe("server owner peer lifecycle", () => {
   });
 
   it("saves exactly the kept edits a row's incident names", async () => {
-    const kept = await keptRelease();
-    kept.engine.queues = [
+    const f = await owner(undefined, {}, { releasesFile: await keptRelease(), server: false });
+    const workspace = { workspaceId: "owner", rootPath: f.rootPath };
+    const rebuilt = { ...recoveryQueue(keptBinding), outboxId: "rebuilt-outbox" };
+    f.engine.readQueue.mockResolvedValue(rebuilt);
+    // The rebuilt queue has a different head, so both incidents are visible.
+    f.engine.readQuarantines.mockImplementation(async (_client, _handle, options) => [
       {
         objectId: "object",
         path: "notes/plan.md",
         reason: "invalid-update",
-        outboxId: "rebuilt-outbox",
+        outboxId: rebuilt.outboxId,
         binding: keptBinding,
         headDeliveryId: "rebuilt-delivery",
         recovery: "paused",
       },
-    ];
-    kept.engine.queue = { ...recoveryQueue(keptBinding).queue, outboxId: "rebuilt-outbox" };
-    const { f, workspace } = await kept.launch();
+      ...(options?.unwritten ?? []).map((release): OwnerLiveQuarantineRecord => ({
+        objectId: release.objectId,
+        path: release.path,
+        reason: release.reason,
+        outboxId: null,
+        binding: release.binding,
+        headDeliveryId: release.headDeliveryId,
+        recovery: release.retry ? "not-written" : "cannot-write",
+      })),
+    ]);
     const outboxOf = async (packagePath: string) =>
-      (JSON.parse(await readFile(join(kept.rootPath, packagePath), "utf8")) as { outboxId: string })
+      (JSON.parse(await readFile(join(f.rootPath, packagePath), "utf8")) as { outboxId: string })
         .outboxId;
     try {
+      f.ownerLive.workspaceOpened(workspace);
+      await vi.waitFor(() => expect(f.ownerLive.ownerLiveQuarantines("owner")).not.toEqual([]));
       const [queueRow, recordRow] = f.ownerLive.ownerLiveQuarantines("owner");
       expect([queueRow?.incident, recordRow?.incident]).toEqual([
         "rebuilt-outbox:rebuilt-delivery:0",
@@ -656,7 +524,7 @@ describe("server owner peer lifecycle", () => {
       );
       expect(queued.keptEdits).toBe("kept");
       expect(await outboxOf(queued.packagePath)).toBe("rebuilt-outbox");
-      expect(await kept.records().list("owner")).toHaveLength(1);
+      expect(await f.records().list("owner")).toHaveLength(1);
       for (const stale of ["rebuilt-outbox:rebuilt-delivery:9", "server:rebuilt-outbox:1"]) {
         await expect(
           f.ownerLive.saveOwnerLiveRecoveryCopy(workspace, "notes/plan.md", stale),
@@ -669,7 +537,7 @@ describe("server owner peer lifecycle", () => {
       );
       expect(record.keptEdits).toBe("ended");
       expect(await outboxOf(record.packagePath)).toBe("outbox");
-      expect(await kept.records().list("owner")).toEqual([]);
+      expect(await f.records().list("owner")).toEqual([]);
       await expect(
         f.ownerLive.saveOwnerLiveRecoveryCopy(workspace, "notes/plan.md", recordRow!.incident),
       ).rejects.toThrow("This document changed.");
@@ -709,8 +577,7 @@ describe("server owner peer lifecycle", () => {
       if (options?.strict?.(binding)) throw refused;
       return [unreadable];
     });
-    f.engine.readQueue.mockResolvedValue(recoveryQueue(binding).queue);
-    f.engine.client.ownerYDocRelease.mockImplementation(releaseAnswer(false));
+    f.engine.readQueue.mockResolvedValue(recoveryQueue(binding));
     try {
       await f.start();
       const workspace = await f.workspace();
@@ -735,7 +602,7 @@ describe("server owner peer lifecycle", () => {
       ).rejects.toBe(refused);
       expect(f.engine.client.ownerYDocRelease).not.toHaveBeenCalled();
       expect(f.engine.readQueue).not.toHaveBeenCalled();
-      expect(f.unwritten).toEqual([]);
+      expect(await f.records().list("owner")).toEqual([]);
       await expect(f.ownerLive.saveOwnerLiveRecoveryCopy(workspace, "notes/plan.md")).rejects.toBe(
         refused,
       );
@@ -776,7 +643,7 @@ describe("server owner peer lifecycle", () => {
       checkpointDigest?: string | null;
     }[] = [];
     const served = {
-      ...recoveryQueue(keptBinding, "Recipient text").queue,
+      ...recoveryQueue(keptBinding, "Recipient text"),
       outboxId: "server-outbox",
     };
     const pages = servedPages(served);
@@ -991,7 +858,7 @@ describe("what a pass asks the server", () => {
   });
 
   it("keeps refused edits across interrupted pauses and offers the saved copy after a lost reply", async () => {
-    const { queue } = recoveryQueue(keptBinding, "accepted", "kept on this computer");
+    const queue = recoveryQueue(keptBinding, "accepted", "kept on this computer");
     const snapshot = recoverySnapshot(queue);
     const bytes = queue.checkpoint;
     const copy = { sha256: digest(bytes), byteLength: bytes.byteLength };
@@ -1002,6 +869,7 @@ describe("what a pass asks the server", () => {
       livePauseCopyWritten,
     });
     const report = vi.spyOn(console, "error").mockImplementation(() => {});
+    const savedPackage = () => f.records().recovery("owner", pause.objectId);
     const { client } = f.engine;
     const paused = {
       ...hold,
@@ -1010,6 +878,7 @@ describe("what a pass asks the server", () => {
       materialized: true,
     };
     let applied = false;
+    const interrupted = new Error("pause interrupted");
     const refreshFailure = new Error("notice read interrupted");
     let failRefresh = true;
     f.engine.readQuarantines.mockImplementation(async (_client, _handle, options) => {
@@ -1046,7 +915,7 @@ describe("what a pass asks the server", () => {
     });
     f.engine.readQueue.mockResolvedValue(queue);
     client.ownerYDocPause.mockImplementation(async (_request, input) => {
-      if (!f.recoveries.has(pause.objectId) || input.keptSnapshot !== snapshot)
+      if (!(await savedPackage()) || input.keptSnapshot !== snapshot)
         throw new Error("missing saved edits");
       if (client.ownerYDocPause.mock.calls.length === 1)
         throw new EngineRequestError(0, {
@@ -1054,7 +923,7 @@ describe("what a pass asks the server", () => {
           message: "owner-outbox-accepted-state-incomplete",
           retry: "no",
         });
-      if (client.ownerYDocPause.mock.calls.length === 2) throw new Error("pause interrupted");
+      if (client.ownerYDocPause.mock.calls.length === 2) throw interrupted;
       applied = true;
       throw new Error("lost reply");
     });
@@ -1074,10 +943,11 @@ describe("what a pass asks the server", () => {
         ),
       );
       expect(client.ownerYDocPause.mock.calls[0]![1].keptSnapshot).toBe(snapshot);
-      expect(f.unwritten).toEqual([]);
+      expect(await f.records().list("owner")).toEqual([]);
       f.ownerLive.retryOwnerDelivery("owner");
-      await vi.waitFor(() => expect(client.ownerYDocPause).toHaveBeenCalledTimes(2));
-      expect(f.unwritten).toMatchObject([{ snapshot, retry: false }]);
+      await vi.waitFor(() => expect(report).toHaveBeenCalledWith(expect.any(String), interrupted));
+      expect(client.ownerYDocPause).toHaveBeenCalledTimes(2);
+      expect(await f.records().list("owner")).toMatchObject([{ snapshot, retry: false }]);
       expect(livePauseCopyWritten).not.toHaveBeenCalled();
       f.ownerLive.retryOwnerDelivery("owner");
       await vi.waitFor(() =>
@@ -1096,9 +966,7 @@ describe("what a pass asks the server", () => {
       expect(client.ownerYDocPause).toHaveBeenCalledTimes(3);
       const doc = new Y.Doc();
       try {
-        for (const part of liveRecoveryUpdates(
-          parseLiveRecoveryPackage(f.recoveries.get(pause.objectId)!),
-        ))
+        for (const part of liveRecoveryUpdates(parseLiveRecoveryPackage((await savedPackage())!)))
           Y.applyUpdate(doc, part);
         expect(doc.getMap("frontmatter").get("note")).toBe("kept on this computer");
       } finally {

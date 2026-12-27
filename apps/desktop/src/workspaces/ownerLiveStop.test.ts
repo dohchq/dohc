@@ -12,7 +12,6 @@ const withDocument = <
     objectId: row.binding.objectId,
     currentPath: row.binding.currentPath,
   },
-  retirementOwed: true,
 });
 
 it("finishes a Stop the server answered from its journal and never asks the server again", async () => {
