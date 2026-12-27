@@ -93,6 +93,11 @@ export function absentAsNull(error: unknown): null {
   throw error;
 }
 
+/** A dangling link still occupies its name. */
+export async function entryExists(path: string): Promise<boolean> {
+  return (await lstat(path).catch(absentAsNull)) !== null;
+}
+
 // Exact names win. Among identity matches, prefer names that fold like the
 // lookup so an unrelated hard link cannot claim it. Never choose between two.
 export async function storedNameAmong(

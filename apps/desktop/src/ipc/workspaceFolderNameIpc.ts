@@ -1,4 +1,4 @@
-import { lstat } from "node:fs/promises";
+import { entryExists } from "../workspaces/diskSpelling";
 import { workspaceFolderNameOperations } from "./bridgeContract";
 import { registerOperations, type OperationBoundary } from "./operationTable";
 
@@ -15,14 +15,7 @@ export async function firstFreeFolderName(
   for (let n = 1; n < 100; n += 1) {
     const candidate = n === 1 ? name : `${name} ${n}`;
     const path = usableRoot(`${rootPath}/${candidate}`);
-    const taken = await lstat(path).then(
-      () => true,
-      (error: NodeJS.ErrnoException) => {
-        if (error.code === "ENOENT" || error.code === "ENOTDIR") return false;
-        throw error;
-      },
-    );
-    if (!taken && (!reserve || (await reserve(path)))) return candidate;
+    if (!(await entryExists(path)) && (!reserve || (await reserve(path)))) return candidate;
   }
   if (reserve) throw new Error("All 99 suggested folder names are in use. Choose an empty folder.");
   return name;
