@@ -1,14 +1,13 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import {
-  MAX_KEY_ENVELOPE_BYTES,
-  type CreateSyncRelayHandlerOptions,
-  type SyncRelayHandler,
-} from "./server";
+import { MAX_KEY_ENVELOPE_BYTES, type SyncRelayHandler } from "./server";
 import { stableJsonStringify } from "./canonicalJson";
 import { liveEditors } from "./liveEditors";
 import { referencedBlobShas, type SyncRelayStorage } from "./storage";
 import {
+  appendLog,
+  claimWorkspace,
   keyEnvelopeHistory,
+  putBlob,
   closeTestStorage,
   closeTestStorages,
   json,
@@ -203,10 +202,7 @@ const RUST_EXPORTED_BEFORE_VECTOR = {
 };
 // END RUST EXPORTED-BEFORE VECTOR
 
-function handler(
-  storage: SyncRelayStorage,
-  overrides: Partial<CreateSyncRelayHandlerOptions> = {},
-): SyncRelayHandler {
+function handler(storage: SyncRelayStorage): SyncRelayHandler {
   return testHandler(storage, {
     nowMs: () => NOW_MS,
     resolveUserIdByEmail: undefined,
@@ -214,20 +210,10 @@ function handler(
     lookupVerifiedUserEmail: undefined,
     linkKey: undefined,
     shareWebOrigin: undefined,
-    ...overrides,
   });
 }
 
-interface ConflictResolveFixture {
-  payload: Record<string, unknown>;
-  blobs: Map<string, string>;
-}
-
-interface CompactConflictResolveFixture extends ConflictResolveFixture {
-  shadows: Record<string, unknown>[];
-}
-
-function compactConflictResolveFixture(workspaceId = "workspace-a"): CompactConflictResolveFixture {
+function compactConflictResolveFixture() {
   const contents = {
     current: "current text",
     result: "resolved text",
@@ -339,10 +325,9 @@ function compactConflictResolveFixture(workspaceId = "workspace-a"): CompactConf
     beforeLatestMomentId: null,
     beforeMetadata: null,
   };
-  const shadows = [deleteShadow, writeShadow];
   const payload = {
     formatVersion: 1,
-    workspaceId,
+    workspaceId: "workspace-a",
     conflictId: "conflict-1",
     status: "resolved",
     chosenFrom: "incoming",
@@ -390,14 +375,12 @@ function compactConflictResolveFixture(workspaceId = "workspace-a"): CompactConf
   };
   return {
     payload,
-    shadows,
     blobs: new Map(Object.values(contents).map((content) => [sha256(content), content])),
   };
 }
 
 async function createWorkspace(h: SyncRelayHandler, userId = "a", workspaceId = "workspace-a") {
-  const response = await h(request(userId, "/sync/workspaces", jsonBody({ workspaceId })));
-  expect(response.status).toBe(200);
+  await claimWorkspace(h, userId, workspaceId);
 }
 
 function op(originSeq: number, payload: Record<string, unknown> = { n: originSeq }) {
@@ -421,7 +404,7 @@ function identityQuery(replicationEpoch = EPOCH_1, streamIdentity = STREAM_1): s
   return `replicationEpoch=${encodeURIComponent(replicationEpoch)}&streamIdentity=${encodeURIComponent(streamIdentity)}`;
 }
 
-function keyEnvelopeJson(saltBase64: string, keyCheckByte?: number): string {
+function keyEnvelopeJson(saltBase64: string): string {
   return JSON.stringify({
     format: "dohc-key-envelope-v1",
     saltBase64,
@@ -431,9 +414,6 @@ function keyEnvelopeJson(saltBase64: string, keyCheckByte?: number): string {
     ivBase64: "AA==",
     authTagBase64: "AA==",
     ciphertextBase64: "AA==",
-    ...(keyCheckByte === undefined
-      ? {}
-      : { keyCheckBase64: Buffer.alloc(32, keyCheckByte).toString("base64") }),
   });
 }
 
@@ -484,25 +464,8 @@ describe("sync relay handler", () => {
     const workspaceId = "workspace-owned";
     await createWorkspace(h, "owner", workspaceId);
     const bytes = Buffer.from("owned blob");
-    const blobSha = sha256(bytes);
-    expect(
-      (
-        await h(
-          request("owner", `/sync/${workspaceId}/blobs/${blobSha}`, { method: "PUT", body: bytes }),
-        )
-      ).status,
-    ).toBe(200);
-    expect(
-      (
-        await h(
-          request(
-            "owner",
-            `/sync/${workspaceId}/log`,
-            jsonBody({ originId: "origin-a", ops: [op(0)] }),
-          ),
-        )
-      ).status,
-    ).toBe(200);
+    const blobSha = await putBlob(h, "owner", workspaceId, bytes);
+    await appendLog(h, "owner", workspaceId, [op(0)]);
 
     const absentWorkspace = "workspace-absent";
     const cases = [
@@ -560,13 +523,7 @@ describe("sync relay handler", () => {
     const h = handler(storage);
     await createWorkspace(h);
     const first = [op(0), op(1)];
-    expect(
-      (
-        await h(
-          request("a", "/sync/workspace-a/log", jsonBody({ originId: "origin-a", ops: first })),
-        )
-      ).status,
-    ).toBe(200);
+    await appendLog(h, "a", "workspace-a", first);
     const overlapResponse = await h(
       request(
         "a",
@@ -709,23 +666,11 @@ describe("sync relay handler", () => {
     const h = handler(storage);
     await createWorkspace(h);
     const first = Buffer.from("abc");
-    const firstSha = sha256(first);
-    const second = Buffer.from("de");
-    const secondSha = sha256(second);
     const rejected = Buffer.from("f");
     const rejectedSha = sha256(rejected);
 
-    expect(
-      (await h(request("a", `/sync/workspace-a/blobs/${firstSha}`, { method: "PUT", body: first })))
-        .status,
-    ).toBe(200);
-    expect(
-      (
-        await h(
-          request("a", `/sync/workspace-a/blobs/${secondSha}`, { method: "PUT", body: second }),
-        )
-      ).status,
-    ).toBe(200);
+    const firstSha = await putBlob(h, "a", "workspace-a", first);
+    await putBlob(h, "a", "workspace-a", Buffer.from("de"));
 
     const retry = await json(
       await h(request("a", `/sync/workspace-a/blobs/${firstSha}`, { method: "PUT", body: first })),
@@ -748,45 +693,9 @@ describe("sync relay handler", () => {
     const storage = await testStorage({ blobGraceMs: 0 });
     const h = handler(storage);
     await createWorkspace(h);
-    const referenced = Buffer.from("referenced");
-    const referencedSha = sha256(referenced);
-    const unreferenced = Buffer.from("unreferenced");
-    const unreferencedSha = sha256(unreferenced);
-
-    expect(
-      (
-        await h(
-          request("a", `/sync/workspace-a/blobs/${referencedSha}`, {
-            method: "PUT",
-            body: referenced,
-          }),
-        )
-      ).status,
-    ).toBe(200);
-    expect(
-      (
-        await h(
-          request("a", `/sync/workspace-a/blobs/${unreferencedSha}`, {
-            method: "PUT",
-            body: unreferenced,
-          }),
-        )
-      ).status,
-    ).toBe(200);
-    expect(
-      (
-        await h(
-          request(
-            "a",
-            "/sync/workspace-a/log",
-            jsonBody({
-              originId: "origin-a",
-              ops: [op(0, { payloadAfterBlobSha256: referencedSha })],
-            }),
-          ),
-        )
-      ).status,
-    ).toBe(200);
+    const referencedSha = await putBlob(h, "a", "workspace-a", Buffer.from("referenced"));
+    const unreferencedSha = await putBlob(h, "a", "workspace-a", Buffer.from("unreferenced"));
+    await appendLog(h, "a", "workspace-a", [op(0, { payloadAfterBlobSha256: referencedSha })]);
 
     const firstKey = keyEnvelopeJson("Zmlyc3Q=");
     const secondKey = keyEnvelopeJson("c2Vjb25k");
@@ -820,15 +729,7 @@ describe("sync relay handler", () => {
     const storage = await testStorage({ blobGraceMs: 0 });
     const h = handler(storage);
     await createWorkspace(h);
-    const orphan = Buffer.from("orphan");
-    const orphanSha = sha256(orphan);
-    expect(
-      (
-        await h(
-          request("a", `/sync/workspace-a/blobs/${orphanSha}`, { method: "PUT", body: orphan }),
-        )
-      ).status,
-    ).toBe(200);
+    const orphanSha = await putBlob(h, "a", "workspace-a", Buffer.from("orphan"));
 
     const nonOwner = await h(
       request("intruder", "/sync/workspace-a/maintenance/gc", { method: "POST" }),
@@ -886,24 +787,11 @@ describe("sync relay handler", () => {
     const fixture = compactConflictResolveFixture();
     const missingSha = sha256("successor state vector");
     const orphan = "unreferenced conflict bundle blob";
-    const orphanSha = sha256(orphan);
     for (const [sha, content] of fixture.blobs) {
       if (sha === missingSha) continue;
-      const put = await h(
-        request("a", `/sync/workspace-a/blobs/${sha}`, { method: "PUT", body: content }),
-      );
-      expect(put.status).toBe(200);
+      expect(await putBlob(h, "a", "workspace-a", content)).toBe(sha);
     }
-    expect(
-      (
-        await h(
-          request("a", `/sync/workspace-a/blobs/${orphanSha}`, {
-            method: "PUT",
-            body: orphan,
-          }),
-        )
-      ).status,
-    ).toBe(200);
+    const orphanSha = await putBlob(h, "a", "workspace-a", orphan);
     const append = () =>
       h(
         request(
@@ -933,13 +821,7 @@ describe("sync relay handler", () => {
 
     const missingContent = fixture.blobs.get(missingSha);
     expect(missingContent).toBeDefined();
-    const putMissing = await h(
-      request("a", `/sync/workspace-a/blobs/${missingSha}`, {
-        method: "PUT",
-        body: missingContent,
-      }),
-    );
-    expect(putMissing.status).toBe(200);
+    expect(await putBlob(h, "a", "workspace-a", missingContent!)).toBe(missingSha);
     expect((await append()).status).toBe(200);
 
     const page = await json(
@@ -966,17 +848,7 @@ describe("sync relay epoch and stream identity enforcement", () => {
     const storage = await testStorage();
     const h = handler(storage);
     await createWorkspace(h);
-    expect(
-      (
-        await h(
-          request(
-            "a",
-            "/sync/workspace-a/log",
-            jsonBody(withIdentity({ originId: "origin-a", ops: [op(0)] })),
-          ),
-        )
-      ).status,
-    ).toBe(200);
+    await appendLog(h, "a", "workspace-a", [op(0)], withIdentity({}));
 
     const rotated = await h(
       request(
@@ -1006,14 +878,7 @@ describe("sync relay epoch and stream identity enforcement", () => {
     expect(stalePull.status).toBe(409);
     expect(await json(stalePull)).toMatchObject({ code: "epoch_superseded" });
 
-    const currentPush = await h(
-      request(
-        "a",
-        "/sync/workspace-a/log",
-        jsonBody(withIdentity({ originId: "origin-a", ops: [op(1)] }, EPOCH_2, STREAM_2)),
-      ),
-    );
-    expect(currentPush.status).toBe(200);
+    await appendLog(h, "a", "workspace-a", [op(1)], withIdentity({}, EPOCH_2, STREAM_2));
     const currentPull = await h(
       request("a", `/sync/workspace-a/log?since=0&${identityQuery(EPOCH_2, STREAM_2)}`, {
         method: "GET",
@@ -1031,17 +896,7 @@ describe("sync relay epoch and stream identity enforcement", () => {
     {
       const firstHandler = handler(firstStorage);
       await createWorkspace(firstHandler);
-      expect(
-        (
-          await firstHandler(
-            request(
-              "a",
-              "/sync/workspace-a/log",
-              jsonBody(withIdentity({ originId: "origin-a", ops: [] })),
-            ),
-          )
-        ).status,
-      ).toBe(200);
+      await appendLog(firstHandler, "a", "workspace-a", [], withIdentity({}));
       expect(
         (
           await firstHandler(
@@ -1083,16 +938,16 @@ describe("sync relay epoch and stream identity enforcement", () => {
 });
 
 describe("MU-C0 verified chat authorship", () => {
-  function messageOp(originSeq: number, author: string | undefined, messageId = `m-${originSeq}`) {
+  function messageOp(originSeq: number, author: string) {
     return {
       originSeq,
       opKind: "chat.message.append",
       payload: {
-        messageId,
+        messageId: `m-${originSeq}`,
         threadId: "t-1",
         authorKind: "human",
         authorDisplayName: "Someone",
-        ...(author !== undefined ? { authorUserId: author } : {}),
+        authorUserId: author,
         body: "hello",
         createdAtMs: 1000 + originSeq,
       },
@@ -1100,13 +955,9 @@ describe("MU-C0 verified chat authorship", () => {
     };
   }
 
-  function reactionOp(
-    originSeq: number,
-    author: string | undefined,
-    reactionId = `r-${originSeq}`,
-  ) {
-    const payload: Record<string, unknown> = {
-      reactionId,
+  function reactionOp(originSeq: number, author: string) {
+    const payload = {
+      reactionId: `r-${originSeq}`,
       messageId: "m-1",
       threadId: "t-1",
       emoji: "👍",
@@ -1114,8 +965,8 @@ describe("MU-C0 verified chat authorship", () => {
       authorDisplayName: "Someone",
       state: "added",
       atMs: 1000 + originSeq,
+      authorId: author,
     };
-    if (author !== undefined) payload.authorId = author;
     return { originSeq, opKind: "chat.reaction.set", payload, recordedAtMs: 1000 + originSeq };
   }
 
@@ -1141,14 +992,7 @@ describe("MU-C0 verified chat authorship", () => {
     const storage = await testStorage();
     const h = handler(storage);
     await createWorkspace(h);
-    const admitted = await h(
-      request(
-        "a",
-        "/sync/workspace-a/log",
-        jsonBody({ originId: "origin-a", ops: [threadReadOp(0, "a")] }),
-      ),
-    );
-    expect(admitted.status).toBe(200);
+    await appendLog(h, "a", "workspace-a", [threadReadOp(0, "a")]);
     expect(await logOps(h)).toHaveLength(1);
 
     for (const actor of ["victim", undefined]) {
@@ -1189,17 +1033,10 @@ describe("MU-C0 verified chat authorship", () => {
       },
       recordedAtMs: 1000 + originSeq,
     });
-    const admitted = await h(
-      request(
-        "a",
-        "/sync/workspace-a/log",
-        jsonBody({
-          originId: "origin-a",
-          ops: [marked(threadReadOp(0, "a"), "a"), marked(feedRead(1), "a")],
-        }),
-      ),
-    );
-    expect(admitted.status).toBe(200);
+    await appendLog(h, "a", "workspace-a", [
+      marked(threadReadOp(0, "a"), "a"),
+      marked(feedRead(1), "a"),
+    ]);
     expect(await logOps(h)).toHaveLength(2);
 
     for (const marker of ["victim", "", 7, null]) {
@@ -1276,17 +1113,7 @@ describe("an identity change while a note is live", () => {
     const storage = await testStorage();
     const h = handler(storage);
     await createWorkspace(h);
-    expect(
-      (
-        await h(
-          request(
-            "a",
-            "/sync/workspace-a/log",
-            jsonBody(withIdentity({ originId: "origin-a", ops: [op(0)] })),
-          ),
-        )
-      ).status,
-    ).toBe(200);
+    await appendLog(h, "a", "workspace-a", [op(0)], withIdentity({}));
     const rotate = (userId = "a") =>
       h(
         request(
